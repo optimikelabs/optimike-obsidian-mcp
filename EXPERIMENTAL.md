@@ -38,6 +38,7 @@ This branch leaves `main` and the individual pull requests unaffected.
 | [#250](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/250) | `97dd384ce59d2d8025adb457136ba73fbf27601b` | Headless Operon create, update, transition and durable recovery with an atomic filesystem exchange |
 | [#251](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/251) | `73ec792eb15652a66cefbe109cee6653b2566c7a` | Explicit global search page-size errors, bounded reuse of full live exact results, and invalidation across tool calls |
 | [#252](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/252) | `8f99c3c4316d1102055446ae32c014cb500f55e8` | Bounded link retries per content hash and link index revision v16 |
+| [#253](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/253) | `5da5ddcde931dda28e7cac4e88b8545c09943ce6` | Restore settlement receipts and tasks proxy diagnostics for older backends |
 
 Run the read-only profile first. Test filesystem writes on a separate,
 disposable copy using synthetic notes. Write serialization is process-local.
@@ -226,6 +227,13 @@ includes the parse budget and retry cap. The merge keeps the common link
 resolver from #243 and the coverage checks wired into move and trash in #248.
 Timeout and worker memory failures can be retried in bounded sections. At the
 attempt cap, the source stays limited as region until its content changes.
+
+### Integration note for #253
+
+A committed restore settles its displaced source as a conflict with the
+restoring plan reference. A tasks proxy without backend runtime-mode metadata
+hides live-only Operon tools and reports the upgrade warning. The merge
+keeps the headless Operon write and recovery routing introduced by #250.
 
 ## Add another change
 
