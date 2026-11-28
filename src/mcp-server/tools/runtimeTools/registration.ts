@@ -180,6 +180,7 @@ export async function registerRuntimeTools(
           restBaseRowSelection(obsidianService),
         )
       : undefined,
+    governedNoteReplaceRuntime?.headlessBaseRows,
   );
   await registerGovernedTextPatchTools(server, governedNoteReplaceRuntime);
   await registerGovernedFrontmatterTools(server, governedNoteReplaceRuntime);

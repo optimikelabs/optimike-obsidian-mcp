@@ -58,7 +58,7 @@ smart_semantic_search
 
 The historical `smart_search` and `smart-search` aliases were physically removed in 3.0. Existing clients must call `smart_semantic_search`.
 
-`bases_upsert_config` remains `full`-only. It replaces a whole Base configuration and is not a fallback for governed formula editing. `authoring` keeps `bases_create`, `bases_upsert_rows` and the complete governed `bases_formula_patch_*` and `bases_rows_patch_*` families. The latter patches one existing row; it does not replace the direct batch contract.
+`bases_upsert_config` remains `full`-only. It replaces a whole Base configuration. In live, `authoring` keeps `bases_create`, the compatibility tool `bases_upsert_rows` and the governed `bases_formula_patch_*` and `bases_rows_patch_*` families. Live governance patches one row. Writable headless modes expose [governed batch row patches with recovery](base-row-patch-m5.md#writable-headless-modes) for supported table filters.
 
 ## Governed families
 

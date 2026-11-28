@@ -98,7 +98,7 @@ const nonLiveModes = ["hybrid-degraded", "headless-readonly", "headless-guarded"
 for (const registrationMode of ["live", ...nonLiveModes]) {
   const names = compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache"] });
   for (const m of cycle.milestones) {
-    const expected = registrationMode === "live" || (m.id === "M4" &&
+    const expected = registrationMode === "live" || (["M4", "M5"].includes(m.id) &&
       ["headless-guarded", "headless-filesystem"].includes(registrationMode)) ? m.tools : [];
     assert.deepEqual(names.filter(name => m.tools.includes(name)).sort(), [...expected].sort(),
       `${m.id} has an unexpected surface in ${registrationMode}`);

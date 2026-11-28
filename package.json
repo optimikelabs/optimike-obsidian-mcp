@@ -234,7 +234,7 @@
     "test:operon-startup-order-offline": "node scripts/smoke-operon-35-live.mjs --offline-startup-order-contract",
     "test:cycle": "npm run build && node scripts/check-cycle-source.mjs",
     "test:cycle:package": "npm run test:cycle && npm run test:package",
-    "test:base-rows": "npm run build && node scripts/test-base-rows-selection-m5.mjs && node scripts/test-base-rows-patch-m5.mjs",
+    "test:base-rows": "npm run build && node scripts/test-base-rows-selection-m5.mjs && node scripts/test-base-rows-patch-m5.mjs && node scripts/test-headless-base-rows-patch.mjs && node scripts/probe-headless-base-filters.mjs",
     "maintenance:foreign-journals": "node scripts/list-foreign-journals.mjs",
     "test:audit-suite": "npm run build && node scripts/test-inline-tags.mjs && node scripts/test-journal-hygiene.mjs && node scripts/test-wal-maintenance.mjs && node scripts/test-operon-recovery-policy.mjs && node scripts/test-proxy-mutation-failure.mjs && node scripts/test-note-delete.mjs",
     "test:native-note-move": "npm run build && node scripts/test-native-note-move-m3.mjs && node scripts/test-native-note-move-surface.mjs && node scripts/test-native-note-move-refusal-reason.mjs",

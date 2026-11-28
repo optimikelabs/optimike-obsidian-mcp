@@ -1,10 +1,10 @@
-# M5 / historical P7 — governed single-row Base property patch
+# M5 / historical P7 — governed Base row property patches
 
-## Row model and scope
+## Live row model and scope
 
 A row returned by this repository's Bases Bridge identifies a vault file (`file.path`, `file.name`, property values). The existing `bases_upsert_rows` edits frontmatter of existing notes; it does not insert independent records. Its expected-mtime check and partial batch responses are not durable content CAS.
 
-The new V1 selects **one existing Markdown note** from an explicit Base/view and patches raw top-level frontmatter keys with `set` or `delete`. A delete operation deletes a property, never a row or file. Insert, upsert-as-create, note deletion and multi-target batches are outside this V1. Use the distinct durable note creation surface for new notes; do not infer Base membership from successful creation.
+The live lifecycle selects **one existing Markdown note** from an explicit Base/view and patches raw top-level frontmatter keys with `set` or `delete`. A delete operation deletes a property. Use the distinct durable note creation surface for new notes.
 
 ## Surface and permissions
 
@@ -30,9 +30,57 @@ If an active Obsidian plugin normalizes unrelated YAML bytes while adding a qual
 
 A successful property update may intentionally make a row leave its view. Postflight certifies the note effect, not continuing Base membership. `status` can update private journal/cache bookkeeping but must never edit a vault note.
 
+## Writable headless modes
+
+`headless-guarded` and `headless-filesystem` expose the plan, apply and status
+tools plus `bases_rows_patch_recover`. Supply `baseId`, `view`, an
+`idempotencyKey` and `rows: [{ path, operations }]` with 1–16 exact Markdown
+paths. The Base and every note are read from disk. Planning checks membership,
+compiles each patch using the existing structured frontmatter compiler and
+seals the Base fingerprint, all before hashes and the resulting note plans in
+the private headless journal.
+
+The selector supports table views without a row limit, including a view with no
+filters. It combines Base-level and view-level filters with AND. Filter
+expressions support `file.inFolder("Folder")` with vault-relative folder names
+and double-quoted string comparisons with `==` or `!=` on `file.path`,
+`file.basename` (without extension) and `file.ext` (without the dot).
+`file.name` filters require Desktop because the tested native engine and the
+published syntax differ on whether that property includes the extension.
+Filter trees support `and`, `or` and a single-operand `not`. Sort order and
+column definitions do not determine membership in an unlimited table.
+Frontmatter expressions, collections, links, tags, dates, contextual references,
+plugin expressions and formula-dependent predicates require Desktop.
+`base_row_selection_requires_desktop` is returned before a write plan is sealed.
+Formula definitions may exist in a Base whose filters use none of them.
+
+Apply locks all target paths in a consistent order and checks the Base and all
+remaining before hashes before the first write. Publication is atomic per note.
+An external author can still change a later row during publication, and the
+filesystem has no multi-note transaction. Status shows every row's durable
+state. After an interruption, status reconciles attempted rows. Recover with
+the same reference and key to resume previously unattempted rows after a new
+preflight. Verified rows are never reapplied. A stopped batch with committed
+rows reports `partial`. In `headless-filesystem`, a committed row has a separate
+governed revert reference that reverses its properties under CAS.
+
+The shared frontmatter compiler requires a standard frontmatter block.
+Unedited source ranges, including the Markdown body and unrelated YAML, are
+retained. Managed dates follow the [headless date and exchange contract](headless-server-profile.md#governed-markdown-writes),
+including the required `OPTIMIKE_VAULT_TIMEZONE` and the Windows refusal unless
+the operator explicitly enables transient absence. Readonly forbids planning,
+applying and recovering mutations. `bases_upsert_rows` remains live-only because
+its direct batch API has a different write and receipt contract.
+
 ## Evidence and local gate
 
-Hermetic tests cover selection limits/warnings/homonyms/duplicate paths/Base drift; property set/delete; readonly and protected keys; stale note CAS; restart and response loss; durable replay/concurrency; MCP annotations/domain fences. Multi-target partial-success tests are NOT_APPLICABLE to this one-note V1, not silently passed.
+Live tests cover bounded Bridge selection and the single-note write contract.
+The live `bases_query` tool replays a recorded synthetic native selection for
+comparison with the headless selector. Headless tests also cover multi-note CAS,
+recovery after a process interruption, protected dates and YAML values.
+`node scripts/probe-headless-base-filters.mjs` reports aggregate coverage for
+14 synthetic structure-only fixtures. The fixture count is not an estimate of
+compatibility for an existing vault.
 
 Run `npm run test:base-rows`, profile/catalogue/capability/docs gates and packaging. The dedicated M5 workflow runs Ubuntu and Windows. Initial promotion or qualification of changed/unqualified M5 paths requires Pilot2 on a real Base and Obsidian Desktop, with disposable fixtures and before/after hashes. Do not mark the feature delivered or merge on mocked tests alone.
 

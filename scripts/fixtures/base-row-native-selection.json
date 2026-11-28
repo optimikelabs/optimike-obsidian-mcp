@@ -1,0 +1,10 @@
+{
+  "obsidianVersion": "1.15.1",
+  "captureCase": "links-resolve",
+  "base": {
+    "filters": { "and": ["file.inFolder(\"Data/Links\")", "file.basename == \"Source\""] },
+    "views": [{ "type": "table", "name": "Main" }]
+  },
+  "paths": ["Data/Links/A/Source.md", "Data/Links/B/Source.md"],
+  "excluded": ["Data/Links/A/Twin.md", "Data/Links/B/Twin.md", "Data/Other/Source.md"]
+}

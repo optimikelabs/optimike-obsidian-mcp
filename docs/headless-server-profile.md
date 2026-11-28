@@ -85,7 +85,7 @@ The snapshot is not a full backup strategy, but it gives a fast local rollback p
 Only after the `headless-guarded` step, switch a copied or dedicated vault to `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.
 
 1. For move/delete, require `expectedHash` or `expectedMtime`.
-2. For Bases, the filesystem tools create and configure `.base` YAML files. Edit row properties with governed frontmatter patches. `bases_upsert_rows` requires live mode.
+2. For Bases, the filesystem tools create and configure `.base` YAML files. Use [governed Base row patches](base-row-patch-m5.md#writable-headless-modes) to edit several existing notes selected by an eligible table. `bases_upsert_rows` remains a live-only compatibility tool.
 3. For Canvas, limit the contract to JSON Canvas structure: create, add text node, connect nodes, validate.
 4. Validate with `npm run smoke:headless-filesystem`.
 
@@ -191,6 +191,24 @@ and path, then apply the new plan. The current hash must match the original
 operation's after hash. Existing notes restore the retained content with
 date policy applied. Undoing a creation restores path absence and requires
 `MCP_WRITE_MODE=full` and journal storage on the same filesystem as the vault.
+
+### Base queries and edits
+
+`bases_get_schema` reads Base metadata and formula definitions. Its local
+projection exposes mapping-valued filters. `bases_query` scans cached Markdown
+properties with optional caller filters using equality, alternatives, and
+`eq/ne/in/contains/gt/gte/lt/lte`, plus caller sort and pagination. The cached
+file fields are path, name, creation and modification times, and size.
+This reader does not evaluate Base filters, view filters, formulas, calculated
+columns or UI view rules and reports `evaluate: false`.
+
+The row patch selector instead checks the on-disk Base and view filters.
+It accepts table views without a row limit, folder membership, literal
+`file.path`/`file.basename`/`file.ext` comparisons and Boolean filter trees.
+Other expressions refuse explicitly.
+Apply preflights all 1–16 paths, then journals and CAS-writes each note. Status
+reports each row and recover resumes the same batch after rechecking pending
+hashes. These writes use the date policy and require a writable mode.
 
 ## Server Go/No-Go
 

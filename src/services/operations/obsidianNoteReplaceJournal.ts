@@ -1153,23 +1153,31 @@ export class ObsidianNoteReplaceJournal {
     if (now < this.nextPurgeAt) return;
     const cutoff = new Date(now - this.terminalRetentionMs).toISOString();
     const expiredAt = new Date(now).toISOString();
+    // Preserve child evidence while a batch owns it. The key is private and
+    // resolves through the same journal's unique idempotency-key index.
+    const parent = `SELECT 1 FROM obsidian_note_replace_plans AS parent
+      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')`;
     // This atomic update fences an apply's planned -> applying transition.
     // Never expire an already dispatched or uncertain operation.
     const expired = this.plannedRetentionMs === 0 ? { changes: 0 } : this.db.prepare(`UPDATE obsidian_note_replace_plans
       SET status = 'expired', updated_at = ?,
           payload_json = json_set(payload_json, '$.status', 'expired', '$.updatedAt', ?, '$.nextContent', '')
-      WHERE status = 'planned' AND created_at < ?`).run(expiredAt, expiredAt, new Date(now - this.plannedRetentionMs).toISOString());
+      WHERE status = 'planned' AND created_at < ?
+        AND NOT EXISTS (${parent} AND parent.status IN ('applying', 'outcome_unknown'))`)
+      .run(expiredAt, expiredAt, new Date(now - this.plannedRetentionMs).toISOString());
     this.db.prepare(`DELETE FROM obsidian_note_replace_runtime_leases
       WHERE expires_at IS NOT NULL AND expires_at <= ?`).run(expiredAt);
     const result = this.db
       .prepare(
         `DELETE FROM obsidian_note_replace_plans
          WHERE status IN ('committed', 'conflict', 'rejected', 'failed', 'expired')
+           AND NOT EXISTS (${parent})
            AND updated_at < ?`,
       )
       .run(cutoff);
     const expiredDivergences = this.db.prepare(`DELETE FROM obsidian_note_replace_plans
       WHERE status = 'outcome_unknown' AND updated_at < ?
+        AND NOT EXISTS (${parent})
         AND json_type(payload_json, '$.filesystem.divergentObservation') IS NOT NULL
         AND (json_extract(payload_json, '$.filesystem.witnessesCleaned') = 1
           OR json_type(payload_json, '$.filesystem.localStage') IS NULL)`).run(cutoff);

@@ -150,6 +150,9 @@ function planTargets(
   runtime: VaultInstructionsRuntime,
 ): TargetSpec {
   switch (family) {
+    case "bases_rows_patch":
+      return Array.isArray(p.rows) ? explicit(p.rows.flatMap((item: Params) => file(item?.path)), p.rows.length)
+        : explicit(file(p.path), 1);
     case "obsidian_note_move":
       return explicit([...file(p.sourcePath), ...file(p.destinationPath)], 2);
     case "asset_import":

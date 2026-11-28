@@ -159,18 +159,20 @@ function lifecycleRolesByFamily(
   return lifecycleByFamily;
 }
 
-function lifecycleIsComplete(family: string, roles: ReadonlySet<string>): boolean {
-  const required = governedLifecycleRoles(family);
-  return roles.size === required.length && required.every((role) => roles.has(role));
+function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, mode?: ToolRegistrationMode): boolean {
+  const required = governedLifecycleRoles(family, mode);
+  if (!required.every(role => roles.has(role))) return false;
+  return roles.size === required.length ||
+    (mode === undefined && family === "base-rows" && roles.size === required.length + 1 && roles.has("recover"));
 }
 
 function hideIncompleteGovernedFamilies(
-  entries: readonly ToolSurfaceEntry[],
+  entries: readonly ToolSurfaceEntry[], mode?: ToolRegistrationMode,
 ): readonly ToolSurfaceEntry[] {
   const lifecycleByFamily = lifecycleRolesByFamily(entries);
   const completeFamilies = new Set(
     [...lifecycleByFamily]
-      .filter(([family, roles]) => lifecycleIsComplete(family, roles))
+      .filter(([family, roles]) => lifecycleIsComplete(family, roles, mode))
       .map(([family]) => family),
   );
 
@@ -180,10 +182,10 @@ function hideIncompleteGovernedFamilies(
 }
 
 function assertGovernedFamiliesAtomic(
-  entries: readonly ToolSurfaceEntry[],
+  entries: readonly ToolSurfaceEntry[], mode?: ToolRegistrationMode,
 ): void {
   for (const [family, roles] of lifecycleRolesByFamily(entries)) {
-    if (!lifecycleIsComplete(family, roles)) {
+    if (!lifecycleIsComplete(family, roles, mode)) {
       throw new Error(
         `Tool profile exposes an incomplete governed lifecycle for ${family}: ${[...roles].sort().join(", ")}.`,
       );
@@ -213,6 +215,7 @@ function modernRuntimeAvailable(
 
 interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
+  registrationMode?: ToolRegistrationMode;
 }
 
 function finalizeProfileEntries(
@@ -232,7 +235,7 @@ function finalizeProfileEntries(
   // reconciliation. Static profile compilation remains strict and will still
   // fail on an actually incomplete catalogue.
   if (options.tolerateIncompleteRegistration) {
-    selected = hideIncompleteGovernedFamilies(selected);
+    selected = hideIncompleteGovernedFamilies(selected, options.registrationMode);
   }
 
   if (definition.preferCanonicalAlternatives) {
@@ -241,7 +244,7 @@ function finalizeProfileEntries(
   if (definition.id === "operational") {
     selected = selected.filter((entry) => entry.name !== "bases_upsert_config");
   }
-  assertGovernedFamiliesAtomic(selected);
+  assertGovernedFamiliesAtomic(selected, options.registrationMode);
   return [...selected].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -262,6 +265,7 @@ export function compileToolProfile({
     definition,
     entries,
     operonLiveForRegistrationMode(registrationMode),
+    { registrationMode },
   );
 }
 
@@ -310,5 +314,6 @@ export function selectAvailableToolProfileNames({
 
   return finalizeProfileEntries(definition, entries, operonLive, {
     tolerateIncompleteRegistration: true,
+    registrationMode,
   }).map((entry) => entry.name);
 }

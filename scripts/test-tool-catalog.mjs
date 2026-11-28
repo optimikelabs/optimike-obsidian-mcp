@@ -78,7 +78,7 @@ assert.deepEqual([...governedFamilies.keys()].sort(), [
   "note-move", "note-replace", "operation-revert", "text-patch",
 ]);
 for (const [family, roles] of governedFamilies) {
-  assert.deepEqual([...roles].sort(), ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family) ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"]);
+  assert.deepEqual([...roles].sort(), ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "asset-import"].includes(family) ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"]);
 }
 
 const directAlternatives = [

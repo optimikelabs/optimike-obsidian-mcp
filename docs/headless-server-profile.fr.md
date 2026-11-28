@@ -87,7 +87,7 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 Seulement après le palier `headless-guarded`, passer une copie ou un vault dédié en `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.
 
 1. Pour move/delete, exiger `expectedHash` ou `expectedMtime`.
-2. Les outils filesystem Bases créent et configurent les fichiers `.base` YAML. Pour éditer les propriétés d’une ligne, utilisez le patch frontmatter gouverné. `bases_upsert_rows` exige le mode live.
+2. Les outils filesystem Bases créent et configurent les fichiers `.base` YAML. Utilisez les patchs de lignes gouvernés pour modifier plusieurs notes sélectionnées par une table compatible. `bases_upsert_rows` reste un outil de compatibilité réservé au live.
 3. Pour Canvas, limiter le contrat à la structure JSON Canvas : create, ajout de nœud texte, connexion de nœuds, validation.
 4. Valider avec `npm run smoke:headless-filesystem`.
 
@@ -202,6 +202,33 @@ Le hash doit toujours correspondre au résultat de l’écriture d’origine.
 Une note existante retrouve son contenu antérieur avec la politique de dates
 en vigueur. Annuler une création rétablit l’absence du chemin et exige
 `MCP_WRITE_MODE=full` ainsi qu’un journal sur le même système de fichiers.
+
+### Lecture et édition des Bases
+
+`bases_get_schema` lit les métadonnées et les définitions des formules. Sa
+projection locale expose les filtres représentés par un objet YAML.
+`bases_query` lit les propriétés Markdown du cache et applique les filtres
+de la requête par égalité, alternatives et `eq/ne/in/contains/gt/gte/lt/lte`,
+avec tri et pagination demandés. Les champs de fichier disponibles sont le
+chemin, le nom, les dates de création et modification et la taille.
+Cette lecture indique `evaluate: false`. Elle n’évalue ni les filtres de la
+Base ou de la vue, ni les formules, les colonnes calculées ou les règles d’affichage.
+
+`bases_rows_patch_plan` vérifie les filtres de la Base et de la vue sur disque
+pour 1 à 16 chemins Markdown explicites. Il accepte les tables sans limite
+de lignes, `file.inFolder("Dossier")`, les comparaisons littérales `==` et `!=`
+sur `file.path`, `file.basename` ou `file.ext`, et les combinaisons `and`, `or`
+et `not` à un seul opérande. Les formules, propriétés frontmatter dans les
+filtres, listes, dates, liens, tags et références contextuelles exigent Desktop
+et renvoient `base_row_selection_requires_desktop`.
+
+Apply vérifie tous les hashes sous verrou avant la première écriture.
+Chaque note est publiée et journalisée séparément. Après interruption,
+status décrit chaque ligne et recover reprend le même plan après avoir
+revérifié les notes restantes. Une publication partielle est visible.
+Les dates suivent la politique du gestionnaire et le mode lecture seule refuse
+les opérations d’écriture. Sous Windows, l’option documentée
+`MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE` reste nécessaire au remplacement.
 
 ## Décision go/no-go serveur
 

@@ -13,6 +13,7 @@ export function proxyMutationFailure(name: string, args: unknown) {
     bases_formula_patch_apply: "obsidian-base-formula-patch:v1:",
     bases_config_patch_apply: "obsidian-base-config-patch:v1:",
     bases_rows_patch_apply: "obsidian-base-rows-patch:v1:",
+    bases_rows_patch_recover: "obsidian-base-rows-patch:v1:",
   };
   const prefix = prefixes[name];
   if (!prefix || !args || typeof args !== "object" || Array.isArray(args)) return undefined;
@@ -25,7 +26,7 @@ export function proxyMutationFailure(name: string, args: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify({
       ok: false,
       error: { code: "OUTCOME_UNKNOWN", message: "The mutation may have applied. Call the matching status tool before any further action.",
-        details: { mutationMayHaveApplied: true, planRef, nextAction: name.replace(/_apply$/u, "_status") } },
+        details: { mutationMayHaveApplied: true, planRef, nextAction: name.replace(/_(?:apply|recover)$/u, "_status") } },
     }) }],
   };
 }
