@@ -39,6 +39,7 @@ This branch leaves `main` and the individual pull requests unaffected.
 | [#251](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/251) | `73ec792eb15652a66cefbe109cee6653b2566c7a` | Explicit global search page-size errors, bounded reuse of full live exact results, and invalidation across tool calls |
 | [#252](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/252) | `8f99c3c4316d1102055446ae32c014cb500f55e8` | Bounded link retries per content hash and link index revision v16 |
 | [#253](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/253) | `5da5ddcde931dda28e7cac4e88b8545c09943ce6` | Restore settlement receipts and tasks proxy diagnostics for older backends |
+| [#254](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/254) | `f83eee1e2c43ce906f56005cc0c3050ddc5c59ba` | Terminal unstaged Operon recovery conflict when settings or runtime state change |
 
 Run the read-only profile first. Test filesystem writes on a separate,
 disposable copy using synthetic notes. Write serialization is process-local.
@@ -234,6 +235,12 @@ A committed restore settles its displaced source as a conflict with the
 restoring plan reference. A tasks proxy without backend runtime-mode metadata
 hides live-only Operon tools and reports the upgrade warning. The merge
 keeps the headless Operon write and recovery routing introduced by #250.
+
+### Integration note for #254
+
+Unstaged Operon recovery settles a terminal conflict when settings or runtime
+state no longer match the sealed plan. An unavailable atomic exchange leaves
+the recovery pending. The merge retains #253's independent restore settlement.
 
 ## Add another change
 
