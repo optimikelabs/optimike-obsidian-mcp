@@ -37,6 +37,7 @@ This branch leaves `main` and the individual pull requests unaffected.
 | [#249](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/249) | `7ea61ba7dd822910de67187f533c1fdbe2460e70` | Explicit tool profile registration modes, reversible displaced-edit restoration, and retryable vault-lock contention |
 | [#250](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/250) | `97dd384ce59d2d8025adb457136ba73fbf27601b` | Headless Operon create, update, transition and durable recovery with an atomic filesystem exchange |
 | [#251](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/251) | `73ec792eb15652a66cefbe109cee6653b2566c7a` | Explicit global search page-size errors, bounded reuse of full live exact results, and invalidation across tool calls |
+| [#252](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/252) | `8f99c3c4316d1102055446ae32c014cb500f55e8` | Bounded link retries per content hash and link index revision v16 |
 
 Run the read-only profile first. Test filesystem writes on a separate,
 disposable copy using synthetic notes. Write serialization is process-local.
@@ -217,6 +218,14 @@ headless and hybrid modes. Hidden notes remain excluded by default, with
 explicit reinclusions supported. Heading and block validation requires
 Desktop. The reviewed parser keeps bare URL handling, skips the GFM bare-email
 tokenizer and includes a differentially tested shortcut for plain wikilinks.
+
+### Integration resolution for #243, #248 and #252
+
+The integrated link index has a single active revision, v16:. Its cache key
+includes the parse budget and retry cap. The merge keeps the common link
+resolver from #243 and the coverage checks wired into move and trash in #248.
+Timeout and worker memory failures can be retried in bounded sections. At the
+attempt cap, the source stays limited as region until its content changes.
 
 ## Add another change
 
