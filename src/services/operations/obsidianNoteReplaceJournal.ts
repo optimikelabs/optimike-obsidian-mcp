@@ -9,6 +9,13 @@ import type {
   ModifiedTimeSettlementPolicy,
 } from "./modifiedTimeSettlement.js";
 
+export const HEADLESS_RETENTION_STATES = `(status IN ('committed', 'conflict', 'rejected', 'failed', 'expired') OR (
+  status = 'outcome_unknown'
+  AND json_type(payload_json, '$.filesystem.divergentObservation') IS NOT NULL
+  AND json_type(payload_json, '$.filesystem.displacedEditRecoverable') IS NULL
+  AND (json_extract(payload_json, '$.filesystem.witnessesCleaned') = 1
+    OR json_type(payload_json, '$.filesystem.localStage') IS NULL)))`;
+
 export type ObsidianNoteReplaceStatus =
   | "planned"
   | "applying"
@@ -158,6 +165,7 @@ export type ObsidianNoteReplaceJournalOptions = {
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
   startupRetryDelayMs?: number;
+  filesystemWitnessesAbsent?: (plan: ObsidianNoteReplacePlan) => boolean;
 };
 
 export type PendingOperationKind =
@@ -279,6 +287,7 @@ export class ObsidianNoteReplaceJournal {
   private readonly sqliteBusyTimeoutMs: number;
   private readonly startupRetryWindowMs: number;
   private readonly startupRetryDelayMs: number;
+  private readonly filesystemWitnessesAbsent?: ObsidianNoteReplaceJournalOptions["filesystemWitnessesAbsent"];
   private readonly executionOwner = { instanceId: randomUUID() };
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
@@ -290,6 +299,7 @@ export class ObsidianNoteReplaceJournal {
     options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.filesystemWitnessesAbsent = options.filesystemWitnessesAbsent;
     this.terminalRetentionMs =
       options.terminalRetentionMs ?? NOTE_REPLACE_TERMINAL_RETENTION_MS;
     this.plannedRetentionMs = options.plannedRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
@@ -1170,13 +1180,29 @@ export class ObsidianNoteReplaceJournal {
            AND updated_at < ?`,
       )
       .run(cutoff);
-    // Filesystem rows own staged witnesses and before images. Their retention
-    // is enforced by the opt-in sweep under the same lock as note writes.
-    if (Number(result.changes) > 0 || Number(expired.changes) > 0) {
+    const purgedFilesystem = this.purgeFilesystemPlans(cutoff);
+    if (Number(result.changes) > 0 || Number(expired.changes) > 0 || purgedFilesystem) {
       this.walCheckpointRequired = true;
       this.checkpointSensitiveFrames();
     }
     this.nextPurgeAt = now + this.purgeIntervalMs;
+  }
+
+  private purgeFilesystemPlans(cutoff: string): boolean {
+    if (!this.filesystemWitnessesAbsent) return false;
+    const rows = this.db.prepare(`SELECT operation_id, payload_json FROM obsidian_note_replace_plans
+      WHERE updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
+      AND ${HEADLESS_RETENTION_STATES}`)
+      .all(cutoff) as Array<{ operation_id: string; payload_json: string }>;
+    const remove = this.db.prepare("DELETE FROM obsidian_note_replace_plans WHERE operation_id = ? AND payload_json = ?");
+    let removed = false;
+    for (const row of rows) {
+      if (this.filesystemWitnessesAbsent(JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)) {
+        // No filesystem effect. Keep any row changed since reading it.
+        if (Number(remove.run(row.operation_id, row.payload_json).changes) > 0) removed = true;
+      }
+    }
+    return removed;
   }
 
   private markInterruptedPlans(): void {

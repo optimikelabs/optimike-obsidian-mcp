@@ -162,7 +162,10 @@ dans le répertoire d’état local si le cache est dans le coffre. Le verrou pa
 coffre est dans l’état local indépendamment du chemin du journal. Les processus
 qui coopèrent partagent cet état. `MCP_HEADLESS_GOVERNED_JOURNAL_PATH` accepte
 un chemin absolu hors du coffre. Protégez le journal comme les données du coffre.
-Les entrées headless clôturées deviennent éligibles au nettoyage manuel après 30 jours.
+Après 30 jours, le journal purge automatiquement les entrées clôturées et les
+divergences résolues dont les fichiers témoins ont disparu. Si des fichiers
+sont encore présents, le journal conserve le contenu d’origine jusqu’à ce
+qu’un nettoyage manuel puisse les retirer.
 Si le verrou du chemin reste occupé pendant 15 secondes, apply renvoie le motif
 réessayable `headless_vault_lock_busy`. Le statut indique `failed` et la tentative
 n’a effectué aucune écriture. Une fois le verrou libéré, utilisez un nouveau
@@ -212,8 +215,9 @@ node dist/headless-journal-maintenance.js --dry-run
 node dist/headless-journal-maintenance.js --apply <planDigest>
 ```
 
-Relisez la liste avant de transmettre son empreinte. Le nettoyage s’exécute
-sur demande. Il supprime les entrées clôturées de plus de 30 jours et leurs
+Relisez la liste en lecture seule avant de transmettre son empreinte. Le
+nettoyage s’exécute sur demande. Il supprime les entrées clôturées et les
+divergences résolues de plus de 30 jours ainsi que leurs
 fichiers temporaires aux noms exacts quand le journal conserve les mêmes octets.
 Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
 `.mcp-write-<UUID d’opération>.bak` et les sondes vides
@@ -221,7 +225,11 @@ Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
 En dehors du coffre, la commande utilise le journal configuré et son dossier
 `.removed`. Elle préserve les liens symboliques, les sondes récentes, les
 fichiers sans preuve d’appartenance, les opérations planifiées, en cours ou
-incertaines et les entrées dont le verrou est occupé.
+en attente de reprise et les entrées dont le verrou est occupé. Si la note est
+absente et que l’opération n’a pas été validée, le fichier `.bak` et son entrée
+sont conservés. Sous Windows, un fichier ouvert peut bloquer une entrée. La
+commande indique le motif et poursuit. Au démarrage, le serveur nettoie les
+sondes vides abandonnées quand il peut prendre le même verrou de sonde.
 
 Après une interruption ou si la liste a changé, relancez le dry-run. Le
 journal conserve son entrée jusqu’à la suppression de tous ses fichiers

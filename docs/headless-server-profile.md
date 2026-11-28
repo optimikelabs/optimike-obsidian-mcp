@@ -155,8 +155,10 @@ to it and uses the vault identity across writable modes. It falls back to local
 state when the cache is inside the vault. The per-vault lock directory lives
 in local state independently of the journal override. Cooperating processes
 must share local state. `MCP_HEADLESS_GOVERNED_JOURNAL_PATH` selects an absolute
-path outside the vault. Treat the journal like vault data. Terminal filesystem
-rows become eligible for the opt-in sweep after 30 days.
+path outside the vault. Treat the journal like vault data. After 30 days, the
+journal automatically purges terminal filesystem rows and settled divergences
+whose witnesses are gone. Rows with files on disk keep their before images
+until the opt-in sweep can remove them.
 If the path lock stays busy for 15 seconds, apply returns the retryable reason
 `headless_vault_lock_busy`. Status shows `failed` and the attempt made no write.
 Use a fresh plan and idempotency key after the lock is released.
@@ -200,14 +202,17 @@ node dist/headless-journal-maintenance.js --dry-run
 node dist/headless-journal-maintenance.js --apply <planDigest>
 ```
 
-Review the list before supplying its digest. The sweep runs only on request.
-It drops terminal journal entries older than 30 days and their exact staging
+Review the read-only preview before supplying its digest. The sweep runs only
+on request. It drops terminal entries and settled divergences older than 30 days and their exact staging
 witnesses when the journal proves it retains the same bytes. In the vault, it
 only considers `.mcp-write-<operation UUID>.tmp`, `.mcp-write-<operation UUID>.bak`
 and empty `.mcp-exchange-<probe UUID>-a.tmp` or `-b.tmp` files older than 24 hours.
 Outside the vault, it uses the configured journal and its own `.removed` directory.
-It skips symbolic links, recent probes, unproven witnesses, planned, applying or
-uncertain operations, and entries whose lock shard is busy.
+It skips symbolic links, recent probes, unproven witnesses, work still pending
+recovery, and entries whose lock shard is busy. It keeps a non-committed `.bak`
+and its row if the note is missing. On Windows, a file held open can block a
+candidate. The sweep reports the skip and continues. At server startup, empty
+orphan exchange probes are cleaned under the same probe lock when available.
 
 After a crash or stale preview, run a new dry-run. The sweep retains the journal
 entry until its verified duplicate witnesses have been removed.

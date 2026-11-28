@@ -601,7 +601,9 @@ async function integration() {
     await writeFile(path.join(vault, "Archive", nonempty), "preserve");
     await writeFile(path.join(vault, "Archive", unrelated), "");
     const guarded = await start("headless-guarded");
-    for (const file of [orphan, `Archive/${orphan}`]) assert.equal(await read(file), "", "Startup does not sweep unjournaled probes");
+    for (const file of [orphan, `Archive/${orphan}`]) {
+      await assert.rejects(read(file), { code: "ENOENT" }, "Startup removes empty orphan exchange probes");
+    }
     assert.equal(await read(`Archive/${nonempty}`), "preserve");
     assert.equal(await read(`Archive/${unrelated}`), "");
     const first = await start("headless-filesystem");

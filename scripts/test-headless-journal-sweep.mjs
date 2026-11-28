@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -17,14 +17,16 @@ if (fixtureRoot) {
   process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
   process.env.OBSIDIAN_VAULT = path.join(fixtureRoot, "vault");
 }
-const { PathLocks, filesystemLockDirectory, filesystemPathLock, vaultIdentity } =
+const { FilesystemNoteBackend, PathLocks, filesystemLockDirectory, filesystemPathLock, filesystemProbeLock, vaultIdentity } =
   await import("../dist/services/operations/filesystemNoteBackend.js");
+const { headlessWitnessesAbsent } = await import("../dist/services/operations/headlessJournalWitnesses.js");
 const { sweepHeadlessJournal } = await import("../dist/services/operations/headlessJournalSweep.js");
 const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
-if (mode === "hold") {
+if (mode === "hold" || mode === "hold-probe") {
   const [vault, notePath] = args;
   const binding = vaultIdentity(vault);
-  await new PathLocks(filesystemLockDirectory(vault, binding)).run(filesystemPathLock(notePath), async () => {
+  const key = mode === "hold-probe" ? filesystemProbeLock(vault, vault) : filesystemPathLock(notePath);
+  await new PathLocks(filesystemLockDirectory(vault, binding)).run(key, async () => {
     const release = once(process, "message");
     process.send("ready");
     await release;
@@ -60,7 +62,8 @@ async function testSweep() {
   const before = "# Retained before image\n";
   const digest = createHash("sha256").update(before).digest("hex");
   const journal = new ObsidianNoteReplaceJournal(journalPath, { now: () => old, plannedRetentionMs: 0 });
-  const make = (name, status, copy = before, retainState = false) => {
+  const make = (name, status, copy = before, retainState = false, targetJournal = journal) => {
+    const journal = targetJournal;
     const plan = journal.create({ path: name, idempotencyKey: name, requestDigest: digest,
       beforeSha256: digest, afterSha256: digest, nextContent: "Stage", bindingFingerprint: binding,
       ...(retainState ? { projection: { contractVersion: 1, kind: "obsidian.operation.revert",
@@ -73,11 +76,14 @@ async function testSweep() {
     if (status === "applying") journal.renewExecutionLease();
     if (status !== "planned") {
       const applying = journal.transition(plan.operationId, ["planned"], "applying");
-      if (status === "outcome_unknown") {
+      if (status === "outcome_unknown" || status === "settled-divergence") {
         journal.recordFilesystemStage(plan.operationId, applying.executionOwner.attemptId, "fixture-staged", digest, before);
-        journal.recordFilesystemDivergence(plan.operationId, { sha256: digest, bytesBase64: Buffer.from(before).toString("base64") });
+        journal.recordFilesystemDivergence(plan.operationId, { sha256: digest, bytesBase64: Buffer.from(before).toString("base64") },
+          status === "outcome_unknown" ? { sha256: digest, bytesBase64: Buffer.from(before).toString("base64") } : undefined,
+          status === "outcome_unknown" ? "restore-displaced" : undefined);
         journal.confirmFilesystemWitnessCleanup(plan.operationId);
       } else if (status === "committed") journal.commitAfterVerifiedProof(plan.operationId, ["applying"]);
+      else if (status === "failed") journal.settleUnpublishedFilesystem(plan.operationId, "failed");
     }
     return { id: plan.operationId, witness, retained };
   };
@@ -146,7 +152,7 @@ async function testSweep() {
     holder = fork(new URL(import.meta.url), ["hold", vault, "Locked.md"], { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
     const [ready] = await once(holder, "message");
     assert.equal(ready, "ready");
-    assert.deepEqual(call("--apply", preview.planDigest), { mode: "apply", removed: 1, skipped: 1 });
+    assert.deepEqual(call("--apply", preview.planDigest), { mode: "apply", removed: 1, skipped: 1, skipReasons: { lock_busy: 1 } });
     const released = once(holder, "exit");
     holder.send("release");
     assert.deepEqual(await released, [0, null]);
@@ -174,6 +180,78 @@ async function testSweep() {
       assert.equal(rowStatus(entry.id), status);
     }
     for (const file of [unknown, unrelated, recentProbe, outOfScope, viaLink]) assert.equal(existsSync(file), true);
+
+    const failed = make("Missing.md", "failed");
+    const backup = failed.witness.replace(/\.tmp$/u, ".bak");
+    renameSync(failed.witness, backup);
+    const kept = call("--dry-run");
+    assert.equal(kept.entries.find(entry => entry.id === failed.id).skipReason, "backup_is_only_vault_copy");
+    assert.deepEqual(call("--apply", kept.planDigest), { mode: "apply", removed: 0, skipped: 1,
+      skipReasons: { backup_is_only_vault_copy: 1 } });
+    assert.equal(readFileSync(backup, "utf8"), before);
+    assert.equal(rowStatus(failed.id), "failed");
+
+    if (process.platform === "win32") {
+      const busy = make("A Busy.md", "committed");
+      const free = make("Z Free.md", "committed");
+      const windowsPreview = call("--dry-run");
+      const koffi = (await import("koffi")).default;
+      const kernel = koffi.load("kernel32.dll");
+      const open = kernel.func("void * __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *templateFile)");
+      const close = kernel.func("bool __stdcall CloseHandle(void *handle)");
+      // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately without FILE_SHARE_DELETE.
+      const handle = open(busy.witness, 0x80000000, 3, null, 3, 0x80, null);
+      assert.equal(koffi.address(handle) === 0xffffffffffffffffn, false);
+      try {
+        assert.deepEqual(call("--apply", windowsPreview.planDigest), { mode: "apply", removed: 1, skipped: 2,
+          skipReasons: { windows_file_busy: 1, backup_is_only_vault_copy: 1 } });
+        assert.equal(readFileSync(busy.witness, "utf8"), before);
+        assert.equal(rowStatus(busy.id), "committed");
+        assert.equal(existsSync(free.witness), false);
+        assert.equal(rowStatus(free.id), undefined);
+      } finally { close(handle); }
+    }
+
+    holder = fork(new URL(import.meta.url), ["hold-probe", vault], { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    const [probeReady] = await once(holder, "message");
+    assert.equal(probeReady, "ready");
+    const backend = new FilesystemNoteBackend(vault, journalPath, journal);
+    await backend.restoreInterruptedReplacements();
+    assert.equal(existsSync(recentProbe), true, "Startup skips the active probe directory");
+    const probeReleased = once(holder, "exit");
+    holder.send("release");
+    assert.deepEqual(await probeReleased, [0, null]);
+    await backend.restoreInterruptedReplacements();
+    assert.equal(existsSync(recentProbe), false, "Startup cleans an abandoned empty exchange probe");
+    for (const file of [backup, unknown, unrelated, outOfScope, viaLink]) assert.equal(existsSync(file), true);
+
+    const offlinePath = path.join(state, "offline journal.sqlite");
+    const offline = new ObsidianNoteReplaceJournal(offlinePath, { now: () => old });
+    offline.close();
+    assert.deepEqual(["-wal", "-shm"].map(suffix => existsSync(offlinePath + suffix)), [false, false]);
+    const dbBefore = readFileSync(offlinePath);
+    assert.equal((await sweepHeadlessJournal(vault, offlinePath)).mode, "dry-run");
+    assert.deepEqual(["-wal", "-shm"].map(suffix => existsSync(offlinePath + suffix)), [false, false]);
+    assert.deepEqual(readFileSync(offlinePath), dbBefore);
+
+    const retentionPath = path.join(state, "retention.sqlite");
+    const historical = new ObsidianNoteReplaceJournal(retentionPath, { now: () => old });
+    const expired = make("No artefact.md", "committed", before, false, historical);
+    const keptWitness = make("Has artefact.md", "committed", before, false, historical);
+    const settled = make("Settled.md", "settled-divergence", before, false, historical);
+    const pending = make("Still recoverable.md", "outcome_unknown", before, false, historical);
+    for (const row of [expired, settled, pending]) rmSync(row.witness);
+    historical.close();
+    const retention = new ObsidianNoteReplaceJournal(retentionPath, {
+      filesystemWitnessesAbsent: plan => headlessWitnessesAbsent(vault, retentionPath, plan),
+    });
+    try {
+      assert.equal(retention.get(expired.id), undefined);
+      assert.equal(retention.get(settled.id), undefined);
+      assert.equal(retention.get(keptWitness.id)?.status, "committed");
+      assert.equal(readFileSync(keptWitness.witness, "utf8"), before);
+      assert.equal(retention.get(pending.id)?.status, "outcome_unknown");
+    } finally { retention.close(); }
     console.log("PASS: headless journal sweep previews, preserves recoverable and locked work, and resumes safely after a crash");
   } finally {
     if (holder?.connected) {

@@ -30,6 +30,7 @@ import { RestNoteDeleteBackend } from "../../../services/operations/restNoteDele
 import type { SettlementCompletionMode } from "../../../services/operations/obsidianNoteReplaceOperationAdapter.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { load } from "js-yaml";
 import { operationDigest } from "../../../services/operations/contract.js";
@@ -58,8 +59,9 @@ import {
   type PendingOperationRowsPage,
 } from "../../../services/operations/obsidianNoteReplaceJournal.js";
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
-import { defaultFilesystemJournal, FilesystemNoteBackend, filesystemJournalPath } from "../../../services/operations/filesystemNoteBackend.js";
+import { defaultFilesystemJournal, FilesystemNoteBackend, filesystemJournalPath, vaultIdentity } from "../../../services/operations/filesystemNoteBackend.js";
 import { FilesystemRevert } from "../../../services/operations/filesystemRevert.js";
+import { headlessWitnessesAbsent } from "../../../services/operations/headlessJournalWitnesses.js";
 import {
   AdministrativeClosureService,
   type AdministrativeClosureReasonCode,
@@ -1232,7 +1234,13 @@ export function createGovernedNoteReplaceRuntime(
 
   const journal = new ObsidianNoteReplaceJournal(
     journalPath,
-    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs },
+    { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs,
+      ...(headless ? { filesystemWitnessesAbsent: plan => {
+        try {
+          const root = realpathSync.native(headless);
+          return plan.bindingFingerprint === vaultIdentity(root) && headlessWitnessesAbsent(root, journalPath, plan);
+        } catch { return false; }
+      } } : {}) },
   );
   const filesystem = headless ? new FilesystemNoteBackend(headless, journalPath, journal) : undefined;
   const backend = new GovernedAtomicWriteBackend(filesystem ?? new RestAtomicWriteBackend(obsidianService!), journal);

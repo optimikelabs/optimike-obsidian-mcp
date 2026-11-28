@@ -2,27 +2,32 @@ import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
 import {
-  exchangeProbeName, filesystemJournalPath, filesystemLockDirectory, filesystemOperationId, filesystemPathLock, filesystemProbeLock,
+  exchangeProbeName, filesystemJournalPath, filesystemLockDirectory, filesystemPathLock, filesystemProbeLock,
   PathLocks, vaultIdentity,
 } from "./filesystemNoteBackend.js";
-import { NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { HEADLESS_RETENTION_STATES, NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { headlessWitnesses } from "./headlessJournalWitnesses.js";
 
-const terminalRows = `status IN ('committed', 'conflict', 'rejected', 'failed', 'expired')
+const terminalRows = `${HEADLESS_RETENTION_STATES}
   AND updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
   AND json_extract(payload_json, '$.bindingFingerprint') = ?`;
-const operationIdPattern = new RegExp(`^${filesystemOperationId}$`, "u");
 const probeMinAgeMs = 24 * 60 * 60 * 1000;
 const maxWitnessSize = 5 * 1024 * 1024;
 
 type Row = { operation_id: string; payload_json: string };
-type Artifact = { area: "vault" | "state"; name: string; stamp: string };
-type Candidate = { kind: "exchange-probe" | "terminal-operation"; path: string; id?: string; rowStamp?: string; files: Artifact[] };
+type Artifact = { area: "vault" | "state"; name: string; stamp: string; backupNeedsNote?: true };
+type SkipReason = "backup_is_only_vault_copy" | "windows_file_busy" | "lock_busy" | "candidate_changed";
+type Candidate = { kind: "exchange-probe" | "terminal-operation"; path: string; id?: string; rowStamp?: string;
+  files: Artifact[]; skipReason?: SkipReason };
 type SweepTarget = { root: string; journal: string; binding: string; cutoff: string; probeCutoff: number };
 
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+const windowsFileBusy = (error: unknown) => process.platform === "win32" &&
+  ["EPERM", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "");
 const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 function stat(filename: string) {
@@ -54,36 +59,41 @@ function keptHashes(plan: ObsidianNoteReplacePlan) {
 function terminalCandidate(target: SweepTarget, row: Row): Candidate | undefined {
   const plan = JSON.parse(row.payload_json) as ObsidianNoteReplacePlan;
   const id = row.operation_id;
-  if (id !== plan.operationId || !operationIdPattern.test(id) || !plan.filesystem) return;
+  if (id !== plan.operationId || !plan.filesystem) return;
   const proof = plan.filesystem;
   if (proof.localStage && proof.divergentObservation !== undefined && !proof.witnessesCleaned) return;
-  let relative: string;
-  try { relative = nativeNotePath(plan.path); } catch { return; }
+  let relative: string, artifacts: readonly Pick<Artifact, "area" | "name">[];
+  try { relative = nativeNotePath(plan.path); artifacts = headlessWitnesses(relative, id); } catch { return; }
   const parent = path.dirname(relative);
   const noteDir = path.join(target.root, parent);
   const removedDir = target.journal + ".removed";
-  const artifacts: Array<Pick<Artifact, "area" | "name">> = [
-    { area: "vault", name: path.join(parent, `.mcp-write-${id}.tmp`) },
-    { area: "vault", name: path.join(parent, `.mcp-write-${id}.bak`) },
-    { area: "state", name: `${id}.md` },
-  ];
   const files: Artifact[] = [];
+  const candidate: Candidate = { kind: "terminal-operation", path: relative, id, rowStamp: sha256(row.payload_json), files };
   const hashes = keptHashes(plan);
-  for (const artifact of artifacts) {
-    const dir = artifact.area === "vault" ? noteDir : removedDir;
-    if (!stat(dir)) continue;
-    if (!ordinaryDirectory(dir)) return;
-    const filename = artifactPath(target, artifact);
-    if (!stat(filename)) continue;
-    if (artifact.area === "state" && (plan.projection?.kind !== "obsidian.operation.revert" ||
-        plan.projection.proof.restoreAbsence !== true)) return;
-    const checked = artifactProof(filename);
-    // A terminal row can still own the only surviving copy of an edit. Keep
-    // both its files and the row unless every extant witness is duplicated.
-    if (!checked || !hashes.has(sha256(readFileSync(filename)))) return;
-    files.push({ ...artifact, stamp: checked.stamp });
+  try {
+    for (const artifact of artifacts) {
+      const dir = artifact.area === "vault" ? noteDir : removedDir;
+      if (!stat(dir)) continue;
+      if (!ordinaryDirectory(dir)) return;
+      const filename = artifactPath(target, artifact);
+      if (!stat(filename)) continue;
+      const backupNeedsNote = artifact.area === "vault" && filename.endsWith(".bak") && plan.status !== "committed";
+      if (backupNeedsNote && !stat(path.join(target.root, relative))?.isFile()) {
+        return { ...candidate, skipReason: "backup_is_only_vault_copy" };
+      }
+      if (artifact.area === "state" && (plan.projection?.kind !== "obsidian.operation.revert" ||
+          plan.projection.proof.restoreAbsence !== true)) return;
+      const checked = artifactProof(filename);
+      // Require a retained duplicate of each witness. A missing note also
+      // keeps a non-committed backup available in the vault even if duplicated.
+      if (!checked || !hashes.has(sha256(readFileSync(filename)))) return;
+      files.push({ ...artifact, stamp: checked.stamp, ...(backupNeedsNote ? { backupNeedsNote: true } : {}) });
+    }
+  } catch (error) {
+    if (!windowsFileBusy(error)) throw error;
+    return { ...candidate, skipReason: "windows_file_busy" };
   }
-  return { kind: "terminal-operation", path: relative, id, rowStamp: sha256(row.payload_json), files };
+  return candidate;
 }
 
 function artifactPath(target: SweepTarget, file: Pick<Artifact, "area" | "name">) {
@@ -92,10 +102,16 @@ function artifactPath(target: SweepTarget, file: Pick<Artifact, "area" | "name">
 
 function probeCandidate(target: SweepTarget, relative: string): Candidate | undefined {
   const filename = path.join(target.root, relative);
-  if (!exchangeProbeName.test(path.basename(filename)) || !ordinaryDirectory(path.dirname(filename))) return;
-  const checked = artifactProof(filename);
-  if (!checked || checked.info.size !== 0n || Number(checked.info.mtimeMs) >= target.probeCutoff) return;
-  return { kind: "exchange-probe", path: relative, files: [{ area: "vault", name: relative, stamp: checked.stamp }] };
+  if (!exchangeProbeName.test(path.basename(filename))) return;
+  try {
+    if (!ordinaryDirectory(path.dirname(filename))) return;
+    const checked = artifactProof(filename);
+    if (!checked || checked.info.size !== 0n || Number(checked.info.mtimeMs) >= target.probeCutoff) return;
+    return { kind: "exchange-probe", path: relative, files: [{ area: "vault", name: relative, stamp: checked.stamp }] };
+  } catch (error) {
+    if (!windowsFileBusy(error)) throw error;
+    return { kind: "exchange-probe", path: relative, files: [], skipReason: "windows_file_busy" };
+  }
 }
 
 function list(target: SweepTarget, db: DatabaseSync) {
@@ -122,17 +138,46 @@ function list(target: SweepTarget, db: DatabaseSync) {
   return candidates.sort((left, right) => left.path.localeCompare(right.path) || (left.id ?? "").localeCompare(right.id ?? ""));
 }
 
-function unlinkArtifact(target: SweepTarget, file: Artifact) {
+function unlinkArtifact(target: SweepTarget, file: Artifact, note: string) {
   const filename = artifactPath(target, file);
   const directory = path.dirname(filename);
   if (!ordinaryDirectory(directory) || artifactProof(filename)?.stamp !== file.stamp) {
     throw new Error("The sweep witness changed.");
   }
+  if (file.backupNeedsNote && !stat(path.join(target.root, note))?.isFile()) return false;
   unlinkSync(filename);
   if (process.platform !== "win32") {
     const descriptor = openSync(directory, "r");
     try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
   }
+  return true;
+}
+
+function readCandidates(target: SweepTarget, journalInfo: NonNullable<ReturnType<typeof stat>>) {
+  const wal = stat(target.journal + "-wal");
+  const shm = stat(target.journal + "-shm");
+  if (Boolean(wal) !== Boolean(shm) || [wal, shm].some(info => info && (!info.isFile() || info.nlink !== 1n))) {
+    throw new Error("The headless journal WAL state is incomplete or unsafe.");
+  }
+  // A normal read-only SQLite connection can create sidecars on an offline
+  // WAL database. With no WAL present, read the checkpointed image and reject
+  // it if a writer changed the image or opened a WAL while we listed it.
+  const filename = wal ? target.journal : new URL("?immutable=1", pathToFileURL(target.journal));
+  const reader = new DatabaseSync(filename, { readOnly: true });
+  let candidates: Candidate[];
+  try {
+    reader.exec("PRAGMA query_only=ON");
+    candidates = list(target, reader);
+  } finally { reader.close(); }
+  if (!wal) {
+    const after = stat(target.journal);
+    if (!after || after.ino !== journalInfo.ino || after.dev !== journalInfo.dev || after.size !== journalInfo.size ||
+        after.mtimeNs !== journalInfo.mtimeNs || after.ctimeNs !== journalInfo.ctimeNs ||
+        stat(target.journal + "-wal") || stat(target.journal + "-shm")) {
+      throw new Error("The headless journal changed during the preview.");
+    }
+  }
+  return candidates;
 }
 
 /** Local operator entry point. An interrupted apply can be previewed again. */
@@ -146,13 +191,11 @@ export async function sweepHeadlessJournal(vault: string, journal: string, planD
   const now = Date.now();
   const target: SweepTarget = { root, journal, binding: vaultIdentity(root),
     cutoff: new Date(now - NOTE_REPLACE_TERMINAL_RETENTION_MS).toISOString(), probeCutoff: now - probeMinAgeMs };
-  const reader = new DatabaseSync(journal, { readOnly: true });
-  let candidates: Candidate[];
-  try { candidates = list(target, reader); } finally { reader.close(); }
+  const candidates = readCandidates(target, journalInfo);
   const digest = operationDigest({ binding: target.binding, journal, candidates });
   if (planDigest === undefined) return {
     mode: "dry-run", planDigest: digest,
-    entries: candidates.map(({ kind, path, id, files }) => ({ kind, path, id, files: files.map(({ area, name }) => ({ area, name })) })),
+    entries: candidates.map(({ kind, path, id, files, skipReason }) => ({ kind, path, id, skipReason, files: files.map(({ area, name }) => ({ area, name })) })),
   };
   if (planDigest !== digest) throw new Error("The sweep preview changed. Run --dry-run again.");
   if (!candidates.length) return { mode: "apply", removed: 0, skipped: 0 };
@@ -160,14 +203,17 @@ export async function sweepHeadlessJournal(vault: string, journal: string, planD
   const db = new DatabaseSync(journal);
   let removed = 0;
   let skipped = 0;
+  const skipReasons: Partial<Record<SkipReason, number>> = {};
+  const skip = (reason: SkipReason) => { skipped += 1; skipReasons[reason] = (skipReasons[reason] ?? 0) + 1; };
   try {
     db.exec("PRAGMA busy_timeout=1000; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL");
     for (const candidate of candidates) {
+      if (candidate.skipReason) { skip(candidate.skipReason); continue; }
       const key = candidate.kind === "exchange-probe"
         ? filesystemProbeLock(root, path.dirname(path.join(root, candidate.path)))
         : filesystemPathLock(candidate.path);
       try {
-        await locks.tryRun(key, async () => {
+        const reason = await locks.tryRun(key, async (): Promise<SkipReason | undefined> => {
           if (vaultIdentity(root) !== target.binding) throw new Error("The vault identity changed.");
           db.exec("BEGIN IMMEDIATE");
           try {
@@ -175,29 +221,36 @@ export async function sweepHeadlessJournal(vault: string, journal: string, planD
               WHERE operation_id = ? AND ${terminalRows}`).get(candidate.id, target.cutoff, target.binding) as Row | undefined : undefined;
             const current = candidate.kind === "exchange-probe" ? probeCandidate(target, candidate.path)
               : row && terminalCandidate(target, row);
-            if (!current || operationDigest(current) !== operationDigest(candidate)) {
-              skipped += 1;
-            } else {
+            let reason: SkipReason | undefined;
+            if (current?.skipReason) reason = current.skipReason;
+            else if (!current || operationDigest(current) !== operationDigest(candidate)) reason = "candidate_changed";
+            else {
               for (const file of current.files) {
-                unlinkArtifact(target, file);
+                if (!unlinkArtifact(target, file, current.path)) {
+                  reason = "backup_is_only_vault_copy";
+                  break;
+                }
                 afterUnlink?.();
               }
               // The row keeps duplicate evidence until every unlink completes.
-              if (row) db.prepare("DELETE FROM obsidian_note_replace_plans WHERE operation_id = ?").run(row.operation_id);
-              removed += 1;
+              if (row && !reason) db.prepare("DELETE FROM obsidian_note_replace_plans WHERE operation_id = ?").run(row.operation_id);
             }
             db.exec("COMMIT");
+            return reason;
           } catch (error) {
             db.exec("ROLLBACK");
             throw error;
           }
         });
+        if (reason) skip(reason);
+        else removed += 1;
       } catch (error) {
-        if (!isHeadlessVaultLockBusy(error)) throw error;
-        skipped += 1;
+        if (isHeadlessVaultLockBusy(error)) skip("lock_busy");
+        else if (windowsFileBusy(error)) skip("windows_file_busy");
+        else throw error;
       }
     }
     if (removed) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   } finally { db.close(); }
-  return { mode: "apply", removed, skipped };
+  return { mode: "apply", removed, skipped, ...(skipped ? { skipReasons } : {}) };
 }

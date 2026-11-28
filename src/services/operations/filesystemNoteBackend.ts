@@ -20,12 +20,12 @@ import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy,
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import { ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
+import { filesystemOperationId } from "./headlessJournalWitnesses.js";
 
 export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const occupied = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "EEXIST";
 const isExchangeUnavailable = (error: unknown) => error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE;
-export const filesystemOperationId = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 export const exchangeProbeName = new RegExp(`^\\.mcp-exchange-${filesystemOperationId}-[ab]\\.tmp$`, "u");
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 // NTFS may preserve a replaced entry's creation time (file name tunneling).
@@ -335,6 +335,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   async restoreInterruptedReplacements() {
+    await this.cleanupExchangeProbes();
     for (const operationId of this.journal.interruptedFilesystemReplacements()) {
       const plan = this.journal.get(operationId);
       if (!plan || plan.bindingFingerprint !== this.bindingFingerprint) continue;
@@ -344,6 +345,28 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
           this.journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"]);
         }
       }).catch(() => {});
+    }
+  }
+
+  private async cleanupExchangeProbes() {
+    const directories = [this.root];
+    for (const dir of directories) {
+      try { if (path.relative(dir, realpathSync.native(dir))) continue; }
+      catch { continue; }
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.isDirectory() && !entry.name.startsWith(".")) directories.push(path.join(dir, entry.name));
+      }
+      const probes = entries.filter(entry => entry.isFile() && exchangeProbeName.test(entry.name));
+      if (!probes.length) continue;
+      await this.locks.tryRun(filesystemProbeLock(this.root, dir), async () => {
+        if (path.relative(dir, realpathSync.native(dir))) return;
+        for (const entry of probes) {
+          const filename = path.join(dir, entry.name);
+          const file = await lstat(filename).catch(() => undefined);
+          if (file?.isFile() && file.nlink === 1 && file.size === 0) await rm(filename, { force: true }).catch(() => {});
+        }
+      }).catch(() => {}); // Busy probe directories and unavailable paths remain for later cleanup.
     }
   }
 
