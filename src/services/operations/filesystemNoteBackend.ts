@@ -93,9 +93,10 @@ export function defaultFilesystemJournal(vaultRoot: string) {
 /** Resolve existing ancestors before creating state so a configured junction
  * or symlink cannot place the journal (including before images) in the vault. */
 export function filesystemJournalPath(vaultRoot: string, candidate: string, fallback?: string): string {
-  const root = realpathSync(vaultRoot);
+  const root = realpathSync.native(vaultRoot);
   const resolve = (target: string): string => {
-    try { return realpathSync(target); } catch (error) {
+    // Use the same Windows spelling as our later containment and lock checks.
+    try { return realpathSync.native(target); } catch (error) {
       // A dangling symlink is also a configured redirection.
       if (!absent(error) || path.dirname(target) === target) throw error;
       try { lstatSync(target); } catch (missing) {

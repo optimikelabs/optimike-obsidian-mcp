@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 const [mode, ...args] = process.argv.slice(2);
 const isolation = mode ? undefined : await import("./test-support/isolated-state.mjs");
-const fixtureRoot = mode ? undefined : mkdtempSync(path.join(realpathSync(os.tmpdir()), "optimike-sweep-"));
+const fixtureRoot = mode ? undefined : mkdtempSync(path.join(realpathSync.native(os.tmpdir()), "optimike-sweep-"));
 if (fixtureRoot) {
   mkdirSync(path.join(fixtureRoot, "vault"));
   process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
@@ -99,7 +99,26 @@ async function testSweep() {
     for (const file of [probe, viaLink]) utimesSync(file, old / 1000, old / 1000);
     // The sweep needs an explicit path check. Ordinary writers should still
     // be able to use SQLite when an OS metadata query hits a sharing violation.
-    const lockDirectory = filesystemLockDirectory(vault, binding);
+    const stateRoot = isolation.isolatedStateDirectory;
+    const physicalStateRoot = realpathSync.native(stateRoot);
+    const alias = path.join(root, "State Alias");
+    symlinkSync(physicalStateRoot, alias, process.platform === "win32" ? "junction" : "dir");
+    // On Windows the JS resolver can retain a short-path spelling that the
+    // native resolver expands. Simulate the split on both test platforms.
+    const originalRealpath = fs.realpathSync;
+    fs.realpathSync = Object.assign(filename =>
+      path.relative(stateRoot, String(filename)) === "" ? alias : originalRealpath(filename),
+    { native: originalRealpath.native });
+    syncBuiltinESMExports();
+    let lockDirectory;
+    try {
+      lockDirectory = filesystemLockDirectory(vault, binding);
+      const relative = path.relative(physicalStateRoot, lockDirectory);
+      assert.ok(!path.isAbsolute(relative) && !relative.startsWith(".."), "The lock is below the physical state directory");
+    } finally {
+      fs.realpathSync = originalRealpath;
+      syncBuiltinESMExports();
+    }
     const locks = new PathLocks(lockDirectory);
     const originalLstat = fs.lstatSync;
     fs.lstatSync = (filename, ...options) => {

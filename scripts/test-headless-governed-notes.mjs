@@ -121,7 +121,7 @@ async function injectAfterFilesystemEffect() {
   if (mode === "revert-plan-other-volume") {
     // macOS exposes its temporary directory through a symlink. The backend
     // resolves that alias before checking the journal's device.
-    const removedDirectory = path.join(realpathSync(path.dirname(state)), path.basename(state) + ".removed");
+    const removedDirectory = path.join(realpathSync.native(path.dirname(state)), path.basename(state) + ".removed");
     const originalStat = fsp.lstat;
     fsp.lstat = async (filename, options) => {
       const info = await originalStat(filename, options);
