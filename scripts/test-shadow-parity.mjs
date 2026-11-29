@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, watch, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
@@ -163,19 +164,24 @@ try {
   if (mirrored) {
     cleanup.push(() => mirrored.close());
 
-    const watcher = watch(shadowDataPath(), { signal: AbortSignal.timeout(20_000) });
-    const recorded = (async () => {
-      for await (const { filename } of watcher) {
-        if (filename !== "shadow.jsonl") continue;
-        const lines = await readFile(path.join(shadowDataPath(), filename), "utf8");
-        if (lines.endsWith("\n")) return JSON.parse(lines.trim().split("\n")[0]);
-      }
-      throw new Error("No shadow record received.");
-    })();
-    recorded.catch(() => {});
     const withShadow = await mirrored.callTool(request);
     assert.deepEqual(withShadow, live, "mirror altered the live result");
-    record = await recorded;
+    // Wait for a complete record on disk. Windows native directory events
+    // can abort on the runner's temporary path spelling.
+    const journal = path.join(shadowDataPath(), "shadow.jsonl");
+    const deadline = performance.now() + 20_000;
+    while (performance.now() < deadline) {
+      const lines = await readFile(journal, "utf8").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return "";
+      });
+      if (lines.endsWith("\n")) {
+        record = JSON.parse(lines.split("\n", 1)[0]);
+        break;
+      }
+      await delay(50);
+    }
+    assert.ok(record, "No shadow record received.");
   } else {
     await assert.rejects(
       promisify(execFile)(process.execPath, [executable], { cwd: root, env: serverEnv(true), timeout: 10_000 }),
