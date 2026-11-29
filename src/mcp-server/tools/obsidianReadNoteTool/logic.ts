@@ -1,4 +1,4 @@
-import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, refuseVaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import { config } from "../../../config/index.js";
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { z } from "zod/v3";
@@ -223,22 +223,27 @@ export const processObsidianReadNote = async (
       return null;
     }
 
-    const filesystem = config.obsidianRuntimeMode.startsWith("headless-") || vaultCacheService.isFilesystemBacked();
-    const diskEntry = cold ?? (filesystem
+    const headless = config.obsidianRuntimeMode.startsWith("headless-");
+    const diskEntry = cold ?? (headless
       ? await vaultCacheService.readVerifiedFilesystemNote(requestedPath, context) : undefined);
-    const matchedPath = diskEntry?.path ?? (!filesystem ? vaultCacheService.findMatchingPath(requestedPath) : undefined);
+    const matchedPath = diskEntry?.path ?? (!headless ? vaultCacheService.findMatchingPath(requestedPath) : undefined);
+    if (!headless) {
+      const collision = vaultCacheService.getPathNormalizationCollision(matchedPath ?? requestedPath);
+      if (collision) refuseVaultPathCollision(collision);
+    }
     const cacheEntry = diskEntry ?? (matchedPath ? await vaultCacheService.getEntry(matchedPath) : undefined);
     const observedAt = diskEntry?.observedAt;
 
     if (!cacheEntry || !matchedPath) return null;
 
     effectiveFilePath = matchedPath;
-    const diskPath = matchedPath.replace(/^\//u, "");
-    const normalizedPath = diskEntry ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
-    const useAlias = normalizedPath !== diskPath && (diskEntry ||
+    const filesystemBacked = !!diskEntry || vaultCacheService.isFilesystemBacked();
+    const diskPath = (diskEntry?.path ?? vaultCacheService.getDiskPath(matchedPath) ?? matchedPath).replace(/^\//u, "");
+    const normalizedPath = filesystemBacked ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
+    const useAlias = normalizedPath !== diskPath && (filesystemBacked ||
       vaultCacheService.findMatchingPath(normalizedPath) === matchedPath);
     const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry);
-    const pathDetails = useAlias && diskEntry ? { diskPath } : {};
+    const pathDetails = useAlias && filesystemBacked ? { diskPath } : {};
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",

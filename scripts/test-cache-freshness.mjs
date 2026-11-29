@@ -169,10 +169,14 @@ async function connectReadNote(t, obsidianService, vaultCacheService) {
   return client;
 }
 
-test("headless read reports the start of a cold scan that missed a concurrent edit", async (t) => {
+test("headless read repairs an edit missed by the cold scan without advancing its checkpoint", async (t) => {
+  const previousMode = config.obsidianRuntimeMode;
   const previousSource = config.obsidianCacheSource;
   const previousDb = config.obsidianSharedCacheDbPath;
   const previousConcurrency = config.obsidianCacheConcurrency;
+  // Guarded mode waits for the initial inventory even when the filesystem
+  // accepts a lookup with different case.
+  config.obsidianRuntimeMode = "headless-guarded";
   config.obsidianCacheSource = "filesystem";
   config.obsidianSharedCacheDbPath = path.join(root, "first-read.sqlite");
   config.obsidianCacheConcurrency = 1;
@@ -207,8 +211,7 @@ test("headless read reports the start of a cold scan that missed a concurrent ed
     assert.equal(cold.headlessRead.refreshing, false);
     assert.equal(cold.headlessRead.newestFileMtimeMs, null);
 
-    // A case-insensitive lookup uses the inventory even while exact reads can bypass it.
-    read = client.callTool({ name: "obsidian_read_note", arguments: { filePath: note.toLowerCase() } });
+    read = client.callTool({ name: "obsidian_read_note", arguments: { filePath: note } });
     await Promise.race([scanning.promise, read]);
     const duringScan = await status();
     assert.equal(duringScan.headlessRead.refreshing, true);
@@ -223,8 +226,11 @@ test("headless read reports the start of a cold scan that missed a concurrent ed
     const result = await read;
     assert.equal(result.isError, false);
     const payload = JSON.parse(result.content[0].text);
-    assert.equal(payload.content, "filesystem fixture");
+    assert.equal(payload.content, "edited during the scan");
     assert.equal(payload.sha256, createHash("sha256").update(payload.content, "utf8").digest("hex"));
+    assert.equal(payload.readPath, "direct-filesystem");
+    assert.equal(new Date(payload.observedAt).toISOString(), payload.observedAt);
+    assert.equal((await instance.getEntry("/" + note)).content, payload.content);
     const completed = await status();
     assert.equal(completed.sharedCache.lastRefreshAt, scanFinishedAt);
     assert.equal(completed.headlessRead.lastSuccessfulRefreshStartedAt, scanStartedAt);
@@ -234,11 +240,8 @@ test("headless read reports the start of a cold scan that missed a concurrent ed
       lastSuccessfulPullAt: null,
       lagSecondsUpperBound: null,
       evidenceSource: null,
-      lastRefreshAt: scanFinishedAt,
-      lastSuccessfulRefreshStartedAt: scanStartedAt,
-      refreshOrigin: "process-refresh",
       refreshing: true,
-      partial: true,
+      partial: false,
     });
     await instance.close();
     const restarted = new VaultCacheService(undefined);
@@ -254,6 +257,7 @@ test("headless read reports the start of a cold scan that missed a concurrent ed
     release.resolve();
     await read?.catch(() => undefined);
     await instance.close();
+    config.obsidianRuntimeMode = previousMode;
     config.obsidianCacheSource = previousSource;
     config.obsidianSharedCacheDbPath = previousDb;
     config.obsidianCacheConcurrency = previousConcurrency;

@@ -786,7 +786,7 @@ const dateProperties = {
 };
 const dateFields = Object.entries(dateProperties).map(([key, value]) => `${key}: ${value}`);
 
-// Synthetic notes using the Local REST JSON types observed in the parity report.
+// Synthetic Markdown files using the property types observed in the parity report.
 for (const [name, eol, bom, fields, frontmatter, tags] of [
   [
     "CRLF frontmatter keeps properties and separates metadata from body tags",
@@ -806,20 +806,24 @@ for (const [name, eol, bom, fields, frontmatter, tags] of [
 ]) {
   test(`cached JSON note reads: ${name}`, () => {
     const content = bom + ["---", ...fields, "---", "Sample #body", ""].join(eol);
-    return fixture(async ({ cache }) => {
+    return linkFixture(async ({ cache, write }) => {
+      write("Sample.md", content);
+      await cache.buildVaultCache();
+      await cache.linkIndexRun;
       const result = await processObsidianReadNote(
         { filePath: "Sample.md", format: "json", includeStat: false },
         context,
         undefined,
         cache,
       );
+      assert.equal(result.readPath, undefined, "The warmed cache supplies the verified content");
       const { content: markdown, frontmatter: properties, tags: noteTags } = result.content;
       assert.deepEqual({ content: markdown, frontmatter: properties, tags: noteTags }, {
         content,
         frontmatter,
         tags,
       });
-    }, { "Sample.md": content });
+    });
   });
 }
 
