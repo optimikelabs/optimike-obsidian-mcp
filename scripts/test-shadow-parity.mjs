@@ -2,6 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -27,10 +28,22 @@ const { installShadowTransport } = await import("../dist/mcp-server/transports/s
 const { appendShadowRecord, setShadowPaused, shadowDataPath, shadowReport } =
   await import("../dist/services/shadowParity/journal.js");
 const executable = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const hasNativeAuthorizer = typeof DatabaseSync.prototype.setAuthorizer === "function";
 const job = {
   tool: "obsidian_read_note", args: { filePath: "Fixture.md" },
   live: { content: [{ type: "text", text: JSON.stringify({ content: "live synthetic text" }) }] },
 };
+const sensitive = {
+  folder: "Dossier Échantillon",
+  title: "Titre Fiçtif",
+  target: "Référence Privée",
+  text: "fixture-body-456",
+  frontmatter: "fixture-property-789",
+  query: "requête réservée",
+  live: "fixture-live-123",
+};
+const sensitivePath = sensitive.folder + "/" + sensitive.title + ".md";
+const envelope = data => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 const rest = createServer((req, res) => {
   res.setHeader("content-type", "application/json");
   if (req.url === "/") {
@@ -61,28 +74,32 @@ async function vaultFingerprint(vaultRoot) {
   return rows;
 }
 
+function serverEnv(enabled) {
+  return {
+    SystemRoot: process.env.SystemRoot ?? "",
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+    OBSIDIAN_RUNTIME_MODE: "live",
+    OBSIDIAN_BASE_URL: "http://127.0.0.1:" + rest.address().port,
+    OBSIDIAN_API_KEY: "synthetic-credential",
+    OBSIDIAN_VAULT: vault,
+    MCP_SHADOW_REPLICA: replica,
+    OBSIDIAN_ENABLE_CACHE: "false",
+    SEMANTIC_SEARCH_PREWARM: "false",
+    MCP_WRITE_MODE: "readonly",
+    MCP_TRANSPORT_TYPE: "stdio",
+    MCP_SHADOW_PARITY: String(enabled),
+    MCP_SHADOW_SAMPLE_RATE: "1",
+    MCP_SHADOW_BUDGET_MS: "15000",
+    MCP_SHADOW_COLD_BUDGET_MS: "15000",
+    MCP_SHADOW_MIN_INTERVAL_MS: "1000",
+  };
+}
+
 async function client(enabled) {
   const transport = new StdioClientTransport({
     command: process.execPath, args: [executable], cwd: root, stderr: "ignore",
-    env: {
-      SystemRoot: process.env.SystemRoot ?? "",
-      LOCALAPPDATA: process.env.LOCALAPPDATA,
-      XDG_STATE_HOME: process.env.XDG_STATE_HOME,
-      OBSIDIAN_RUNTIME_MODE: "live",
-      OBSIDIAN_BASE_URL: "http://127.0.0.1:" + rest.address().port,
-      OBSIDIAN_API_KEY: "synthetic-credential",
-      OBSIDIAN_VAULT: vault,
-      MCP_SHADOW_REPLICA: replica,
-      OBSIDIAN_ENABLE_CACHE: "false",
-      SEMANTIC_SEARCH_PREWARM: "false",
-      MCP_WRITE_MODE: "readonly",
-      MCP_TRANSPORT_TYPE: "stdio",
-      MCP_SHADOW_PARITY: String(enabled),
-      MCP_SHADOW_SAMPLE_RATE: "1",
-      MCP_SHADOW_BUDGET_MS: "15000",
-      MCP_SHADOW_COLD_BUDGET_MS: "15000",
-      MCP_SHADOW_MIN_INTERVAL_MS: "1000",
-    },
+    env: serverEnv(enabled),
   });
   const connection = new Client({ name: "shadow-test", version: "1" });
   await connection.connect(transport);
@@ -99,6 +116,10 @@ try {
     await writeFile(path.join(folder, "Other.md"), "linked target");
     await writeFile(path.join(folder, "Fixture.base"), "views: []\n");
   }
+  await mkdir(path.join(replica, sensitive.folder));
+  await writeFile(path.join(replica, sensitivePath),
+    `---\nclient: ${sensitive.frontmatter}\n---\n${sensitive.text} ${sensitive.query} [[${sensitive.target}]]\n`);
+  await writeFile(path.join(replica, sensitive.folder, sensitive.target + ".md"), sensitive.text);
   const original = await Promise.all([vaultFingerprint(vault), vaultFingerprint(replica)]);
   const verifyVaults = async () => assert.deepEqual(
     await Promise.all([vaultFingerprint(vault), vaultFingerprint(replica)]),
@@ -106,61 +127,61 @@ try {
   );
   const permission = process.allowedNodeEnvironmentFlags.has("--permission")
     ? "--permission" : "--experimental-permission";
-  await promisify(execFile)(process.execPath, [
-    permission, "--allow-fs-read=" + fileURLToPath(new URL("../", import.meta.url)),
-    "--allow-fs-read=" + replica, "--import",
-    new URL("../dist/services/shadowParity/sqliteGuard.js", import.meta.url).href,
-    "--input-type=module", "-e", `
-      import { DatabaseSync } from "node:sqlite";
-      import { createRequire } from "node:module";
-      import assert from "node:assert/strict";
-      import path from "node:path";
-      const target = path.join(process.env.OBSIDIAN_VAULT, ".obsidian", "nested", "blocked.sqlite");
-      const native = createRequire(import.meta.url)("node:sqlite");
-      assert.throws(() => new DatabaseSync(target));
-      assert.throws(() => new native.DatabaseSync(target));
-      const db = new DatabaseSync(":memory:");
-      const denied = { message: "SQLite operation is unavailable in the mirror." };
-      for (const method of ["createTagStore", "open", "createSession", "location", "futureMethod", Symbol.dispose]) {
-        assert.throws(() => db[method](), denied, String(method));
-      }
-      const sqlPath = "'" + target.replaceAll("'", "''") + "'";
-      assert.throws(() => db.exec("ATTACH DATABASE " + sqlPath + " AS denied"));
-      assert.throws(() => db.prepare("VACUUM INTO " + sqlPath));
-      assert.throws(() => db.exec("PRAGMA temp_store = FILE"));
-      db.exec("CREATE TABLE memory_only (id)");
-      const stmt = db.prepare("SELECT id FROM memory_only");
-      for (const method of ["columns", "setAllowBareNamedParameters", "futureMethod"]) {
-        assert.throws(() => stmt[method](), denied, method);
-      }
-      assert.throws(() => stmt.iterate().futureMethod(), denied);
-      db.close();
-    `,
-  ], { cwd: fileURLToPath(new URL("../", import.meta.url)), env: {
+  const project = fileURLToPath(new URL("../", import.meta.url));
+  const workerFlags = [permission, "--allow-fs-read=" + project, "--allow-fs-read=" + replica];
+  const workerEnv = {
     SystemRoot: process.env.SystemRoot ?? "", OBSIDIAN_VAULT: replica, MCP_SHADOW_INTERNAL_WORKER: "1",
-  } });
+  };
+  await promisify(execFile)(process.execPath, [
+    ...workerFlags, "--import",
+    new URL("../dist/services/shadowParity/sqliteGuard.js", import.meta.url).href,
+    fileURLToPath(new URL("./test-support/shadow-sqlite-probe.mjs", import.meta.url)),
+  ], { cwd: replica, env: { ...workerEnv, MCP_SHADOW_INTERNAL_FIXTURE: "1" } });
+  if (hasNativeAuthorizer) {
+    await promisify(execFile)(process.execPath, [
+      ...workerFlags, fileURLToPath(new URL("./test-support/shadow-sqlite-native.mjs", import.meta.url)),
+    ], { cwd: replica, env: workerEnv });
+  }
   await verifyVaults();
   await mkdir(shadowDataPath(), { recursive: true });
   await new Promise((resolve, reject) => rest.listen(0, "127.0.0.1", resolve).once("error", reject));
   const plain = await client(false);
   cleanup.push(() => plain.close());
-  const mirrored = await client(true);
-  cleanup.push(() => mirrored.close());
-
-  const watcher = watch(shadowDataPath(), { signal: AbortSignal.timeout(20_000) });
-  const recorded = (async () => {
-    for await (const { filename } of watcher) {
-      if (filename !== "shadow.jsonl") continue;
-      const lines = await readFile(path.join(shadowDataPath(), filename), "utf8");
-      if (lines.endsWith("\n")) return JSON.parse(lines.trim().split("\n")[0]);
-    }
-    throw new Error("No shadow record received.");
-  })();
-  recorded.catch(() => {});
   const live = await plain.callTool(request);
-  const withShadow = await mirrored.callTool(request);
-  assert.deepEqual(withShadow, live, "mirror altered the live result");
-  const record = await recorded;
+  assert.equal(live.isError, false);
+  const mirrored = hasNativeAuthorizer ? await client(true) : undefined;
+  let record;
+  if (mirrored) {
+    cleanup.push(() => mirrored.close());
+
+    const watcher = watch(shadowDataPath(), { signal: AbortSignal.timeout(20_000) });
+    const recorded = (async () => {
+      for await (const { filename } of watcher) {
+        if (filename !== "shadow.jsonl") continue;
+        const lines = await readFile(path.join(shadowDataPath(), filename), "utf8");
+        if (lines.endsWith("\n")) return JSON.parse(lines.trim().split("\n")[0]);
+      }
+      throw new Error("No shadow record received.");
+    })();
+    recorded.catch(() => {});
+    const withShadow = await mirrored.callTool(request);
+    assert.deepEqual(withShadow, live, "mirror altered the live result");
+    record = await recorded;
+  } else {
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [executable], { cwd: root, env: serverEnv(true), timeout: 10_000 }),
+      error => error.code === 1 && /Node 24\.10\+ is required for shadow parity/u.test(error.stderr),
+    );
+  }
+  await verifyVaults();
+
+  const isolated = path.join(root, "isolated-journal");
+  await mkdir(isolated);
+  const runner = new ShadowRunner({
+    vault: replica, roots: [vault, replica], sample: 1, queue: 1, budgetMs: 15_000, intervalMs: 0,
+  }, true);
+  cleanup.push(() => runner.close());
+  record ??= await runner.run(job, isolated);
   assert.deepEqual(record.categories, ["value"], record.reason);
   assert.equal(record.paths.length, 1);
   assert.match(record.paths[0], /^[a-f0-9]{64}$/u);
@@ -169,10 +190,6 @@ try {
   assert.doesNotMatch(JSON.stringify(record), /synthetic text/);
   await verifyVaults();
 
-  const isolated = path.join(root, "isolated-journal");
-  await mkdir(isolated);
-  const runner = new ShadowRunner({ vault: replica, roots: [vault, replica], sample: 1, queue: 1, budgetMs: 15_000, intervalMs: 0 });
-  cleanup.push(() => runner.close());
   const refusal = await runner.run({
     tool: "bases_query", args: { base_id: "Fixture.base", view: "Native view" },
     live: { content: [{ type: "text", text: JSON.stringify({ rows: [], total: 0 }) }] },
@@ -205,6 +222,38 @@ try {
   assert.deepEqual(agreeing.paths, []);
   assert.notEqual(agreeing.argumentsHash, createHash("sha256").update(JSON.stringify(job.args)).digest("hex"));
   assert.equal((await runner.run(job, isolated)).argumentsHash, agreeing.argumentsHash);
+
+  const privacyJournal = path.join(root, "privacy-journal");
+  await mkdir(privacyJournal);
+  const privateCases = [
+    ["obsidian_read_note", { filePath: sensitivePath }, { content: sensitive.live }],
+    ["obsidian_get_frontmatter", { filePath: sensitivePath, key: "client" }, { value: sensitive.live }],
+    ["obsidian_note_links", { filePath: sensitivePath }, { outgoing: [] }],
+    ["obsidian_list_notes", { dirPath: sensitive.folder }, { files: [] }],
+    ["obsidian_global_search", { query: sensitive.query }, { results: [] }],
+    ["bases_query", { base_id: "Fixture.base", view: sensitive.title }, { rows: [] }],
+  ];
+  for (const [tool, args, response] of privateCases) {
+    const sample = await runner.run({ tool, args, live: envelope(response) }, privacyJournal);
+    assert.ok(sample && !sample.categories.includes("error"), tool);
+    if (tool === "obsidian_read_note") assert.match(sample.paths[0], /^[0-9a-f]{64}$/u);
+    if (tool === "obsidian_global_search") {
+      assert.notEqual(sample.argumentsHash, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+    }
+    await appendShadowRecord(privacyJournal, sample, 750);
+  }
+  const sharedFiles = (await readdir(privacyJournal)).filter(name => name.endsWith(".jsonl")).sort();
+  assert.deepEqual(sharedFiles, ["shadow.1.jsonl", "shadow.jsonl"]);
+  for (const output of [
+    ...await Promise.all(sharedFiles.map(name => readFile(path.join(privacyJournal, name), "utf8"))),
+    JSON.stringify(await shadowReport(privacyJournal)),
+  ]) {
+    for (const token of [...Object.values(sensitive), sensitivePath]) {
+      for (const variant of [token, token.normalize("NFD"), encodeURIComponent(token)]) {
+        assert.ok(!output.includes(variant), "shareable output exposed a fixture value");
+      }
+    }
+  }
   await setShadowPaused(isolated, true);
   await appendShadowRecord(isolated, record);
   assert.deepEqual((await readdir(isolated)).sort(), ["fingerprint.key", "paused"]);
@@ -227,7 +276,7 @@ try {
   // a call before the zero-delay watchdog is armed in the parent.
   const longInterval = 3_600_000;
   const short = new ShadowRunner({ vault, roots: [vault], sample: 1, queue: 1,
-    budgetMs: 0, intervalMs: longInterval });
+    budgetMs: 0, intervalMs: longInterval }, true);
   cleanup.push(() => short.close());
   const timeout = await short.run(job, isolated);
   assert.equal(timeout.reason, "budget");
@@ -246,11 +295,16 @@ try {
     { tasks: tasks.slice(0, 2), total: 3, hasMore: true }, {}, groups);
   assert.deepEqual(cut.categories, ["agreement"]);
   assert.equal(cut.comparable, false);
+  const completeAndCut = compareShadow("operon_query_saved_filter",
+    { tasks: [tasks[0], { ...tasks[1], operonId: "different" }, tasks[2]], total: 4, hasMore: true },
+    { tasks, total: 4, hasMore: true }, {}, groups, { start: false, end: true });
+  assert.deepEqual(completeAndCut.categories, ["missing", "extra"]);
+  assert.equal(completeAndCut.comparable, undefined);
 
   let delivered = false;
   let acknowledge;
   const transport = { start: async () => {}, send: () => new Promise(resolve => { acknowledge = resolve; }) };
-  const bounded = new ShadowRunner({ vault, roots: [vault], sample: 1, queue: 4, budgetMs: 1, intervalMs: 0 });
+  const bounded = new ShadowRunner({ vault, roots: [vault], sample: 1, queue: 4, budgetMs: 1, intervalMs: 0 }, true);
   bounded.delivered = () => { delivered = true; bounded.release(); };
   installShadowTransport(transport, bounded);
   await transport.start();
@@ -264,6 +318,20 @@ try {
   acknowledge();
   await sending;
   assert.equal(delivered, true);
+  for (const id of [1, 1, 99]) {
+    transport.onmessage({ method: "notifications/cancelled", params: { requestId: id } });
+  }
+  let slots = 0;
+  while (slots < 5 && bounded.reserve()) slots++;
+  assert.equal(slots, 4, "late or duplicate cancellation released a slot twice");
+  for (let i = 0; i < slots; i++) bounded.release();
+  transport.onmessage({ id: 10, method: "tools/call", params: request });
+  transport.onmessage({ method: "notifications/cancelled", params: { requestId: "10" } });
+  delivered = false;
+  const typedSending = transport.send({ id: 10, result: live });
+  acknowledge();
+  await typedSending;
+  assert.equal(delivered, true, "a string cancellation cancelled a numeric request");
 
   const measure = async (connection, count) => {
     const timings = [];
@@ -275,24 +343,26 @@ try {
     }
     return timings;
   };
-  await measure(plain, 10);
-  await measure(mirrored, 10);
-  const plainTimes = [];
-  const mirroredTimes = [];
-  for (let batch = 0; batch < 4; batch++) {
-    for (const [connection, samples] of batch % 2
-      ? [[mirrored, mirroredTimes], [plain, plainTimes]]
-      : [[plain, plainTimes], [mirrored, mirroredTimes]]) {
-      samples.push(...await measure(connection, 40));
+  if (mirrored) {
+    await measure(plain, 10);
+    await measure(mirrored, 10);
+    const plainTimes = [];
+    const mirroredTimes = [];
+    for (let batch = 0; batch < 4; batch++) {
+      for (const [connection, samples] of batch % 2
+        ? [[mirrored, mirroredTimes], [plain, plainTimes]]
+        : [[plain, plainTimes], [mirrored, mirroredTimes]]) {
+        samples.push(...await measure(connection, 40));
+      }
     }
+    const percentiles = (values) => {
+      const sorted = values.sort((a, b) => a - b);
+      return Object.fromEntries([["p50", 0.5], ["p95", 0.95]].map(([p, q]) =>
+        [p, Number(sorted[Math.ceil(q * sorted.length) - 1].toFixed(3))]));
+    };
+    console.log(JSON.stringify({ samplesPerArm: plainTimes.length, baselineMs: percentiles(plainTimes),
+      shadowMs: percentiles(mirroredTimes) }));
   }
-  const percentiles = (values) => {
-    const sorted = values.sort((a, b) => a - b);
-    return Object.fromEntries([["p50", 0.5], ["p95", 0.95]].map(([p, q]) =>
-      [p, Number(sorted[Math.ceil(q * sorted.length) - 1].toFixed(3))]));
-  };
-  console.log(JSON.stringify({ samplesPerArm: plainTimes.length, baselineMs: percentiles(plainTimes),
-    shadowMs: percentiles(mirroredTimes) }));
   console.log("PASS: shadow replay, read isolation, budget, refusals, ordering, journal and live delivery");
 } finally {
   await Promise.allSettled(cleanup.map(close => close()));

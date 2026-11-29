@@ -25,7 +25,7 @@ try {
   const { ShadowRunner } = await import("../dist/services/shadowParity/runner.js");
   const settings = { vault, roots: [vault], sample: 1, queue: 1, budgetMs: 1,
     coldBudgetMs: 120_000, intervalMs: 15_000, env: { OBSIDIAN_CACHE_CONCURRENCY: "1" } };
-  runner = new ShadowRunner(settings);
+  runner = new ShadowRunner(settings, true);
   const envelope = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
   const read = { tool: "obsidian_read_note", args: { filePath: "Folder-0/Note-0.md" },
     live: envelope({ content: text }) };

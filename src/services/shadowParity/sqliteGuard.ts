@@ -9,57 +9,120 @@ if (!process.permission || process.permission.has("fs.write") ||
 }
 
 const NativeDatabase = sqlite.DatabaseSync;
-const denied = () => { throw new Error("SQLite operation is unavailable in the mirror."); };
+const {
+  SQLITE_ATTACH, SQLITE_DETACH, SQLITE_PRAGMA, SQLITE_DENY, SQLITE_OK,
+} = sqlite.constants as Record<string, number | undefined>;
+// The test matrix still builds against Node 22's SQLite types.
+const { setAuthorizer, enableDefensive, exec, prepare, close } = NativeDatabase.prototype as
+  InstanceType<typeof NativeDatabase> & {
+    setAuthorizer?: (callback: (action: number, name: string | null) => number) => void;
+    enableDefensive?: (enabled: boolean) => void;
+  };
+const { all, get: statementGet, run, iterate } = sqlite.StatementSync.prototype;
+if (typeof setAuthorizer !== "function" && process.env.MCP_SHADOW_INTERNAL_FIXTURE !== "1") {
+  throw new Error("Node 24.10+ is required for shadow parity (SQLite authorizer unavailable).");
+}
+const apply = Reflect.apply;
+const get = Reflect.get;
+const freeze = Object.freeze;
+const setPrototypeOf = Object.setPrototypeOf;
+const hasOwn = Object.hasOwn;
+const ProxyConstructor = Proxy;
+const ErrorConstructor = Error;
+const bind = Function.prototype.bind;
+const regexpExec = RegExp.prototype.exec;
+const slice = String.prototype.slice;
+const uppercase = String.prototype.toUpperCase;
+const setHas = Set.prototype.has;
+const iterator = Symbol.iterator;
+const denied = () => { throw new ErrorConstructor("SQLite operation is unavailable in the mirror."); };
 const pragmas = new Set([
   "BUSY_TIMEOUT", "SYNCHRONOUS", "JOURNAL_MODE", "JOURNAL_SIZE_LIMIT",
   "DATA_VERSION", "TABLE_INFO",
 ]);
 
+function allowedPragma(name: string | null | undefined) {
+  return typeof name === "string" && apply(setHas, pragmas, [apply(uppercase, name, [])]);
+}
+
+const quotedOrComment = /--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]/gu;
+const blockedSql = /\b(?:ATTACH|DETACH|VACUUM|LOAD_EXTENSION|WRITEFILE)\b/u;
+const pragmaSql = /\bPRAGMA\s*([A-Z_][A-Z_0-9]*)?/gu;
+const qualifiedPragma = /\bPRAGMA\s+\w+\s*\./u;
+
 function guardSql(sql: string) {
-  // Keep policy checks separate from quoted values/identifiers and comments.
-  const syntax = sql.replace(
-    /--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]/gu, " ",
-  ).toUpperCase();
-  if (/\b(?:ATTACH|VACUUM|LOAD_EXTENSION|WRITEFILE)\b/u.test(syntax)) denied();
-  for (const [, pragma] of syntax.matchAll(/\bPRAGMA\s*([A-Z_][A-Z_0-9]*)?/gu)) {
-    if (!pragmas.has(pragma) || /\bPRAGMA\s+\w+\s*\./u.test(syntax)) denied();
+  if (typeof sql !== "string") return denied();
+  // Call the intrinsic directly. replace, test and matchAll dispatch through
+  // mutable RegExp methods even if the outer function was captured.
+  let cursor = 0;
+  let syntax = "";
+  quotedOrComment.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = apply(regexpExec, quotedOrComment, [sql]))) {
+    syntax += apply(slice, sql, [cursor, match.index]) + " ";
+    cursor = quotedOrComment.lastIndex;
+  }
+  syntax = apply(uppercase, syntax + apply(slice, sql, [cursor]), []);
+  if (apply(regexpExec, blockedSql, [syntax]) ||
+      apply(regexpExec, qualifiedPragma, [syntax])) denied();
+  pragmaSql.lastIndex = 0;
+  while ((match = apply(regexpExec, pragmaSql, [syntax]))) {
+    if (!allowedPragma(match[1])) denied();
   }
 }
 
 // Keep native objects behind the allowlist, including statements and cursors.
 function allowMethods<T extends object>(methods: T): T {
-  return new Proxy(Object.freeze(Object.setPrototypeOf(methods, null)), {
+  return new ProxyConstructor(freeze(setPrototypeOf(methods, null)), {
     get(target, property) {
-      return Object.hasOwn(target, property) ? Reflect.get(target, property) : denied;
+      return hasOwn(target, property) ? get(target, property) : denied;
     },
   });
 }
 
 class DatabaseSync {
   constructor(location: string, options?: import("node:sqlite").DatabaseSyncOptions) {
-    const settings = { ...options };
+    const settings = { __proto__: null, ...options };
     if (location !== ":memory:" || settings.allowExtension || settings.open === false) return denied();
-    const db = new NativeDatabase(":memory:", settings);
-    db.exec("PRAGMA temp_store = MEMORY");
+    settings.allowExtension = false;
+    const db = new NativeDatabase(":memory:", settings) as
+      InstanceType<typeof NativeDatabase> & { limits?: { attach: number } };
+    try {
+      apply(exec, db, ["PRAGMA temp_store = MEMORY"]);
+      if (enableDefensive) apply(enableDefensive, db, [true]);
+      if (db.limits) db.limits.attach = 0;
+      if (setAuthorizer) {
+        if (SQLITE_ATTACH === undefined || SQLITE_DETACH === undefined || SQLITE_PRAGMA === undefined ||
+            SQLITE_DENY === undefined || SQLITE_OK === undefined) return denied();
+        apply(setAuthorizer, db, [(action: number, name: string | null) => {
+          if (action === SQLITE_ATTACH || action === SQLITE_DETACH ||
+              (action === SQLITE_PRAGMA && !allowedPragma(name))) return SQLITE_DENY;
+          return SQLITE_OK;
+        }]);
+      }
+    } catch (error) {
+      apply(close, db, []);
+      throw error;
+    }
     return allowMethods({
-      close: db.close.bind(db),
+      close: apply(bind, close, [db]),
       exec(sql: string) {
         guardSql(sql);
-        db.exec(sql);
+        apply(exec, db, [sql]);
       },
       prepare(sql: string) {
         guardSql(sql);
-        const statement = db.prepare(sql);
+        const statement = apply(prepare, db, [sql]);
         return allowMethods({
-          all: statement.all.bind(statement),
-          get: statement.get.bind(statement),
-          run: statement.run.bind(statement),
+          all: apply(bind, all, [statement]),
+          get: apply(bind, statementGet, [statement]),
+          run: apply(bind, run, [statement]),
           iterate(...args: import("node:sqlite").SQLInputValue[]) {
-            const cursor = statement.iterate(...args);
+            const cursor = apply(iterate, statement, args);
             return allowMethods({
-              next: cursor.next.bind(cursor),
-              return: cursor.return?.bind(cursor),
-              [Symbol.iterator]() { return this; },
+              next: apply(bind, cursor.next, [cursor]),
+              return: cursor.return && apply(bind, cursor.return, [cursor]),
+              [iterator]() { return this; },
             });
           },
         });

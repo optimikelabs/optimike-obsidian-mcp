@@ -240,16 +240,26 @@ Use `OPERON_PARITY_VERIFY_SSL=false` only for a self-signed loopback endpoint. T
 ## Shadow parity on a live server
 
 Set `MCP_SHADOW_PARITY=true` on an `OBSIDIAN_RUNTIME_MODE=live` backend with
-an explicit `OBSIDIAN_VAULT`. The default is disabled.
+an explicit `OBSIDIAN_VAULT`. The default is disabled. Enabling the mirror
+requires Node 24.10 or later with SQLite's native authorizer. Startup fails
+if the authorizer is unavailable. Node 22 mirror tests use synthetic vaults.
 `MCP_SHADOW_REPLICA` can point to an absolute replica path. By default the
 mirror reads the live vault's files. The regular response goes to the client
 first. A separate read-only process replays sampled note, frontmatter, link,
 listing, global search, Bases and Operon reads with an in-memory filesystem
 cache. Node permissions restrict ordinary filesystem calls to reads of the
-app, vault copy and optional heartbeat. Native SQLite bypasses those file
-permissions. A preload restricts its connections to `:memory:`, keeps
-temporary SQLite storage in memory, and blocks `ATTACH`, `VACUUM`, file
-backups and extension loading before the worker imports the read services.
+app, vault copy and optional heartbeat. A symbolic link or directory junction
+inside an allowed directory can still let the mirror read outside that
+directory. Check the vault or replica for links to private data before using it.
+
+SQLite has its own protections because its native file I/O falls outside
+Node's filesystem permission checks. A guard loads before the read services,
+opens only `:memory:` connections, keeps temporary storage in memory, and
+blocks SQL for attachment, detachment, vacuuming, extensions and unrestricted
+PRAGMAs. It disables file backups and extension loading. SQLite's authorizer
+also denies `ATTACH`, `DETACH` and PRAGMAs outside the same allowlist. The
+guard enables SQLite defensive mode and sets the attachment limit to zero
+when the runtime exposes those controls (both are active on Node 24.17).
 Native Bases views and filesystem-unsupported
 Operon filters can produce a refusal. Opaque Desktop continuations are refusals.
 Operon compares order between groups and membership within complete ties.
@@ -287,8 +297,11 @@ and hashes up to four vault-relative paths per discrepancy by default.
 in plain text. Agreement records carry an empty path list. The report
 distinguishes compared, never comparable and unsampled tools. It also counts
 journal locks recovered after a dead owner or stale ownerless lock.
-When sharing the journal, share only `shadow.jsonl`. Keep the containing
-directory private because it also holds the `fingerprint.key` file.
+The shareable files are `shadow.jsonl` and its rotated archive
+`shadow.1.jsonl`, provided all their records were produced with hashed or
+omitted paths. Keep any journal produced with `MCP_SHADOW_PATHS=clear` private,
+including records in the archive. Keep the containing directory and its
+`fingerprint.key` private.
 
 ## Validation
 

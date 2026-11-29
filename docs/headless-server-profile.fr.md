@@ -242,16 +242,28 @@ Réservez `OPERON_PARITY_VERIFY_SSL=false` au certificat autosigné d’une adre
 
 Activer `MCP_SHADOW_PARITY=true` sur un backend en
 `OBSIDIAN_RUNTIME_MODE=live` avec `OBSIDIAN_VAULT` renseigné. Le mode est
-désactivé par défaut. `MCP_SHADOW_REPLICA` accepte le chemin absolu d’une
+désactivé par défaut. Son activation exige Node 24.10 ou une version ultérieure
+avec l’autorisateur natif SQLite. Le démarrage échoue si l’autorisateur est
+indisponible. Sous Node 22, seuls les tests sur coffres synthétiques sont pris
+en charge. `MCP_SHADOW_REPLICA` accepte le chemin absolu d’une
 réplique. Par défaut, le miroir lit sur disque les fichiers du coffre live.
 Le client reçoit d’abord la réponse habituelle. Un processus séparé rejoue
 en lecture seule un échantillon des lectures de notes, du frontmatter, des
 liens, des listes, des recherches globales, des Bases et des tâches Operon.
 Ce processus peut lire l’application, la copie du coffre et le fichier de
-suivi Sync s’il est configuré. SQLite natif échappe aux permissions de fichiers
-de Node. Une garde chargée avant les services de lecture limite SQLite aux
-bases `:memory:`, garde ses données temporaires en mémoire et bloque
-`ATTACH`, `VACUUM`, les sauvegardes sur disque et les extensions. Les vues Bases,
+suivi Sync s’il est configuré. Un lien symbolique ou une jonction dans un
+dossier autorisé peut donner accès en lecture à des fichiers hors de ce dossier.
+Vérifiez les liens du coffre ou de la réplique avant d’activer le miroir.
+
+Les accès disque natifs de SQLite échappent aux contrôles de fichiers de Node.
+Une garde chargée avant les services de lecture limite SQLite aux bases
+`:memory:`, garde ses données temporaires en mémoire, filtre les instructions
+SQL et désactive les sauvegardes sur disque et le chargement d’extensions.
+L’autorisateur SQLite refuse `ATTACH`, `DETACH` et les PRAGMA hors liste blanche.
+La garde active aussi le mode défensif et fixe à zéro la limite de bases
+attachées quand le runtime les expose. Les deux sont actifs sous Node 24.17.
+
+Les vues Bases,
 filtres Operon et curseurs Desktop que la lecture locale ne sait pas rejouer
 comptent comme des refus. Pour Operon, la comparaison porte sur l’ordre des
 groupes de tri et sur les membres des groupes d’ex æquo complets. Une page
@@ -291,8 +303,10 @@ conserve en clair. Les lignes d’accord ont une liste de chemins vide.
 La synthèse distingue les outils comparés, jamais comparables et jamais
 échantillonnés. Elle compte aussi les reprises de verrous après la mort
 de leur propriétaire ou l’expiration d’un verrou sans propriétaire.
-Pour partager le journal, transmettez uniquement `shadow.jsonl`. Gardez
-son dossier privé, car il contient aussi la clé `fingerprint.key`.
+Le fichier `shadow.jsonl` et son archive `shadow.1.jsonl` se partagent si
+toutes leurs lignes ont été produites avec des chemins hachés ou omis.
+Gardez privé tout journal produit avec `MCP_SHADOW_PATHS=clear`, archive
+comprise. Gardez également privés le dossier et sa clé `fingerprint.key`.
 
 ## Validation
 

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, setPriority } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
@@ -32,7 +33,12 @@ export class ShadowRunner {
   private nextStart = 0;
   private readonly queue: ShadowJob[] = [];
 
-  constructor(private readonly settings: Settings) {}
+  // Only the synthetic test and benchmark scripts opt into the fallback.
+  constructor(private readonly settings: Settings, private readonly syntheticFixture?: true) {
+    if (typeof Reflect.get(DatabaseSync.prototype, "setAuthorizer") !== "function" && !syntheticFixture) {
+      throw new Error("Node 24.10+ is required for shadow parity (SQLite authorizer unavailable).");
+    }
+  }
 
   reserve() {
     if (this.outstanding >= this.settings.queue || Math.random() >= this.settings.sample) return false;
@@ -90,6 +96,7 @@ export class ShadowRunner {
         TZ: process.env.TZ,
         ...this.settings.env,
         MCP_SHADOW_INTERNAL_WORKER: "1",
+        MCP_SHADOW_INTERNAL_FIXTURE: this.syntheticFixture ? "1" : undefined,
         OBSIDIAN_RUNTIME_MODE: "headless-readonly",
         OBSIDIAN_VAULT: this.settings.vault,
         OBSIDIAN_CACHE_SOURCE: "filesystem",
