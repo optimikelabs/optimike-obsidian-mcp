@@ -171,9 +171,12 @@ function makeReference(
     }
   }
   if (scheme.test(linkPath) || (!linkPath && !subpath && kind !== "frontmatter")) return undefined;
+  const label = displayText ?? (!markdown && kind !== "frontmatter" && linkPath && subpath.length > 1
+    ? linkPath + " > " + subpath.slice(1)
+    : undefined);
   return {
     kind, original, linkText: linkPath + subpath, linkPath, subpath,
-    ...(displayText ? { displayText } : {}),
+    ...(label ? { displayText: label } : {}),
   };
 }
 

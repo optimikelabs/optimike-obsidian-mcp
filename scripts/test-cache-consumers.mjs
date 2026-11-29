@@ -26,6 +26,15 @@ const context={requestId:'cache-consumer-fixture',timestamp:new Date().toISOStri
 config.obsidianVaultPath=root;config.obsidianCacheSource='rest';
 
 const oracleCapture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/obsidian-1.15.1.json',import.meta.url),'utf8'));
+const fragmentLabels=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/fragment-labels.json',import.meta.url),'utf8'));
+const fragmentObservations=(references)=>references.map(({original,displayText,position})=>({original,displayText,position}));
+test('section extraction preserves the native default heading and block labels',()=>{
+ for (const {source,links} of fragmentLabels.cases) {
+  const {complete,references}=extractBoundedLinkSource(source,{...defaultLinkExtraction,sectionBytes:32});
+  assert.equal(complete,true);
+  assert.deepEqual(fragmentObservations(references),fragmentObservations(links));
+ }
+});
 const linkTexts=(markdown)=>extractMarkdownLinkReferences(markdown).map(({linkText})=>linkText);
 test('bounded sections preserve list continuations and wikilinks on oversized lines',()=>{
  const list='- list\r\n'+'    [[Continuation]] and text\r\n'.repeat(3000);
@@ -177,6 +186,7 @@ test('filesystem links preserve observations and reconcile edits, destination am
   '', '[note]: ../Space%20Name.md',
  ].join('\r\n');
  write('Notes/Source.md',source);
+ for (const {seed,source} of fragmentLabels.cases) write('Fragments-'+seed+'.md',source);
  write('Notes/People/Ada.md','# Life\n');
  write('A/Shared.md');
  write('B/Shared.md');
@@ -225,6 +235,10 @@ test('filesystem links preserve observations and reconcile edits, destination am
    return true;
   });
   await cache.linkIndexRun;
+  for (const {seed,links} of fragmentLabels.cases) {
+   const {outgoing}=await read('Fragments-'+seed+'.md');
+   assert.deepEqual(fragmentObservations(outgoing),fragmentObservations(links));
+  }
   const result=await read('Notes/Source.md');
   assert.deepEqual((await read('Hidden targets.md')).outgoing.map(({linkText,resolution})=>[linkText,resolution.targetPath ?? null]),[
    ['doc.pdf',null],['allowed.pdf','.included/allowed.pdf'],['other.pdf',null],
@@ -239,8 +253,8 @@ test('filesystem links preserve observations and reconcile edits, destination am
    ['link','../Space Name.md#Shown Here','Space Name.md','encoded',null],
    ['link','#Local','Notes/Source.md',null,null],
    ['link','Shared','A/Shared.md',null,null],
-   ['link','Gone#a',null,null,null],
-   ['link','Gone#b',null,null,null],
+   ['link','Gone#a',null,'Gone > a',null],
+   ['link','Gone#b',null,'Gone > b',null],
    ['link','Gone',null,null,null],
    ['link','./Shared',null,null,null],
    ['link','A/Shared','A/Shared.md',null,null],
