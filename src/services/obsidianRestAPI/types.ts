@@ -83,19 +83,20 @@ export type AtomicWriteStatusResponse = {
   frontmatterFormat?: { contractVersion: 1; supported: boolean };
   datePreparation?: { contractVersion: 1; supported: true; fileStatProvenance?: { contractVersion: 1 } };
   effectFence?: { contractVersion: 1; supported: true; epoch: string; requireFence: boolean; legacyQuiescent: boolean };
-  noteCreate?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };
+  noteCreate?: { supported: boolean; enabled: boolean; bindingFingerprint?: string; exclusiveCreate?: boolean };
   nativeMove?: { supported: boolean; enabled: boolean; bindingFingerprint?: string };
   ok: true;
   contractVersion: 1;
   plugin: { id: string; version: string };
   lifecycle?: BridgeLifecycleStatus;
   backend: {
-    kind: "obsidian-vault-process";
+    kind: "obsidian-vault-process" | "headless-filesystem";
     bindingFingerprint: string;
     atomicCas: true;
     writeEnabled: boolean;
     canvasAtomicCas?: true;
     canvasWriteEnabled?: boolean;
+    headlessReplacement?: "exchange" | "transient-absence" | "unavailable";
   };
   limits: { markdownOnly: true };
   settlement?: {
@@ -521,7 +522,7 @@ export interface BaseSchemaResponse {
  */
 export interface BaseQueryRequest {
   view?: string;
-  filter?: Record<string, unknown>;
+  filter?: unknown;
   sort?: Array<{
     prop: string;
     dir?: "asc" | "desc";
@@ -547,11 +548,13 @@ export interface BaseQueryRow {
  * Response payload emitted by the query endpoint.
  */
 export interface BaseQueryResponse {
+  filterVersion?: number;
   total: number;
   page: number;
   rows: BaseQueryRow[];
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback";
+  mode?: "property-scan";
   limitations?: string[];
 }
 
