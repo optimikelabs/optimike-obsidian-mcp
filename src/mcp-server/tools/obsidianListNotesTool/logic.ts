@@ -416,7 +416,8 @@ export const processObsidianListNotes = async (
       pathNormalizationCollisions: collisions.slice(0, 25),
       pathNormalizationCollisionCount: collisions.length,
     } : {};
-    const responseDirectory = usedCache ? normalizeVaultPathIdentity(dirPathForLog) : dirPathForLog;
+    const responseDirectory = effectiveDirPath === (normalizeVaultSlashes(dirPath) || "/")
+      ? dirPathForLog : effectiveDirPath;
     // --- Step 2: Format the tree and count entries ---
     const formatContext = { ...context, operation: "formatResponse" };
     if (fileTree.length === 0) {
@@ -588,7 +589,7 @@ function buildFileTreeFromCache(
         name: fileName,
         type: "file",
         children: [],
-        ...(vaultCacheService.getDiskPath(entry.path) ? { diskPath: vaultCacheService.getDiskPath(entry.path)!.replace(/^\//u, "") } : {}),
+        ...("diskPath" in entry && entry.diskPath ? { diskPath: entry.diskPath.replace(/^\//u, "") } : {}),
       });
     }
   }

@@ -1243,7 +1243,7 @@ async function createMcpServerInstance(
     );
     await registerObsidianReadNoteTool(
       server,
-      obsidianService,
+      isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem ? undefined : obsidianService,
       vaultCacheService,
     );
     if (obsidianService || (vaultCacheService && (isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem))) {
