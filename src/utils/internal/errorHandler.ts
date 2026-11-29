@@ -270,6 +270,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "hard_links_unsupported",
   "headless_backlink_limit",
   "headless_backlink_inspection_limit",
+  "headless_backlink_rewrite_unsupported",
   "headless_link_coverage_incomplete",
   "headless_parent_missing",
   "headless_plan_ref_invalid",
@@ -759,6 +760,10 @@ function safeDiagnosticFields(
   if (allowedFields === SAFE_ERROR_DETAIL_FIELDS && safe.reasonCode === HEADLESS_LINK_COVERAGE_INCOMPLETE) {
     Object.assign(safe, safeLimitedLinkSources(source));
   }
+  if (allowedFields === SAFE_ERROR_DETAIL_FIELDS && safe.reasonCode === "headless_backlink_rewrite_unsupported") {
+    const linkSourcePath = readOwnDataProperty(source, "linkSourcePath");
+    if (isLimitedLinkSourcePath(linkSourcePath)) safe.linkSourcePath = linkSourcePath;
+  }
   if (allowedFields === SAFE_ERROR_DETAIL_FIELDS && safe.reasonCode === "path_normalization_collision") {
     const collision = safePathCollision(readOwnDataProperty(source, "normalizationCollision"));
     if (collision) safe.normalizationCollision = collision;
@@ -832,6 +837,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "Obsidian's Bases engine could not select the requested rows.";
   if (code === BaseErrorCode.NOT_FOUND && reasonCode === "base_view_not_found")
     return "The requested Base view was not found.";
+  if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "headless_backlink_rewrite_unsupported")
+    return "A link cannot be safely rewritten. Inspect the link source before retrying.";
   if (reasonCode === HEADLESS_LINK_COVERAGE_INCOMPLETE)
     return "The operation requires complete link coverage. Inspect the limited sources before retrying.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "headless_link_index_building")
@@ -1281,10 +1288,11 @@ export class ErrorHandler {
       ),
     };
 
-    // Caller-derived suggestions go to the caller only, never to the log sink.
+    // Suggestions and vault paths go to the caller only.
     logPayload.errorDetails = Object.fromEntries(
       Object.entries(finalError.details ?? {}).filter(
-        ([key]) => key !== "limitedSources" && key !== "normalizationCollision" && !CALLER_DERIVED_PUBLIC_FIELDS.has(key),
+        ([key]) => key !== "limitedSources" && key !== "normalizationCollision" &&
+          key !== "linkSourcePath" && !CALLER_DERIVED_PUBLIC_FIELDS.has(key),
       ),
     );
 

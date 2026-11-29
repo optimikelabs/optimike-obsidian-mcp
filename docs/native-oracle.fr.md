@@ -75,6 +75,8 @@ Les correctifs de métadonnées headless de [#258](https://github.com/optimikela
 
 ## Replay d’intégration et sonde de renommage
 
-Le workflow vérifie le profil exact de l’identité des chemins pour la fixture d’origine. Il consigne le refus de lecture ambiguë et les refus de requête Bases par vue. Une exception inattendue ou devenue obsolète fait échouer le contrôle.
+Le workflow sélectionne un profil d’exceptions exact d’après la branche cible. Utilisez `--profile main` ou `--profile exp` pour le rejeu local. Le profil exp consigne les collisions de chemins en lecture et les refus de requête et de sélection de lignes par vue Bases. Une exception inattendue ou devenue obsolète fait échouer le rejeu. Le workflow vérifie aussi l’empreinte de la capture des espaces dans les chemins.
 
 Pour recapturer le renommage synthétique, ajoutez `--rename-probe` aux arguments habituels du lanceur Linux. `fixtures/rename-links-1.15.1.json` enregistre les métadonnées avant le renommage ainsi que la note avant et après `FileManager.renameFile`, avec la mise à jour automatique. Desktop réécrit les liens dans les commentaires, le HTML en ligne, une liste et un objet YAML. Il reformate aussi le frontmatter.
+
+La capture `--rename-property-probe` dans `fixtures/rename-property-links-1.15.1.json` ajoute des notes distinctes pour un alias, une clé numérique, un échappement Unicode, la propriété de création protégée, une valeur avec un wikilink répété et la prose YAML.

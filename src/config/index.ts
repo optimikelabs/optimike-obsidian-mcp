@@ -9,7 +9,10 @@ import { z } from "zod/v3";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 
-dotenv.config();
+// The isolated mirror process only receives explicitly selected settings.
+const shadowWorker = process.env.MCP_SHADOW_INTERNAL_WORKER === "1" &&
+  Boolean(process.send && process.permission && !process.permission.has("fs.write"));
+if (!shadowWorker) dotenv.config();
 
 // --- Determine Project Root ---
 /**
@@ -527,9 +530,11 @@ const ensureDirectory = (
 };
 // --- End Directory Ensurance Function ---
 
-const validatedLogsPath = ensureDirectory(env.LOGS_DIR, projectRoot, "logs");
+const validatedLogsPath = shadowWorker
+  ? ""
+  : ensureDirectory(env.LOGS_DIR, projectRoot, "logs");
 
-if (!validatedLogsPath) {
+if (!shadowWorker && !validatedLogsPath) {
   console.error(
     "FATAL: Logs directory configuration is invalid or could not be created. Please check permissions and path. Exiting.",
   );
@@ -545,7 +550,7 @@ export const config = {
   mcpServerName: env.MCP_SERVER_NAME || pkg.name,
   mcpServerVersion: env.MCP_SERVER_VERSION || pkg.version,
   logLevel: env.MCP_LOG_LEVEL,
-  logsPath: validatedLogsPath,
+  logsPath: validatedLogsPath ?? "",
   logMaxFileSizeBytes: env.MCP_LOG_MAX_FILE_SIZE_MB * 1024 * 1024,
   logMaxFiles: env.MCP_LOG_MAX_FILES,
   logDedupeWindowMs: env.MCP_LOG_DEDUPE_WINDOW_MS,

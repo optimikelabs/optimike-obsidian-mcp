@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
-import { renameProbe } from "./rename-probe.mjs";
+import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
@@ -75,14 +75,14 @@ async function main() {
   }
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
-    "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "rename-property-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" },
+    deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  if ([values["rename-probe"], values["path-spaces-probe"], values.input].filter(Boolean).length > 1) {
-    throw new Error("Choose one corpus");
-  }
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe
-    : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
+  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input];
+  if (chosen.filter(Boolean).length > 1) throw new Error("Choose one corpus");
+  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
+    : values["rename-property-probe"] ? renamePropertyProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
   const localRoot = await realpath(root);

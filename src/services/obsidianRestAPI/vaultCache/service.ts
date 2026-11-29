@@ -251,7 +251,7 @@ export class VaultCacheService {
   private eventSupervisor: CacheEventSupervisor | null = null;
   private eventStop: Promise<void> = Promise.resolve();
 
-  constructor(obsidianService?: ObsidianRestApiService) {
+  constructor(obsidianService?: ObsidianRestApiService, private readonly inlineLinks = false) {
     this.obsidianService = obsidianService;
     this.db = this.initializeDatabase();
     this.dataVersion = this.db.prepare("PRAGMA data_version");
@@ -859,6 +859,10 @@ export class VaultCacheService {
     if (!links || !vaultRoot) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Shared filesystem link index is unavailable.", context);
     }
+    if (this.inlineLinks) {
+      this.scheduleFilesystemLinkIndex(true);
+      await this.linkIndexRun;
+    }
     return this.readFilesystemSnapshot(filePath, context, (matched, mtime) => {
       if (this.linkIndexRun || !this.verifyFilesystemIndex(false)) {
         this.scheduleFilesystemLinkIndex();
@@ -1019,7 +1023,8 @@ export class VaultCacheService {
       (index < parts.length - 1 && reinclusions.test(parts.slice(0, index + 1).join("/") + "/").unignored));
   }
 
-  private scheduleFilesystemLinkIndex(): void {
+  private scheduleFilesystemLinkIndex(onDemand = false): void {
+    if (this.inlineLinks && !onDemand) return;
     if (!this.markdownLinks || this.closing || this.linkIndexRun ||
         (this.linkIndexRetryTimer && this.linkStorageFailures > 0) || !this.isReady()) return;
     clearTimeout(this.linkIndexRetryTimer);
@@ -1061,22 +1066,24 @@ export class VaultCacheService {
     clearTimeout(this.linkIndexIdleTimer);
     await this.linkIndexIdleRun;
     if (this.closing) return;
-    const worker = this.linkIndexWorker ??= new MarkdownLinkWorker(
-      config.obsidianSharedCacheDbPath, this.linkExtraction, links,
-    );
+    const worker = this.inlineLinks ? undefined : this.linkIndexWorker ??= new MarkdownLinkWorker(
+      config.obsidianSharedCacheDbPath, this.linkExtraction, links);
+    const indexPaths = worker?.indexPaths ?? (async (paths: string[]) => {
+      links.indexSources(links.describeSources(paths), () => {});
+    });
     try {
       let afterPath = "";
       while (!this.closing) {
         if (this.refreshRun) await this.refreshRun;
         if (this.closing || !this.isReady() || !this.hasFilesystemIndexScope() ||
             this.readMetadataValue("refresh_state") !== "complete") return;
-        const last = await links.reconcileBatch(afterPath, this.acceptFilesystemSource, worker.indexPaths);
+        const last = await links.reconcileBatch(afterPath, this.acceptFilesystemSource, indexPaths);
         if (last === undefined && this.verifyFilesystemIndex()) return;
         afterPath = last ?? "";
         await yieldToEventLoop();
       }
     } finally {
-      if (!this.closing) {
+      if (worker && !this.closing) {
         this.linkIndexIdleTimer = setTimeout(() => {
           this.linkIndexWorker = undefined;
           this.linkIndexIdleRun = worker.close().finally(() => { this.linkIndexIdleRun = undefined; });
@@ -1630,9 +1637,11 @@ export class VaultCacheService {
 
   private initializeDatabase(): DatabaseSync {
     const dbPath = config.obsidianSharedCacheDbPath;
-    const dirPath = path.dirname(dbPath);
-    if (!existsSync(dirPath)) {
-      mkdirSync(dirPath, { recursive: true });
+    if (dbPath !== ":memory:") {
+      const dirPath = path.dirname(dbPath);
+      if (!existsSync(dirPath)) {
+        mkdirSync(dirPath, { recursive: true });
+      }
     }
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");

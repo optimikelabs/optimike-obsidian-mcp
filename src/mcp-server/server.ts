@@ -1455,6 +1455,7 @@ async function startTransport(
           context,
           critical: false,
         }),
+      true,
     );
   }
 
