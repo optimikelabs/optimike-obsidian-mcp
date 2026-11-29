@@ -1,3 +1,4 @@
+import { config } from "../../../config/index.js";
 import type { VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { z } from "zod/v3";
@@ -158,6 +159,7 @@ export const processObsidianReadNote = async (
     format: requestedFormat,
     includeStat,
   } = params;
+  const headless = config.obsidianRuntimeMode.startsWith("headless-");
   const needsFormattedStat = requestedFormat === "json" || includeStat;
   let effectiveFilePath = originalFilePath; // Track the actual path used (might change during fallback)
 
@@ -273,7 +275,7 @@ export const processObsidianReadNote = async (
     // --- Step 1: Read File Content (always fetch JSON internally) ---
     const readContext = { ...context, operation: "readFileAsJson" };
     try {
-      if (!obsidianService) {
+      if (!obsidianService || headless) {
         const cached = await readFromLocalSource(originalFilePath);
         if (cached) {
           return cached;
@@ -320,7 +322,7 @@ export const processObsidianReadNote = async (
       }
 
       // Attempt 2: Case-insensitive fallback if initial read failed with NOT_FOUND
-      if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
+      if (obsidianService && !headless && shouldRetryNotFound(error)) {
         logger.info(
           `File not found with exact path: ${originalFilePath}. Attempting case-insensitive fallback.`,
           readContext,

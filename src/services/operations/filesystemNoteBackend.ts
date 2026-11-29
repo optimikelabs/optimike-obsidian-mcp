@@ -747,7 +747,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       if (!before) await this.writer.assertNewFileName(relative, target);
       const exchange = before ? this.getExchange() : undefined;
-      if (before && !exchange && !config.headlessAllowTransientAbsence) {
+      const allowLegacy = config.headlessAllowTransientAbsence && plan.projection?.kind !== FILESYSTEM_OPERON_PROJECTION;
+      if (before && !exchange && !allowLegacy) {
         this.journal.settleUnpublishedFilesystem(plan.operationId, "failed", ATOMIC_EXCHANGE_UNAVAILABLE);
         throw atomicExchangeUnavailable();
       }
@@ -784,7 +785,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
           exchanged = true;
         } catch (error) {
           const unavailable = isExchangeUnavailable(error);
-          if (!unavailable || !config.headlessAllowTransientAbsence) {
+          if (!unavailable || !allowLegacy) {
             await rm(temp, { force: true });
             this.journal.settleUnpublishedFilesystem(plan.operationId,
               error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed",

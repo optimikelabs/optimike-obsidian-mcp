@@ -1,4 +1,4 @@
-import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -87,6 +87,11 @@ export class HeadlessNoteOperations {
   }
 
   private async capture(intent: Intent, files: HeadlessVaultFiles): Promise<Snapshot> {
+    const diskPath = (relative: string) => path.relative(files.root, files.locate(relative)).split(path.sep).join("/");
+    const sourcePath = diskPath(intent.source);
+    intent = intent.kind === "move"
+      ? { ...intent, source: sourcePath, destination: diskPath(intent.destination) }
+      : { ...intent, source: sourcePath };
     const settings = readVaultAppSettings(files.root);
     const inspectLinks = intent.kind === "delete" || settings.updateLinks;
     const inventory = await this.cache.readFilesystemMoveInventory(intent.source, intent.kind === "move" ? intent.destination : undefined,
@@ -160,7 +165,7 @@ export class HeadlessNoteOperations {
         if (!files.state(candidate, { allowMissingParents: true })) return candidate;
       } catch (error) {
         if (!(error instanceof McpError && error.code === BaseErrorCode.CONFLICT &&
-            error.message === "The vault path has a case or Unicode collision.")) throw error;
+            error.message === "Use the exact case of the existing vault path.")) throw error;
       }
     }
     return filesystemConflict("No collision-free trash destination is available.");
@@ -190,7 +195,12 @@ export class HeadlessNoteOperations {
     const { files, journal } = this.bound();
     const internalKey = this.key(intent.kind, key);
     const replay = (existing: HeadlessRow<Snapshot>) => {
-      if (nativeDigest(intent) !== nativeDigest(existing.payload.intent)) filesystemConflict("The idempotency key names another request.");
+      const identity = (value: Intent) => value.kind === "move"
+        ? { ...value, source: normalizeVaultPathIdentity(value.source), destination: normalizeVaultPathIdentity(value.destination) }
+        : { ...value, source: normalizeVaultPathIdentity(value.source) };
+      if (nativeDigest(identity(intent)) !== nativeDigest(identity(existing.payload.intent))) {
+        filesystemConflict("The idempotency key names another request.");
+      }
       return this.receipt(existing);
     };
     const existing = journal.transaction(tx => tx.read(internalKey, true));

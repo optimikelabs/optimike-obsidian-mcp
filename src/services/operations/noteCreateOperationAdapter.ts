@@ -4,7 +4,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
-import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
@@ -107,6 +107,7 @@ export class NoteCreateOperationAdapter {
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
+    if (this.isFilesystem) input = { ...input, path: normalizeVaultPathIdentity(input.path) };
     assertNewNotePath(input.path);
     validateNoteCreate(input.path, input.content, { version: 1, utcOffsetMinutes: 0, fields: [] }, this.isFilesystem);
     if (!validateObsidianMarkdown(this.isFilesystem ? input.content.replace(/^\uFEFF/u, "") : input.content).ok) bad("create_markdown_invalid");

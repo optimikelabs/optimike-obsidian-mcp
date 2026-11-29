@@ -274,14 +274,13 @@ try {
   });
 
   await test("concurrent updates cannot both commit against the same stale hash", async () => {
-    const file = "Notes/Conditional.md";
+    const file = "Notes/Conditionné.md";
     const { hash } = await service.writeAtomic(file, "base\n", context);
     const otherService = new VaultFileService(vault);
-    await fs.symlink(path.join(vault, "Notes"), path.join(vault, "Alias"), "junction");
     const outcomes = await Promise.allSettled(
       Array.from({ length: 6 }, (_, index) =>
         (index % 2 ? service : otherService).updateWholeFile(
-          index % 2 ? file : "Alias/Conditional.md",
+          index % 2 ? file : file.normalize("NFD"),
           "overwrite",
           `writer ${index}\n`,
           context,
@@ -297,6 +296,15 @@ try {
       }
     }
     assert.equal(await fs.readFile(path.join(vault, file), "utf8"), winners[0].value.content);
+  });
+
+  await test("an in-vault symbolic link cannot establish a writable path identity", async () => {
+    const file = "Notes/LinkTarget.md";
+    const { hash } = await service.writeAtomic(file, "base\n", context);
+    await fs.symlink(path.join(vault, "Notes"), path.join(vault, "Alias"), "junction");
+    await assert.rejects(service.updateWholeFile("Alias/LinkTarget.md", "overwrite", "changed\n",
+      context, { expectedHash: hash }), { code: BaseErrorCode.FORBIDDEN });
+    assert.equal(await fs.readFile(path.join(vault, file), "utf8"), "base\n");
   });
 
   await test("concurrent appends to a new note preserve every line", async () => {

@@ -59,7 +59,7 @@ const transportOptions = {
   args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
   cwd: root,
   env: { ...isolatedStateEnv(), MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: "full",
-    MCP_WRITE_MODE: "guarded", OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_ENABLE_CACHE: "true",
+    MCP_WRITE_MODE: "full", OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_ENABLE_CACHE: "true",
     MCP_VAULT_INSTRUCTIONS: "off", TZ: "UTC", OPTIMIKE_VAULT_TIMEZONE: "UTC",
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: journalPath, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
     OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
@@ -107,7 +107,7 @@ try {
   const search = await call("obsidian_global_search", { query: "nfcfixture", responseMode: "compact" });
   assert.deepEqual(search.results.map(hit => hit.path.replace(/^\//u, "")), [canonicalSync]);
   assert.ok(search.pathNormalizationCollisions.some(item => item.path === "/" + nfcTwin));
-  const rows = await call("bases_query", { base_id: "Inventory.base", limit: 20 });
+  const rows = await call("bases_query", { base_id: "Inventory.base", property_only: true, limit: 20 });
   assert.deepEqual(rows.rows.map(row => row.file.path.replace(/^\//u, "")).sort(),
     [nfcTwin, mixed.normalize("NFC"), canonicalSync, canonicalEmptyTwin, "Space Only.md", nbspCanonical].sort());
   const collidedRow = rows.rows.find(row => row.file.path.endsWith("Item.md"));
