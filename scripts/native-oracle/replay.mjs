@@ -14,7 +14,7 @@ const script = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(script), "../..");
 const relative = (path) => path.replace(/^\//u, "");
 const sorted = (items) => [...items].sort();
-const markdown = (path) => path.endsWith(".md");
+const markdown = (path) => path.toLowerCase().endsWith(".md");
 const pathSpellings = (path) => {
   const nfc = path.normalize("NFC");
   return [path, nfc, nfc.replaceAll("\u00a0", " ")];

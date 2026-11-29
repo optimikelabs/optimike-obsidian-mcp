@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
-  "corpus": "fuzz-v1-1729",
+  "corpus": "fuzz-v2-1729",
   "basesApi": "Plugin.registerBasesView/BasesView.data.data",
   "files": [
     "Bases/and.base",
@@ -11,17 +11,57 @@
     "Bases/name.base",
     "Bases/not-equal.base",
     "Bases/not.base",
+    "Bases/or-supported.base",
     "Bases/or.base",
+    "Bom.md",
+    "Crlf.md",
+    "Empty.md",
     "Group/Café 6c1.md",
     "Group/Sub/Non breaking 6c1.md",
     "Group/Sub/Résumé 6c1.md",
+    "Groupie/Neighbor.md",
     "Probe.md",
     "Ready.md",
     "Subject.md",
     "Target 6c1.md",
+    "Upper.MD",
     "group/Case 6c1.md"
   ],
   "notes": {
+    "Bom.md": {
+      "contentSha256": "f7fb80feb258c5703d90888e82c1b5976b67c6453a0c488ec7db230f057a284e",
+      "frontmatter": {
+        "format": "BOM"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Crlf.md": {
+      "contentSha256": "4580c03614e02085cf2b1e799f13ee139f58e71d585e543af5748cfabc54def6",
+      "frontmatter": {
+        "format": "CRLF"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Empty.md": {
+      "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Group/Café 6c1.md": {
       "contentSha256": "1569e26f2a08782e9c4b6be8ab2385ba37a69ecc6a80e8855164e2dab405f47d",
       "frontmatter": {},
@@ -64,6 +104,16 @@
     },
     "Group/Sub/Résumé 6c1.md": {
       "contentSha256": "f1952eb97f0b3f68394ded3a09668ceb6eb6730b9c4d1f905875453d38bb16ae",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Groupie/Neighbor.md": {
+      "contentSha256": "9a2ce6e5d09318bdab9a12627db911fb7c41cdcf0466b7c81c5b84600f0fd848",
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -354,6 +404,16 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Upper.MD": {
+      "contentSha256": "fd8f38decfee499feede763e21ebb6e8f76c8e3e5807f9c7747c96ac0bad1d1d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "group/Case 6c1.md": {
       "contentSha256": "9d70bcde6885ca71b2604dabbe2eac4f7cf26c009160850af429ea6d6b7f41a5",
       "frontmatter": {},
@@ -386,6 +446,17 @@
       ]
     },
     {
+      "path": "Bases/or-supported.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Café 6c1.md",
+        "Group/Sub/Non breaking 6c1.md",
+        "Group/Sub/Résumé 6c1.md",
+        "Ready.md"
+      ]
+    },
+    {
       "path": "Bases/not.base",
       "view": "Rows",
       "status": "observed",
@@ -396,12 +467,18 @@
         "Bases/name.base",
         "Bases/not-equal.base",
         "Bases/not.base",
+        "Bases/or-supported.base",
         "Bases/or.base",
+        "Bom.md",
+        "Crlf.md",
+        "Empty.md",
         "Group/Café 6c1.md",
+        "Groupie/Neighbor.md",
         "Probe.md",
         "Ready.md",
         "Subject.md",
         "Target 6c1.md",
+        "Upper.MD",
         "group/Case 6c1.md"
       ]
     },
@@ -416,14 +493,20 @@
         "Bases/name.base",
         "Bases/not-equal.base",
         "Bases/not.base",
+        "Bases/or-supported.base",
         "Bases/or.base",
+        "Bom.md",
+        "Crlf.md",
+        "Empty.md",
         "Group/Café 6c1.md",
         "Group/Sub/Non breaking 6c1.md",
         "Group/Sub/Résumé 6c1.md",
+        "Groupie/Neighbor.md",
         "Probe.md",
         "Ready.md",
         "Subject.md",
         "Target 6c1.md",
+        "Upper.MD",
         "group/Case 6c1.md"
       ]
     },
@@ -432,13 +515,18 @@
       "view": "Rows",
       "status": "observed",
       "paths": [
+        "Bom.md",
+        "Crlf.md",
+        "Empty.md",
         "Group/Café 6c1.md",
         "Group/Sub/Non breaking 6c1.md",
         "Group/Sub/Résumé 6c1.md",
+        "Groupie/Neighbor.md",
         "Probe.md",
         "Ready.md",
         "Subject.md",
         "Target 6c1.md",
+        "Upper.MD",
         "group/Case 6c1.md"
       ]
     },
@@ -459,7 +547,7 @@
       ]
     }
   ],
-  "corpusDigest": "e0c6e63662640310cdfe7100362287af928600ae9ab2d49e0a515669fa4cbfa0",
+  "corpusDigest": "effebde8caae7ae82af25f27f6e16bf925e84db190ac7f0d63d64ad60c3d7fd3",
   "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",

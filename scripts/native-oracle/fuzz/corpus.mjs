@@ -4,7 +4,7 @@ import { bases, corpusDigest, corpusId, files } from "../corpus.mjs";
 
 export const defaultCorpus = { bases, corpusDigest, corpusId, files };
 
-function grammar(seed) {
+function grammar(seed, version) {
   let state = seed;
   const next = () => {
     state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -52,10 +52,18 @@ function grammar(seed) {
       { path: nbsp, blocks: ["# Non-breaking space"] },
       { path: "group/Case " + suffix + ".md", blocks: ["# Lowercase folder"] },
       { path: hidden, blocks: ["# Hidden file"] },
+      ...(version === 2 ? [
+        { path: "Groupie/Neighbor.md", blocks: ["# Adjacent folder"] },
+        { path: "Upper.MD", blocks: ["# Uppercase extension"] },
+        { path: "Empty.md", empty: true },
+        { path: "Crlf.md", eol: "\r\n", properties: ["format: CRLF"], blocks: ["# CRLF"] },
+        { path: "Bom.md", bom: "\uFEFF", properties: ["format: BOM"], blocks: ["# BOM"] },
+      ] : []),
     ],
     bases: [
       view("and", "and", ['file.ext == "md"', 'file.inFolder("Group")']),
       view("or", "or", ['file.name == ' + JSON.stringify(target), 'file.path == ' + JSON.stringify(accented)]),
+      ...(version === 2 ? [view("or-supported", "or", ['file.inFolder("Group")', 'file.path == "Ready.md"'])] : []),
       view("not", "not", ['file.inFolder("Group/Sub")']),
       view("not-equal", "and", ['file.path != ' + JSON.stringify(pick([nfd, nfd.normalize("NFC"), nbsp]))]),
       view("ext", "and", ['file.ext == ' + JSON.stringify(pick(["md", ".md", "MD"]))]),
@@ -67,10 +75,12 @@ function grammar(seed) {
 
 export function materialize(spec) {
   if (!spec || !Number.isInteger(spec.seed) || spec.seed < 0 || spec.seed > 0xffffffff ||
-      Object.keys(spec).some((key) => key !== "seed" && key !== "omit")) {
+      (spec.version !== undefined && spec.version !== 2) ||
+      Object.keys(spec).some((key) => key !== "seed" && key !== "omit" && key !== "version")) {
     throw new Error("Expected a generated corpus specification with an unsigned 32-bit seed");
   }
-  const { notes, bases } = grammar(spec.seed);
+  const version = spec.version ?? 1;
+  const { notes, bases } = grammar(spec.seed, version);
   const groups = [...notes, ...bases].map(({ path, properties = [], blocks = [], clauses = [] }) => ({
     id: path,
     parts: [
@@ -87,11 +97,12 @@ export function materialize(spec) {
   const dropped = new Set(omit);
   const kept = (path, type, values) => values.filter((_, i) => !dropped.has(path + ":" + type + ":" + i));
   const files = { "Ready.md": "# Readiness target\n", "Probe.md": "[[Ready]]\n" };
-  for (const { path, properties = [], blocks } of notes) {
+  for (const { path, properties = [], blocks = [], eol = "\n", bom = "", empty = false } of notes) {
     if (dropped.has(path)) continue;
     const yaml = kept(path, "yaml", properties);
     const body = kept(path, "body", blocks).join("\n\n");
-    files[path] = (yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n";
+    files[path] = empty ? "" : bom +
+      ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol);
   }
   const views = [];
   for (const { path, type, clauses } of bases) {
@@ -103,7 +114,7 @@ export function materialize(spec) {
     views.push({ path, view: "Rows" });
   }
   return {
-    corpusId: "fuzz-v1-" + spec.seed,
+    corpusId: "fuzz-v" + version + "-" + spec.seed,
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views })).digest("hex"),
     files, bases: views, groups,
   };

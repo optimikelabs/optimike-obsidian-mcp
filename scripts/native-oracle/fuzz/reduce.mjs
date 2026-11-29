@@ -53,7 +53,7 @@ export async function minimize(initial, mismatch, evaluate) {
     return groups.filter(({ id }) => !dropped.has(id));
   };
   async function remove(ids) {
-    const candidate = { seed: spec.seed, omit: [...new Set([...(spec.omit ?? []), ...ids])].sort() };
+    const candidate = { ...spec, omit: [...new Set([...(spec.omit ?? []), ...ids])].sort() };
     const observation = await evaluate(candidate);
     if (!targetMismatches(observation.report).some((row) => difference(row) === signature)) return false;
     spec = candidate;

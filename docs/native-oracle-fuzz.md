@@ -4,6 +4,8 @@
 
 The [Desktop oracle](native-oracle.md) accepts a generated input spec with a 32-bit unsigned seed and optional deletions. The seed combines synthetic YAML properties, link syntax, path spellings, and Bases filters. A spec cannot introduce arbitrary files or open a pre-existing vault. Desktop runs through the pinned Obsidian package under Xvfb and bubblewrap. The launcher removes every working vault on exit.
 
+Version 2 adds a CRLF note, a UTF-8 BOM note, an uppercase Markdown extension, an empty note, the sibling folders `Group` and `Groupie`, and an `or` view using supported filters. Saved specs without a version still materialize their original corpus.
+
 ## Long campaign on WSL ext4
 
 Prepare the pinned package and Xvfb as described in [Capture](native-oracle.md#capture). Build the headless runtime you want to compare. Pass a separate built selector with --selector-dist or an adapter with --selector if the runtime does not include the governed selector. The runner uses `selectHeadlessBaseRows` when the build exposes it and falls back to the older predicate API.

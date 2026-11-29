@@ -14,7 +14,7 @@ const selectorFile = "services/headlessBaseRowFilter.js";
 
 // One edit at a time in executable output. Each operator must match once.
 const edits = [
-  ["links", "drop-alias", linkFile, '...(displayText ? { displayText } : {}),', ""],
+  ["links", "drop-alias", linkFile, /\.\.\.\((?:displayText \? \{ displayText \}|label \? \{ displayText: label \}) : \{\}\),/u, ""],
   ["links", "flatten-property-path", linkFile, 'property: property + "." + key', "property"],
   ["links", "embed-as-link", linkFile, 'makeReference(embed ? "embed" : "link",', 'makeReference("link",'],
   ["links", "ignore-fragments", linkFile, 'let subpath = hash === -1 ? "" : target.slice(hash);', 'let subpath = "";'],
@@ -29,8 +29,8 @@ const edits = [
   ["inventory", "skip-subfolders", inventoryFile, "markdownFiles.push(filePath);",
     'filePath.slice(1).includes("/") || markdownFiles.push(filePath);'],
   ["inventory", "include-hidden", inventoryFile,
-    /if \(pathTargets && !this\.allowsHiddenLinkPath\(relativePath, entry\.isDirectory\(\)\)\)\s+continue;/u,
-    ""],
+    'if (!parts.some((part) => part.startsWith(".")))',
+    'if (parts[0] === ".hidden" || !parts.some((part) => part.startsWith(".")))'],
   ["inventory", "case-sensitive-extension", inventoryFile,
     'if (!excluded && entry.name.toLowerCase().endsWith(".md"))', 'if (!excluded && entry.name.endsWith(".md"))'],
   ["inventory", "drop-empty-notes", inventoryFile, "markdownFiles.push(filePath);",
@@ -50,6 +50,19 @@ function patch(source, before, after) {
     ? source.split(before).length - 1
     : [...source.matchAll(new RegExp(before.source, before.flags + "g"))].length;
   return matches === 1 ? source.replace(before, () => after) : undefined;
+}
+
+function mutationFindings(row) {
+  const { surface, scope, native, headless } = row;
+  if (surface !== "markdown-inventory" && surface !== "base-row-selector") return [row];
+  if (!Array.isArray(native) || !Array.isArray(headless)) return [row];
+
+  const expected = new Set(native);
+  const actual = new Set(headless);
+  return [
+    ...native.filter((path) => !actual.has(path)).map((path) => ({ surface, scope, missing: path })),
+    ...headless.filter((path) => !expected.has(path)).map((path) => ({ surface, scope, extra: path })),
+  ];
 }
 
 const fixtures = fileURLToPath(new URL("../fixtures/fuzz/", import.meta.url));
@@ -86,7 +99,7 @@ async function mutations(options) {
         if (report.unavailable.some(({ surface, scope }) => !scope && needed.includes(surface))) {
           throw new Error("Required mutation surface absent in supplied build");
         }
-        for (const row of rows) differences.add(JSON.stringify([seed, row]));
+        for (const row of rows.flatMap(mutationFindings)) differences.add(JSON.stringify([seed, row]));
       }
       return differences;
     };
@@ -108,8 +121,8 @@ async function mutations(options) {
             const result = await replay(target);
             diagnostics = [...result].filter((value) => !baseline.get(target).has(value))
               .map((value) => {
-                const [seed, { surface, scope }] = JSON.parse(value);
-                return { seed, surface, scope };
+                const [seed, { surface, scope, missing, extra }] = JSON.parse(value);
+                return { seed, surface, scope, missing, extra };
               });
             status = diagnostics.length ? "killed"
               : [...baseline.get(target)].some((value) => !result.has(value)) ? "baseline-improved" : "survived";

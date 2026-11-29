@@ -4,6 +4,8 @@
 
 L’[oracle Desktop](native-oracle.fr.md) accepte une graine entière non signée sur 32 bits et une liste facultative de suppressions. La graine combine propriétés YAML, syntaxes de liens, graphies de chemins et filtres Bases. Elle ne peut ajouter de fichier arbitraire ni ouvrir un coffre existant. L’application épinglée tourne sous Xvfb dans bubblewrap. Le lanceur supprime chaque coffre de travail à la sortie.
 
+La version 2 ajoute une note en CRLF, une note avec BOM UTF-8, une extension Markdown en majuscules, une note vide, les dossiers voisins `Group` et `Groupie`, et une vue `or` utilisant des filtres pris en charge. Les spécifications enregistrées sans version reproduisent leur corpus d’origine.
+
 ## Campagne longue sous WSL ext4
 
 Préparer le paquet épinglé et Xvfb selon la [procédure de capture](native-oracle.fr.md#capture), puis compiler le runtime à comparer.

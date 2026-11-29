@@ -13,13 +13,28 @@ test("fixed seed captures match the deterministic generator", async () => {
     const native = JSON.parse(await readFile(new URL(uri.href + ".native.json"), "utf8"));
     const corpus = materialize(input);
     assert.equal(input.seed, seed);
-    assert.deepEqual(materialize({ seed }), corpus);
+    assert.deepEqual(materialize({ seed, version: 2 }), corpus);
     validateCapture(native, corpus);
     assert.ok(native.bases.every(({ status }) => status === "observed"));
     captures.push(corpus.corpusDigest);
   }
   assert.notEqual(captures[0], captures[1]);
   assert.throws(() => materialize({ seed: 1, omit: [".obsidian/config"] }), /Unknown/);
+});
+
+test("versioned seeds add coverage without changing old reduction recipes", () => {
+  const earlier = materialize({ seed: 1729 });
+  const current = materialize({ seed: 1729, version: 2 });
+  assert.equal(earlier.corpusId, "fuzz-v1-1729");
+  for (const [path, source] of Object.entries(earlier.files)) {
+    assert.equal(current.files[path], source);
+  }
+  assert.equal(current.files["Empty.md"], "");
+  assert.match(current.files["Crlf.md"], /^---\r\nformat: CRLF\r\n---\r\n/u);
+  assert.match(current.files["Bom.md"], /^\uFEFF---\nformat: BOM\n---\n/u);
+  assert.ok(current.files["Upper.MD"]);
+  assert.ok(current.files["Groupie/Neighbor.md"]);
+  assert.match(current.files["Bases/or-supported.base"], /or:\n    - .*\n    - /u);
 });
 
 test("minimization removes files and source units while preserving the same difference", async () => {

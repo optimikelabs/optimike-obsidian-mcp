@@ -92,7 +92,10 @@ async function campaign(options) {
         memo.set(corpusDigest, observation);
         return observation;
       };
-      const initial = { seed };
+      const initial = options["seed-captures"]
+        ? JSON.parse(await readFile(join(options["seed-catalog"], "seed-" + seed + ".input.json"), "utf8"))
+        : { seed, version: 2 };
+      if (initial.seed !== seed || initial.omit?.length) throw new Error("Seed capture must use the full requested seed");
       const observation = await evaluate(initial);
       const { report } = observation;
       const seedPath = join(output, "seed-" + seed);
