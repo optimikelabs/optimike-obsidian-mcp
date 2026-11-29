@@ -7,7 +7,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { bases, corpusDigest, corpusId, files, pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
+import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
+import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
@@ -72,10 +73,11 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, "rename-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const corpus = values["rename-probe"] ? renameProbe : { bases, corpusId, corpusDigest, files };
+  if (values["rename-probe"] && values.input) throw new Error("Choose --rename-probe or --input");
+  const corpus = values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
   const localRoot = await realpath(root);

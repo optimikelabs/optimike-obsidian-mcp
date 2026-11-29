@@ -7,14 +7,18 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { bases, corpusDigest, corpusId, files, pinnedDigest, pinnedVersion } from "./corpus.mjs";
+import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
+import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(script), "../..");
 const relative = (path) => path.replace(/^\//u, "");
 const sorted = (items) => [...items].sort();
-const markdown = (path) => path.endsWith(".md");
-const diskNotes = Object.keys(files).filter(markdown);
+const markdown = (path) => path.toLowerCase().endsWith(".md");
+const pathSpellings = (path) => {
+  const nfc = path.normalize("NFC");
+  return [path, nfc, nfc.replaceAll("\u00a0", " ")];
+};
 const context = { requestId: "native-oracle", operation: "nativeOracleReplay", timestamp: "2000-01-01T00:00:00Z" };
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
@@ -106,25 +110,29 @@ function projectLinks(result) {
   };
 }
 
-async function collect(dist, work, adapterFile) {
+async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
+  const diskNotes = Object.keys(files).filter(markdown);
+  const candidatePaths = new Set(diskNotes.flatMap(pathSpellings));
   const entry = (path) => pathToFileURL(join(dist, path)).href;
   const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
   const { LocalBasesService } = await import(entry("services/localBasesService.js"));
   const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
 
   // An adapter receives only synthetic YAML and candidate paths, never oracle rows.
-  const selectorPath = join(dist, "services/headlessBaseRowFilter.js");
+  const selectorPath = join(selectorDist || dist, "services/headlessBaseRowFilter.js");
   let select;
   if (adapterFile) {
     ({ select } = await import(pathToFileURL(adapterFile).href));
     if (typeof select !== "function") throw new Error("A selector adapter must export select");
-  } else if (await moduleExists(selectorPath)) {
-    const { compileHeadlessBaseSelection } = await import(pathToFileURL(selectorPath).href);
+  } else if (selectorDist || await moduleExists(selectorPath)) {
+    const { compileHeadlessBaseSelection, selectHeadlessBaseRows } = await import(pathToFileURL(selectorPath).href);
     select = ({ yaml, view, markdownPaths }) => {
       try {
-        return { status: "selected", paths: markdownPaths.filter(compileHeadlessBaseSelection(yaml, view)) };
+        return { status: "selected", paths: selectHeadlessBaseRows
+          ? selectHeadlessBaseRows(yaml, view, markdownPaths)
+          : markdownPaths.filter(compileHeadlessBaseSelection(yaml, view)) };
       } catch (error) {
-        if (error.details?.reasonCode !== "base_row_selection_requires_desktop") throw error;
+        if (!["base_row_selection_requires_desktop", "path_normalization_collision"].includes(error.details?.reasonCode)) throw error;
         return { status: "refused", reason: error.details.reasonCode, feature: error.details.feature };
       }
     };
@@ -173,8 +181,7 @@ async function collect(dist, work, adapterFile) {
         const { complete, references } = bounded.extractBoundedLinkSource(content.content, {
           ...bounded.defaultLinkExtraction, sectionBytes: 128,
         });
-        assert.ok(complete, "Synthetic note cannot be fully extracted in sections");
-        notes[path].bounded = projectReferences(references);
+        notes[path].bounded = { ...projectReferences(references), complete };
       }
     }
 
@@ -199,7 +206,7 @@ async function collect(dist, work, adapterFile) {
       if (select) {
         selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
         if (selection?.status === "selected") {
-          if (!Array.isArray(selection.paths) || selection.paths.some((item) => !diskNotes.includes(item))) {
+          if (!Array.isArray(selection.paths) || selection.paths.some((item) => !candidatePaths.has(item))) {
             throw new Error("Selector returned a path outside its synthetic Markdown candidates");
           }
           selection = { status: "selected", paths: sorted(new Set(selection.paths)) };
@@ -224,7 +231,7 @@ async function collect(dist, work, adapterFile) {
   }
 }
 
-export function validateCapture(capture) {
+export function validateCapture(capture, { corpusId, corpusDigest, bases, files } = defaultCorpus) {
   assert.equal(capture.status, "captured");
   assert.equal(capture.schemaVersion, 2);
   assert.equal(capture.corpus, corpusId);
@@ -234,10 +241,7 @@ export function validateCapture(capture) {
   assert.match(capture.filesystem, /^[a-z0-9]+$/u);
   // This corpus includes an NFD spelling and a path with a non-breaking space.
   // Accept their observed display spellings while retaining the raw disk names.
-  const knownPaths = new Set(Object.keys(files).flatMap((path) => {
-    const nfc = path.normalize("NFC");
-    return [path, nfc, nfc.replaceAll("\u00a0", " ")];
-  }));
+  const knownPaths = new Set(Object.keys(files).flatMap(pathSpellings));
   assert.ok(capture.files.every((path) => knownPaths.has(path)), "Capture has a path outside the synthetic corpus");
   assert.deepEqual(sorted(Object.keys(capture.notes)), sorted(capture.files.filter(markdown)));
   for (const note of Object.values(capture.notes)) {
@@ -287,7 +291,9 @@ export function compare(native, headless) {
       ...note.embeds.map((link) => ({ ...link, kind: "embed" })),
     ];
     const expectedProperties = observations(note.frontmatterLinks.map(propertyLink));
-    if (headless.hasBounded) {
+    if (headless.hasBounded && !current.bounded.complete) {
+      unavailable.push({ surface: "bounded-links", scope: path, reason: "headless-coverage-limited" });
+    } else if (headless.hasBounded) {
       inspect("bounded-body-links", path, "medium",
         observations(links.map((link) => ({ ...semantic(link), position: link.position }))), observations(current.bounded.body));
       inspect("bounded-property-links", path, "medium", expectedProperties, observations(current.bounded.properties));
@@ -357,19 +363,50 @@ async function replay() {
   const { values } = parseArgs({ options: {
     capture: { type: "string", default: join(repo, "scripts", "native-oracle", "fixtures", "obsidian-1.15.1.json") },
     dist: { type: "string", default: join(repo, "dist") },
+    input: { type: "string" },
     selector: { type: "string" },
+    "selector-dist": { type: "string" },
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
     "allow-exceptions": { type: "string", multiple: true },
   } });
+  const { report, digest } = await runReplay(values);
+  const text = JSON.stringify(report, null, 2) + "\n";
+  if (values.out) await writeFile(resolve(values.out), text, { flag: "wx" });
+  else process.stdout.write(text);
+  console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
+  if (values["allow-exceptions"]) {
+    const failures = [];
+    for (const profile of values["allow-exceptions"]) {
+      const exceptions = JSON.parse(await readFile(profile, "utf8"));
+      try {
+        verifyExceptions(report, exceptions);
+        break;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === values["allow-exceptions"].length) {
+      throw new AggregateError(failures, "No exact oracle exception profile matched");
+    }
+  }
+  if (values.expect) {
+    const expected = (await readFile(values.expect, "utf8")).trim();
+    assert.equal(digest, expected, "Headless replay changed. Review the structured report against the native fixture.");
+  }
+}
+
+export async function runReplay(values) {
+  if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
+  const corpus = await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
-  validateCapture(native);
+  validateCapture(native, corpus);
   await mkdir(resolve(values.scratch), { recursive: true });
   const work = await mkdtemp(join(resolve(values.scratch), "native-oracle-replay-"));
   try {
     const vault = join(work, "vault");
-    for (const [path, content] of Object.entries(files)) {
+    for (const [path, content] of Object.entries(corpus.files)) {
       const target = join(vault, path);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content, { flag: "wx" });
@@ -381,7 +418,9 @@ async function replay() {
     await cp(dist, stage, { recursive: true });
     await copyFile(join(dirname(dist), "package.json"), join(work, "package.json"));
     await symlink(join(dirname(dist), "node_modules"), join(work, "node_modules"), "junction");
-    const args = [script, "--collect", stage, work, ...(values.selector ? [resolve(values.selector)] : [])];
+    await writeFile(join(work, "corpus.json"), JSON.stringify(corpus));
+    const args = [script, "--collect", stage, work, values.selector ? resolve(values.selector) : ""];
+    if (values["selector-dist"]) args.push(resolve(values["selector-dist"]));
     const child = spawnSync(process.execPath, args, {
       cwd: work, timeout: 60_000, windowsHide: true, stdio: "ignore",
       env: {
@@ -398,39 +437,16 @@ async function replay() {
     }
     const headless = JSON.parse(await readFile(join(work, "headless.json"), "utf8"));
     const report = compare(native, headless);
-    const text = JSON.stringify(report, null, 2) + "\n";
-    if (values.out) await writeFile(resolve(values.out), text, { flag: "wx" });
-    else process.stdout.write(text);
-    const digest = createHash("sha256").update(canonical(report)).digest("hex");
-    console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
-    if (values["allow-exceptions"]) {
-      const failures = [];
-      for (const profile of values["allow-exceptions"]) {
-        const exceptions = JSON.parse(await readFile(profile, "utf8"));
-        try {
-          verifyExceptions(report, exceptions);
-          break;
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      if (failures.length === values["allow-exceptions"].length) {
-        throw new AggregateError(failures, "No exact oracle exception profile matched");
-      }
-    }
-    if (values.expect) {
-      const expected = (await readFile(values.expect, "utf8")).trim();
-      assert.equal(digest, expected, "Headless replay changed. Review the structured report against the native fixture.");
-    }
+    return { report, digest: sha256(canonical(report)) };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
 }
 
 if (process.argv[2] === "--collect") {
-  const [, , , dist, work, adapter] = process.argv;
+  const [, , , dist, work, adapter, selectorDist] = process.argv;
   try {
-    await collect(dist, work, adapter);
+    await collect(dist, work, adapter, selectorDist, JSON.parse(await readFile(join(work, "corpus.json"), "utf8")));
   } catch (error) {
     const code = typeof error.code === "string" && /^[A-Z_]+$/u.test(error.code) ? error.code : "REPLAY_ERROR";
     await writeFile(join(work, "error.json"), JSON.stringify(code));
