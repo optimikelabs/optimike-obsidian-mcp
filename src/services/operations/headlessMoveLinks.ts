@@ -7,8 +7,11 @@ import { sha256, type readVaultAppSettings } from "./headlessVaultFiles.js";
 export type LinkEdit = { start: number; end: number; after: string };
 type Settings = ReturnType<typeof readVaultAppSettings>;
 
-function unsupported(): never {
-  throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A resolved link cannot be rewritten without changing its surrounding syntax.");
+function unsupported(note: string): never {
+  throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A resolved link cannot be rewritten without changing its surrounding syntax.", {
+    reasonCode: "headless_backlink_rewrite_unsupported",
+    linkSourcePath: note.slice(1),
+  });
 }
 
 function linkSpelling(resolver: MarkdownLinkResolver, source: string, destination: string, format: Settings["format"], markdown: boolean) {
@@ -27,7 +30,6 @@ function linkSpelling(resolver: MarkdownLinkResolver, source: string, destinatio
   if (chosen) return chosen;
   // A same-name attachment may shadow an extensionless Markdown spelling.
   if (valid(destination)) return destination;
-  return unsupported();
 }
 
 function encodePath(value: string) {
@@ -35,7 +37,7 @@ function encodePath(value: string) {
 }
 
 /** Replace only destination bytes for existing inline Markdown and definitions. */
-function markdownDestination(raw: string, ref: MarkdownLinkReference, destination: string): string {
+function markdownDestination(raw: string, ref: MarkdownLinkReference, destination: string): string | undefined {
   const prefix = ref.edit?.syntax === "definition" ? /\]:\s*/gu : /\]\(\s*/gu;
   for (const match of raw.matchAll(prefix)) {
     const start = match.index + match[0].length;
@@ -51,30 +53,32 @@ function markdownDestination(raw: string, ref: MarkdownLinkReference, destinatio
     const offset = start + Number(angle);
     return raw.slice(0, offset) + destination + raw.slice(offset + target.length);
   }
-  return unsupported();
 }
 
 function replacement(content: string, ref: MarkdownLinkReference, resolver: MarkdownLinkResolver,
-  source: string, destination: string, settings: Settings): LinkEdit | undefined {
+  note: string, nextNote: string, destination: string, settings: Settings): LinkEdit | undefined {
   const edit = ref.edit;
-  if (!edit) return unsupported();
+  if (!edit) return unsupported(note);
   const raw = content.slice(edit.start, edit.end);
   if (!ref.linkPath) return undefined; // A bare self fragment follows the move.
   const wiki = edit.syntax === "wiki" || edit.syntax === "yaml";
-  const spelling = linkSpelling(resolver, source, destination, settings.format, !wiki);
+  const spelling = linkSpelling(resolver, nextNote, destination, settings.format, !wiki);
+  if (!spelling) return unsupported(note);
   let after: string;
   // Preserve existing link syntax. Markdown fragment conversion is not required for relocation.
   if (wiki) {
     const start = raw.indexOf("[[") + 2;
     const tail = raw.slice(start);
     const target = /^[^#|\]]+?(?=\\?\||#|\]\])/u.exec(tail)?.[0];
-    if (!target || (edit.quote === "'" ? target.replace(/''/gu, "'") : target).trim() !== ref.linkPath || /[#|\[\]]/u.test(spelling)) return unsupported();
+    if (!target || (edit.quote === "'" ? target.replace(/''/gu, "'") : target).trim() !== ref.linkPath || /[#|\[\]]/u.test(spelling)) return unsupported(note);
     const escaped = edit.quote === "'" ? spelling.replace(/'/gu, "''")
       : edit.quote === '"' ? spelling.replace(/["\\]/gu, "\\$&") : spelling;
     after = raw.slice(0, start) + target.replace(/\S(?:[\s\S]*\S)?/u, () => escaped) + tail.slice(target.length);
   } else {
     // Keep Markdown labels and titles intact for existing Markdown links.
-    after = markdownDestination(raw, ref, encodePath(spelling));
+    const rewritten = markdownDestination(raw, ref, encodePath(spelling));
+    if (rewritten === undefined) return unsupported(note);
+    after = rewritten;
   }
   return after === raw ? undefined : { start: edit.start, end: edit.end, after };
 }
@@ -106,15 +110,15 @@ export function rewriteIncoming(content: string, note: string, source: string, d
       continue;
     }
     if (!ref.linkPath || (target !== source && projected?.path === wanted)) continue;
-    if (ref.frontmatterKey && /^(?:création|modification)(?:\.|$)/iu.test(ref.frontmatterKey)) return unsupported();
+    if (ref.frontmatterKey && /^(?:création|modification)(?:\.|$)/iu.test(ref.frontmatterKey)) return unsupported(note);
     const style = note === source && target !== source && settings.format === "shortest" &&
       /^\.\.?\//u.test(ref.linkPath) ? { ...settings, format: "relative" as const } : settings;
-    const edit = replacement(content, ref, after, nextNote, wanted, style);
+    const edit = replacement(content, ref, after, note, nextNote, wanted, style);
     if (edit) edits.set(edit.start, edit);
   }
   const ordered = [...edits.values()].sort((a, b) => b.start - a.start);
   for (let i = 1; i < ordered.length; i++) {
-    if (ordered[i].end > ordered[i - 1].start) return unsupported();
+    if (ordered[i].end > ordered[i - 1].start) return unsupported(note);
   }
   if (!ordered.length) return { references: original };
   const next = applyLinkEdits(content, ordered);
@@ -125,7 +129,7 @@ export function rewriteIncoming(content: string, note: string, source: string, d
     const remaining = expected.get(identity);
     if (remaining) expected.set(identity, remaining - 1);
   }
-  if ([...expected.values()].some(count => count > 0)) return unsupported();
+  if ([...expected.values()].some(count => count > 0)) return unsupported(note);
   const first = ordered.at(-1)!;
   return { references, rewrite: {
     edits: ordered, beforeText: content, afterHash: sha256(next), count: ordered.length,

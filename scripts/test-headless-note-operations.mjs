@@ -190,16 +190,20 @@ try {
     await put(from, renameProbe.files[from]);
     for (const name of ["Anchor.md", "Escape.md", "Protected.md"]) {
       const { before: source } = propertyRename.notes[name];
-      await put(name, source);
+      const linkSourcePath = "Reader/" + name;
+      await put(linkSourcePath, source);
       const refusal = await rawCall("obsidian_note_move_plan", {
         sourcePath: from, destinationPath: "Never renamed.md", idempotencyKey: "unsafe-property-" + name,
       });
-      assert.equal(refusal.result.isError, true);
-      assert.equal(refusal.body.error.code, "VALIDATION_ERROR");
-      assert.equal(await read(name), source);
+      assert.equal(refusal.result.isError, true, name);
+      assert.equal(refusal.body.error.code, "VALIDATION_ERROR", name);
+      assert.equal(refusal.body.error.details?.reasonCode, "headless_backlink_rewrite_unsupported", name);
+      assert.equal(refusal.body.error.details?.linkSourcePath, linkSourcePath, name);
+      assert.equal(refusal.body.error.message, "A link cannot be safely rewritten. Inspect the link source before retrying.", name);
+      assert.equal(await read(linkSourcePath), source);
       assert.equal(await read(from), renameProbe.files[from]);
       await missing("Never renamed.md");
-      await unlink(at(name));
+      await unlink(at(linkSourcePath));
     }
     await unlink(at(from));
 

@@ -482,8 +482,11 @@ A move can rewrite a link under a numeric YAML key and preserve the key's
 spelling. Planning refuses when a backlink is stored in a YAML alias or when
 the target spelling is decoded from a Unicode escape without a directly
 verifiable source span. Protected creation and modification properties also
-refuse. The Desktop capture rewrites the alias, escaped link and creation
-property when serializing the frontmatter.
+refuse. These plans return `VALIDATION_ERROR` with reason code
+`headless_backlink_rewrite_unsupported` and `details.linkSourcePath`, the
+vault-relative path of the note containing the link. The Desktop capture
+rewrites the alias, escaped link and creation property when serializing the
+frontmatter.
 A single YAML value such as `"[[A]] [[A]]"` is one unresolved reference and
 is left unchanged.
 See [Obsidian's Files and links settings](https://obsidian.md/help/settings#files-and-links).
