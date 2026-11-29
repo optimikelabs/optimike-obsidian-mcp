@@ -103,6 +103,8 @@ const cache = {
   isReady: () => true,
   findMatchingPath: (path) => path,
   getPathNormalizationCollision: () => undefined,
+  getDiskPath: () => undefined,
+  isFilesystemBacked: () => false,
   getEntry: async () => ({ content, ...stat }),
 };
 const context = {
