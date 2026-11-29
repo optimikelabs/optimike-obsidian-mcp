@@ -1,7 +1,9 @@
+import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION, type VaultPathCollision } from "./vaultPathIdentity.js";
 import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
 import { config } from "./../config/index.js";
+import { compileBaseQueryFilter } from "./baseQueryFilter.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
 import type {
   BaseQueryRequest,
@@ -13,6 +15,8 @@ import type {
 } from "./obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
+import { isLocalBaseProperty } from "./localBaseFilter.js";
+import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
 import {
   createVaultExclusionMatcher,
   isVaultPathExcluded,
@@ -21,6 +25,7 @@ import {
 
 type ParsedBase = {
   id: string;
+  normalizationCollision?: VaultPathCollision;
   path: string;
   name: string;
   config: Record<string, unknown>;
@@ -28,6 +33,7 @@ type ParsedBase = {
 
 type LocalBaseRow = {
   file: {
+    normalizationCollision?: VaultPathCollision;
     path: string;
     name: string;
   };
@@ -47,83 +53,17 @@ async function ensureCacheReady(
 }
 
 function normalizeBaseId(baseId: string): string {
-  return baseId.replace(/\\/gu, "/").replace(/^\/+/u, "");
+  return normalizeVaultPathIdentity(baseId.replace(/\\/gu, "/").replace(/^\/+/u, ""));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function extractFrontmatter(content: string): Record<string, unknown> {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u);
-  if (!match) return {};
-  try {
-    const parsed = load(match[1]);
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function readProperty(row: LocalBaseRow, prop: string): unknown {
   if (prop === "file.path") return row.file.path;
   if (prop === "file.name") return row.file.name;
-  if (prop.startsWith("file.")) return row.props[prop];
   return row.props[prop];
-}
-
-function scalarMatches(actual: unknown, expected: unknown): boolean {
-  if (Array.isArray(actual)) {
-    return actual.map(String).includes(String(expected));
-  }
-  return actual === expected;
-}
-
-function matchesFilter(
-  row: LocalBaseRow,
-  filter: Record<string, unknown>,
-): boolean {
-  for (const [key, expected] of Object.entries(filter)) {
-    const actual = readProperty(row, key);
-    if (Array.isArray(expected)) {
-      if (!expected.some((item) => scalarMatches(actual, item))) {
-        return false;
-      }
-      continue;
-    }
-    if (isRecord(expected)) {
-      for (const [operator, value] of Object.entries(expected)) {
-        if (operator === "eq" && !scalarMatches(actual, value)) return false;
-        if (operator === "ne" && scalarMatches(actual, value)) return false;
-        if (
-          operator === "contains" &&
-          !String(actual ?? "").includes(String(value))
-        ) {
-          return false;
-        }
-        if (
-          operator === "in" &&
-          (!Array.isArray(value) ||
-            !value.some((item) => scalarMatches(actual, item)))
-        ) {
-          return false;
-        }
-        if (operator === "gt" && !(Number(actual) > Number(value)))
-          return false;
-        if (operator === "gte" && !(Number(actual) >= Number(value)))
-          return false;
-        if (operator === "lt" && !(Number(actual) < Number(value)))
-          return false;
-        if (operator === "lte" && !(Number(actual) <= Number(value)))
-          return false;
-      }
-      continue;
-    }
-    if (!scalarMatches(actual, expected)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function compareValues(a: unknown, b: unknown): number {
@@ -143,36 +83,29 @@ export class LocalBasesService {
 
   private async listParsedBases(): Promise<ParsedBase[]> {
     await ensureCacheReady(this.vaultCacheService);
-    const parsedBases: ParsedBase[] = [];
+    const diskPaths: string[] = [];
+    const collidingPaths: string[] = [];
     const walk = async (directory: string): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true });
+      const visiblePaths: string[] = [];
       for (const entry of entries) {
         const absolutePath = path.join(directory, entry.name);
         const relativePathForPolicy = normalizeVaultRelativePath(
           path.relative(config.obsidianVaultPath!, absolutePath),
         );
-        if (
-          isVaultPathExcluded(relativePathForPolicy, this.vaultExclusionMatcher)
-        ) {
+        if (isVaultPathExcluded(relativePathForPolicy, this.vaultExclusionMatcher, entry.isDirectory()) ||
+          isVaultPathExcluded(normalizeVaultPathIdentity(relativePathForPolicy), this.vaultExclusionMatcher, entry.isDirectory())) {
           continue;
         }
+        visiblePaths.push(relativePathForPolicy);
         if (entry.isDirectory()) {
           await walk(absolutePath);
           continue;
         }
         if (!entry.isFile() || !entry.name.endsWith(".base")) continue;
-        const relativePath = path
-          .relative(config.obsidianVaultPath!, absolutePath)
-          .replace(/\\/gu, "/");
-        const content = await readFile(absolutePath, "utf8");
-        const parsed = load(content);
-        parsedBases.push({
-          id: relativePath,
-          path: relativePath,
-          name: path.basename(relativePath, ".base"),
-          config: isRecord(parsed) ? parsed : {},
-        });
+        diskPaths.push(relativePathForPolicy);
       }
+      collidingPaths.push(...findSiblingPathCollisions(visiblePaths));
     };
 
     if (!config.obsidianVaultPath) {
@@ -180,7 +113,15 @@ export class LocalBasesService {
     }
     await walk(config.obsidianVaultPath);
 
-    return parsedBases.sort((a, b) => a.path.localeCompare(b.path));
+    const inventory = indexVaultPathIdentities(diskPaths, collidingPaths);
+    const definitions: ParsedBase[] = [];
+    for (const [canonical, diskPath] of inventory.paths) {
+      const collision = inventory.collisionFor(canonical);
+      const parsed = !collision && diskPath ? load(await readFile(path.join(config.obsidianVaultPath, diskPath), "utf8")) : {};
+      definitions.push({ id: canonical, path: canonical, name: path.posix.basename(canonical, ".base"),
+        ...(collision ? { normalizationCollision: collision } : {}), config: isRecord(parsed) ? parsed : {} });
+    }
+    return definitions.sort((a, b) => a.path.localeCompare(b.path));
   }
 
   private async getParsedBase(
@@ -202,6 +143,10 @@ export class LocalBasesService {
         context,
       );
     }
+    if (base.normalizationCollision) {
+      throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this NFC Base path.",
+        { ...context, reasonCode: PATH_NORMALIZATION_COLLISION });
+    }
     return base;
   }
 
@@ -210,6 +155,7 @@ export class LocalBasesService {
       id: base.id,
       name: base.name,
       path: base.path,
+      ...(base.normalizationCollision ? { normalizationCollision: base.normalizationCollision } : {}),
     }));
     return {
       source: "local-fallback",
@@ -254,6 +200,7 @@ export class LocalBasesService {
       source: "local-fallback",
       id: base.id,
       path: base.path,
+      ...(base.normalizationCollision ? { normalizationCollision: base.normalizationCollision } : {}),
       name: base.name,
       properties,
       formulas: formulasConfig,
@@ -274,24 +221,55 @@ export class LocalBasesService {
 
   async queryBase(
     baseId: string,
-    request: BaseQueryRequest,
+    request: BaseQueryRequest & { property_only?: boolean },
     context: RequestContext,
   ): Promise<
-    Omit<BaseQueryResponse, "source" | "rows"> & {
+    BaseQueryResponse & {
       source: "local-fallback";
+      mode: "property-scan";
       rows: LocalBaseRow[];
+      pathNormalizationCollisions?: VaultPathCollision[];
+      pathNormalizationCollisionCount?: number;
       limitations: string[];
     }
   > {
+    const filter = compileBaseQueryFilter(request.filter, false);
+    if (request.property_only !== true) {
+      throw new McpError(
+        BaseErrorCode.SERVICE_UNAVAILABLE,
+        "Base query requires Obsidian.",
+        { ...context, reasonCode: "base_query_requires_obsidian", retryable: false },
+      );
+    }
+
     await this.getParsedBase(baseId, context);
-    await ensureCacheReady(this.vaultCacheService);
+    const sort = request.sort ?? [];
+    if (sort.some(({ prop }) => !isLocalBaseProperty(prop) || prop.startsWith("formula."))) {
+      throw new McpError(
+        BaseErrorCode.VALIDATION_ERROR,
+        "Unsupported local Base query sort.",
+        { ...context, reasonCode: "base_query_unsupported_local_input" },
+      );
+    }
+
     const rows: LocalBaseRow[] = [];
+    const collisions = new Map<string, VaultPathCollision>();
 
     for (const entry of this.vaultCacheService.getEntriesByPrefix()) {
       if (!entry.path.endsWith(".md")) continue;
+      if (entry.normalizationCollision) {
+        const collision = entry.normalizationCollision;
+        collisions.set(collision.path, collision);
+        if (!request.filter) rows.push({
+          file: { path: entry.path, name: path.posix.basename(entry.path, ".md"),
+            normalizationCollision: entry.normalizationCollision },
+          props: {},
+        });
+        continue;
+      }
       const cacheEntry = await this.vaultCacheService.getEntry(entry.path);
       if (!cacheEntry) continue;
-      const frontmatter = extractFrontmatter(cacheEntry.content);
+      const { frontmatter } = readMarkdownFrontmatter(cacheEntry.content);
       rows.push({
         file: {
           path: entry.path,
@@ -308,10 +286,9 @@ export class LocalBasesService {
       });
     }
 
-    const filtered = request.filter
-      ? rows.filter((row) => matchesFilter(row, request.filter!))
-      : rows;
-    const sort = request.sort ?? [];
+    const filtered = rows.filter((row) =>
+      filter.matches({ read: (key) => readProperty(row, key) }),
+    );
     const sorted = [...filtered].sort((a, b) => {
       for (const item of sort) {
         const direction = item.dir === "desc" ? -1 : 1;
@@ -331,13 +308,20 @@ export class LocalBasesService {
 
     return {
       source: "local-fallback",
+      mode: "property-scan",
       evaluate: false,
       total: filtered.length,
       page,
       rows: paged,
+      ...(collisions.size ? {
+        pathNormalizationCollisions: [...collisions.values()].slice(0, 25),
+        pathNormalizationCollisionCount: collisions.size,
+      } : {}),
       limitations: [
-        "Local fallback supports direct equality plus simple eq/ne/in/contains/gt/gte/lt/lte filters.",
-        "Base-level filters, view filters, formulas, and calculated properties are not evaluated.",
+        "Rows and total describe cached Markdown notes matched by the request's property filter.",
+        "Non-Markdown files are not listed.",
+        "Local fallback supports property tables, logical groups, simple comparisons, and truthy property filters.",
+        "Base filters, view rules (filters, grouping, order and limits), formulas and calculated properties are ignored.",
       ],
     };
   }

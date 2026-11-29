@@ -1,0 +1,206 @@
+{
+  "rename": {
+    "from": "T.md",
+    "to": "Renamed.md",
+    "dependent": "Source.md",
+    "before": "---\nrelated: [\"[[T]]\"]\nobj: {inner: \"[[T]]\"}\nfragment: \"[[T#A]]\"\n---\n\nText [[T]]\n\n%% [[T]] %%\n\n<span>[[T]]</span>\n\n[[T#A#B]]\n\n[[#Local]]\n\n# Local\n",
+    "after": "---\nrelated:\n  - \"[[Renamed]]\"\nobj:\n  inner: \"[[Renamed]]\"\nfragment: \"[[Renamed#A]]\"\n---\n\nText [[Renamed]]\n\n%% [[Renamed]] %%\n\n<span>[[Renamed]]</span>\n\n[[Renamed#A#B]]\n\n[[#Local]]\n\n# Local\n"
+  },
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "rename-links-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Probe.md",
+    "Ready.md",
+    "Source.md",
+    "T.md"
+  ],
+  "notes": {
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Source.md": {
+      "contentSha256": "21bf3b17fcbb518b69cad473a50a2ca2bec05148fb0dd4e7cc44e1636cb0e379",
+      "frontmatter": {
+        "related": [
+          "[[T]]"
+        ],
+        "obj": {
+          "inner": "[[T]]"
+        },
+        "fragment": "[[T#A]]"
+      },
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 6,
+              "col": 5,
+              "offset": 75
+            },
+            "end": {
+              "line": 6,
+              "col": 10,
+              "offset": 80
+            }
+          },
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 8,
+              "col": 3,
+              "offset": 85
+            },
+            "end": {
+              "line": 8,
+              "col": 8,
+              "offset": 90
+            }
+          },
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 10,
+              "col": 6,
+              "offset": 101
+            },
+            "end": {
+              "line": 10,
+              "col": 11,
+              "offset": 106
+            }
+          },
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 12,
+              "col": 0,
+              "offset": 115
+            },
+            "end": {
+              "line": 12,
+              "col": 9,
+              "offset": 124
+            }
+          },
+          "link": "T#A#B",
+          "original": "[[T#A#B]]",
+          "displayText": "T > A > B"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 14,
+              "col": 0,
+              "offset": 126
+            },
+            "end": {
+              "line": 14,
+              "col": 10,
+              "offset": 136
+            }
+          },
+          "link": "#Local",
+          "original": "[[#Local]]",
+          "displayText": "Local"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "related.0",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "key": "obj.inner",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "key": "fragment",
+          "link": "T#A",
+          "original": "[[T#A]]",
+          "displayText": "T > A"
+        }
+      ],
+      "resolved": {
+        "T.md": 7,
+        "Source.md": 1
+      },
+      "unresolved": {}
+    },
+    "T.md": {
+      "contentSha256": "f7dafe299ea3c47a60d2d5554014bf7eb4a703249d790eb12bffba989a1f8a6f",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [],
+  "corpusDigest": "fa5026a09b6b2e1fb7ed63d74f4de7ef303450b33a26d705f87234de25d9f0d7",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

@@ -60,6 +60,8 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "applyAllowed",
     "recoveryAllowed",
     "recoveryRef",
+    "replacesConcurrentEdit",
+    "restoredByPlanRef",
     "confirmation",
   ]) {
     if (receipt[key] !== undefined) result[key] = receipt[key];
@@ -67,6 +69,9 @@ function compactReceipt(value: unknown, toolName: string): unknown {
   for (const key of ["beforeProof", "afterProof"]) {
     const proof = receipt[key] as { kind: string; digest: string } | undefined;
     if (proof) result[key] = { kind: proof.kind, digest: proof.digest };
+  }
+  if ((receipt.backend as { kind?: string } | undefined)?.kind === "headless-filesystem") {
+    result.backend = receipt.backend;
   }
   const projection = receipt.projection as Record<string, unknown> | undefined;
   if (projection)

@@ -1,3 +1,4 @@
+import { normalizeVaultPathIdentity, type VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 /**
  * @fileoverview Core logic for the 'obsidian_list_notes' tool.
  * This module defines the input schema, response types, and processing logic for
@@ -7,9 +8,12 @@
 
 import path from "node:path";
 import { z } from "zod/v3";
+import { config } from "../../../config/index.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
+import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
+import { addLiveDiskPaths } from "../../../utils/obsidian/liveDiskPaths.js";
 import {
   logger,
   RequestContext,
@@ -109,12 +113,15 @@ interface FileTreeNode {
   name: string;
   type: "file" | "directory";
   children: FileTreeNode[];
+  vaultPath?: string;
+  diskPath?: string;
 }
 
 interface CompactFileEntry {
   path: string;
   name: string;
   type: "file" | "directory";
+  diskPath?: string;
 }
 
 /**
@@ -122,6 +129,8 @@ interface CompactFileEntry {
  */
 export interface ObsidianListNotesResponse {
   directoryPath: string;
+  pathNormalizationCollisions?: VaultPathCollision[];
+  pathNormalizationCollisionCount?: number;
   tree?: string;
   entries?: CompactFileEntry[];
   totalEntries: number;
@@ -191,10 +200,13 @@ function flattenTree(
       parentPath === "/" || parentPath === ""
         ? cleanName
         : path.posix.join(parentPath, cleanName);
+    const publicPath = node.vaultPath ?? entryPath;
+    const suffix = node.type === "directory" ? "/" : "";
     entries.push({
-      path: node.type === "directory" ? `${entryPath}/` : entryPath,
-      name: node.name,
+      path: publicPath + suffix,
+      name: path.posix.basename(publicPath) + suffix,
       type: node.type,
+      ...(node.diskPath !== undefined ? { diskPath: node.diskPath + suffix } : {}),
     });
     if (node.children.length > 0) {
       entries.push(...flattenTree(node.children, entryPath));
@@ -229,7 +241,7 @@ async function buildFileTree(
 
   let fileNames;
   try {
-    fileNames = await obsidianService.listFiles(dirPath, context);
+    fileNames = await obsidianService.listFiles(dirPath, context, "literal");
   } catch (error) {
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
@@ -324,7 +336,10 @@ export const processObsidianListNotes = async (
   );
 
   try {
-    const effectiveDirPath = dirPath === "" ? "/" : dirPath;
+    const effectiveDirPath = toVaultPath(dirPath) || "/";
+    if (effectiveDirPath.split("/").some((segment) => segment === "." || segment === "..")) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a vault path without dot segments.");
+    }
 
     // --- Step 1: Build the file tree recursively with retry for the initial call ---
     const buildTreeContext = {
@@ -335,6 +350,7 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
+    let usedCache = false;
     try {
       if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
@@ -349,6 +365,7 @@ export const processObsidianListNotes = async (
             { ...buildTreeContext, cacheStats: stats },
           );
         }
+        usedCache = true;
         fileTree = buildFileTreeFromCache(
           effectiveDirPath,
           params,
@@ -383,6 +400,7 @@ export const processObsidianListNotes = async (
           `Falling back to shared cache tree for ${effectiveDirPath}.`,
           { ...buildTreeContext, fallbackMode: "shared-cache" },
         );
+        usedCache = true;
         fileTree = buildFileTreeFromCache(
           effectiveDirPath,
           params,
@@ -393,6 +411,13 @@ export const processObsidianListNotes = async (
       }
     }
 
+    const collisions = usedCache ? vaultCacheService?.getPathNormalizationCollisions(effectiveDirPath) : undefined;
+    const diagnostics = collisions?.length ? {
+      pathNormalizationCollisions: collisions.slice(0, 25),
+      pathNormalizationCollisionCount: collisions.length,
+    } : {};
+    const responseDirectory = effectiveDirPath === (normalizeVaultSlashes(dirPath) || "/")
+      ? dirPathForLog : effectiveDirPath;
     // --- Step 2: Format the tree and count entries ---
     const formatContext = { ...context, operation: "formatResponse" };
     if (fileTree.length === 0) {
@@ -401,7 +426,8 @@ export const processObsidianListNotes = async (
         formatContext,
       );
       return {
-        directoryPath: dirPathForLog,
+        directoryPath: responseDirectory,
+        ...diagnostics,
         tree: "(empty or all items filtered)",
         totalEntries: 0,
         count: 0,
@@ -412,14 +438,18 @@ export const processObsidianListNotes = async (
 
     const { tree, count } = formatTree(fileTree);
     if (params.responseMode === "compact") {
-      const allEntries = flattenTree(fileTree, dirPathForLog);
+      const allEntries = flattenTree(fileTree, responseDirectory);
       const offset = parseCursor(params.cursor);
       const limit = params.limit ?? 100;
       const entries = allEntries.slice(offset, offset + limit);
+      if (!usedCache) {
+        await addLiveDiskPaths(config.obsidianVaultPath, entries);
+      }
       const nextOffset = offset + entries.length;
       const hasMore = nextOffset < allEntries.length;
       return {
-        directoryPath: dirPathForLog,
+        directoryPath: responseDirectory,
+        ...diagnostics,
         entries,
         totalEntries: allEntries.length,
         count: entries.length,
@@ -432,7 +462,8 @@ export const processObsidianListNotes = async (
 
     // --- Step 3: Construct and return the response ---
     const response: ObsidianListNotesResponse = {
-      directoryPath: dirPathForLog,
+      directoryPath: responseDirectory,
+        ...diagnostics,
       tree: tree.trimEnd(), // Remove trailing newline
       totalEntries: count,
       responseMode: "tree",
@@ -478,7 +509,7 @@ function buildFileTreeFromCache(
   params: ObsidianListNotesInput,
   vaultCacheService: VaultCacheService,
 ): FileTreeNode[] {
-  const effectiveDirPath = dirPath === "" ? "/" : dirPath;
+  const effectiveDirPath = dirPath === "" ? "/" : normalizeVaultPathIdentity(dirPath);
   const normalizedPrefix =
     effectiveDirPath === "/"
       ? "/"
@@ -533,8 +564,15 @@ function buildFileTreeFromCache(
         ? Math.max(segments.length - 1, 0)
         : Math.min(params.recursionDepth + 1, Math.max(segments.length - 1, 0));
 
+    const identityParts = entry.path.slice(1).split("/");
+    const diskParts = "diskPath" in entry ? entry.diskPath?.slice(1).split("/") : undefined;
     for (let index = 0; index < maxDirectoryDepth; index++) {
       const directoryNode = getOrCreateDirectory(currentLevel, segments[index]);
+      const depth = identityParts.length - segments.length + index + 1;
+      if (diskParts && diskParts.length === identityParts.length) {
+        const diskDirectory = diskParts.slice(0, depth).join("/");
+        if (diskDirectory !== identityParts.slice(0, depth).join("/")) directoryNode.diskPath = diskDirectory;
+      }
       currentLevel = directoryNode.children;
     }
 
@@ -558,6 +596,7 @@ function buildFileTreeFromCache(
         name: fileName,
         type: "file",
         children: [],
+        ...("diskPath" in entry && entry.diskPath ? { diskPath: entry.diskPath.replace(/^\//u, "") } : {}),
       });
     }
   }

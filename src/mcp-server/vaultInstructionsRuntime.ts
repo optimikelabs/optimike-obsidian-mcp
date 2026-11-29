@@ -2,6 +2,9 @@ import { config } from "../config/index.js";
 import type { ObsidianRestApiService } from "../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../services/obsidianRestAPI/vaultCache/index.js";
 import { OperonService } from "../services/operon/service.js";
+import { filesystemOperonService } from "../services/operon/filesystemService.js";
+import { FilesystemOperonMutations } from "../services/operon/filesystemMutations.js";
+import type { GovernedNoteReplaceRuntime } from "./tools/governedNoteReplaceTools/runtime.js";
 import {
   filesystemInstructionsSource,
   InstructionProbeLimiter,
@@ -12,6 +15,7 @@ import {
   type VaultInstructionsSource,
 } from "../services/vaultInstructions.js";
 import { VaultInstructionsSealJournal } from "../services/vaultInstructionsSeal.js";
+import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath } from "../services/vaultPathIdentity.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { logger, requestContextService } from "../utils/index.js";
 import type { VaultInstructionsRuntime } from "./vaultInstructionsGate.js";
@@ -26,6 +30,7 @@ let runtimeKey: unknown;
 export function defaultVaultInstructionsRuntime(
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService: VaultCacheService | undefined,
+  notes?: GovernedNoteReplaceRuntime,
 ): VaultInstructionsRuntime | undefined {
   const key = obsidianService ?? vaultCacheService ?? "none";
   if (runtime && runtimeKey === key) return runtime;
@@ -69,6 +74,12 @@ export function defaultVaultInstructionsRuntime(
   let seals: VaultInstructionsSealJournal | undefined;
   let sealsFailed = false;
   let operon: OperonService | undefined;
+  const headlessVaultRoot = config.obsidianRuntimeMode === "headless-filesystem"
+    ? config.obsidianVaultPath
+    : undefined;
+  const filesystemOperon = config.obsidianRuntimeMode === "headless-filesystem" && vaultCacheService && notes?.isFilesystem
+    ? filesystemOperonService(vaultCacheService) : undefined;
+  const filesystemWriter = filesystemOperon && notes ? new FilesystemOperonMutations(filesystemOperon, notes) : undefined;
   runtime = {
     settings: {
       defaultMode: config.vaultInstructionsMode,
@@ -91,17 +102,28 @@ export function defaultVaultInstructionsRuntime(
     },
     assetFolder: config.assetFolder,
     resolveOperonTaskPath: async (operonId) => {
-      operon ??= new OperonService();
-      const result = (await operon.getTask({ operonId })) as {
+      const service = filesystemOperon ?? (operon ??= new OperonService());
+      const result = (await service.getTask({ operonId, forceRefresh: Boolean(filesystemOperon) })) as {
         task?: { path?: unknown };
       };
       return typeof result?.task?.path === "string" ? result.task.path : undefined;
     },
+    resolveOperonRecoveryPath: filesystemWriter ? ref => filesystemWriter.recoveryPath(ref) : undefined,
     resolveOperonFileTaskFolder: async () => {
       operon ??= new OperonService();
       return operon.configuredFileTaskFolder();
     },
     refreshCachedInstructionFile: refresh,
+    assertWritablePathIdentity: headlessVaultRoot ? async (vaultPath) => {
+      try {
+        await resolveUniqueVaultDiskPath(headlessVaultRoot, vaultPath);
+      } catch (error) {
+        if (error instanceof McpError && error.details?.reasonCode === PATH_NORMALIZATION_COLLISION) {
+          throw error;
+        }
+        // The tools retain their normal path validation and filesystem errors.
+      }
+    } : undefined,
   };
   runtimeKey = key;
   return runtime;
