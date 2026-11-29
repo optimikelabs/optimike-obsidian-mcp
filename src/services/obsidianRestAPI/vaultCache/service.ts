@@ -24,6 +24,7 @@ import {
   retryWithDelay,
 } from "../../../utils/index.js";
 import { NoteJson, ObsidianRestApiService } from "../index.js";
+import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, resolveUniqueVaultDiskPath, type VaultPathCollision } from "../../vaultPathIdentity.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import {
   applyWalSizeLimit,
@@ -46,6 +47,9 @@ export interface CacheIndexEntry {
   size: number;
   hash: string;
 }
+
+type VisibleCacheIndexEntry = (CacheIndexEntry & { normalizationCollision?: never }) |
+  { path: string; normalizationCollision: VaultPathCollision };
 
 type CacheRow = CacheIndexEntry & { content: string };
 type CacheRefreshSource = "rest" | "filesystem";
@@ -158,6 +162,9 @@ export class VaultCacheService {
   );
   private isCacheReady = false;
   private isBuilding = false;
+  private filesystemProjection?: ReturnType<typeof indexVaultPathIdentities>;
+  private filesystemInventory = false;
+  private filesystemCollidingPaths: string[] = [];
   private lastRefreshStartedAt: number | null = null;
   private lastRefreshCompletedAt: number | null = null;
   private lastRefreshDurationMs: number | null = null;
@@ -183,6 +190,20 @@ export class VaultCacheService {
     this.db = this.initializeDatabase();
     this.ensureMetadata();
     this.loadMetadataSnapshot();
+    this.filesystemInventory = this.readMetadataValue("last_refresh_source") === "filesystem";
+    if (this.filesystemInventory) {
+      const storedPaths = this.readMetadataValue("filesystem_colliding_paths");
+      try {
+        const paths: unknown = storedPaths === undefined ? undefined : JSON.parse(storedPaths);
+        if (!Array.isArray(paths) || !paths.every(item => typeof item === "string")) {
+          this.isCacheReady = false;
+        } else {
+          this.filesystemCollidingPaths = paths;
+        }
+      } catch {
+        this.isCacheReady = false;
+      }
+    }
     logger.info(
       "VaultCacheService initialized with persistent shared store.",
       requestContextService.createRequestContext({
@@ -296,17 +317,19 @@ export class VaultCacheService {
   }
 
   public getCachedFileCount(): number {
-    return this.metadataCache.size;
+    return this.pathProjection()?.paths.size ?? this.metadataCache.size;
   }
 
   public getStats(): Record<string, unknown> {
     const eventCache = this.eventSupervisor?.snapshot() ?? {
       state: config.obsidianCacheEventsEnabled ? "not_applicable" : "disabled",
     };
+    const collisionCount = this.pathProjection()?.collisions.size ?? 0;
     return {
       eventCache,
       dbPath: config.obsidianSharedCacheDbPath,
       refreshSource: this.readMetadataValue("last_refresh_source"),
+      ...(collisionCount ? { pathNormalizationCollisionCount: collisionCount } : {}),
       configuredRefreshSource: config.obsidianCacheSource,
       refreshConcurrency: config.obsidianCacheConcurrency,
       vaultExcludePatterns: config.obsidianVaultExcludePatterns,
@@ -375,29 +398,49 @@ export class VaultCacheService {
     await this.refreshCache(true);
   }
 
-  public findMatchingPath(filePath: string): string | undefined {
-    const normalizedInput = normalizeDirPath(filePath);
-    if (this.metadataCache.has(normalizedInput)) {
-      return normalizedInput;
-    }
+  private pathProjection() {
+    if (!this.filesystemInventory) return undefined;
+    return this.filesystemProjection ??= indexVaultPathIdentities(this.metadataCache.keys(), this.filesystemCollidingPaths);
+  }
 
-    const normalized = normalizedInput.toLowerCase();
-    for (const candidate of this.metadataCache.keys()) {
-      if (candidate.toLowerCase() === normalized) {
-        return candidate;
-      }
+  public getPathNormalizationCollisions(prefix = "/"): VaultPathCollision[] {
+    const scope = normalizeVaultPathIdentity(normalizeDirPath(prefix)).replace(/\/$/u, "");
+    const collisions = this.pathProjection()?.collisions.values() ?? [];
+    return [...collisions].filter(collision =>
+      collision.path === scope || collision.path.startsWith(scope + "/") || scope.startsWith(collision.path + "/"));
+  }
+
+  public getPathNormalizationCollision(filePath: string): VaultPathCollision | undefined {
+    return this.pathProjection()?.collisionFor(normalizeDirPath(filePath));
+  }
+
+  public findMatchingPath(filePath: string): string | undefined {
+    const input = normalizeDirPath(filePath);
+    const projection = this.pathProjection();
+    const normalizedInput = projection ? normalizeVaultPathIdentity(input) : input;
+    const paths = projection?.paths ?? this.metadataCache;
+    if (paths.has(normalizedInput)) return normalizedInput;
+
+    const folded = normalizedInput.toLowerCase();
+    for (const candidate of paths.keys()) {
+      if (candidate.toLowerCase() === folded) return candidate;
     }
     return undefined;
   }
 
-  public getEntriesByPrefix(prefix?: string): CacheIndexEntry[] {
+  public getEntriesByPrefix(prefix?: string): VisibleCacheIndexEntry[] {
+    const projection = this.pathProjection();
     const normalizedPrefix = prefix ? normalizeDirPath(prefix) : undefined;
-    return [...this.metadataCache.values()].filter((entry) => {
-      if (!normalizedPrefix || normalizedPrefix === "/") {
-        return true;
-      }
-      return entry.path.startsWith(normalizedPrefix);
-    });
+    const scope = projection && normalizedPrefix ? normalizeVaultPathIdentity(normalizedPrefix) : normalizedPrefix;
+    if (!projection) return [...this.metadataCache.values()].filter(entry => !scope || entry.path.startsWith(scope));
+    const entries: VisibleCacheIndexEntry[] = [];
+    for (const [identity, diskPath] of projection.paths) {
+      if (scope && !identity.startsWith(scope)) continue;
+      const collision = projection.collisionFor(identity);
+      if (collision) entries.push({ path: identity, normalizationCollision: collision });
+      else if (diskPath) entries.push({ ...this.metadataCache.get(diskPath)!, path: identity });
+    }
+    return entries;
   }
 
   public async getEntry(filePath: string): Promise<CacheEntry | undefined> {
@@ -406,6 +449,14 @@ export class VaultCacheService {
       isVaultPathExcluded(filePath, this.vaultExclusionMatcher)
     )
       return undefined;
+    const projection = this.pathProjection();
+    if (projection) {
+      const identity = normalizeVaultPathIdentity(normalizedCacheFilePath(filePath)!);
+      if (projection.collisionFor(identity)) return undefined;
+      const physical = projection.paths.get(identity);
+      if (!physical) return undefined;
+      filePath = physical;
+    }
     const cached = this.contentHotCache.get(filePath);
     if (cached) {
       this.touchHotCache(filePath, cached);
@@ -497,11 +548,18 @@ export class VaultCacheService {
             this.deleteRow(normalizedPath);
             return { ok: true, disposition: "excluded" };
           }
+          let diskPath = normalizedPath;
+          const previousDiskPath = this.pathProjection()?.paths.get(normalizeVaultPathIdentity(normalizedPath));
           try {
             const source = await this.pickRefreshSource();
+            const root = source === "filesystem" ? getVaultRoot() : undefined;
+            if (root) {
+              const absolute = await resolveUniqueVaultDiskPath(root, normalizedPath.slice(1));
+              diskPath = vaultRelativePathFromAbsolute(absolute, root);
+            }
             // Local REST can briefly miss a just-written file before indexing.
             // Preserve the legacy bounded retries; never retry arbitrary failures.
-            const read = () => this.readCacheRow(normalizedPath, source, context);
+            const read = () => this.readCacheRow(diskPath, source, context);
             const row = source === "rest"
               ? await retryWithDelay(read, {
                   operationName: "proactiveCacheUpdate",
@@ -513,6 +571,9 @@ export class VaultCacheService {
                      error.code === BaseErrorCode.SERVICE_UNAVAILABLE),
                 })
               : await read();
+            if (source === "filesystem" && previousDiskPath && previousDiskPath !== diskPath) {
+              this.deleteRow(previousDiskPath);
+            }
             this.upsertRow(row);
             return { ok: true, disposition: "updated" };
           } catch (error) {
@@ -521,7 +582,8 @@ export class VaultCacheService {
                 error.code === BaseErrorCode.NOT_FOUND) ||
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
             if (missing) {
-              this.deleteRow(normalizedPath);
+              this.deleteRow(diskPath);
+              if (previousDiskPath && previousDiskPath !== diskPath) this.deleteRow(previousDiskPath);
               return { ok: true, disposition: "absent" };
             }
             this.incrementalFailures++;
@@ -736,10 +798,10 @@ export class VaultCacheService {
       this.upsertMetadataValue("refresh_state", "building");
       const startTime = Date.now();
       const refreshSource = await this.pickRefreshSource();
-      const remoteFiles =
-        refreshSource === "filesystem"
-          ? await this.listAllMarkdownFilesFromFilesystem(context)
-          : await this.listAllMarkdownFiles("/", context);
+      const filesystem = refreshSource === "filesystem"
+        ? await this.listAllMarkdownFilesFromFilesystem(context)
+        : undefined;
+      const remoteFiles = filesystem?.markdownFiles ?? await this.listAllMarkdownFiles("/", context);
       const remoteFileSet = new Set(remoteFiles);
       const cachedFileSet = new Set(this.metadataCache.keys());
 
@@ -878,11 +940,17 @@ export class VaultCacheService {
         if (this.isCacheReady) {
           this.upsertMetadataValue("last_refresh_at", String(Date.now()));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
+          this.upsertMetadataValue("filesystem_colliding_paths", JSON.stringify(filesystem?.collidingPaths ?? []));
         }
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
+      }
+      if (this.isCacheReady) {
+        this.filesystemInventory = refreshSource === "filesystem";
+        this.filesystemCollidingPaths = filesystem?.collidingPaths ?? [];
+        this.filesystemProjection = undefined;
       }
       logger.info(
         `${
@@ -930,6 +998,7 @@ export class VaultCacheService {
       "SELECT path, ctime, mtime, size, hash FROM file_cache ORDER BY path ASC",
     );
     const rows = stmt.all() as unknown as CacheIndexEntry[];
+    this.filesystemProjection = undefined;
     this.metadataCache.clear();
     for (const row of rows) {
       if (
@@ -996,6 +1065,7 @@ export class VaultCacheService {
       size: row.size,
       hash: row.hash,
     };
+    if (!this.metadataCache.has(row.path)) this.filesystemProjection = undefined;
     this.metadataCache.set(row.path, indexEntry);
     this.touchHotCache(row.path, {
       content: row.content,
@@ -1037,7 +1107,7 @@ export class VaultCacheService {
   private deleteRow(filePath: string): void {
     const stmt = this.db.prepare("DELETE FROM file_cache WHERE path = ?");
     stmt.run(filePath);
-    this.metadataCache.delete(filePath);
+    if (this.metadataCache.delete(filePath)) this.filesystemProjection = undefined;
     this.contentHotCache.delete(filePath);
   }
 
@@ -1140,13 +1210,11 @@ export class VaultCacheService {
 
   private async listAllMarkdownFilesFromFilesystem(
     context: RequestContext,
-  ): Promise<string[]> {
+  ): Promise<{ markdownFiles: string[]; collidingPaths: string[] }> {
     const vaultRoot = getVaultRoot();
-    if (!vaultRoot) {
-      return [];
-    }
-
     const markdownFiles: string[] = [];
+    const collidingPaths: string[] = [];
+    if (!vaultRoot) return { markdownFiles, collidingPaths };
     const walk = async (directory: string): Promise<void> => {
       let entries: Dirent[];
       try {
@@ -1163,14 +1231,17 @@ export class VaultCacheService {
         throw new Error("inventory_incomplete");
       }
 
+      const visiblePaths: string[] = [];
       for (const entry of entries) {
         const relativePath = normalizeVaultRelativePath(
           path.relative(vaultRoot, path.join(directory, entry.name)),
         );
-        if (isVaultPathExcluded(relativePath, this.vaultExclusionMatcher)) {
+        if (isVaultPathExcluded(relativePath, this.vaultExclusionMatcher) ||
+            isVaultPathExcluded(normalizeVaultPathIdentity(relativePath), this.vaultExclusionMatcher)) {
           continue;
         }
         const fullPath = path.join(directory, entry.name);
+        visiblePaths.push(vaultRelativePathFromAbsolute(fullPath, vaultRoot));
         if (entry.isDirectory()) {
           await walk(fullPath);
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
@@ -1179,10 +1250,11 @@ export class VaultCacheService {
           );
         }
       }
+      collidingPaths.push(...findSiblingPathCollisions(visiblePaths));
     };
 
     await walk(vaultRoot);
     markdownFiles.sort((a, b) => a.localeCompare(b));
-    return markdownFiles;
+    return { markdownFiles, collidingPaths };
   }
 }

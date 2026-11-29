@@ -1,0 +1,105 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
+
+export const PATH_NORMALIZATION_COLLISION = "path_normalization_collision";
+
+/** Identity for already decoded vault paths. Case and whitespace remain distinct. */
+export function normalizeVaultPathIdentity(value: string): string {
+  return value.normalize("NFC");
+}
+
+export type VaultPathCollision = {
+  code: typeof PATH_NORMALIZATION_COLLISION;
+  path: string;
+  diskPaths: string[];
+};
+
+function prefixes(value: string): string[] {
+  const parts = value.split("/");
+  return parts.flatMap((part, index) => part ? [parts.slice(0, index + 1).join("/")] : []);
+}
+
+/** Collect the physical spellings that share a name within one directory. */
+export function findSiblingPathCollisions(paths: string[]): string[] {
+  const aliases = new Map<string, string[]>();
+  for (const diskPath of paths) {
+    const identity = normalizeVaultPathIdentity(diskPath);
+    let siblings = aliases.get(identity);
+    if (!siblings) aliases.set(identity, siblings = []);
+    siblings.push(diskPath);
+  }
+  return [...aliases.values()].filter(siblings => siblings.length > 1).flat();
+}
+
+/** Project an inventory to Desktop identities while retaining physical spellings. */
+export function indexVaultPathIdentities(diskPaths: Iterable<string>, otherDiskPaths: Iterable<string> = []) {
+  const paths = new Map<string, string | null>();
+  const spellings = new Map<string, string>();
+  const collisions = new Map<string, VaultPathCollision>();
+  const addSpellings = (diskPath: string) => {
+    for (const diskPrefix of prefixes(diskPath)) {
+      const prefix = normalizeVaultPathIdentity(diskPrefix);
+      const previousPrefix = spellings.get(prefix);
+      if (previousPrefix === undefined) spellings.set(prefix, diskPrefix);
+      else if (previousPrefix !== diskPrefix) {
+        let collision = collisions.get(prefix);
+        if (!collision) {
+          collision = { code: PATH_NORMALIZATION_COLLISION, path: prefix, diskPaths: [previousPrefix] };
+          collisions.set(prefix, collision);
+        }
+        if (!collision.diskPaths.includes(diskPrefix)) collision.diskPaths.push(diskPrefix);
+      }
+    }
+  }
+  for (const diskPath of diskPaths) {
+    const identity = normalizeVaultPathIdentity(diskPath);
+    const previous = paths.get(identity);
+    if (previous === undefined) paths.set(identity, diskPath);
+    else if (previous !== diskPath) paths.set(identity, null);
+    addSpellings(diskPath);
+  }
+  for (const diskPath of otherDiskPaths) addSpellings(diskPath);
+  for (const collision of collisions.values()) collision.diskPaths.sort();
+  return {
+    paths,
+    collisions,
+    collisionFor(value: string) {
+      if (collisions.size === 0) return undefined;
+      for (const prefix of prefixes(normalizeVaultPathIdentity(value)).reverse()) {
+        const collision = collisions.get(prefix);
+        if (collision) return collision;
+      }
+      return undefined;
+    },
+  };
+}
+
+/**
+ * Guard a write against current disk siblings, including directories absent
+ * from a Markdown index. The caller still owns its containment and CAS checks.
+ */
+export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+  const parts = relative.split("/");
+  if (parts.some(part => !part || part === "." || part === ".." || /[\\:\u0000-\u001f]/u.test(part))) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
+  }
+  let current = path.resolve(root);
+  for (let index = 0; index < parts.length; index++) {
+    const name = parts[index];
+    const identity = normalizeVaultPathIdentity(name);
+    const entries = await readdir(current, { withFileTypes: true });
+    const matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+    if (matches.length > 1) {
+      throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this NFC vault path.",
+        { reasonCode: PATH_NORMALIZATION_COLLISION });
+    }
+    const entry = matches[0];
+    if (!entry) return path.join(current, ...parts.slice(index));
+    if (entry.isSymbolicLink()) {
+      throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
+    }
+    current = path.join(current, entry.name);
+  }
+  return current;
+}

@@ -56,6 +56,8 @@ import {
   type VaultFileReadResult,
   type VaultTagLocation,
 } from "../services/vaultFileService.js";
+import { PATH_NORMALIZATION_COLLISION } from "../services/vaultPathIdentity.js";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { assertWriteAllowed } from "../services/writePolicy.js";
 import { ExternalRootsService } from "../services/externalRootsService.js";
 import { NOTE_NAME_RULES_DESCRIPTION, NOTE_NAME_RULES_VERSION, checkNoteName } from "../services/noteNameRules.js";
@@ -650,6 +652,7 @@ function registerHeadlessGuardedWriteTools(
       });
       if (params.operation === "index" || params.operation === "audit") {
         const entries = vaultCacheService?.getEntriesByPrefix("") ?? [];
+        const collisions = vaultCacheService?.getPathNormalizationCollisions() ?? [];
         const counts = new Map<string, { files: number; paths: string[] }>();
         const files = [];
         for (const entry of entries) {
@@ -697,6 +700,10 @@ function registerHeadlessGuardedWriteTools(
                   source: "filesystem-cache",
                   tags,
                   files: params.operation === "audit" ? files : undefined,
+                  ...(collisions.length ? {
+                    pathNormalizationCollisions: collisions.slice(0, 25),
+                    pathNormalizationCollisionCount: collisions.length,
+                  } : {}),
                   limitations: [
                     "The index is built from Markdown files in the shared cache.",
                     "It does not evaluate Obsidian plugin-specific tag behavior.",
@@ -725,6 +732,10 @@ function registerHeadlessGuardedWriteTools(
         const candidates = [];
         for (const entry of entries) {
           if (path.extname(entry.path).toLowerCase() !== ".md") continue;
+          if (entry.normalizationCollision) {
+            throw new McpError(BaseErrorCode.CONFLICT, "A tag rename cannot inspect ambiguous note paths.",
+              { reasonCode: PATH_NORMALIZATION_COLLISION });
+          }
           const content =
             (await vaultCacheService?.getEntry(entry.path))?.content ?? "";
           if (extractMarkdownTags(content).allTags.includes(fromTag)) {
@@ -911,7 +922,7 @@ function registerHeadlessGuardedWriteTools(
         // Same name rule as the real move, so a dry run does not promise a refused name.
         await vaultFileService.assertNewFileName(
           params.targetPath,
-          vaultFileService.resolveVaultPath(params.targetPath, context),
+          await vaultFileService.resolveUniqueVaultPath(params.targetPath, context),
         );
         return {
           content: [
@@ -1158,7 +1169,7 @@ function registerHeadlessGuardedWriteTools(
             if (params.operation !== "batch_delete") {
               await vaultFileService.assertNewFileName(
                 targetPath!,
-                vaultFileService.resolveVaultPath(targetPath!, context),
+                await vaultFileService.resolveUniqueVaultPath(targetPath!, context),
               );
             }
             results.push({

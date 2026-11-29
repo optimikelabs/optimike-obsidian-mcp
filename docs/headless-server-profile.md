@@ -15,6 +15,28 @@ This profile is for a dedicated server or copied Sync vault. It keeps the stable
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Do not claim Desktop parity. Move/delete, frontmatter or inline tags, batch frontmatter, minimal Bases writes, format validation, and minimal Canvas helpers exist as bounded filesystem/local features, not as Obsidian Desktop behavior.
 
+## Unicode path identity
+
+Filesystem inventory, note reads, global search, Tasks and local Bases rows
+use NFC vault-relative identities. The Obsidian Desktop 1.15.1 oracle on ext4
+verified that the composed and decomposed spellings of the same path appear
+once under the composed identity. A single decomposed path from Sync is read
+at its original disk spelling and displayed in NFC.
+
+When multiple disk spellings share an identity, reads show one canonical
+path and report the competing spellings with `path_normalization_collision`.
+A direct read returns the NFC path and null content. Search, Tasks, and
+filtered local Bases queries leave ambiguous content out of their results
+and report the collision. An unfiltered local Bases query can show the
+identity with empty properties. A collision on an ancestor directory also
+makes its descendants ambiguous.
+
+The Desktop content choice was observed only on ext4 and may vary by
+filesystem. Headless withholds the content of every competing entry.
+Filesystem mutations recheck the target and every ancestor and refuse
+with `path_normalization_collision` until the disk entries are disambiguated.
+The native oracle verifies path identity on the synthetic ext4 vault.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

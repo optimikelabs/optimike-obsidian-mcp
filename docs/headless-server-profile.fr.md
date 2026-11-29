@@ -17,6 +17,30 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Ne pas promettre la parité Desktop. Move/delete, tags frontmatter ou inline, batch frontmatter, écritures Bases minimales, validation de format et helpers Canvas minimaux existent comme fonctions filesystem/locales bornées, pas comme comportement Obsidian Desktop.
 
+## Identité Unicode des chemins
+
+L’inventaire du disque, la lecture des notes, la recherche globale, Tasks et
+les lignes des Bases locales utilisent des chemins relatifs en NFC. L’oracle
+Obsidian Desktop 1.15.1 sur ext4 a vérifié que deux graphies, composée et
+décomposée, du même chemin apparaissent une seule fois sous la forme composée.
+Un chemin décomposé unique reçu via Sync est lu avec sa graphie sur disque
+et affiché en NFC.
+
+Quand plusieurs graphies partagent la même identité, les lectures affichent
+un seul chemin canonique et signalent les graphies concurrentes avec
+`path_normalization_collision`. La lecture directe renvoie le chemin NFC
+avec un contenu nul. La recherche, Tasks et les requêtes Bases locales
+filtrées écartent le contenu ambigu et signalent la collision. Une requête
+Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
+Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.
+
+Le choix du contenu par Desktop a été observé uniquement sur ext4 et peut
+varier selon le système de fichiers. Le mode headless ne renvoie le contenu
+d’aucune des entrées concurrentes. Les écritures sur disque vérifient de
+nouveau la cible et tous ses ancêtres, puis refusent avec
+`path_normalization_collision` tant que les entrées sont ambiguës.
+L’oracle natif vérifie l’identité des chemins sur un coffre synthétique ext4.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.

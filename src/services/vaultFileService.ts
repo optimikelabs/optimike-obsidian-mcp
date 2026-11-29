@@ -16,6 +16,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "./vaultPathIdentity.js";
 
 export type VaultFileReadResult = {
   path: string;
@@ -154,6 +155,18 @@ export class VaultFileService {
     return absolutePath;
   }
 
+  async resolveUniqueVaultPath(filePath: string, context: RequestContext): Promise<string> {
+    const absolute = this.resolveVaultPath(filePath, context);
+    const relative = path.relative(this.vaultRoot, absolute).split(path.sep).join("/");
+    return resolveUniqueVaultDiskPath(this.vaultRoot, relative);
+  }
+
+  private async assertSameDiskPath(filePath: string, expected: string, context: RequestContext): Promise<void> {
+    if (await this.resolveUniqueVaultPath(filePath, context) !== expected) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The vault path spelling changed before publication.", context);
+    }
+  }
+
   /**
    * A file that does not exist yet gets a NEW name: apply the shared
    * cross-platform rule and refuse a case/Unicode-folded sibling. Existing
@@ -257,14 +270,14 @@ export class VaultFileService {
     filePath: string,
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
     await this.assertRealPathInsideVault(absolutePath, context);
     const [content, fileStat] = await Promise.all([
       readFile(absolutePath, "utf8"),
       stat(absolutePath),
     ]);
     return {
-      path: filePath.replace(/\\/g, "/").replace(/^\/+/u, ""),
+      path: normalizeVaultPathIdentity(path.relative(this.vaultRoot, absolutePath).split(path.sep).join("/")),
       content,
       ctime: Math.round(fileStat.ctimeMs),
       mtime: Math.round(fileStat.mtimeMs),
@@ -278,7 +291,7 @@ export class VaultFileService {
     content: string,
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
     await this.assertNewFileName(filePath, absolutePath);
     await this.assertParentRealPathInsideVault(absolutePath, context);
     await mkdir(path.dirname(absolutePath), { recursive: true });
@@ -286,6 +299,7 @@ export class VaultFileService {
     const tempPath = `${absolutePath}.${process.pid}.${Date.now()}.tmp`;
     try {
       await writeFile(tempPath, content, "utf8");
+      await this.assertSameDiskPath(filePath, absolutePath, context);
       await rename(tempPath, absolutePath);
     } catch (error) {
       await rm(tempPath, { force: true });
@@ -560,8 +574,8 @@ export class VaultFileService {
   ): Promise<{ previous: VaultFileReadResult; result: VaultFileReadResult }> {
     const previous = await this.read(sourcePath, context);
     this.assertWritePreconditions(previous, preconditions, context);
-    const sourceAbsolutePath = this.resolveVaultPath(sourcePath, context);
-    const targetAbsolutePath = this.resolveVaultPath(targetPath, context);
+    const sourceAbsolutePath = await this.resolveUniqueVaultPath(sourcePath, context);
+    const targetAbsolutePath = await this.resolveUniqueVaultPath(targetPath, context);
     await this.assertRealPathInsideVault(sourceAbsolutePath, context);
     await this.assertNewFileName(targetPath, targetAbsolutePath);
     await mkdir(path.dirname(targetAbsolutePath), { recursive: true });
@@ -585,6 +599,8 @@ export class VaultFileService {
       }
     }
 
+    await this.assertSameDiskPath(sourcePath, sourceAbsolutePath, context);
+    await this.assertSameDiskPath(targetPath, targetAbsolutePath, context);
     await rename(sourceAbsolutePath, targetAbsolutePath);
     return {
       previous,
@@ -599,8 +615,9 @@ export class VaultFileService {
   ): Promise<VaultFileReadResult> {
     const current = await this.read(filePath, context);
     this.assertWritePreconditions(current, preconditions, context);
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
     await this.assertRealPathInsideVault(absolutePath, context);
+    await this.assertSameDiskPath(filePath, absolutePath, context);
     await rm(absolutePath, { force: false });
     return current;
   }
