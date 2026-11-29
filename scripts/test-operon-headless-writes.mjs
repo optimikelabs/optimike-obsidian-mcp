@@ -373,6 +373,30 @@ async function replaySchedule() {
 async function replayWorkflows() {
   const client = await start("headless-filesystem", "full");
   const capture = scheduleCapture.operon;
+  const registryPath = ".obsidian/plugins/operon/state/repeat-series.json";
+  async function useNativeRegistryBaseline(native, seriesId) {
+    const { before, after } = native.registry;
+    assert.notEqual(after, before, "the native effect changes the registry");
+    const previous = before === null ? { version: 5, series: {} } : JSON.parse(before);
+    const next = JSON.parse(after);
+    assert.equal(previous.version, 5);
+    assert.equal(next.version, 5);
+    const { [seriesId]: previousSeries, ...previousOthers } = previous.series;
+    const { [seriesId]: nextSeries, ...nextOthers } = next.series;
+    assert.deepEqual(previousOthers, nextOthers, "unrelated series are preserved");
+    assert.deepEqual(previousSeries ?? null, native.series.before);
+    assert.deepEqual(nextSeries, native.series.after);
+    const target = path.join(vault, registryPath);
+    if (before === null) await rm(target, { force: true });
+    else {
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, before);
+    }
+    return async () => {
+      if (before === null) await assert.rejects(read(registryPath), { code: "ENOENT" });
+      else await bytes(registryPath, before);
+    };
+  }
   assert.equal(capture.cases.length, scheduleCorpus.operon.cases.length);
   for (const [index, scenario] of scheduleCorpus.operon.cases.entries()) {
     const native = capture.cases[index];
@@ -404,15 +428,24 @@ async function replayWorkflows() {
       await bytes(scenario.path, native.after);
     } else if (scenario.operation === "transition") {
       assert.equal(native.outcome, "committed");
+      const unchanged = await useNativeRegistryBaseline(native, scenario.seriesId);
+      const { baseTemporalTemplate: slot } = native.series.after;
+      assert.equal(slot.mode, "timed");
+      assert.deepEqual([slot.startTime, slot.endTime], ["01:30:00", "03:30:00"]);
       assert.match(native.after, /datetimeStart:: 2026-03-29T01:30:00/);
       assert.match(native.after, /datetimeEnd:: 2026-03-29T03:30:00/);
-      const refusal = await rejects(client, "operon_transition_task", payload(row, key, { intent: "complete" }), "SERVICE_UNAVAILABLE");
-      assert.equal(refusal.reason, "operon_filesystem_live_required");
-      await bytes(scenario.path, native.before);
+      assert.notEqual(native.series.after.updatedAt, native.series.before?.updatedAt);
+      for (const dryRun of [true, false]) {
+        const request = payload(row, key + "-" + dryRun, { intent: "complete", dryRun });
+        const refusal = await rejects(client, "operon_transition_task", request, "SERVICE_UNAVAILABLE");
+        assert.equal(refusal.reason, "operon_filesystem_live_required");
+        await bytes(scenario.path, native.before);
+        await unchanged();
+      }
+      assert.deepEqual((await call(client, "operon_list_pending_recoveries")).recoveries, []);
     } else if (scenario.operation === "update-recurrence") {
       assert.equal(native.outcome, "committed", JSON.stringify(native));
       assert.equal(native.registry.before, native.registry.after);
-      const registryPath = ".obsidian/plugins/operon/state/repeat-series.json";
       await mkdir(path.dirname(path.join(vault, registryPath)), { recursive: true });
       await writeFile(path.join(vault, registryPath), native.registry.before);
       const request = payload(row, key, { scope: "this-and-following", changes: scenario.fields });
@@ -421,15 +454,17 @@ async function replayWorkflows() {
       await bytes(registryPath, native.registry.before);
     } else {
       assert.equal(native.outcome, "committed", JSON.stringify(native));
-      assert.notEqual(native.registry.before, native.registry.after);
+      const unchanged = await useNativeRegistryBaseline(native, scenario.seriesId);
+      assert.deepEqual(native.series.after.skipDates, scenario.skips);
+      assert.equal(native.before, native.after, "native skip only changes the registry");
       assert.equal(OperonUpdateRecurrenceSchema.safeParse(payload(row, key, {
         scope: "this-and-following", changes: { skipDates: scenario.skips },
       })).success, false, "Skip dates are a native UI operation outside the Developer API mutation schema.");
       await bytes(scenario.path, native.before);
+      await unchanged();
     }
   }
   if (seed === undefined) {
-    const registryPath = ".obsidian/plugins/operon/state/repeat-series.json";
     const beforeRegistry = await read(registryPath);
     for (const [id, name, operation, input] of [
       ["badrel1", "Malformed relocation.md", "operon_relocate_task", { targetPath: "Malformed target.md" }],
