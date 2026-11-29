@@ -18,9 +18,11 @@
       "Projets2/alpha.md",
       "Properties.md",
       "Ready.md",
-      "Target.md"
+      "Target.md",
+      "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
+      "Unicode/Solo/Cafe\u0301 NFD.md"
     ],
-    "rationale": "The main cache keeps both NFC and NFD names as distinct disk paths."
+    "rationale": "The main cache preserves raw disk spellings. The Desktop fixture exposes NFC paths and replaces the non-breaking space with a regular space."
   },
   {
     "kind": "mismatch",
@@ -76,6 +78,13 @@
       "Bases/path-ne-nfd.base#Rows",
       "Bases/path-not-nfc.base#Rows",
       "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-eq-nfc.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/standalone-ne-nfc.base#Rows",
+      "Bases/unicode-folder.base#Rows",
+      "Bases/unicode-nbsp-path.base#Rows",
+      "Bases/unicode-space-path.base#Rows",
       "Bases/path-case.base#Rows",
       "Bases/name-case.base#Rows",
       "Bases/name-with-extension.base#Rows",
@@ -100,7 +109,9 @@
       "Projets2/alpha.md",
       "Properties.md",
       "Ready.md",
-      "Target.md"
+      "Target.md",
+      "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
+      "Unicode/Solo/Cafe\u0301 NFD.md"
     ],
     "rationale": "The local fallback scans all cached Markdown files without applying stored Base or view filters."
   },

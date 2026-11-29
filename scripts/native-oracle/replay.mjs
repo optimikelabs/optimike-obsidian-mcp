@@ -211,8 +211,12 @@ async function collect(dist, work, adapterFile) {
       }
       queries.push({ query, selection });
     }
+    const basePropertiesUnavailable = queries.length > 0 &&
+      queries.every(({ query }) => query.reason === "base_query_requires_obsidian");
     await writeFile(join(work, "headless.json"), JSON.stringify({
-      inventory, notes, queries, baseProperties, hasLinks, hasSelector: !!select,
+      inventory, notes, queries,
+      ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : queries.length ? { baseProperties } : {}),
+      hasLinks, hasSelector: !!select,
       hasBounded: !!bounded, hasFrontmatterTool: !!getFrontmatter,
     }));
   } finally {
@@ -228,7 +232,12 @@ export function validateCapture(capture) {
   assert.equal(capture.obsidianVersion, pinnedVersion);
   assert.equal(capture.artifact?.sha256, pinnedDigest);
   assert.match(capture.filesystem, /^[a-z0-9]+$/u);
-  const knownPaths = new Set(Object.keys(files).flatMap((path) => [path, path.normalize("NFC")]));
+  // This corpus includes an NFD spelling and a path with a non-breaking space.
+  // Accept their observed display spellings while retaining the raw disk names.
+  const knownPaths = new Set(Object.keys(files).flatMap((path) => {
+    const nfc = path.normalize("NFC");
+    return [path, nfc, nfc.replaceAll("\u00a0", " ")];
+  }));
   assert.ok(capture.files.every((path) => knownPaths.has(path)), "Capture has a path outside the synthetic corpus");
   assert.deepEqual(sorted(Object.keys(capture.notes)), sorted(capture.files.filter(markdown)));
   for (const note of Object.values(capture.notes)) {
@@ -261,6 +270,9 @@ export function compare(native, headless) {
   if (headless.hasFrontmatterTool === false) unavailable.push({ surface: "frontmatter-key", reason: "headless-key-reader-absent" });
   if (!headless.hasSelector) unavailable.push({ surface: "base-row-selector", reason: "row-selector-absent" });
 
+  if (headless.basePropertiesUnavailable) {
+    unavailable.push({ surface: "base-frontmatter", reason: "base_query_requires_obsidian" });
+  }
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
   for (const [path, note] of Object.entries(native.notes)) {
     const current = headless.notes[path];
@@ -349,7 +361,7 @@ async function replay() {
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
-    "allow-exceptions": { type: "string" },
+    "allow-exceptions": { type: "string", multiple: true },
   } });
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native);
@@ -392,7 +404,19 @@ async function replay() {
     const digest = createHash("sha256").update(canonical(report)).digest("hex");
     console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
     if (values["allow-exceptions"]) {
-      verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
+      const failures = [];
+      for (const profile of values["allow-exceptions"]) {
+        const exceptions = JSON.parse(await readFile(profile, "utf8"));
+        try {
+          verifyExceptions(report, exceptions);
+          break;
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length === values["allow-exceptions"].length) {
+        throw new AggregateError(failures, "No exact oracle exception profile matched");
+      }
     }
     if (values.expect) {
       const expected = (await readFile(values.expect, "utf8")).trim();

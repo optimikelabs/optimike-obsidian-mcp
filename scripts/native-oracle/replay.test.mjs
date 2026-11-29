@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
+import { renameProbe } from "./rename-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
@@ -119,4 +120,57 @@ test("a missing body alias fails the comparison", () => {
     delete body.displayText;
   });
   assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["body-links"]);
+});
+
+test("the standalone NFD file is served at the NFC path and only the NFC literal matches", () => {
+  const raw = Object.keys(files).find((path) => path.startsWith("Unicode/Solo/"));
+  const displayed = raw.normalize("NFC");
+  assert.notEqual(displayed, raw);
+  assert.ok(!Object.hasOwn(files, displayed), "The NFC display must have no second source file");
+  assert.equal(capture.notes[displayed].frontmatter.spelling, "NFD-only");
+  assert.equal(capture.notes[displayed].contentSha256, createHash("sha256").update(files[raw]).digest("hex"));
+  for (const [id, paths] of [
+    ["standalone-eq-nfd", []], ["standalone-eq-nfc", [displayed]],
+    ["standalone-ne-nfd", [displayed]], ["standalone-ne-nfc", []],
+  ]) {
+    assert.deepEqual(capture.bases.find((base) => base.path === `Bases/${id}.base`), {
+      path: `Bases/${id}.base`, view: "Rows", status: "observed", paths,
+    });
+  }
+});
+
+test("the accented rows retain the content of a filename containing NBSP", () => {
+  const raw = Object.keys(files).find((path) => path.startsWith("Unicode/") && path.includes("\u00a0"));
+  const displayed = raw.replace("\u00a0", " ");
+  assert.equal(capture.notes[displayed].contentSha256, createHash("sha256").update(files[raw]).digest("hex"));
+  const folder = capture.bases.find(({ path }) => path === "Bases/unicode-folder.base");
+  const nbspLiteral = capture.bases.find(({ path }) => path === "Bases/unicode-nbsp-path.base");
+  const spaceLiteral = capture.bases.find(({ path }) => path === "Bases/unicode-space-path.base");
+  assert.equal(folder.status, "observed");
+  assert.ok(folder.paths.includes(displayed));
+  assert.equal(nbspLiteral.status, "observed");
+  assert.deepEqual(nbspLiteral.paths, []);
+  assert.equal(spaceLiteral.status, "observed");
+  assert.deepEqual(spaceLiteral.paths, [displayed]);
+});
+
+
+test("the rename capture belongs to the fixed synthetic probe", () => {
+  const probe = JSON.parse(readFileSync(new URL("./fixtures/rename-links-1.15.1.json", import.meta.url), "utf8"));
+  const { from, to, dependent, before } = probe.rename;
+  assert.deepEqual({ from, to, dependent }, renameProbe.rename);
+  assert.equal(probe.corpusDigest, renameProbe.corpusDigest);
+  assert.equal(before, renameProbe.files[dependent]);
+  assert.equal(probe.obsidianVersion, capture.obsidianVersion);
+  assert.ok(probe.rename.after.includes("[[Renamed#A#B]]"));
+});
+
+test("unavailable Bases row properties allow only the recorded refusal reason", () => {
+  const expected = { kind: "unavailable", surface: "base-frontmatter", scopes: [null],
+    reason: "base_query_requires_obsidian", rationale: "This runtime requires Desktop for persisted Bases." };
+  const report = compare({ ...capture, files: [], notes: {}, bases: [] }, {
+    inventory: [], notes: {}, hasLinks: true, hasSelector: true, basePropertiesUnavailable: true,
+  });
+  verifyExceptions(report, [expected]);
+  assert.throws(() => verifyExceptions(report, []), /base_query_requires_obsidian/u);
 });

@@ -39,14 +39,16 @@ La CI utilise `--allow-exceptions scripts/native-oracle/fixtures/allowed-excepti
 
 ## Observations vérifiées et inférences
 
-La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v3`, vérifie les observations Desktop suivantes pour cet échantillon.
+La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.
 
 | Cas | Observation Desktop |
 |---|---|
 | `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | Les deux chemins disque canoniquement équivalents deviennent un seul chemin NFC sur ext4 sous WSL. Son SHA-256 et la propriété `spelling: NFD` identifient le fichier NFD, dont le titre est `# Decomposed`. Le choix du fichier reste à vérifier sur les autres systèmes de fichiers. Le littéral NFC l’exclut sous les deux négations. Le littéral NFD le conserve. |
+| `standalone-eq-*`, `standalone-ne-*` | Le seul fichier NFD apparaît sous le chemin `Unicode/Solo/Café NFD.md`. Le hachage du contenu et la propriété `spelling: NFD-only` identifient l’unique fichier sur disque. Dans le dossier isolé, `==` sélectionne la note avec le littéral NFC uniquement. `!=` la sélectionne avec le littéral NFD uniquement. Observé sous WSL ext4. |
+| `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | La vue du dossier renvoie les deux lignes accentuées. Le fichier avec espace insécable s’affiche avec une espace ordinaire et conserve son contenu. Seul le littéral avec espace ordinaire le sélectionne. Observé sous WSL ext4. |
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | L’égalité de chemin et de nom distingue la casse dans ces cas. `file.name` correspond à `Alpha` sans l’extension. `file.inFolder("Projets")` inclut ses descendants et exclut `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` sélectionne le Markdown. `.md` et `MD` donnent zéro ligne. |
-| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les douze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
+| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les quatorze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
 | `Properties.md` | Un scalaire entier contenant deux wikilinks produit une seule référence jointe. Une valeur avec du texte autour ne produit aucun lien. Les clés de liens d’une liste incluent l’indice. Le lien vide pointe vers la note elle-même et la propriété embed ne produit aucun lien. La date seule reste une chaîne et la propriété `position` conserve la valeur `center`. |
 | `Comments.md` | MetadataCache inclut les liens du commentaire en ligne fermé, du bloc fermé et du bloc non fermé, ainsi que le tag de commentaire. Cette mesure porte sur les métadonnées. |
 | `ObjectProperties.md`, `InlineHtml.md` | Les liens des propriétés imbriquées portent la clé complète, indices de liste compris. Desktop indexe les wikilinks dans les balises en ligne et ignore le bloc et le commentaire HTML de ce cas. |
@@ -56,3 +58,9 @@ La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.1
 Sur le main de référence, le cache conserve les deux chemins disque et sert le texte et les propriétés du fichier composé pour le chemin NFC. Il sérialise la date seule en horodatage. La requête Bases locale suit son contrat de scan Markdown. L’index de liens headless et le sélecteur strict sont absents de ce build.
 
 Les correctifs de métadonnées headless de [#258](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/258) traitent les écarts de liens et de dates. Le replay peut comparer un build de cette branche ou d’un sélecteur avec la même capture.
+
+## Replay d’intégration et sonde de renommage
+
+Le workflow accepte deux profils d’exceptions exacts pour la fixture d’origine. Le profil exp consigne chaque refus de vue Bases persistée et signale l’indisponibilité des propriétés des lignes. Il épingle les sorties de liens précédant les corrections. Une entrée inattendue ou devenue obsolète fait échouer le profil.
+
+Pour recapturer le renommage synthétique, ajoutez `--rename-probe` aux arguments habituels du lanceur Linux. `fixtures/rename-links-1.15.1.json` enregistre les métadonnées avant le renommage ainsi que la note avant et après `FileManager.renameFile`, avec la mise à jour automatique. Desktop réécrit les liens dans les commentaires, le HTML en ligne, une liste et un objet YAML. Il reformate aussi le frontmatter.
