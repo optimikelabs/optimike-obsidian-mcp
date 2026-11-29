@@ -191,7 +191,12 @@ export class VaultFileService {
   async resolveUniqueVaultPath(filePath: string, context: RequestContext): Promise<string> {
     const absolute = this.resolveVaultPath(filePath, context);
     const relative = path.relative(this.vaultRoot, absolute).split(path.sep).join("/");
-    return resolveUniqueVaultDiskPath(this.vaultRoot, relative);
+    try {
+      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative);
+    } catch (error) {
+      if (hasFsCode(error, "ENOENT")) await this.resolveRealPathForWrite(this.vaultRoot, context);
+      throw error;
+    }
   }
 
   /**

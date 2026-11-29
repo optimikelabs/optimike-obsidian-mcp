@@ -743,6 +743,10 @@ async function integration() {
       const diskPath = mode === "crash-before-status" ? "Archive/Cafe\u0301.md" : interrupted;
       const requestedPath = diskPath.normalize("NFC");
       await writeFile(path.join(vault, diskPath), initial);
+      const aliases = async () => (await readdir(archive))
+        .filter(name => name.normalize("NFC") === path.basename(requestedPath));
+      const beforeNames = await aliases();
+      assert.equal(beforeNames.length, 1);
       const planned = await call(first, "note_replace_plan", { path: requestedPath, nextContent: published, idempotencyKey: mode });
       await inject(mode, planned.planRef, mode, exit);
       if (mode === "crash-after-displacement") {
@@ -755,7 +759,7 @@ async function integration() {
         await assert.rejects(read(diskPath), { code: "ENOENT" });
         assert.equal((await call(second, "note_replace_status", { planRef: planned.planRef })).outcome, "conflict");
         assert.equal(await read(diskPath), initial, "First status restores the displaced note at its original spelling");
-        await assert.rejects(read(requestedPath), { code: "ENOENT" });
+        assert.deepEqual(await aliases(), beforeNames, "Recovery preserves the one physical directory entry");
       }
       const recovered = await call(second, "note_replace_recover", { planRef: planned.planRef, idempotencyKey: mode });
       assert.equal(recovered.outcome, outcome, mode);

@@ -88,7 +88,7 @@ its direct batch API has a different write and receipt contract.
 
 Live tests cover bounded Bridge selection and the single-note write contract.
 The mocked `bases_query` tool and the headless selector have a synthetic
-contract fixture. The [Obsidian 1.15.1 oracle capture](https://github.com/optimikelabs/optimike-obsidian-mcp/blob/c1185067331af9008bc120c924c17bbeeb7bbede/scripts/native-oracle/fixtures/obsidian-1.15.1.json)
+contract fixture. The [Obsidian 1.15.1 oracle capture](https://github.com/optimikelabs/optimike-obsidian-mcp/blob/635eb0cbc8020ba1223805be393af2518c4d4390/scripts/native-oracle/fixtures/obsidian-1.15.1.json)
 recorded these additional Desktop behaviors on WSL ext4:
 
 - Desktop collapses NFC/NFD-equivalent disk paths to one NFC identity. With
