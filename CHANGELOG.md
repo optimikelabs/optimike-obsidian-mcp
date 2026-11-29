@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Headless `obsidian_note_links` now reports full YAML property paths in `frontmatterKey`,
+  such as `related.0` and `obj.inner`. Governed moves update links inside Obsidian
+  `%%` comments and inline HTML such as `<span>`. Wikilinks embedded in YAML prose
+  are left unchanged, matching Desktop's link metadata. Moves rewrite links under
+  numeric YAML keys while preserving the key spelling. A backlink in a YAML
+  alias, a Unicode-escaped target without a verifiable source span, or a protected
+  creation or modification property refuses the plan with
+  `headless_backlink_rewrite_unsupported` and the vault-relative link source.
 - Headless frontmatter reads match Obsidian Desktop for date-only properties. Note JSON, single-key reads, and local Bases rows return a string such as `"2026-02-03"` in place of the full ISO timestamp `"2026-02-03T00:00:00.000Z"`.
 - Replace existing governed notes without a transient absence on compatible
   Linux and macOS filesystems. Other filesystems fail closed unless an operator

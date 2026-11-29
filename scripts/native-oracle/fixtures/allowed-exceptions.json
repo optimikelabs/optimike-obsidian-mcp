@@ -47,7 +47,7 @@
   },
   {
     "kind": "mismatch",
-    "surface": "frontmatter-key",
+    "surface": "base-frontmatter",
     "scopes": [
       "Caf\u00e9/Item.md"
     ],
@@ -59,15 +59,57 @@
   },
   {
     "kind": "mismatch",
-    "surface": "base-frontmatter",
+    "surface": "frontmatter",
     "scopes": [
-      "Caf\u00e9/Item.md"
+      "Properties.md"
     ],
     "headless": {
-      "oracle": true,
-      "spelling": "NFC"
+      "single": "[[Target]]",
+      "multiple": "[[Target]], [[Other]]",
+      "surrounded": "prefix [[Target]] suffix",
+      "items": [
+        "[[Target]]",
+        "[[Other|alias]]",
+        "[[Target]], [[Other]]"
+      ],
+      "empty": "[[]]",
+      "embed": "![[Target]]",
+      "tags": [
+        "property-tag",
+        "nested/tag"
+      ],
+      "date": "2026-02-03T00:00:00.000Z",
+      "enabled": true,
+      "position": "center"
     },
-    "rationale": "The shared cache returns the composed file's properties for the NFC path."
+    "rationale": "The main YAML reader serializes the bare date as a UTC timestamp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "base-frontmatter",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": {
+      "single": "[[Target]]",
+      "multiple": "[[Target]], [[Other]]",
+      "surrounded": "prefix [[Target]] suffix",
+      "items": [
+        "[[Target]]",
+        "[[Other|alias]]",
+        "[[Target]], [[Other]]"
+      ],
+      "empty": "[[]]",
+      "embed": "![[Target]]",
+      "tags": [
+        "property-tag",
+        "nested/tag"
+      ],
+      "date": "2026-02-03T00:00:00.000Z",
+      "enabled": true,
+      "position": "center"
+    },
+    "rationale": "The main local Bases reader coerces the date-only value to a timestamp."
   },
   {
     "kind": "mismatch",
@@ -114,6 +156,33 @@
       "Unicode/Solo/Cafe\u0301 NFD.md"
     ],
     "rationale": "The local fallback scans all cached Markdown files without applying stored Base or view filters."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "link-index",
+    "scopes": [
+      null
+    ],
+    "reason": "headless-link-index-absent",
+    "rationale": "The filesystem link index is not part of the main build."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "bounded-links",
+    "scopes": [
+      null
+    ],
+    "reason": "bounded-extractor-absent",
+    "rationale": "The main build has no bounded filesystem link extractor."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "frontmatter-key",
+    "scopes": [
+      null
+    ],
+    "reason": "headless-key-reader-absent",
+    "rationale": "The main build has no filesystem single-key frontmatter reader."
   },
   {
     "kind": "unavailable",

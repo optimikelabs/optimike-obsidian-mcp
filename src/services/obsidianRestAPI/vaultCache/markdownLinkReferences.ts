@@ -293,8 +293,10 @@ export function extractMarkdownLinkReferences(
         const path: string[] = [];
         for (const [index, parent] of ancestors.entries()) {
           if (isPair(parent)) {
-            if (!(parent.key instanceof Scalar) || typeof parent.key.value !== "string") return;
-            path.push(parent.key.value);
+            if (!(parent.key instanceof Scalar)) return;
+            const property = parent.key.value;
+            if (typeof property !== "string" && typeof property !== "number") return;
+            path.push(String(property));
           } else if (isSeq(parent)) {
             const item = ancestors[index + 1] ?? node;
             const position = sequenceIndexes.get(item);

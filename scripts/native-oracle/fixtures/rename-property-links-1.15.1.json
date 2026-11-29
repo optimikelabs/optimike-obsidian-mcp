@@ -1,0 +1,232 @@
+{
+  "rename": {
+    "from": "T.md",
+    "to": "Renamed.md",
+    "notes": {
+      "Anchor.md": {
+        "before": "---\na: &target \"[[T]]\"\nb: *target\n---\n",
+        "after": "---\na: \"[[Renamed]]\"\nb: \"[[Renamed]]\"\n---\n"
+      },
+      "Numeric.md": {
+        "before": "---\n2026: \"[[T]]\"\n---\n",
+        "after": "---\n\"2026\": \"[[Renamed]]\"\n---\n"
+      },
+      "Escape.md": {
+        "before": "---\nrelated: \"[[\\u0054]]\"\n---\n",
+        "after": "---\nrelated: \"[[Renamed]]\"\n---\n"
+      },
+      "Protected.md": {
+        "before": "---\ncréation: \"[[T]]\"\n---\n",
+        "after": "---\ncréation: \"[[Renamed]]\"\n---\n"
+      },
+      "Multiple.md": {
+        "before": "---\nrelated: \"[[T]] [[T]]\"\n---\n",
+        "after": "---\nrelated: \"[[T]] [[T]]\"\n---\n"
+      },
+      "Prose.md": {
+        "before": "---\nrelated: |-\n  text [[T]]\n---\n",
+        "after": "---\nrelated: |-\n  text [[T]]\n---\n"
+      }
+    }
+  },
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "rename-property-links-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Anchor.md",
+    "Escape.md",
+    "Multiple.md",
+    "Numeric.md",
+    "Probe.md",
+    "Prose.md",
+    "Protected.md",
+    "Ready.md",
+    "T.md"
+  ],
+  "notes": {
+    "Anchor.md": {
+      "contentSha256": "e85f1a12d67a8b7e19b3268482ad91dc8fe4f6125916fb1a4662753eb52196ac",
+      "frontmatter": {
+        "a": "[[T]]",
+        "b": "[[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "a",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        },
+        {
+          "key": "b",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        }
+      ],
+      "resolved": {
+        "T.md": 2
+      },
+      "unresolved": {}
+    },
+    "Escape.md": {
+      "contentSha256": "8e7a277cd808dae7a4995cfeba41482b8c455bd5e42ef4687f8acc871d5c3fb8",
+      "frontmatter": {
+        "related": "[[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "related",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        }
+      ],
+      "resolved": {
+        "T.md": 1
+      },
+      "unresolved": {}
+    },
+    "Multiple.md": {
+      "contentSha256": "1600884b25ceda303af336015c0daa2973ad890ecba7d1567e664c6f01b4333b",
+      "frontmatter": {
+        "related": "[[T]] [[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "related",
+          "link": "T]] [[T",
+          "original": "[[T]] [[T]]",
+          "displayText": "T]] [[T"
+        }
+      ],
+      "resolved": {},
+      "unresolved": {
+        "T]] [[T": 1
+      }
+    },
+    "Numeric.md": {
+      "contentSha256": "e1f0cd8e9a4444028d4d99c885872f9d41d8e07bf11b8a89200ad5eb44bcf58d",
+      "frontmatter": {
+        "2026": "[[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "2026",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        }
+      ],
+      "resolved": {
+        "T.md": 1
+      },
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Prose.md": {
+      "contentSha256": "e98b501a5fcad56d37a24dbda5f3187d0aeafd1d4a05221cfb969f3c0aff7b01",
+      "frontmatter": {
+        "related": "text [[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Protected.md": {
+      "contentSha256": "1376c558cd91760ebaa6f684efdea71f35042df839dd0a1eccd02149a3e5fd97",
+      "frontmatter": {
+        "création": "[[T]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "création",
+          "link": "T",
+          "original": "[[T]]",
+          "displayText": "T"
+        }
+      ],
+      "resolved": {
+        "T.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "T.md": {
+      "contentSha256": "f7dafe299ea3c47a60d2d5554014bf7eb4a703249d790eb12bffba989a1f8a6f",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [],
+  "corpusDigest": "376bf3b373017740b3ef012cf41fd88c4fa7e82a205e10c10a3cfd5c0966d372",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

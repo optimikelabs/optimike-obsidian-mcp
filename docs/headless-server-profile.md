@@ -477,6 +477,18 @@ before admission. Apply with the original key. A stale plan returns
 `app.json` controls link updates through `alwaysUpdateLinks` and paths through
 `newLinkFormat`. `useMarkdownLinks` concerns newly generated links. Headless
 moves keep existing wikilinks and Markdown links in their original syntax.
+
+A move can rewrite a link under a numeric YAML key and preserve the key's
+spelling. Planning refuses when a backlink is stored in a YAML alias or when
+the target spelling is decoded from a Unicode escape without a directly
+verifiable source span. Protected creation and modification properties also
+refuse. These plans return `VALIDATION_ERROR` with reason code
+`headless_backlink_rewrite_unsupported` and `details.linkSourcePath`, the
+vault-relative path of the note containing the link. The Desktop capture
+rewrites the alias, escaped link and creation property when serializing the
+frontmatter.
+A single YAML value such as `"[[A]] [[A]]"` is one unresolved reference and
+is left unchanged.
 See [Obsidian's Files and links settings](https://obsidian.md/help/settings#files-and-links).
 
 Call `obsidian_note_delete_plan` to inspect incoming links. Submit a new plan
