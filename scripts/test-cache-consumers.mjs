@@ -14,6 +14,9 @@ process.env.MCP_LOG_DIR=path.join(root,'logs');
 const {config}=await import('../dist/config/index.js');
 const {VaultCacheService}=await import('../dist/services/obsidianRestAPI/vaultCache/service.js');
 const {LocalBasesService}=await import('../dist/services/localBasesService.js');
+const { processObsidianReadNote } = await import(
+  "../dist/mcp-server/tools/obsidianReadNoteTool/logic.js"
+);
 const {warmSharedTaskCache,processListAllTasks}=await import('../dist/mcp-server/tools/tasksShared/logic.js');
 const {processObsidianNoteLinks}=await import('../dist/mcp-server/tools/obsidianNoteLinksTool/logic.js');
 const {publicMcpToolErrorPayload}=await import('../dist/utils/internal/errorHandler.js');
@@ -27,6 +30,9 @@ config.obsidianVaultPath=root;config.obsidianCacheSource='rest';
 
 const oracleCapture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/obsidian-1.15.1.json',import.meta.url),'utf8'));
 const fragmentLabels=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/fragment-labels.json',import.meta.url),'utf8'));
+const renamedCapture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/rename-links-1.15.1.json',import.meta.url),'utf8'));
+const nativeFragments=[...renamedCapture.notes['Source.md'].frontmatterLinks,...renamedCapture.notes['Source.md'].links]
+ .filter(({link})=>link.includes('#'));
 const fragmentObservations=(references)=>references.map(({original,displayText,position})=>({original,displayText,position}));
 test('section extraction preserves the native default heading and block labels',()=>{
  for (const {source,links} of fragmentLabels.cases) {
@@ -36,6 +42,13 @@ test('section extraction preserves the native default heading and block labels',
  }
 });
 const linkTexts=(markdown)=>extractMarkdownLinkReferences(markdown).map(({linkText})=>linkText);
+test('nested and self fragments and property labels match the native capture',()=>{
+ const source=renamedCapture.rename.before;
+ const observations=(references)=>fragmentObservations(references.filter(({subpath})=>subpath));
+ assert.deepEqual(observations(extractMarkdownLinkReferences(source)),fragmentObservations(nativeFragments));
+ assert.deepEqual(observations(extractBoundedLinkSource(source,{...defaultLinkExtraction,sectionBytes:64}).references),
+  fragmentObservations(nativeFragments));
+});
 test('bounded sections preserve list continuations and wikilinks on oversized lines',()=>{
  const list='- list\r\n'+'    [[Continuation]] and text\r\n'.repeat(3000);
  const longLine='x'.repeat(70*1024)+' [[LongLine]]\n';
@@ -103,6 +116,7 @@ test('currency and dollars in link destinations do not open or close math',()=>{
 });
 test('dollars in autolinks and wikilinks are literal, and formulas still hide links',()=>{
  const samples = [
+  ['name+alias@example.com [[V]] [mail](mailto:name@example.com) [[After]]',['V','After']],
   ['https://e.com/$a [[V]] https://e.com/$b',['V']],
   ['<https://e.com/$a> [[V]] <https://e.com/$b>',['V']],
   ['[[Budget $5k]] then [[V]] and [[Tax$]]',['Budget $5k','V','Tax$']],
@@ -305,14 +319,16 @@ test('filesystem links preserve observations and reconcile edits, destination am
    cache.readCacheRow=()=>{ throw new Error('shared-cache reconciliation must not open disk notes'); };
    config.obsidianCacheSource='rest';
    await rest.refreshCache(true);
-   assert.equal(cache.getStats().refreshSource,'rest');
+   assert.equal(rest.getStats().refreshSource,'rest');
+   assert.equal(cache.getStats().refreshSource,'filesystem');
    config.obsidianCacheSource='filesystem';
    assert.deepEqual((await read('Notes/Shared.md')).backlinks,[{sourcePath:'Another.md',count:1},{sourcePath:'Notes/Source.md',count:2}]);
    assert.equal((await cache.getEntry('/Another.md')).content,restContent);
    config.obsidianCacheSource='rest';
    restContent='Changed through Local REST.';
    assert.deepEqual(await rest.updateFileVerified('Another.md',context),{ok:true,disposition:'updated'});
-   assert.equal(cache.getStats().refreshSource,'rest');
+   assert.equal(rest.getStats().refreshSource,'rest');
+   assert.equal(cache.getStats().refreshSource,'filesystem');
    config.obsidianCacheSource='filesystem';
    assert.equal(await cache.readFilesystemNoteContent('Another.md',context),restContent);
    assert.equal((await cache.getEntry('/Another.md')).content,restContent);
@@ -464,6 +480,45 @@ test('restart resumes a committed partial link index without exposing it',()=>li
  assert.deepEqual(stored.map(row=>row.path),['/A.md']);
  assert.equal(f.cache.isReady(),true);
  await assert.rejects(f.read(),isIndexPending);
+ await f.cache.linkIndexRun;
+ assert.deepEqual((await f.read()).backlinks,[{sourcePath:'A.md',count:1},{sourcePath:'Z.md',count:1}]);
+}));
+
+test('restart rebuilds a stale v11 link projection from unchanged note content',()=>linkFixture(async f=>{
+ await f.cache.buildVaultCache();
+ await f.cache.linkIndexRun;
+ const {largeNoteBytes,sectionBytes,maxReferences}=config.obsidianLinkExtraction;
+ f.cache.db.prepare(`
+  UPDATE markdown_link_files
+  SET hash = ? || (SELECT hash FROM file_cache WHERE path = '/A.md')
+  WHERE path = '/A.md';
+ `).run(`v11:${largeNoteBytes}:${sectionBytes}:${maxReferences}:`);
+ f.cache.db.exec("DELETE FROM markdown_link_refs WHERE source = '/A.md'");
+ await f.reopen();
+ await assert.rejects(f.read(),isIndexPending);
+ await f.cache.linkIndexRun;
+ assert.deepEqual((await f.read()).backlinks,[{sourcePath:'A.md',count:1}]);
+}));
+
+test('an indexing error rolls back the whole batch and a later link request retries it',()=>linkFixture(async f=>{
+ f.write('Z.md','[[Target]]');
+ f.cache.db.exec(`
+  CREATE TRIGGER fixture_reject_link BEFORE INSERT ON markdown_link_refs
+  WHEN NEW.source = '/Z.md'
+  BEGIN SELECT RAISE(ABORT,'synthetic index failure'); END
+ `);
+ await f.cache.buildVaultCache();
+ await f.cache.linkIndexRun;
+ assert.equal(f.cache.db.prepare('SELECT count(*) AS count FROM markdown_link_files').get().count,0);
+ f.cache.db.exec('DROP TRIGGER fixture_reject_link');
+ const reconcile=f.cache.markdownLinks.reconcileBatch.bind(f.cache.markdownLinks);
+ let published;
+ const rebuilt=new Promise(resolve=>{published=resolve;});
+ f.cache.markdownLinks.reconcileBatch=async (...args)=>{const result=await reconcile(...args); if(result!==undefined) published(); return result;};
+ assert.equal(await f.cache.readFilesystemNoteContent('A.md',context),'[[Target]]');
+ await assert.rejects(f.read(),isIndexPending);
+ f.cache.linkIndexRetryTimer.ref();
+ await rebuilt;
  await f.cache.linkIndexRun;
  assert.deepEqual((await f.read()).backlinks,[{sourcePath:'A.md',count:1},{sourcePath:'Z.md',count:1}]);
 }));
@@ -712,9 +767,9 @@ async function readTaskModes(cache){
  return [compact.tasks,legacy];
 }
 after(()=>fs.rmSync(root,{recursive:true,force:true}));
-async function fixture(body){
+async function fixture(body, files = {'One.md':'- [ ] task-one'}){
  config.obsidianSharedCacheDbPath=path.join(root,crypto.randomUUID()+'.sqlite');
- let fail=false,files={'One.md':'- [ ] task-one'};
+ let fail=false;
  const rest={listFiles:async()=>Object.keys(files),getFileMetadata:async()=>({ctime:1,mtime:2,size:14}),
   getFileContent:async p=>{if(fail)throw new Error('offline');return {path:p,content:files[p.replace(/^\//,'')],stat:{ctime:1,mtime:2,size:14}};}};
  let cache=new VaultCacheService(rest);
@@ -723,6 +778,71 @@ async function fixture(body){
   openReader:()=>new VaultCacheService(rest),set:v=>{files=v;}});}
  finally{await cache.close();}
 }
+
+const dateProperties = {
+  day: "2026-04-01",
+  localTime: "2026-04-01T13:45:00",
+  offsetTime: "2026-04-01T13:45:00+05:30",
+};
+const dateFields = Object.entries(dateProperties).map(([key, value]) => `${key}: ${value}`);
+
+// Synthetic notes using the Local REST JSON types observed in the parity report.
+for (const [name, eol, bom, fields, frontmatter, tags] of [
+  [
+    "CRLF frontmatter keeps properties and separates metadata from body tags",
+    "\r\n", "", ["aliases: [Sample alias]", "tags: [project/demo]", "#metadata-only"],
+    { aliases: ["Sample alias"], tags: ["project/demo"] }, ["project/demo", "body"],
+  ],
+  [
+    "a UTF-8 BOM before the opening delimiter keeps frontmatter readable",
+    "\n", "\uFEFF", ["title: Sample"],
+    { title: "Sample" }, ["body"],
+  ],
+  [
+    "plain YAML dates and datetimes keep their Local REST string values and offsets",
+    "\n", "", [...dateFields, "count: 3", "active: true"],
+    { ...dateProperties, count: 3, active: true }, ["body"],
+  ],
+]) {
+  test(`cached JSON note reads: ${name}`, () => {
+    const content = bom + ["---", ...fields, "---", "Sample #body", ""].join(eol);
+    return fixture(async ({ cache }) => {
+      const result = await processObsidianReadNote(
+        { filePath: "Sample.md", format: "json", includeStat: false },
+        context,
+        undefined,
+        cache,
+      );
+      const { content: markdown, frontmatter: properties, tags: noteTags } = result.content;
+      assert.deepEqual({ content: markdown, frontmatter: properties, tags: noteTags }, {
+        content,
+        frontmatter,
+        tags,
+      });
+    }, { "Sample.md": content });
+  });
+}
+
+test("local Bases match date strings and return the written datetime offset", async () => {
+  const baseId = "Date properties.base";
+  const basePath = path.join(root, baseId);
+  fs.writeFileSync(basePath, "views: []\n");
+  try {
+    const content = ["\uFEFF---", ...dateFields, "---", ""].join("\r\n");
+    await fixture(async ({ cache }) => {
+      const result = await new LocalBasesService(cache).queryBase(
+        baseId,
+        { property_only: true, filter: { day: dateProperties.day } },
+        context,
+      );
+      assert.equal(result.rows.length, 1);
+      const { day, localTime, offsetTime } = result.rows[0].props;
+      assert.deepEqual({ day, localTime, offsetTime }, dateProperties);
+    }, { "Sample.md": content });
+  } finally {
+    fs.unlinkSync(basePath);
+  }
+});
 
 test('hybrid cache readers see a newer note committed by a separate REST connection',async()=>{
  const previous=config.obsidianRuntimeMode;
