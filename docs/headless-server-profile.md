@@ -158,7 +158,10 @@ must share local state. `MCP_HEADLESS_GOVERNED_JOURNAL_PATH` selects an absolute
 path outside the vault. Treat the journal like vault data. After 30 days, the
 journal automatically purges terminal filesystem rows and settled divergences
 whose witnesses are gone. Rows with files on disk keep their before images
-until the opt-in sweep can remove them.
+until the opt-in sweep can remove them. Automatic retention and the sweep
+both leave rows from a previous vault identity in place and omit them from
+the preview. After a vault move or rename, the runtime cannot verify those
+rows' witnesses against the current vault.
 If the path lock stays busy for 15 seconds, apply returns the retryable reason
 `headless_vault_lock_busy`. Status shows `failed` and the attempt made no write.
 Use a fresh plan and idempotency key after the lock is released.
@@ -202,16 +205,22 @@ node dist/headless-journal-maintenance.js --dry-run
 node dist/headless-journal-maintenance.js --apply <planDigest>
 ```
 
-Review the read-only preview before supplying its digest. The sweep runs only
-on request. It drops terminal entries and settled divergences older than 30 days and their exact staging
+Review the preview before supplying its digest. Preview writes neither journal
+records nor WAL frames. When a writer is active or has crashed, SQLite may
+touch the `-shm` index, which holds no journal records. Early Node 22 versions
+without SQLite URI support can also create empty sidecars for a closed journal.
+The sweep runs only on request.
+It drops terminal entries and settled divergences older than 30 days and their exact staging
 witnesses when the journal proves it retains the same bytes. In the vault, it
 only considers `.mcp-write-<operation UUID>.tmp`, `.mcp-write-<operation UUID>.bak`
 and empty `.mcp-exchange-<probe UUID>-a.tmp` or `-b.tmp` files older than 24 hours.
 Outside the vault, it uses the configured journal and its own `.removed` directory.
 It skips symbolic links, recent probes, unproven witnesses, work still pending
 recovery, and entries whose lock shard is busy. It keeps a non-committed `.bak`
-and its row if the note is missing. On Windows, a file held open can block a
-candidate. The sweep reports the skip and continues. At server startup, empty
+and its row unless the current note matches the operation's before or after
+hash. On Windows it reports sharing violations and access denials together.
+On Linux it reports a candidate's access denial as `file_access_denied`.
+It skips these candidates and continues. At server startup, empty
 orphan exchange probes are cleaned under the same probe lock when available.
 
 After a crash or stale preview, run a new dry-run. The sweep retains the journal

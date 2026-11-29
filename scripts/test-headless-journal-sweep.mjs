@@ -7,7 +7,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import sqlite, { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 const [mode, ...args] = process.argv.slice(2);
 const isolation = mode ? undefined : await import("./test-support/isolated-state.mjs");
@@ -204,12 +204,51 @@ async function testSweep() {
       assert.equal(koffi.address(handle) === 0xffffffffffffffffn, false);
       try {
         assert.deepEqual(call("--apply", windowsPreview.planDigest), { mode: "apply", removed: 1, skipped: 2,
-          skipReasons: { windows_file_busy: 1, backup_is_only_vault_copy: 1 } });
+          skipReasons: { windows_file_locked_or_denied: 1, backup_is_only_vault_copy: 1 } });
         assert.equal(readFileSync(busy.witness, "utf8"), before);
         assert.equal(rowStatus(busy.id), "committed");
         assert.equal(existsSync(free.witness), false);
         assert.equal(rowStatus(free.id), undefined);
       } finally { close(handle); }
+    }
+
+    const replaced = path.join(vault, "Missing.md");
+    writeFileSync(replaced, "# Unrelated recreated note\n");
+    let replacementPreview = call("--dry-run");
+    assert.equal(replacementPreview.entries.find(entry => entry.id === failed.id).skipReason, "note_replaced_since_operation");
+    const replacementResult = call("--apply", replacementPreview.planDigest);
+    assert.equal(replacementResult.skipReasons.note_replaced_since_operation, 1);
+    assert.equal(readFileSync(backup, "utf8"), before);
+    assert.equal(rowStatus(failed.id), "failed");
+    writeFileSync(replaced, before);
+    replacementPreview = call("--dry-run");
+    const matching = replacementPreview.entries.find(entry => entry.id === failed.id);
+    assert.ok(matching && matching.skipReason === undefined, "The expected before image makes the backup eligible");
+    writeFileSync(replaced, "# Unrelated recreated note\n");
+
+    if (process.platform === "linux") {
+      const denied = make("A Denied.md", "committed");
+      const free = make("Z Unblocked.md", "committed");
+      const permissionsPreview = await sweepHeadlessJournal(vault, journalPath);
+      const originalUnlink = fs.unlinkSync;
+      fs.unlinkSync = filename => {
+        if (filename === denied.witness) throw Object.assign(new Error("Synthetic access denial"), { code: "EACCES" });
+        originalUnlink(filename);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.deepEqual(await sweepHeadlessJournal(vault, journalPath, permissionsPreview.planDigest), {
+          mode: "apply", removed: 1, skipped: 2,
+          skipReasons: { file_access_denied: 1, note_replaced_since_operation: 1 },
+        });
+        assert.equal(readFileSync(denied.witness, "utf8"), before);
+        assert.equal(rowStatus(denied.id), "committed");
+        assert.equal(existsSync(free.witness), false);
+        assert.equal(rowStatus(free.id), undefined);
+      } finally {
+        fs.unlinkSync = originalUnlink;
+        syncBuiltinESMExports();
+      }
     }
 
     holder = fork(new URL(import.meta.url), ["hold-probe", vault], { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
@@ -230,9 +269,42 @@ async function testSweep() {
     offline.close();
     assert.deepEqual(["-wal", "-shm"].map(suffix => existsSync(offlinePath + suffix)), [false, false]);
     const dbBefore = readFileSync(offlinePath);
-    assert.equal((await sweepHeadlessJournal(vault, offlinePath)).mode, "dry-run");
-    assert.deepEqual(["-wal", "-shm"].map(suffix => existsSync(offlinePath + suffix)), [false, false]);
+    const originalDatabaseSync = sqlite.DatabaseSync;
+    const previewPaths = [];
+    let uriUnsupported = false;
+    sqlite.DatabaseSync = class extends originalDatabaseSync {
+      constructor(filename, options) {
+        assert.equal(typeof filename, "string", "Node 22.12 requires a string database location");
+        previewPaths.push(filename);
+        if (uriUnsupported && filename.startsWith("file:")) {
+          throw Object.assign(new Error("SQLite URI unavailable"), { errcode: 14 });
+        }
+        assert.equal(options.readOnly, true);
+        super(filename, options);
+      }
+    };
+    syncBuiltinESMExports();
+    try {
+      const offlinePreview = await sweepHeadlessJournal(vault, offlinePath);
+      assert.equal(offlinePreview.mode, "dry-run");
+      assert.deepEqual(await sweepHeadlessJournal(vault, offlinePath, offlinePreview.planDigest), { mode: "apply", removed: 0, skipped: 0 });
+      assert.equal(previewPaths.length, 2);
+      for (const filename of previewPaths) {
+        const url = new URL(filename);
+        assert.equal(url.protocol, "file:");
+        assert.equal(url.searchParams.get("mode"), "ro");
+        assert.equal(url.searchParams.get("immutable"), "1");
+      }
+      assert.deepEqual(["-wal", "-shm"].map(suffix => existsSync(offlinePath + suffix)), [false, false]);
+      uriUnsupported = true;
+      assert.equal((await sweepHeadlessJournal(vault, offlinePath)).planDigest, offlinePreview.planDigest);
+      assert.equal(previewPaths.at(-1), offlinePath);
+    } finally {
+      sqlite.DatabaseSync = originalDatabaseSync;
+      syncBuiltinESMExports();
+    }
     assert.deepEqual(readFileSync(offlinePath), dbBefore);
+    if (existsSync(offlinePath + "-wal")) assert.equal(readFileSync(offlinePath + "-wal").length, 0);
 
     const retentionPath = path.join(state, "retention.sqlite");
     const historical = new ObsidianNoteReplaceJournal(retentionPath, { now: () => old });

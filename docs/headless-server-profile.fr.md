@@ -165,7 +165,10 @@ un chemin absolu hors du coffre. Protégez le journal comme les données du coff
 Après 30 jours, le journal purge automatiquement les entrées clôturées et les
 divergences résolues dont les fichiers témoins ont disparu. Si des fichiers
 sont encore présents, le journal conserve le contenu d’origine jusqu’à ce
-qu’un nettoyage manuel puisse les retirer.
+qu’un nettoyage manuel puisse les retirer. La purge automatique et le nettoyage
+manuel conservent les entrées d’une ancienne identité du coffre et les omettent
+de l’aperçu. Après un déplacement ou un renommage, le serveur ne peut pas
+vérifier leurs témoins dans le coffre courant.
 Si le verrou du chemin reste occupé pendant 15 secondes, apply renvoie le motif
 réessayable `headless_vault_lock_busy`. Le statut indique `failed` et la tentative
 n’a effectué aucune écriture. Une fois le verrou libéré, utilisez un nouveau
@@ -215,8 +218,12 @@ node dist/headless-journal-maintenance.js --dry-run
 node dist/headless-journal-maintenance.js --apply <planDigest>
 ```
 
-Relisez la liste en lecture seule avant de transmettre son empreinte. Le
-nettoyage s’exécute sur demande. Il supprime les entrées clôturées et les
+Relisez l’aperçu avant de transmettre son empreinte. Il n’écrit aucune entrée
+dans le journal ni dans le WAL. Si un processus écrit dans le journal ou s’est
+arrêté brutalement, SQLite peut toucher à l’index `-shm`, qui ne stocke aucune
+entrée. Les premières versions de Node 22 dépourvues de prise en charge des
+URI SQLite peuvent aussi créer des fichiers auxiliaires vides pour un journal
+fermé. Le nettoyage s’exécute sur demande. Il supprime les entrées clôturées et les
 divergences résolues de plus de 30 jours ainsi que leurs
 fichiers temporaires aux noms exacts quand le journal conserve les mêmes octets.
 Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
@@ -225,10 +232,12 @@ Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
 En dehors du coffre, la commande utilise le journal configuré et son dossier
 `.removed`. Elle préserve les liens symboliques, les sondes récentes, les
 fichiers sans preuve d’appartenance, les opérations planifiées, en cours ou
-en attente de reprise et les entrées dont le verrou est occupé. Si la note est
-absente et que l’opération n’a pas été validée, le fichier `.bak` et son entrée
-sont conservés. Sous Windows, un fichier ouvert peut bloquer une entrée. La
-commande indique le motif et poursuit. Au démarrage, le serveur nettoie les
+en attente de reprise et les entrées dont le verrou est occupé. Pour une opération
+non validée, le fichier `.bak` et son entrée sont conservés tant que la note
+courante ne correspond pas à l’empreinte avant ou après l’opération. Sous Windows,
+les conflits de partage et les refus d’accès ont un motif commun. Sous Linux,
+un refus d’accès sur une entrée est signalé par `file_access_denied`.
+La commande ignore ces entrées et poursuit. Au démarrage, le serveur nettoie les
 sondes vides abandonnées quand il peut prendre le même verrou de sonde.
 
 Après une interruption ou si la liste a changé, relancez le dry-run. Le
