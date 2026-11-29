@@ -154,18 +154,41 @@ export function parseToolResult(result: unknown) {
 
 export function compareShadow(
   tool: string, live: Data, disk: Data, args: Data, groups?: Map<string, number>,
-): { categories: ShadowCategory[]; paths: string[] } {
+  cuts?: { start: boolean; end: boolean },
+): { categories: ShadowCategory[]; paths: string[]; comparable?: false } {
   const a = projection(tool, live);
   const b = projection(tool, disk);
   const categories = new Set<ShadowCategory>();
   const paths = new Set<string>();
   const mark = (category: ShadowCategory, path?: string) => {
     categories.add(category);
-    if (path && paths.size < 24) paths.add(path);
+    if (path && paths.size < 4) paths.add(path);
   };
   if (fingerprint(a.value) !== fingerprint(b.value)) mark("value", relativePath(args.filePath ?? args.base_id));
-  const left = a.rows ?? [];
-  const right = b.rows ?? [];
+  let left = a.rows ?? [];
+  let right = b.rows ?? [];
+  let boundaryOnly = false;
+  if (groups && right.length) {
+    const first = groups.get(right[0].id);
+    const last = groups.get(right[right.length - 1].id);
+    const cutStart = cuts?.start ?? Number(args.cursor) > 0;
+    const cutEnd = cuts?.end ?? (disk.hasMore === true ||
+      object(object(disk.result).page).truncated === true);
+    let start = 0;
+    let end = right.length;
+    if (cutStart && first !== undefined) {
+      while (start < end && groups.get(right[start].id) === first) start++;
+    }
+    if (cutEnd && last !== undefined) {
+      while (end > start && groups.get(right[end - 1].id) === last) end--;
+    }
+    if (start || end < right.length) {
+      if (left.length !== right.length) mark("value");
+      boundaryOnly = start === end;
+      left = left.slice(start, end);
+      right = right.slice(start, end);
+    }
+  }
   const byIdentity = (entries: Row[]) => {
     const counts = new Map<string, number>();
     return new Map(entries.map(entry => {
@@ -188,7 +211,11 @@ export function compareShadow(
       mark("order", left.find((item, i) => order([item])[0] !== order([right[i]])[0])?.path);
     }
   }
-  return { categories: categories.size ? [...categories] : ["agreement"], paths: [...paths] };
+  return {
+    categories: categories.size ? [...categories] : ["agreement"],
+    paths: [...paths],
+    ...(boundaryOnly && !categories.size ? { comparable: false as const } : {}),
+  };
 }
 
 export function shadowArgumentPaths(args: Data) {

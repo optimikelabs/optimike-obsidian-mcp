@@ -1980,6 +1980,7 @@ export function stripOperonTaskProperties(task: OperonTask): OperonTask {
 export function queryOperonSnapshot(
   snapshot: OperonSnapshotEnvelope,
   queryInput: unknown,
+  observePage?: (page: OperonTask[], before: OperonTask | undefined, after: OperonTask | undefined) => void,
 ): OperonTaskPage {
   const query = OperonQuerySchema.parse(queryInput);
   const filtered = sortOperonTasks(
@@ -1989,6 +1990,7 @@ export function queryOperonSnapshot(
   const offset = parseOperonCursor(query.cursor);
   const page = filtered.slice(offset, offset + query.limit);
   const nextOffset = offset + page.length;
+  observePage?.(page, filtered[offset - 1], filtered[nextOffset]);
   return {
     source: snapshot.source,
     stale: snapshot.stale,

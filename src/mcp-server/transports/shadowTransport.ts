@@ -10,7 +10,7 @@ export function captureModernShadowResult(tool: string, result: unknown) {
   if (active?.tool === tool) active.result = result;
 }
 
-export async function observeModernShadow(body: unknown, dispatch: () => Promise<Response>) {
+export async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch: () => Promise<Response>) {
   const request = body as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
   const mirror = configuredShadowRunner();
   if (!mirror || request?.method !== "tools/call" ||
@@ -18,9 +18,23 @@ export async function observeModernShadow(body: unknown, dispatch: () => Promise
   const tool = request.params.name;
   const args = request.params.arguments;
   const capture: { tool: string; result?: unknown } = { tool };
+  let reserved = true;
+  const take = () => {
+    if (!reserved) return false;
+    reserved = false;
+    signal.removeEventListener("abort", cancel);
+    return true;
+  };
+  const cancel = () => { if (take()) mirror.release(); };
+  if (signal.aborted) {
+    cancel();
+    return dispatch();
+  }
+  signal.addEventListener("abort", cancel, { once: true });
   try {
     const response = await activeModern.run(capture, dispatch);
     return wrapResponseForCompletion(response, completion => {
+      if (!take()) return;
       if (completion === "response" && response.ok && capture.result !== undefined) {
         mirror.delivered({
           tool,
@@ -31,7 +45,7 @@ export async function observeModernShadow(body: unknown, dispatch: () => Promise
       } else mirror.release();
     });
   } catch (error) {
-    mirror.release();
+    cancel();
     throw error;
   }
 }
@@ -51,6 +65,10 @@ export function installShadowTransport(
     const onmessage = transport.onmessage;
     const onclose = transport.onclose;
     transport.onmessage = (message, extra) => {
+      if ("method" in message && message.method === "notifications/cancelled") {
+        const id = message.params?.requestId;
+        if ((typeof id === "string" || typeof id === "number") && pending.delete(id)) mirror.release();
+      }
       if ("id" in message && "method" in message && message.method === "tools/call" &&
           !pending.has(message.id) && isShadowTool(message.params?.name) && mirror.reserve()) {
         const input = message.params?.arguments;

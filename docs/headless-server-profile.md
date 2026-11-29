@@ -245,10 +245,15 @@ an explicit `OBSIDIAN_VAULT`. The default is disabled.
 mirror reads the live vault's files. The regular response goes to the client
 first. A separate read-only process replays sampled note, frontmatter, link,
 listing, global search, Bases and Operon reads with an in-memory filesystem
-cache. The worker has filesystem read permissions for the app, vault copy,
-and optional heartbeat file. Native Bases views and filesystem-unsupported
+cache. Node permissions restrict ordinary filesystem calls to reads of the
+app, vault copy and optional heartbeat. Native SQLite bypasses those file
+permissions. A preload restricts its connections to `:memory:`, keeps
+temporary SQLite storage in memory, and blocks `ATTACH`, `VACUUM`, file
+backups and extension loading before the worker imports the read services.
+Native Bases views and filesystem-unsupported
 Operon filters can produce a refusal. Opaque Desktop continuations are refusals.
-Operon passes compare order between sort groups and membership within ties.
+Operon compares order between groups and membership within complete ties.
+A page containing only a truncated tie is excluded from the agreement rate.
 
 | Setting | Default |
 | --- | --- |
@@ -258,9 +263,11 @@ Operon passes compare order between sort groups and membership within ties.
 | `MCP_SHADOW_COLD_BUDGET_MS` | `120000` ms when starting a worker and its first scan |
 | `MCP_SHADOW_MIN_INTERVAL_MS` | `15000` ms between replay starts |
 
-One worker runs at a time. On timeout it is killed and a budget error is
-recorded. The wall-clock budget caps the time available to the worker's JS
-thread. The worker refreshes its index at most once per minute unless a tool
+One worker runs at a time. A replay deadline records a budget error, abandons
+the comparison and keeps the worker warm. An in-progress cache refresh can
+settle before another replay starts. Consecutive deadlines cause exponential
+backoff. A separate hard watchdog stops a worker that fails to settle.
+The worker refreshes its index at most once per minute unless a tool
 requests a refresh. Large payloads and samples that exceed capacity may be
 skipped. A cold full scan on a large vault may need a larger budget.
 
@@ -274,10 +281,12 @@ the lag is unknown.
 
 The private journal lives in the app state directory under
 `optimike-obsidian-mcp/shadow-parity`, with one 4 MiB active file and one
-archive. It retains argument hashes, vault-relative paths, discrepancy
-categories and cache/sync evidence. It keeps note text and tool payloads out
-of the journal. Keep the journal private. If a process dies during an append
-and leaves `journal.lock`, remove the lock after stopping all mirror writers.
+archive. The journal uses a locally generated key for argument fingerprints
+and hashes up to four vault-relative paths per discrepancy by default.
+`MCP_SHADOW_PATHS=omit` omits paths and `MCP_SHADOW_PATHS=clear` stores them
+in plain text. Agreement records carry an empty path list. The report
+distinguishes compared, never comparable and unsampled tools. It also counts
+journal locks recovered after a dead owner or stale ownerless lock.
 
 ## Validation
 

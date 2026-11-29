@@ -905,7 +905,7 @@ export async function startHttpTransport(
           },
         );
       }
-      return observeModernShadow(body, () => withActiveHttpRequestState(c.req.raw, () =>
+      return observeModernShadow(body, c.req.raw.signal, () => withActiveHttpRequestState(c.req.raw, () =>
         modern.fetch(c.req.raw, {
           authInfo: state.authInfo,
           parsedBody: body,

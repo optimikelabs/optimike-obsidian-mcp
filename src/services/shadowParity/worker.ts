@@ -19,10 +19,11 @@ import { shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "
 
 if (process.env.MCP_SHADOW_INTERNAL_WORKER !== "1" || !process.send ||
     !process.permission || process.permission.has("fs.write") ||
+    !Reflect.get(globalThis, Symbol.for("optimike.shadow.sqlite-guard")) ||
     process.env.OBSIDIAN_SHARED_CACHE_DB_PATH !== ":memory:") process.exit(1);
 
 type Measurement = Omit<ShadowRecord, "argumentsHash" | "at" | "tool">;
-const cache = new VaultCacheService();
+const cache = new VaultCacheService(undefined, true);
 const operon = filesystemOperonService(cache);
 let client: Client | undefined;
 
@@ -56,7 +57,7 @@ function taskGroups(tasks: OperonTask[], compare: (a: OperonTask, b: OperonTask)
   return sortGroups(tasks, (a, b) => compare(a, b) === 0, taskIdentity);
 }
 
-async function measure(job: ShadowJob): Promise<Measurement> {
+async function measure(job: ShadowJob, signal: AbortSignal): Promise<Measurement> {
   let replica = unknownReplica;
   const paths = shadowArgumentPaths(job.args);
   const live = parseToolResult(job.live);
@@ -70,6 +71,7 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     if (!cache.isReady() || last === null || Date.now() - last >= 60_000) {
       await cache.refreshCache();
     }
+    signal.throwIfAborted();
     const sync = await readUpstreamSync();
     replica = {
       lastRefreshAt: cache.getRefreshEvidence().lastRefreshAt,
@@ -79,15 +81,23 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     if (!cache.isReady()) return { categories: ["error"], reason: "headless-error", paths, replica };
     let data: Record<string, unknown>;
     let groups: Map<string, number> | undefined;
+    let cuts: { start: boolean; end: boolean } | undefined;
+    const observePage = (page: OperonTask[], compare: (a: OperonTask, b: OperonTask) => number,
+      before: OperonTask | undefined, after: OperonTask | undefined) => {
+      groups = taskGroups(page, compare);
+      cuts = {
+        start: Boolean(before && page[0] && compare(before, page[0]) === 0),
+        end: Boolean(after && page.length && compare(page[page.length - 1], after) === 0),
+      };
+    };
     if (job.tool === "operon_list_tasks") {
       const query = OperonQuerySchema.parse(job.args);
-      const page = await operon.query(query);
-      groups = taskGroups(page.tasks, compareOperonTaskSortGroups(query));
+      const compare = compareOperonTaskSortGroups(query);
+      const page = await operon.query(query, signal, (rows, before, after) =>
+        observePage(rows, compare, before, after));
       data = page;
     } else if (job.tool === "operon_query_saved_filter") {
-      data = await operon.querySavedFilter(job.args, (page, compare) => {
-        groups = taskGroups(page, compare);
-      });
+      data = await operon.querySavedFilter(job.args, observePage);
     } else if (job.tool === "operon_find_tasks") {
       data = await operon.findTasks(job.args);
       const rows = object(data.result).rows;
@@ -107,7 +117,7 @@ async function measure(job: ShadowJob): Promise<Measurement> {
       if (result.error) return headlessError(result.data, paths, replica);
       data = result.data;
     }
-    return { ...compareShadow(job.tool, live.data, data, job.args, groups), replica };
+    return { ...compareShadow(job.tool, live.data, data, job.args, groups, cuts), replica };
   } catch (error) {
     if (error instanceof McpError && isExplicitRefusal({ error: { details: error.details } })) {
       return { categories: ["refusal"], paths, replica };
@@ -125,9 +135,22 @@ function headlessError(data: Record<string, unknown>, paths: string[], replica: 
   return { categories: ["error"], reason: "headless-error", paths, replica };
 }
 
-process.on("message", async (message: { id: string; job: ShadowJob }) => {
+let active: { id: string; cancel: AbortController } | undefined;
+process.on("message", async (message: { id: string; job: ShadowJob; cancel?: string }) => {
+  if (active) {
+    if (active.id === message?.cancel) active.cancel.abort();
+    return;
+  }
   if (!message?.job || !shadowTools.has(message.job.tool)) return;
-  try { process.send?.({ id: message.id, record: { tool: message.job.tool, ...await measure(message.job) } }); }
+  active = { id: message.id, cancel: new AbortController() };
+  try {
+    const record = { tool: message.job.tool, ...await measure(message.job, active.cancel.signal) };
+    const usage = process.resourceUsage();
+    process.send?.({ id: message.id, record, resources: {
+      cpuMs: (usage.userCPUTime + usage.systemCPUTime) / 1000, maxRssKiB: usage.maxRSS,
+    } });
+  }
   catch { process.exitCode = 1; process.disconnect(); }
+  finally { active = undefined; }
 });
 process.on("disconnect", () => process.exit());

@@ -19,6 +19,7 @@ export type ShadowRecord = {
   argumentsHash: string | null;
   paths: string[];
   categories: ShadowCategory[];
+  comparable?: false;
   reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor";
   replica: {
     lastRefreshAt: number | null;

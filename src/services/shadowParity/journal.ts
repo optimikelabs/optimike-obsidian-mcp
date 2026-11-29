@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { shadowTools, type ShadowRecord } from "./contract.js";
@@ -75,17 +76,92 @@ const active = "shadow.jsonl";
 const archive = "shadow.1.jsonl";
 const outcomes = new Set(["agreement", "missing", "extra", "value", "order", "refusal", "error"]);
 export const maxJournalBytes = 4 * 1024 * 1024;
+const collision = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "EEXIST";
+
+async function publishExclusive(directory: string, target: string, value: string | Buffer) {
+  const temporary = path.join(directory, ".shadow-" + randomUUID());
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try { await handle.writeFile(value); }
+    finally { await handle.close(); }
+    await link(temporary, target);
+    return true;
+  } catch (error) {
+    if (!collision(error)) throw error;
+    return false;
+  } finally { await unlink(temporary); }
+}
+
+export async function shadowAuthenticator(directory: string) {
+  const file = path.join(directory, "fingerprint.key");
+  if (!(await regularFile(file))) await publishExclusive(directory, file, randomBytes(32));
+  const key = await readFile(file);
+  if (key.length !== 32) throw new Error("Invalid shadow fingerprint key.");
+  return (kind: "arguments" | "path", value: string) =>
+    createHmac("sha256", key).update(kind).update("\0").update(value).digest("hex");
+}
+
+async function journalLease(directory: string) {
+  const lock = path.join(directory, "journal.lock");
+  const lease = JSON.stringify({ pid: process.pid, nonce: randomUUID() });
+  let recovered = false;
+  if (!(await publishExclusive(directory, lock, lease))) {
+    // Legacy locks were empty. A new lock is published with its PID already
+    // present. Signal zero checks liveness without stopping the process.
+    const before = await lstat(lock, { bigint: true }).catch(error => {
+      if (!absent(error)) throw error;
+    });
+    if (!before?.isFile() || before.nlink !== 1n) return;
+    const contents = await readFile(lock, "utf8").catch(error => {
+      if (!absent(error)) throw error;
+    });
+    if (contents === undefined) return;
+    let pid: unknown;
+    try { pid = JSON.parse(contents)?.pid; } catch { /* legacy or malformed */ }
+    if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0) {
+      try { process.kill(pid, 0); return; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return; }
+    } else if (contents !== "" && Date.now() - Number(before.mtimeMs) < 60_000) return;
+    const current = await lstat(lock, { bigint: true }).catch(error => {
+      if (!absent(error)) throw error;
+    });
+    if (current?.ino !== before.ino || current.dev !== before.dev ||
+        current.mtimeNs !== before.mtimeNs) return;
+    try { await unlink(lock); } catch (error) { if (!absent(error)) throw error; return; }
+    if (!(await publishExclusive(directory, lock, lease))) return;
+    recovered = true;
+  }
+  return {
+    recovered,
+    async release() {
+      if (await readFile(lock, "utf8") === lease) await unlink(lock);
+    },
+  };
+}
+
+const recoveriesPath = (directory: string) => path.join(directory, "lock-recoveries");
+async function recoveryCount(directory: string) {
+  const file = recoveriesPath(directory);
+  if (!(await regularFile(file))) return 0;
+  const count = Number(await readFile(file, "utf8"));
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0;
+}
 
 export async function appendShadowRecord(directory: string, record: ShadowRecord, limit = maxJournalBytes) {
-  const line = JSON.stringify(record) + "\n";
+  const line = JSON.stringify({ ...record,
+    paths: record.categories.includes("agreement") ? [] : record.paths.slice(0, 4),
+  }) + "\n";
   if (Buffer.byteLength(line) > limit) return;
-  // A short exclusive lock serializes rotation even across backend processes.
-  const lock = path.join(directory, "journal.lock");
-  const lease = await open(lock, "wx", 0o600).catch(error => {
-    if (error.code !== "EEXIST") throw error;
-  });
+  const lease = await journalLease(directory);
   if (!lease) return;
   try {
+    if (lease.recovered) {
+      const count = await recoveryCount(directory);
+      const recoveries = await open(recoveriesPath(directory),
+        constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { await recoveries.writeFile(String(count + 1)); }
+      finally { await recoveries.close(); }
+    }
     if (await shadowPaused(directory)) return;
     const target = path.join(directory, active);
     const info = await regularFile(target);
@@ -99,8 +175,7 @@ export async function appendShadowRecord(directory: string, record: ShadowRecord
     try { await handle.writeFile(line, "utf8"); }
     finally { await handle.close(); }
   } finally {
-    await lease.close();
-    await unlink(lock);
+    await lease.release();
   }
 }
 
@@ -123,7 +198,7 @@ export async function shadowReport(directory: string) {
           !record.categories.length || !record.categories.every(category => outcomes.has(category))) continue;
       const counts = tools.get(record.tool) ?? { samples: 0, comparable: 0, agreements: 0 };
       counts.samples++;
-      if (!record.categories.includes("error") && !record.categories.includes("refusal")) {
+      if (record.comparable !== false && !record.categories.includes("error") && !record.categories.includes("refusal")) {
         counts.comparable++;
         if (record.categories.includes("agreement")) counts.agreements++;
       }
@@ -137,9 +212,15 @@ export async function shadowReport(directory: string) {
   }
   lag.sort((a, b) => a - b);
   return {
-    tools: Object.fromEntries([...tools].map(([tool, counts]) => [tool, {
-      ...counts, agreementRate: counts.comparable ? counts.agreements / counts.comparable : null,
-    }])),
+    tools: Object.fromEntries([...shadowTools].map(tool => {
+      const counts = tools.get(tool) ?? { samples: 0, comparable: 0, agreements: 0 };
+      return [tool, {
+        ...counts,
+        status: counts.comparable ? "compared" : counts.samples ? "never-comparable" : "unsampled",
+        agreementRate: counts.comparable ? counts.agreements / counts.comparable : null,
+      }];
+    })),
+    lockRecoveries: await recoveryCount(directory),
     differences: Object.fromEntries([...categories].sort((a, b) => b[1] - a[1])),
     replicaLagMs: {
       samples: lag.length,

@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { constants, setPriority } from "node:os";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
-import { appendShadowRecord, shadowDirectory, shadowPaused } from "./journal.js";
+import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
 import { maxPayloadBytes, shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
 type Settings = {
@@ -13,13 +14,19 @@ type Settings = {
   budgetMs: number;
   coldBudgetMs?: number;
   intervalMs: number;
+  paths?: "hashed" | "clear" | "omit";
   env?: NodeJS.ProcessEnv;
 };
 
-type WorkerReply = { id: string; record: ShadowRecord };
+type WorkerReply = { id: string; record: ShadowRecord; resources?: { cpuMs: number; maxRssKiB: number } };
 
 export class ShadowRunner {
   private worker?: ChildProcess;
+  private busy = false;
+  private starts = 0;
+  private consecutiveTimeouts = 0;
+  private resources?: WorkerReply["resources"];
+  private settlement?: Promise<void>;
   private outstanding = 0;
   private draining = false;
   private nextStart = 0;
@@ -47,7 +54,7 @@ export class ShadowRunner {
     while (this.queue.length) {
       const job = this.queue.shift()!;
       try {
-        if (Date.now() < this.nextStart) continue;
+        if (Date.now() < this.nextStart || this.busy) continue;
         const directory = await shadowDirectory(this.settings.roots, true);
         if (await shadowPaused(directory)) {
           await this.close();
@@ -56,7 +63,7 @@ export class ShadowRunner {
         this.nextStart = Date.now() + this.settings.intervalMs;
         const record = await this.run(job, directory);
         if (record?.reason === "budget" || record?.reason === "worker") {
-          this.nextStart = Date.now() + this.settings.intervalMs;
+          this.nextStart = Date.now() + this.backoffMs();
         }
         if (record) await appendShadowRecord(directory, record);
       } catch {
@@ -74,6 +81,7 @@ export class ShadowRunner {
     const child = spawn(process.execPath, [
       permission, "--max-old-space-size=384",
       ...readableRoots.map(root => "--allow-fs-read=" + root),
+      "--import", new URL("./sqliteGuard.js", import.meta.url).href,
       fileURLToPath(new URL("./worker.js", import.meta.url)),
     ], {
       env: {
@@ -92,6 +100,11 @@ export class ShadowRunner {
       windowsHide: true,
     });
     child.on("error", () => undefined);
+    this.starts++;
+    if (child.pid) {
+      try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); }
+      catch { /* scheduling priority is advisory across platforms */ }
+    }
     child.on("exit", () => { if (this.worker === child) this.worker = undefined; });
     child.unref();
     child.channel?.unref();
@@ -99,10 +112,13 @@ export class ShadowRunner {
   }
 
   async run(job: ShadowJob, directory: string): Promise<ShadowRecord | undefined> {
+    if (this.busy) return;
     const at = new Date().toISOString();
+    const authenticate = await shadowAuthenticator(directory);
+    if (this.busy) return;
     const argsJson = boundedJson(job.args);
     const argumentsHash = argsJson !== undefined
-      ? createHash("sha256").update(argsJson).digest("hex")
+      ? authenticate("arguments", argsJson)
       : null;
     const failure = (reason: ShadowRecord["reason"]): ShadowRecord => ({
       at, tool: job.tool, argumentsHash, paths: [], categories: ["error"],
@@ -117,25 +133,54 @@ export class ShadowRunner {
     const budget = warmWorker ? this.settings.budgetMs
       : this.settings.coldBudgetMs ?? this.settings.budgetMs;
     const id = randomUUID();
+    this.busy = true;
+    let settle!: () => void;
+    this.settlement = new Promise<void>(resolve => { settle = resolve; });
     return new Promise(resolve => {
       let cancelled: "budget" | "worker" | "paused" | undefined;
       const finish = (record?: ShadowRecord) => {
+        this.busy = false;
+        settle();
         clearTimeout(deadline);
+        clearTimeout(watchdog);
         clearInterval(pauseCheck);
         worker.off("message", receive);
         worker.off("close", closed);
         resolve(record);
       };
-      const closed = () => finish(cancelled === "paused" ? undefined : failure(cancelled ?? "worker"));
+      const closed = () => {
+        if (!cancelled) this.consecutiveTimeouts++;
+        finish(cancelled === "paused" ? undefined : failure(cancelled ?? "worker"));
+      };
       const stop = (reason: typeof cancelled) => {
-        if (cancelled) return;
+        if (cancelled && reason !== "paused") return;
         cancelled = reason;
+        if (reason === "worker") this.consecutiveTimeouts++;
         worker.kill("SIGKILL");
       };
       const receive = (reply: WorkerReply) => {
-        if (reply?.id === id && !cancelled) finish({ ...reply.record, at, argumentsHash });
+        if (reply?.id !== id) return;
+        this.resources = reply.resources;
+        if (cancelled) { finish(); return; }
+        this.consecutiveTimeouts = 0;
+        const { record } = reply;
+        const paths = record.categories.includes("agreement") || this.settings.paths === "omit"
+          ? [] : record.paths.slice(0, 4).map(path =>
+            this.settings.paths === "clear" ? path : authenticate("path", path));
+        finish({ ...record, paths, at, argumentsHash });
       };
-      const deadline = setTimeout(() => stop("budget"), budget);
+      const deadline = setTimeout(() => {
+        if (cancelled) return;
+        cancelled = "budget";
+        this.consecutiveTimeouts++;
+        // Report the deadline now. The process remains busy until it has
+        // unwound the request or finished its shared cache refresh.
+        try { if (worker.connected) worker.send({ cancel: id }, () => {}); }
+        catch { /* close handler owns worker exit */ }
+        resolve(failure("budget"));
+      }, budget);
+      const watchdog = setTimeout(() => worker.kill("SIGKILL"),
+        budget + Math.max(120_000, this.settings.coldBudgetMs ?? 0));
       const pauseCheck = setInterval(() => {
         void shadowPaused(directory).then(paused => { if (paused) stop("paused"); }, () => stop("paused"));
       }, 250);
@@ -146,9 +191,24 @@ export class ShadowRunner {
     });
   }
 
+  private backoffMs() {
+    return Math.min(900_000, Math.max(1000, this.settings.intervalMs) *
+      2 ** Math.min(this.consecutiveTimeouts, 10));
+  }
+
+  workStatus() {
+    return { busy: this.busy, workerStarts: this.starts,
+      timeouts: this.consecutiveTimeouts, backoffMs: this.backoffMs(), resources: this.resources };
+  }
+
+  async waitForIdle() { await this.settlement; }
+
   async close() {
     const worker = this.worker;
     if (!worker || worker.exitCode !== null || worker.signalCode !== null) return;
+    // A standalone report or probe can await close as its last active work.
+    worker.ref();
+    worker.channel?.ref();
     await new Promise<void>(resolve => {
       worker.once("close", resolve);
       worker.kill("SIGKILL");
@@ -192,6 +252,8 @@ export function configuredShadowRunner() {
     budgetMs: setting("MCP_SHADOW_BUDGET_MS", 5000, 100, 30000),
     coldBudgetMs: setting("MCP_SHADOW_COLD_BUDGET_MS", 120000, 100, 300000),
     intervalMs: setting("MCP_SHADOW_MIN_INTERVAL_MS", 15000, 1000, 3600000),
+    paths: process.env.MCP_SHADOW_PATHS === "clear" ? "clear"
+      : process.env.MCP_SHADOW_PATHS === "omit" ? "omit" : "hashed",
     env: {
       OBSIDIAN_VAULT_EXCLUDE_PATTERNS: process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
       OBSIDIAN_SYNC_HEARTBEAT_FILE: config.upstreamSyncHeartbeatFile,

@@ -247,11 +247,15 @@ réplique. Par défaut, le miroir lit sur disque les fichiers du coffre live.
 Le client reçoit d’abord la réponse habituelle. Un processus séparé rejoue
 en lecture seule un échantillon des lectures de notes, du frontmatter, des
 liens, des listes, des recherches globales, des Bases et des tâches Operon.
-Ce processus utilise un cache en mémoire et peut lire l’application, la
-copie du coffre et le fichier de suivi Sync s’il est configuré. Les vues Bases,
+Ce processus peut lire l’application, la copie du coffre et le fichier de
+suivi Sync s’il est configuré. SQLite natif échappe aux permissions de fichiers
+de Node. Une garde chargée avant les services de lecture limite SQLite aux
+bases `:memory:`, garde ses données temporaires en mémoire et bloque
+`ATTACH`, `VACUUM`, les sauvegardes sur disque et les extensions. Les vues Bases,
 filtres Operon et curseurs Desktop que la lecture locale ne sait pas rejouer
 comptent comme des refus. Pour Operon, la comparaison porte sur l’ordre des
-groupes de tri et sur les membres de chaque groupe d’ex æquo.
+groupes de tri et sur les membres des groupes d’ex æquo complets. Une page
+qui ne contient qu’un groupe tronqué est exclue du taux d’accord.
 
 | Réglage | Valeur par défaut |
 | --- | --- |
@@ -262,9 +266,11 @@ groupes de tri et sur les membres de chaque groupe d’ex æquo.
 | `MCP_SHADOW_MIN_INTERVAL_MS` | `15000` ms entre deux débuts de rejeu |
 
 Un seul processus de rejeu travaille à la fois. À l’échéance, le serveur
-l’arrête et journalise le dépassement. La durée maximale borne le temps
-disponible pour son fil JavaScript. L’index est rafraîchi au plus une fois
-par minute, sauf demande explicite de l’outil. Les réponses volumineuses et
+journalise le dépassement, abandonne la comparaison et garde le processus
+chaud. Il attend la fin d’un scan déjà engagé avant de reprendre. Les
+dépassements successifs espacent les rejeux de façon exponentielle. Un autre
+délai coupe un processus qui ne rend plus la main. L’index est rafraîchi au
+plus une fois par minute, sauf demande explicite de l’outil. Les réponses volumineuses et
 les échantillons au-delà de la capacité peuvent être écartés. Un index
 volumineux peut demander un budget plus élevé au premier scan.
 
@@ -278,11 +284,13 @@ réplique. Sans cette preuve, le retard reste inconnu.
 
 Le journal privé se trouve sous `optimike-obsidian-mcp/shadow-parity` dans les
 données de l’application. Il conserve un fichier actif de 4 Mio et une
-archive. Il contient les empreintes des arguments, les chemins relatifs au
-coffre, les catégories d’écart et l’état du cache et de Sync. Le texte des
-notes et les réponses des outils restent hors du journal. Si un arrêt
-interrompt l’écriture et laisse `journal.lock`, retirer ce verrou après
-l’arrêt de tous les processus qui écrivent le journal.
+archive. Une clé aléatoire locale protège les empreintes des arguments et, par
+défaut, de quatre chemins relatifs au maximum par écart. Le réglage
+`MCP_SHADOW_PATHS=omit` omet les chemins et `MCP_SHADOW_PATHS=clear` les
+conserve en clair. Les lignes d’accord ont une liste de chemins vide.
+La synthèse distingue les outils comparés, jamais comparables et jamais
+échantillonnés. Elle compte aussi les reprises de verrous après la mort
+de leur propriétaire ou l’expiration d’un verrou sans propriétaire.
 
 ## Validation
 
