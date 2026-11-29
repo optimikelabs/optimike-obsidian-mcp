@@ -223,8 +223,12 @@ filtres, listes, dates, liens, tags et références contextuelles exigent Deskto
 et renvoient `base_row_selection_requires_desktop`.
 Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
 Sous `not` ou `!=`, un chemin ou un littéral qui change après normalisation
-NFC est également refusé. La parité avec Desktop reste à vérifier pour `!=`,
-`not`, `file.ext`, `file.path`, la casse, NFC/NFD et `file.name`.
+NFC est également refusé. Un nom de Base, de note ou de dossier qui possède une
+autre graphie équivalente en NFC renvoie `path_normalization_collision`.
+L’oracle Obsidian 1.15.1 sur WSL ext4 confirme le résultat des cas capturés
+pour `!=` et `not` avec un littéral NFC, la casse, `Projets` face à `Projets2`,
+les formes de `file.ext` et les fusions `<<` ignorées par Desktop. Les autres
+combinaisons restent à vérifier. [Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
 
 Apply vérifie tous les hashes sous verrou avant la première écriture.
 Chaque note est publiée et journalisée séparément. Après interruption,

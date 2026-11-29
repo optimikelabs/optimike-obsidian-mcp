@@ -12,6 +12,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
+import { assertBaseRowNfcIdentity, baseRowNfcCollisions } from "../baseRowPathIdentity.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
@@ -172,7 +173,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (vaultIdentity(this.root) !== this.bindingFingerprint) throw conflict("The headless vault identity changed.");
   }
 
-  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false) {
+  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false, baseRowIdentity = false) {
     this.assertVault();
     const parts = relative.split("/");
     let target = this.root;
@@ -190,9 +191,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       // On Windows, realpath can return an alias or another spelling of an
       // ancestor. The directory entry itself determines the date-rule path.
-      if (exactSpelling && !(await readdir(parent)).includes(segment)) {
-        throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact spelling.",
-          { reasonCode: "headless_note_path_spelling" });
+      if (exactSpelling) {
+        const entries = await readdir(parent);
+        if (baseRowIdentity) assertBaseRowNfcIdentity(segment, baseRowNfcCollisions(entries));
+        if (!entries.includes(segment)) {
+          throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact spelling.",
+            { reasonCode: "headless_note_path_spelling" });
+        }
       }
     }
     return target;
@@ -308,15 +313,22 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   async readBase(relative: string) {
     nativeVaultFilePath(relative, ".base");
     this.writer.resolveVaultPath(relative, this.context);
-    const location = await this.physical(relative, false, true);
+    const location = await this.physical(relative, false, true, false, true);
     const { bytes, size, sha256 } = await this.rawSnapshot(location);
     if (size > 256 * 1024) throw conflict("The Base is too large to seal its selection.");
     return { yaml: new TextDecoder("utf-8", { fatal: true }).decode(bytes), sha256,
       bindingFingerprint: this.bindingFingerprint };
   }
 
+  async assertBaseRowPathIdentity(relative: string) {
+    nativeNotePath(relative);
+    this.writer.resolveVaultPath(relative, this.context);
+    await this.physical(relative, false, true, false, true);
+  }
+
   async matchesBatchBefore(plan: ObsidianNoteReplacePlan) {
     try {
+      await this.assertBaseRowPathIdentity(plan.path);
       const observed = await this.snapshot(plan.path);
       return plan.bindingFingerprint === this.bindingFingerprint &&
         observed.sha256 === plan.beforeSha256 && (await this.policy()).digest === plan.filesystem?.policyDigest;

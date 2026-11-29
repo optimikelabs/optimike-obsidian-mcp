@@ -8,7 +8,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { load, JSON_SCHEMA } from "js-yaml";
-import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
+import { compileHeadlessBaseSelection, selectHeadlessBaseRows } from "../dist/services/headlessBaseRowFilter.js";
 import inferredSelection from "./fixtures/base-row-inferred-selection.json" with { type: "json" };
 
 const [command, ref, key] = process.argv.slice(2);
@@ -68,6 +68,12 @@ async function integration(isolatedStateEnv) {
   assert.throws(() => selector(`file.path != "${nfd}/Sample.md"`), desktopRequired);
   assert.throws(() => selector('file.basename != "Sample"')(`${nfd}/Sample.md`), desktopRequired);
   assert.throws(() => selector('file.inFolder("Fi\txture")'), desktopRequired);
+  const normalizationCollision = error => error.details?.reasonCode === "path_normalization_collision";
+  const candidates = [`${nfc}/Sample.md`, `${nfd}/Sample.md`, "Distinct.md"];
+  const yaml = filters => JSON.stringify({ filters, views: [table] });
+  assert.throws(() => selectHeadlessBaseRows(yaml('file.ext == "md"'), "Main", candidates), normalizationCollision);
+  assert.throws(() => selectHeadlessBaseRows(yaml(`file.path == "${candidates[0]}"`), "Main", candidates), normalizationCollision);
+  assert.deepEqual(selectHeadlessBaseRows(yaml('file.path == "Distinct.md"'), "Main", candidates), ["Distinct.md"]);
 
   const bytes = "\uFEFF---\r\ncréation: 2001-01-01T00:00:00\r\nmodification: 2001-01-01T00:00:00\r\nunknown: { color: blue }\r\npriority: 1\r\noriginalEmpty:\r\n---\r\nBody.\r\n";
   const before = "2001-01-01T00:00:00";
@@ -131,6 +137,30 @@ async function integration(isolatedStateEnv) {
     const denied = await plan(client, patch("unread"), true);
     assert.equal(denied.error.details.reasonCode, "vault_instructions_unread");
     await readRules(client, "Data/Links/B/AGENTS.md");
+    const spelling = `Data/Links/A/${nfc}.md`;
+    const alternate = `Data/Links/A/${nfd}.md`;
+    await put(baseId, yaml('file.ext == "md"'));
+    await put(spelling, bytes);
+    const primary = [{ ...rows()[0], path: spelling }];
+    const beforeCollision = await plan(client, patch("before-collision", primary));
+    await put(alternate, bytes.replace("Body.", "Alternate body."));
+    for (const input of [primary, [{ ...primary[0], path: alternate }], [...primary, { ...primary[0], path: alternate }]]) {
+      const rejected = await plan(client, patch("collision", input), true);
+      assert.equal(rejected.error.details.reasonCode, "path_normalization_collision");
+    }
+    const rejectedApply = await apply(client, beforeCollision, "before-collision", true);
+    assert.equal(rejectedApply.error.details.reasonCode, "path_normalization_collision");
+    assert.equal(await read(spelling), bytes);
+    assert.equal(await read(alternate), bytes.replace("Body.", "Alternate body."));
+    const ancestor = `${nfc}/Nested.md`, alternateAncestor = `${nfd}/Nested.md`;
+    await put(ancestor, bytes);
+    await put(alternateAncestor, bytes);
+    assert.equal((await plan(client, patch("ancestor-collision", [{ ...primary[0], path: ancestor }]), true))
+      .error.details.reasonCode, "path_normalization_collision");
+    for (const relative of [spelling, alternate, `${nfc}`, `${nfd}`]) {
+      await rm(path.join(vault, relative), { recursive: !relative.endsWith(".md") });
+    }
+    await put(baseId, base);
     for (const input of [patch("zero", []), patch("oversize", Array(17).fill(rows()[0])), { ...patch("missing-view"), view: undefined }]) {
       const invalid = await plan(client, input, true);
       assert.equal(invalid.error.code, "VALIDATION_ERROR");

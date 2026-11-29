@@ -490,6 +490,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "base_rows_duplicate_path",
   "base_rows_child_mismatch",
   "base_rows_idempotency_conflict",
+  "path_normalization_collision",
   "headless_revert_target_missing",
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
@@ -724,6 +725,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "headless_revert_target_missing") return "The note no longer exists.";
   if (reasonCode === "base_row_selection_requires_desktop")
     return "The Base or its view uses a selection feature that requires Obsidian Desktop.";
+  if (reasonCode === "path_normalization_collision")
+    return "The Base row path has multiple disk spellings that normalize to the same NFC path.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_tool_arguments")
     return "Invalid tool arguments. See validationIssues for the field and reason.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === BASE_FORMULA_ENGINE_REFUSAL)

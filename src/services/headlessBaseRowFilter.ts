@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { assertBaseRowNfcIdentity, baseRowNfcCollisions } from "./baseRowPathIdentity.js";
 
 type Predicate = (notePath: string) => boolean;
 
@@ -112,4 +113,12 @@ export function compileHeadlessBaseSelection(yaml: string, viewName: string): Pr
     if (budget.requiresNfc && !isNfc(note)) return requiresDesktop("negated_path_normalization");
     return rootFilter(note) && viewFilter(note);
   };
+}
+
+/** Evaluate the view against the supplied corpus without picking an ambiguous row. */
+export function selectHeadlessBaseRows(yaml: string, viewName: string, candidatePaths: readonly string[]): string[] {
+  const matches = candidatePaths.filter(compileHeadlessBaseSelection(yaml, viewName));
+  const collisions = baseRowNfcCollisions(candidatePaths);
+  for (const path of matches) assertBaseRowNfcIdentity(path, collisions);
+  return matches;
 }

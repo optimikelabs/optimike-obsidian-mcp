@@ -48,6 +48,10 @@ and double-quoted string comparisons with `==` or `!=` on `file.path`,
 `file.name` filters require Desktop. The selector also refuses unknown Base or
 view keys, YAML merge keys, anchors and aliases. Non-NFC paths and literals
 are refused under `not` or `!=`, including nested expressions.
+The selector rejects a matched path with another NFC-equivalent spelling in
+the candidate set. Planning and apply preflight check both the Base and the
+target note paths on disk, including their ancestor directory names. Ambiguous
+paths return `path_normalization_collision`.
 Filter trees support `and`, `or` and a single-operand `not`. Sort order and
 column definitions do not determine membership in an unlimited table.
 Frontmatter expressions, collections, links, tags, dates, contextual references,
@@ -80,9 +84,24 @@ its direct batch API has a different write and receipt contract.
 ## Evidence and local gate
 
 Live tests cover bounded Bridge selection and the single-note write contract.
-The mocked `bases_query` tool and the headless selector are checked against
-an inferred synthetic fixture. Verify on Desktop before claiming parity for
-`!=`, `not`, `file.ext`, `file.path`, case, NFC/NFD normalization, and `file.name`.
+The mocked `bases_query` tool and the headless selector have a synthetic
+contract fixture. The [Obsidian 1.15.1 oracle capture](https://github.com/optimikelabs/optimike-obsidian-mcp/blob/c1185067331af9008bc120c924c17bbeeb7bbede/scripts/native-oracle/fixtures/obsidian-1.15.1.json)
+recorded these additional Desktop behaviors on WSL ext4:
+
+- Desktop collapses NFC/NFD-equivalent disk paths to one NFC identity. With
+  an NFC literal, `file.path !=` and `not` exclude that identity. An NFD
+  literal leaves it selected in the captured views.
+- Path and name equality are case-sensitive in the captured cases.
+  `file.inFolder("Projets")` includes descendants and excludes `Projets2`.
+- `file.ext` matches `md`. The `.md` and `MD` literals select no rows.
+- Desktop ignores the captured root and view `<<` merges. Its direct alias
+  applies a filter. Headless refuses all three constructs. `file.name` is
+  also refused headless, including the captured basename and case examples.
+
+Replaying the 15 captured views through `selectHeadlessBaseRows` gives five
+exact matches and ten explicit refusals, with no extra or missing rows in the
+matched views. Other filter combinations, Desktop versions and filesystem
+behaviors remain unverified by this oracle.
 Headless tests also cover multi-note CAS,
 recovery after a process interruption, protected dates and YAML values.
 `node scripts/probe-headless-base-filters.mjs` reports aggregate coverage for
