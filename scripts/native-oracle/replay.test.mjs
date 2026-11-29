@@ -120,3 +120,35 @@ test("a missing body alias fails the comparison", () => {
   });
   assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["body-links"]);
 });
+
+test("the standalone NFD file is served at the NFC path and only the NFC literal matches", () => {
+  const raw = Object.keys(files).find((path) => path.startsWith("Unicode/Solo/"));
+  const displayed = raw.normalize("NFC");
+  assert.notEqual(displayed, raw);
+  assert.ok(!Object.hasOwn(files, displayed), "The NFC display must have no second source file");
+  assert.equal(capture.notes[displayed].frontmatter.spelling, "NFD-only");
+  assert.equal(capture.notes[displayed].contentSha256, createHash("sha256").update(files[raw]).digest("hex"));
+  for (const [id, paths] of [
+    ["standalone-eq-nfd", []], ["standalone-eq-nfc", [displayed]],
+    ["standalone-ne-nfd", [displayed]], ["standalone-ne-nfc", []],
+  ]) {
+    assert.deepEqual(capture.bases.find((base) => base.path === `Bases/${id}.base`), {
+      path: `Bases/${id}.base`, view: "Rows", status: "observed", paths,
+    });
+  }
+});
+
+test("the accented rows retain the content of a filename containing NBSP", () => {
+  const raw = Object.keys(files).find((path) => path.startsWith("Unicode/") && path.includes("\u00a0"));
+  const displayed = raw.replace("\u00a0", " ");
+  assert.equal(capture.notes[displayed].contentSha256, createHash("sha256").update(files[raw]).digest("hex"));
+  const folder = capture.bases.find(({ path }) => path === "Bases/unicode-folder.base");
+  const nbspLiteral = capture.bases.find(({ path }) => path === "Bases/unicode-nbsp-path.base");
+  const spaceLiteral = capture.bases.find(({ path }) => path === "Bases/unicode-space-path.base");
+  assert.equal(folder.status, "observed");
+  assert.ok(folder.paths.includes(displayed));
+  assert.equal(nbspLiteral.status, "observed");
+  assert.deepEqual(nbspLiteral.paths, []);
+  assert.equal(spaceLiteral.status, "observed");
+  assert.deepEqual(spaceLiteral.paths, [displayed]);
+});

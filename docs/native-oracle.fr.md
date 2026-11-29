@@ -39,14 +39,16 @@ La CI utilise `--allow-exceptions scripts/native-oracle/fixtures/allowed-excepti
 
 ## Observations vérifiées et inférences
 
-La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v3`, vérifie les observations Desktop suivantes pour cet échantillon.
+La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.
 
 | Cas | Observation Desktop |
 |---|---|
 | `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | Les deux chemins disque canoniquement équivalents deviennent un seul chemin NFC sur ext4 sous WSL. Son SHA-256 et la propriété `spelling: NFD` identifient le fichier NFD, dont le titre est `# Decomposed`. Le choix du fichier reste à vérifier sur les autres systèmes de fichiers. Le littéral NFC l’exclut sous les deux négations. Le littéral NFD le conserve. |
+| `standalone-eq-*`, `standalone-ne-*` | Le seul fichier NFD apparaît sous le chemin `Unicode/Solo/Café NFD.md`. Le hachage du contenu et la propriété `spelling: NFD-only` identifient l’unique fichier sur disque. Dans le dossier isolé, `==` sélectionne la note avec le littéral NFC uniquement. `!=` la sélectionne avec le littéral NFD uniquement. Observé sous WSL ext4. |
+| `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | La vue du dossier renvoie les deux lignes accentuées. Le fichier avec espace insécable s’affiche avec une espace ordinaire et conserve son contenu. Seul le littéral avec espace ordinaire le sélectionne. Observé sous WSL ext4. |
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | L’égalité de chemin et de nom distingue la casse dans ces cas. `file.name` correspond à `Alpha` sans l’extension. `file.inFolder("Projets")` inclut ses descendants et exclut `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` sélectionne le Markdown. `.md` et `MD` donnent zéro ligne. |
-| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les douze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
+| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les quatorze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
 | `Properties.md` | Un scalaire entier contenant deux wikilinks produit une seule référence jointe. Une valeur avec du texte autour ne produit aucun lien. Les clés de liens d’une liste incluent l’indice. Le lien vide pointe vers la note elle-même et la propriété embed ne produit aucun lien. La date seule reste une chaîne et la propriété `position` conserve la valeur `center`. |
 | `Comments.md` | MetadataCache inclut les liens du commentaire en ligne fermé, du bloc fermé et du bloc non fermé, ainsi que le tag de commentaire. Cette mesure porte sur les métadonnées. |
 | `ObjectProperties.md`, `InlineHtml.md` | Les liens des propriétés imbriquées portent la clé complète, indices de liste compris. Desktop indexe les wikilinks dans les balises en ligne et ignore le bloc et le commentaire HTML de ce cas. |

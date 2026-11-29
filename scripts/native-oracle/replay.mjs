@@ -228,7 +228,12 @@ export function validateCapture(capture) {
   assert.equal(capture.obsidianVersion, pinnedVersion);
   assert.equal(capture.artifact?.sha256, pinnedDigest);
   assert.match(capture.filesystem, /^[a-z0-9]+$/u);
-  const knownPaths = new Set(Object.keys(files).flatMap((path) => [path, path.normalize("NFC")]));
+  // This corpus includes an NFD spelling and a path with a non-breaking space.
+  // Accept their observed display spellings while retaining the raw disk names.
+  const knownPaths = new Set(Object.keys(files).flatMap((path) => {
+    const nfc = path.normalize("NFC");
+    return [path, nfc, nfc.replaceAll("\u00a0", " ")];
+  }));
   assert.ok(capture.files.every((path) => knownPaths.has(path)), "Capture has a path outside the synthetic corpus");
   assert.deepEqual(sorted(Object.keys(capture.notes)), sorted(capture.files.filter(markdown)));
   for (const note of Object.values(capture.notes)) {

@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
-  "corpus": "paths-links-v3",
+  "corpus": "paths-links-v4",
   "basesApi": "Plugin.registerBasesView/BasesView.data.data",
   "files": [
     "Asset.txt",
@@ -21,6 +21,13 @@
     "Bases/path-not-nfc.base",
     "Bases/path-not-nfd.base",
     "Bases/root-only.base",
+    "Bases/standalone-eq-nfc.base",
+    "Bases/standalone-eq-nfd.base",
+    "Bases/standalone-ne-nfc.base",
+    "Bases/standalone-ne-nfd.base",
+    "Bases/unicode-folder.base",
+    "Bases/unicode-nbsp-path.base",
+    "Bases/unicode-space-path.base",
     "Café/Item.md",
     "Comments.md",
     "InlineHtml.md",
@@ -32,7 +39,9 @@
     "Projets2/alpha.md",
     "Properties.md",
     "Ready.md",
-    "Target.md"
+    "Target.md",
+    "Unicode/Résumé NFC.md",
+    "Unicode/Solo/Café NFD.md"
   ],
   "notes": {
     "Café/Item.md": {
@@ -586,6 +595,30 @@
       "frontmatterLinks": [],
       "resolved": {},
       "unresolved": {}
+    },
+    "Unicode/Résumé NFC.md": {
+      "contentSha256": "6c1750060f196c216a99d1d5a9391a1355744dcea979fecf6b9e901206fe6e3a",
+      "frontmatter": {
+        "spelling": "NFC-with-NBSP"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Unicode/Solo/Café NFD.md": {
+      "contentSha256": "6e679bf3d3ac06bbd93d52d585cdb422b8d8533272ea71a3afd8abc19df8db09",
+      "frontmatter": {
+        "spelling": "NFD-only"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
     }
   },
   "bases": [
@@ -613,7 +646,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -632,7 +667,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -650,7 +687,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -669,7 +708,60 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-eq-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/standalone-eq-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-ne-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-ne-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/unicode-folder.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/unicode-nbsp-path.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/unicode-space-path.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Résumé NFC.md"
       ]
     },
     {
@@ -717,7 +809,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -753,6 +847,13 @@
         "Bases/path-not-nfc.base",
         "Bases/path-not-nfd.base",
         "Bases/root-only.base",
+        "Bases/standalone-eq-nfc.base",
+        "Bases/standalone-eq-nfd.base",
+        "Bases/standalone-ne-nfc.base",
+        "Bases/standalone-ne-nfd.base",
+        "Bases/unicode-folder.base",
+        "Bases/unicode-nbsp-path.base",
+        "Bases/unicode-space-path.base",
         "Café/Item.md",
         "Comments.md",
         "InlineHtml.md",
@@ -764,7 +865,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -783,7 +886,9 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
-        "Target.md"
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
       ]
     },
     {
@@ -795,7 +900,7 @@
       ]
     }
   ],
-  "corpusDigest": "1d0e2ebad1556656fededa2816431c11dfbfc43272d7836039cb839c08f663cf",
+  "corpusDigest": "82454edfe5a21f6274c933cb49da9dc64c5f18bc8e620a39879becb4ca8b2fff",
   "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",
