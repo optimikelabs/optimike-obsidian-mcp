@@ -1,0 +1,85 @@
+{
+  "obsidianVersion": "1.15.1",
+  "cases": [
+    {
+      "seed": 1729,
+      "source": "![[Target 6c1#^point]]\n\n[[Does not exist#fragment]]\n",
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 22,
+              "offset": 22
+            }
+          },
+          "link": "Target 6c1#^point",
+          "original": "![[Target 6c1#^point]]",
+          "displayText": "Target 6c1 > ^point"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 0,
+              "offset": 24
+            },
+            "end": {
+              "line": 2,
+              "col": 27,
+              "offset": 51
+            }
+          },
+          "link": "Does not exist#fragment",
+          "original": "[[Does not exist#fragment]]",
+          "displayText": "Does not exist > fragment"
+        }
+      ]
+    },
+    {
+      "seed": 2718,
+      "source": "![[Target a9e#^point]]\n\n[[Does not exist#fragment]]\n",
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 22,
+              "offset": 22
+            }
+          },
+          "link": "Target a9e#^point",
+          "original": "![[Target a9e#^point]]",
+          "displayText": "Target a9e > ^point"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 0,
+              "offset": 24
+            },
+            "end": {
+              "line": 2,
+              "col": 27,
+              "offset": 51
+            }
+          },
+          "link": "Does not exist#fragment",
+          "original": "[[Does not exist#fragment]]",
+          "displayText": "Does not exist > fragment"
+        }
+      ]
+    }
+  ]
+}

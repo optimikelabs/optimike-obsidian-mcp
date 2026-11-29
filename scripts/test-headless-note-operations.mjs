@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readHeadlessNoteLinks } from "./test-support/headless-note-links.mjs";
 import { link, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { readMarkdownFrontmatter } from "../dist/services/readMarkdownFrontmatter.js";
+import { renameProbe } from "./native-oracle/rename-probe.mjs";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
@@ -148,17 +150,31 @@ try {
 
     const planned = await movePlan("Old.md", "New/Target.md", "first");
     assert.equal(planned.preview.noteCount, 1);
-    assert.equal(planned.preview.rewriteCount, 5);
+    assert.equal(planned.preview.rewriteCount, 7);
     assert.equal(await read("Reader/Links.md"), prefix + body + opaque);
     const moved = await lifecycle("move", "apply", planned, "first");
     assert.equal(moved.outcome, "committed");
     assert.equal(moved.cache, "refreshed");
     assert.deepEqual(await lifecycle("move", "apply", planned, "first"), recorded(moved));
     const expected = (prefix + body).replaceAll("[[Old", "[[New/Target").replaceAll("../Old.md", "New/Target.md");
-    assert.equal(await read("Reader/Links.md"), expected + opaque);
+    const rewrittenOpaque = opaque.replace("%% [[Old]] %%", "%% [[New/Target]] %%")
+      .replace("<span>[[Old]]</span>", "<span>[[New/Target]]</span>");
+    assert.equal(await read("Reader/Links.md"), expected + rewrittenOpaque);
     assert.equal(await read("New/Target.md"), "original\n");
-    assert.equal((await linkQuery("New/Target.md")).backlinks[0].count, 5);
+    assert.equal((await linkQuery("New/Target.md")).backlinks[0].count, 7);
     await missing("Old.md");
+
+    const { rename: nativeRename } = JSON.parse(await readFile(
+      new URL("./native-oracle/fixtures/rename-links-1.15.1.json", import.meta.url), "utf8"));
+    const { from, to, dependent, before, after } = nativeRename;
+    await put(from, renameProbe.files[from]);
+    await put(dependent, before);
+    const nativePlan = await movePlan(from, to, "native-capture");
+    assert.equal((await lifecycle("move", "apply", nativePlan, "native-capture")).outcome, "committed");
+    const rewritten = await read(dependent);
+    assert.deepEqual(readMarkdownFrontmatter(rewritten), readMarkdownFrontmatter(after));
+    assert.match(rewritten, /^---\nrelated: \["\[\[Renamed\]\]"\]\nobj: \{inner:/u);
+    await missing(from);
 
     await settings({ newLinkFormat: "relative" });
     await put("Reader/A.png", Buffer.from([0, 255, 32]));
@@ -250,7 +266,7 @@ try {
     const relocated = await lifecycle("move", "apply", relatives, "relative-links");
     assert.equal(relocated.graph_postflight, "verified");
     assert.equal(await read("New/Moved.md"), "[label](../Reader/Sib.md) [[../Reader/Sib]] [[Moved#^b1]] [[#^b1]]");
-    assert.match(await read("Reader/Mover references.md"), /text \[\[Moved#\^b1\]\]/);
+    assert.match(await read("Reader/Mover references.md"), /text \[\[Mover#\^b1\]\]/);
     assert((await read("Reader/Mover references.md")).includes("| [[Moved\\|alias]] | y |"));
     assert((await read("Reader/Mover references.md")).includes("[[Moved|keep %% private %% label]]"));
     await put("Reader/Moved.md", "new candidate introduced outside the journal");

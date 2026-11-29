@@ -33,7 +33,7 @@ function coverage(total: number, returned: number) {
 }
 
 type LinkCount = { link_path: string; count: number };
-const INDEX_REVISION = "v16:";
+const INDEX_REVISION = "v20:";
 const MAX_CANDIDATE_PATHS = 32768;
 
 function isRetryableLinkFailure(reason?: LinkSourceLimitReason): boolean {
