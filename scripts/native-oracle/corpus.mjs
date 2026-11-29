@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const corpusId = "paths-links-v2";
+export const corpusId = "paths-links-v3";
 export const viewType = "native-oracle-rows";
 export const pinnedVersion = "1.15.1";
 export const pinnedDigest = "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec";
@@ -16,7 +16,7 @@ export const files = {
   "Ready.md": "# Readiness target\n",
   "Probe.md": "[[Ready]]\n",
   "Target.md": "# Target\n",
-  "Other.md": "# Other\n\n[[Ready]]\n\n[[Ready]]\n",
+  "Other.md": "# Other\n\n[[Ready]]\n\n[[Ready]]\n\n[[Target|Shown]]\n",
   "Properties.md": [
     "---", 'single: "[[Target]]"', 'multiple: "[[Target]], [[Other]]"',
     'surrounded: "prefix [[Target]] suffix"',
@@ -30,6 +30,13 @@ export const files = {
     "%%", "[[HiddenBlock]]", "%% [[AfterBlock]]", "",
     "line %% [[CrossLineFirst]]", "[[CrossLineSecond]] %% [[CrossLineThird]]", "",
     "%%", "[[UnclosedBlock]] #comment-tag", "",
+  ].join("\n"),
+  "ObjectProperties.md": [
+    "---", 'obj: {inner: "[[Target]]"}', 'objlist: [{a: "[[Target]]"}]', "---", "",
+  ].join("\n"),
+  "InlineHtml.md": [
+    "a <span>[[PlainSpan]]</span>", "a <b>[[InBold]]</b> b", "<span>%% [[SpanComment]] %%</span>", "",
+    "<div>", "[[HiddenBlockHtml]]", "</div>", "", "<!-- [[HiddenHtmlComment]] -->", "",
   ].join("\n"),
   "Asset.txt": "Synthetic non-Markdown file.\n",
 };

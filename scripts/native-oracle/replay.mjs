@@ -19,13 +19,15 @@ const context = { requestId: "native-oracle", operation: "nativeOracleReplay", t
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
 const observations = (values) => values.map(canonical).sort().map(JSON.parse);
-const semantic = ({ kind, link, original }) => ({ kind, link, original });
+const identity = ({ kind, link, original }) => ({ kind, link, original });
+const semantic = (link) => ({ ...identity(link), displayText: link.displayText });
+const propertyLink = ({ key, link, original, displayText }) => ({ key, link, original, displayText });
 const sha256 = (content) => createHash("sha256").update(content, "utf8").digest("hex");
 
 function groupPositions(links) {
   const grouped = new Map();
   for (const link of links) {
-    const key = canonical(semantic(link));
+    const key = canonical(identity(link));
     const positions = grouped.get(key) ?? [];
     positions.push(link.position ?? null);
     grouped.set(key, positions);
@@ -68,23 +70,36 @@ async function noteLinks(cache, path) {
   throw new Error("Synthetic link index did not become available");
 }
 
-function projectLinks(result) {
-  const resolved = {};
+export function projectReferences(references) {
   const body = [], properties = [];
-  for (const link of result.outgoing) {
-    if (link.resolution.status === "resolved") {
-      const target = link.resolution.targetPath;
-      resolved[target] = (resolved[target] ?? 0) + 1;
-    }
-    const observation = { original: link.original, link: link.linkText };
+  for (const link of references) {
+    // Headless omits the default label for unaliased wikilinks. A missing
+    // label for an explicit alias still differs from Desktop.
+    const aliased = /^!?\[\[/u.test(link.original) && link.original.includes("|");
+    const observation = {
+      original: link.original,
+      link: link.linkText,
+      displayText: link.displayText ?? (aliased ? undefined : link.linkText),
+    };
     if (link.kind === "frontmatter") {
       properties.push({ ...observation, key: link.frontmatterKey });
     } else {
       body.push({ ...observation, kind: link.kind, position: link.position });
     }
   }
+  return { body, properties };
+}
+
+function projectLinks(result) {
+  const resolved = {};
+  for (const link of result.outgoing) {
+    if (link.resolution.status === "resolved") {
+      const target = link.resolution.targetPath;
+      resolved[target] = (resolved[target] ?? 0) + 1;
+    }
+  }
   return {
-    body, properties, resolved,
+    ...projectReferences(result.outgoing), resolved,
     unresolved: Object.fromEntries(result.unresolved.map((item) => [item.linkText, item.count])),
     backlinks: Object.fromEntries(result.backlinks.map((item) => [item.sourcePath, item.count])),
     ...(result.indexCoverage && { indexCoverage: result.indexCoverage }),
@@ -117,6 +132,19 @@ async function collect(dist, work, adapterFile) {
 
   const cache = new VaultCacheService();
   try {
+    const registration = join(dist, "mcp-server/tools/obsidianGetFrontmatterTool/registration.js");
+    let getFrontmatter;
+    if (typeof cache.readFilesystemNoteContent === "function" && await moduleExists(registration)) {
+      const { registerObsidianGetFrontmatterTool } = await import(pathToFileURL(registration).href);
+      registerObsidianGetFrontmatterTool({
+        registerTool(name, _config, handler) {
+          assert.equal(name, "obsidian_get_frontmatter");
+          getFrontmatter = handler;
+        },
+      }, undefined, cache);
+    }
+    const boundedPath = join(dist, "services/obsidianRestAPI/vaultCache/boundedLinkReferences.js");
+    const bounded = await moduleExists(boundedPath) && await import(pathToFileURL(boundedPath).href);
     await cache.buildVaultCache();
     if (!cache.isReady()) throw new Error("Synthetic cache was not ready");
     const inventory = sorted(cache.getEntriesByPrefix().map((item) => relative(item.path)).filter(markdown));
@@ -130,16 +158,39 @@ async function collect(dist, work, adapterFile) {
         frontmatter: content.frontmatter,
         tags: sorted(new Set(content.tags ?? [])),
       };
+      if (getFrontmatter) {
+        const pairs = [];
+        for (const key of Object.keys(content.frontmatter)) {
+          const response = await getFrontmatter({ filePath: path, key });
+          const { success, value } = JSON.parse(response.content[0].text);
+          assert.ok(success);
+          pairs.push([key, value]);
+        }
+        notes[path].frontmatterKeys = Object.fromEntries(pairs);
+      }
       if (hasLinks) notes[path].links = projectLinks(await noteLinks(cache, path));
+      if (bounded) {
+        const { complete, references } = bounded.extractBoundedLinkSource(content.content, {
+          ...bounded.defaultLinkExtraction, sectionBytes: 128,
+        });
+        assert.ok(complete, "Synthetic note cannot be fully extracted in sections");
+        notes[path].bounded = projectReferences(references);
+      }
     }
 
     const baseService = new LocalBasesService(cache);
     const queries = [];
+    const baseProperties = {};
     for (const { path, view } of bases) {
       let query;
       try {
         const result = await baseService.queryBase(path, { view, limit: 500 }, context);
         query = { status: "selected", paths: sorted(result.rows.map((row) => relative(row.file.path))) };
+        for (const row of result.rows) {
+          baseProperties[relative(row.file.path)] = Object.fromEntries(
+            Object.entries(row.props).filter(([key]) => !key.startsWith("file.")),
+          );
+        }
       } catch (error) {
         if (typeof error.code !== "string") throw error;
         query = { status: "refused", reason: error.details?.reasonCode ?? error.code };
@@ -160,7 +211,10 @@ async function collect(dist, work, adapterFile) {
       }
       queries.push({ query, selection });
     }
-    await writeFile(join(work, "headless.json"), JSON.stringify({ inventory, notes, queries, hasLinks, hasSelector: !!select }));
+    await writeFile(join(work, "headless.json"), JSON.stringify({
+      inventory, notes, queries, baseProperties, hasLinks, hasSelector: !!select,
+      hasBounded: !!bounded, hasFrontmatterTool: !!getFrontmatter,
+    }));
   } finally {
     await cache.close();
   }
@@ -203,6 +257,8 @@ export function compare(native, headless) {
     mismatches.push({ severity, surface, scope, native: expected, headless: actual });
   };
   if (!headless.hasLinks) unavailable.push({ surface: "link-index", reason: "headless-link-index-absent" });
+  if (headless.hasBounded === false) unavailable.push({ surface: "bounded-links", reason: "bounded-extractor-absent" });
+  if (headless.hasFrontmatterTool === false) unavailable.push({ surface: "frontmatter-key", reason: "headless-key-reader-absent" });
   if (!headless.hasSelector) unavailable.push({ surface: "base-row-selector", reason: "row-selector-absent" });
 
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
@@ -211,17 +267,23 @@ export function compare(native, headless) {
     if (!current) continue; // Already reported in the inventory.
     inspect("note-content", path, "high", note.contentSha256, current.contentSha256);
     inspect("frontmatter", path, "medium", note.frontmatter, current.frontmatter);
+    if (headless.hasFrontmatterTool) inspect("frontmatter-key", path, "medium", note.frontmatter, current.frontmatterKeys);
+    if (headless.baseProperties) inspect("base-frontmatter", path, "medium", note.frontmatter, headless.baseProperties[path]);
     inspect("tags", path, "medium", note.tags, current.tags);
-    if (!current.links) continue;
     const links = [
       ...note.links.map((link) => ({ ...link, kind: "link" })),
       ...note.embeds.map((link) => ({ ...link, kind: "embed" })),
     ];
+    const expectedProperties = observations(note.frontmatterLinks.map(propertyLink));
+    if (headless.hasBounded) {
+      inspect("bounded-body-links", path, "medium",
+        observations(links.map((link) => ({ ...semantic(link), position: link.position }))), observations(current.bounded.body));
+      inspect("bounded-property-links", path, "medium", expectedProperties, observations(current.bounded.properties));
+    }
+    if (!current.links) continue;
     inspect("body-links", path, "medium", observations(links.map(semantic)), observations(current.links.body.map(semantic)));
     inspect("link-position", path, "medium", ...comparePositions(links, current.links.body));
-    inspect("property-links", path, "medium",
-      observations(note.frontmatterLinks.map(({ key, link, original }) => ({ key, link, original }))),
-      observations(current.links.properties));
+    inspect("property-links", path, "medium", expectedProperties, observations(current.links.properties));
     inspect("resolved-targets", path, "medium", note.resolved, current.links.resolved);
     inspect("unresolved-targets", path, "medium", note.unresolved, current.links.unresolved);
     const backlinks = Object.fromEntries(Object.entries(native.notes)
@@ -315,7 +377,7 @@ async function replay() {
         TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"), MCP_LOG_LEVEL: "error",
         OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
         OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
-        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "UTC",
+        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "America/Los_Angeles",
       },
     });
     if (child.status !== 0) {

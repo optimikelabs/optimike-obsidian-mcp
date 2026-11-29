@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
-import { compare, validateCapture, verifyExceptions } from "./replay.mjs";
+import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
 
@@ -40,12 +40,8 @@ test("even with the right path, the other disk spelling fails content and proper
 
 test("the first position of two identical wikilinks is checked", () => {
   const path = "Other.md";
-  const { links, ...note } = capture.notes[path];
-  const body = links.map(({ original, link, position }) => ({ kind: "link", original, link, position }));
-  const actual = {
-    ...note,
-    links: { body, properties: [], resolved: note.resolved, unresolved: note.unresolved, backlinks: {} },
-  };
+  const actual = headlessWithLinks(path);
+  const { body } = actual.links;
   assert.deepEqual(compareNote(path, actual).mismatches, []);
   body[0].position = { ...body[0].position, start: { ...body[0].position.start, offset: 0 } };
   assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["link-position"]);
@@ -83,4 +79,44 @@ test("capture validation rejects missing per-note resolution data", () => {
 
 test("the native capture keeps a property named position", () => {
   assert.equal(capture.notes["Properties.md"].frontmatter.position, "center");
+});
+
+
+function headlessWithLinks(path, change = () => {}) {
+  const note = capture.notes[path];
+  const outgoing = [
+    ...note.links.map((link) => ({ ...link, kind: "link" })),
+    ...note.embeds.map((embed) => ({ ...embed, kind: "embed" })),
+    ...note.frontmatterLinks.map((link) => ({ ...link, kind: "frontmatter", frontmatterKey: link.key })),
+  ].map((ref) => ({ ...ref, linkText: ref.link }));
+  change(outgoing);
+  return {
+    ...note,
+    links: {
+      ...projectReferences(outgoing), resolved: note.resolved, unresolved: note.unresolved,
+      backlinks: Object.hasOwn(note.resolved, path) ? { [path]: note.resolved[path] } : {},
+    },
+  };
+}
+
+test("a wrong property alias fails the comparison", () => {
+  const path = "Properties.md";
+  assert.deepEqual(compareNote(path, headlessWithLinks(path)).mismatches, []);
+  const actual = headlessWithLinks(path, (outgoing) => {
+    const property = outgoing.find((ref) => ref.frontmatterKey === "items.1");
+    assert.equal(property.displayText, "alias");
+    property.displayText = "Other";
+  });
+  assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["property-links"]);
+});
+
+test("a missing body alias fails the comparison", () => {
+  const path = "Other.md";
+  assert.deepEqual(compareNote(path, headlessWithLinks(path)).mismatches, []);
+  const actual = headlessWithLinks(path, (outgoing) => {
+    const body = outgoing.find((ref) => ref.original === "[[Target|Shown]]");
+    assert.equal(body.displayText, "Shown");
+    delete body.displayText;
+  });
+  assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["body-links"]);
 });
