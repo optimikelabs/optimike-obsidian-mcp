@@ -49,7 +49,7 @@ The runner stages the build and runs the real cache reader, local Bases query an
 
 Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path/to/checkout/dist` for another built checkout, and `--scratch DIRECTORY` to set the temporary parent. An optional trusted ES module passed via `--selector` exports `select({ basePath, view, yaml, markdownPaths })` and returns `{ status: "selected", paths }` or `{ status: "refused", reason, feature? }`. It receives the original table YAML and synthetic candidates. The runner automatically uses PR #256's `compileHeadlessBaseSelection(yaml, view)` when built into that checkout. The selector receives no Desktop results.
 
-CI runs replay with `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. The [exception list](../scripts/native-oracle/fixtures/allowed-exceptions.json) requires the known headless results and exact unavailability reasons. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes. The main build has neither link index nor section extractor, so its CI replay does not judge links. Link alias and position regressions are also exercised in the comparator unit tests.
+CI verifies the [path-identity exception list](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) and the pinned digest for the path-spaces replay. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes. The main build has neither link index nor section extractor, so its CI replay does not judge links. Link alias and position regressions are also exercised in the comparator unit tests.
 
 ## Verified observations and remaining inference
 
@@ -60,7 +60,6 @@ The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.
 | `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | The two canonically equivalent disk paths collapse to one NFC path in Desktop on WSL ext4. Its hash and `spelling: NFD` property identify the NFD file, whose heading is `# Decomposed`. The winner on other filesystems is unverified. The NFC literal excludes it under either negation. The NFD literal leaves it selected. |
 | `standalone-eq-*`, `standalone-ne-*` | An NFD-only disk file appears as `Unicode/Solo/Café NFD.md`. Its content hash and `spelling: NFD-only` match the sole disk file. In the isolated folder, `==` matches the NFC literal only and `!=` selects the note only for the NFD literal. Observed on WSL ext4. |
 | `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | The folder view returns both accented rows. The file with a non-breaking space appears with an ordinary space and retains its content. Only the ordinary-space literal matches that file. Observed on WSL ext4. |
-
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | Path and name equality are case-sensitive in these cases. `file.name` matches `Alpha` without the extension. `file.inFolder("Projets")` includes its descendants and excludes `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` matches Markdown. `.md` and `MD` select zero rows. |
 | `merge-root`, `merge-view`, `anchor-view` | Adding `file.inFolder("Projets")` at the root through `<<` leaves all fourteen Markdown rows. Setting the same root filter directly selects two. The view merge filter is also ignored. The direct alias supplies a filter and selects one row. |
@@ -86,6 +85,6 @@ The headless metadata fixes in [#258](https://github.com/optimikelabs/optimike-o
 
 ## Integration replay and rename probe
 
-The replay workflow accepts two exact exception profiles for the original fixture. The exp profile records each persisted Bases refusal by view, marks Bases row properties unavailable and pins the pre-correction link outputs. An unexpected or stale entry fails the selected profile.
+The workflow checks the exact path-identity profile for the original fixture. It records the ambiguous note read and persisted Bases refusals by view. An unexpected or stale exception fails the job.
 
 Run the synthetic rename capture with the usual Linux launcher arguments and the additional flag `--rename-probe`. `fixtures/rename-links-1.15.1.json` records the metadata before rename and the source note before and after `FileManager.renameFile` with automatic link updates. Desktop updates the links in comments, inline HTML, a YAML list and a nested YAML object. It also reformats the frontmatter.
