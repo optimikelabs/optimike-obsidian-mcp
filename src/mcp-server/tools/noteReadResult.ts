@@ -19,9 +19,9 @@ export async function noteReadResult(
     payload = await read();
   } catch (error) {
     if (
-      !before ||
       !(error instanceof McpError) ||
-      error.code !== BaseErrorCode.SERVICE_UNAVAILABLE
+      (error.details?.reasonCode !== "path_normalization_collision" &&
+        (!before || error.code !== BaseErrorCode.SERVICE_UNAVAILABLE))
     ) {
       throw error;
     }

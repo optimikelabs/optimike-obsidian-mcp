@@ -29,7 +29,14 @@ for(const format of ['markdown',undefined]){
  const out=await processObsidianReadNote(input,context,api);assert.equal(out.content,content);assert.equal(out.stats,undefined);
 }
 const api={getFileContent:async()=>({content,stat,path:'Test.md',frontmatter:{custom:'élysia'},tags:[]})};
-const cache={isReady:()=>true,findMatchingPath:path=>path,getEntry:async()=>({content,...stat})};
+const cache = {
+  isReady: () => true,
+  findMatchingPath: path => path,
+  getPathNormalizationCollision: () => undefined,
+  getDiskPath: () => undefined,
+  isFilesystemBacked: () => false,
+  getEntry: async () => ({ content, ...stat }),
+};
 for(const service of [api,undefined]){
  let expectedTokens;
  for(const input of [{format:'markdown'},{format:'markdown',includeStat:true},{format:'json'}]){

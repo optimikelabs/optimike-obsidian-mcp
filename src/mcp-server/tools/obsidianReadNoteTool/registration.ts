@@ -89,6 +89,7 @@ export const registerObsidianReadNoteTool = async (
             () => noteReadResult(
               async () => {
                 const response = await processObsidianReadNote(params, handlerContext, obsidianService, vaultCacheService);
+                if (response.content === null) return response;
                 const markdown = typeof response.content === "string"
                   ? response.content
                   : response.content.content;

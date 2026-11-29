@@ -15,6 +15,7 @@ import {
   type VaultInstructionsSource,
 } from "../services/vaultInstructions.js";
 import { VaultInstructionsSealJournal } from "../services/vaultInstructionsSeal.js";
+import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath } from "../services/vaultPathIdentity.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { logger, requestContextService } from "../utils/index.js";
 import type { VaultInstructionsRuntime } from "./vaultInstructionsGate.js";
@@ -73,6 +74,9 @@ export function defaultVaultInstructionsRuntime(
   let seals: VaultInstructionsSealJournal | undefined;
   let sealsFailed = false;
   let operon: OperonService | undefined;
+  const headlessVaultRoot = config.obsidianRuntimeMode === "headless-filesystem"
+    ? config.obsidianVaultPath
+    : undefined;
   const filesystemOperon = config.obsidianRuntimeMode === "headless-filesystem" && vaultCacheService && notes?.isFilesystem
     ? filesystemOperonService(vaultCacheService) : undefined;
   const filesystemWriter = filesystemOperon && notes ? new FilesystemOperonMutations(filesystemOperon, notes) : undefined;
@@ -110,6 +114,16 @@ export function defaultVaultInstructionsRuntime(
       return operon.configuredFileTaskFolder();
     },
     refreshCachedInstructionFile: refresh,
+    assertWritablePathIdentity: headlessVaultRoot ? async (vaultPath) => {
+      try {
+        await resolveUniqueVaultDiskPath(headlessVaultRoot, vaultPath);
+      } catch (error) {
+        if (error instanceof McpError && error.details?.reasonCode === PATH_NORMALIZATION_COLLISION) {
+          throw error;
+        }
+        // The tools retain their normal path validation and filesystem errors.
+      }
+    } : undefined,
   };
   runtimeKey = key;
   return runtime;

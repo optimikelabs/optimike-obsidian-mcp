@@ -35,6 +35,34 @@ Utilisez les mêmes valeurs `OBSIDIAN_LINK_*` pour les processus qui partagent u
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Le déplacement, la suppression, les écritures Bases, la validation de format et les outils Canvas minimaux suivent des contrats filesystem bornés.
 
+## Identité Unicode des chemins
+
+L’inventaire du disque, la lecture des notes, la recherche globale, Tasks et
+les lignes des Bases locales utilisent des chemins relatifs en NFC. Sur WSL ext4,
+Obsidian Desktop 1.15.1 affiche U+00A0 et U+202F comme des espaces ordinaires et
+conserve U+2007 et U+3000. L’oracle a vérifié que deux graphies, composée et
+décomposée, du même chemin apparaissent une seule fois sous la forme composée.
+Un chemin décomposé unique reçu via Sync est lu avec sa graphie sur disque
+et affiché en NFC.
+
+Quand plusieurs graphies partagent la même identité, les lectures affichent
+un seul chemin canonique et signalent les graphies concurrentes avec
+`path_normalization_collision`. La lecture directe renvoie `CONFLICT`, avec
+le chemin canonique et les graphies concurrentes dans `error.details.normalizationCollision`.
+Quand le cache du disque est prêt et ne trouve pas la note, le serveur vérifie le chemin
+exact sur disque avant de répondre `NOT_FOUND`. Si la note existe, il la renvoie et
+actualise son entrée. La recherche, Tasks et les requêtes Bases locales
+filtrées écartent le contenu ambigu et signalent la collision. Une requête
+Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
+Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.
+
+Le choix du contenu par Desktop a été observé uniquement sur ext4 et peut
+varier selon le système de fichiers. Le mode headless ne renvoie le contenu
+d’aucune des entrées concurrentes. Les écritures gouvernées sur disque, y compris le déplacement, la suppression,
+la reprise et la restauration, vérifient de nouveau la cible et tous ses ancêtres, puis refusent avec
+`path_normalization_collision` tant que les entrées sont ambiguës.
+L’oracle natif vérifie l’identité des chemins sur un coffre synthétique ext4.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.

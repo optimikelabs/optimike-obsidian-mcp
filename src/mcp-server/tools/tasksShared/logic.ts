@@ -1,3 +1,8 @@
+import {
+  FILESYSTEM_COLLIDING_PATHS_KEY,
+  indexVaultPathIdentities, normalizeVaultPathIdentity, parseFilesystemCollidingPaths, PATH_NORMALIZATION_COLLISION,
+  type VaultPathCollision,
+} from "../../../services/vaultPathIdentity.js";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -246,13 +251,15 @@ function buildSharedPathFilter(
   directoryPath: string,
   prefix: string,
   includePaths?: string[],
+  filesystem = false,
 ): { clause: string; params: string[] } {
   const clauses: string[] = [];
   const params: string[] = [];
+  const pathColumn = filesystem ? "vault_nfc(path)" : "path";
   const normalizedPrefix = normalizeVaultRelative(prefix);
 
   if (normalizedPrefix) {
-    clauses.push("path LIKE ? ESCAPE '\\'");
+    clauses.push(pathColumn + " LIKE ? ESCAPE '\\'");
     params.push(`/${escapeLikePattern(normalizedPrefix)}%`);
   }
 
@@ -264,7 +271,7 @@ function buildSharedPathFilter(
 
   if (normalizedIncludes && normalizedIncludes.length > 0) {
     const includeClauses = normalizedIncludes.map(
-      () => "path LIKE ? ESCAPE '\\'",
+      () => pathColumn + " LIKE ? ESCAPE '\\'",
     );
     clauses.push(`(${includeClauses.join(" OR ")})`);
     params.push(
@@ -276,7 +283,7 @@ function buildSharedPathFilter(
 
   return {
     clause: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "",
-    params,
+    params: filesystem ? params.map(normalizeVaultPathIdentity) : params,
   };
 }
 
@@ -285,11 +292,13 @@ function loadSharedCacheIndexRows(
   directoryPath: string,
   prefix: string,
   includePaths?: string[],
+  filesystem = false,
 ): SharedCacheIndexRow[] {
   const { clause, params } = buildSharedPathFilter(
     directoryPath,
     prefix,
     includePaths,
+    filesystem,
   );
   const stmt = db.prepare(
     `SELECT path, ctime, mtime, size, hash
@@ -321,11 +330,13 @@ function loadTaskCacheRows(
   directoryPath: string,
   prefix: string,
   includePaths?: string[],
+  filesystem = false,
 ): SharedTaskFileRow[] {
   const { clause, params } = buildSharedPathFilter(
     directoryPath,
     prefix,
     includePaths,
+    filesystem,
   );
   const stmt = db.prepare(
     `SELECT
@@ -745,6 +756,18 @@ function hydrateTasksFromTaskFileRow(
   return tasks;
 }
 
+function readFilesystemCollidingPaths(db: DatabaseSync): string[] | undefined {
+  const metadata = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shared_cache_metadata'").get();
+  if (!metadata) return undefined;
+  const readValue = db.prepare("SELECT value FROM shared_cache_metadata WHERE key = ?");
+  if (readValue.get("last_refresh_source")?.value !== "filesystem") return undefined;
+  const paths = parseFilesystemCollidingPaths(readValue.get(FILESYSTEM_COLLIDING_PATHS_KEY)?.value);
+  if (!paths) {
+    throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The shared vault cache needs a filesystem refresh to verify Unicode path identity.");
+  }
+  return paths;
+}
+
 async function findAllTasks(
   directoryPath: string,
   statusMap: StatusMap,
@@ -761,7 +784,7 @@ async function findAllTasks(
   useCache = true,
   maxTasks?: number,
   maxFiles?: number,
-): Promise<Task[]> {
+): Promise<{ tasks: Task[]; collisions: VaultPathCollision[] }> {
   const prefix = computeSharedPrefix(directoryPath);
   await ensureSharedCacheReady(
     vaultCacheService,
@@ -772,12 +795,20 @@ async function findAllTasks(
 
   const db = openSharedCacheDb(false);
   try {
-    const sharedIndexRows = loadSharedCacheIndexRows(
-      db,
-      directoryPath,
-      prefix,
-      includePaths,
-    );
+    const collidingPaths = readFilesystemCollidingPaths(db);
+    const filesystem = collidingPaths !== undefined;
+    if (filesystem) {
+      db.function("vault_nfc", { deterministic: true }, value => normalizeVaultPathIdentity(String(value)));
+    }
+    const indexRows = loadSharedCacheIndexRows(db, directoryPath, prefix, includePaths, filesystem);
+    const identities = filesystem ? indexVaultPathIdentities(indexRows.map(row => row.path), collidingPaths) : undefined;
+    const collisions = new Map<string, VaultPathCollision>();
+    const sharedIndexRows = identities ? indexRows.filter(row => {
+      const collision = identities.collisionFor(row.path);
+      if (!collision) return true;
+      collisions.set(collision.path, collision);
+      return false;
+    }) : indexRows;
     syncTaskFileCache(
       db,
       sharedIndexRows,
@@ -786,7 +817,9 @@ async function findAllTasks(
       statusTypeMap,
       taskFormat,
     );
-    const taskRows = loadTaskCacheRows(db, directoryPath, prefix, includePaths);
+    const cachedTasks = loadTaskCacheRows(db, directoryPath, prefix, includePaths, filesystem);
+    const selected = identities && new Set(sharedIndexRows.map(row => row.path));
+    const taskRows = selected ? cachedTasks.filter(row => selected.has(row.path)) : cachedTasks;
     const rowLimit =
       typeof maxFiles === "number" && maxFiles > 0
         ? Math.min(maxFiles, taskRows.length)
@@ -794,13 +827,16 @@ async function findAllTasks(
     const rowsToProcess = taskRows.slice(0, rowLimit);
     const sharedTasks: Task[] = [];
 
+    const normalizeFilterPath = filesystem ? normalizeVaultPathIdentity : (value: string) => value;
+    const includes = includePaths?.map(normalizeFilterPath);
+    const excludes = excludePaths?.map(normalizeFilterPath);
     for (const row of rowsToProcess) {
       const absolutePath = normalizePath(path.join(getVaultRoot(), row.path));
       const parts = absolutePath.split(path.sep);
       if (parts.some((part) => ALWAYS_EXCLUDE_DIRS.has(part))) {
         continue;
       }
-      if (shouldExcludePath(absolutePath, includePaths, excludePaths)) {
+      if (shouldExcludePath(normalizeFilterPath(absolutePath), includes, excludes)) {
         continue;
       }
 
@@ -815,7 +851,11 @@ async function findAllTasks(
         if (!includeNonTasks && task.status === "non_task") {
           continue;
         }
-        sharedTasks.push(task);
+        if (!filesystem) sharedTasks.push(task);
+        else {
+          const canonicalPath = normalizePath(path.join(getVaultRoot(), normalizeVaultPathIdentity(row.path)));
+          sharedTasks.push({ ...task, filePath: canonicalPath, id: canonicalPath + ":" + task.lineNumber });
+        }
       }
 
       if (
@@ -823,11 +863,11 @@ async function findAllTasks(
         maxTasks > 0 &&
         sharedTasks.length >= maxTasks
       ) {
-        return sharedTasks.slice(0, maxTasks);
+        return { tasks: sharedTasks.slice(0, maxTasks), collisions: [...collisions.values()] };
       }
     }
 
-    return sharedTasks;
+    return { tasks: sharedTasks, collisions: [...collisions.values()] };
   } finally {
     db.close();
   }
@@ -915,6 +955,7 @@ function compactTask(task: Task): Record<string, unknown> {
 
 function serializeTasksResponse(
   tasks: Task[],
+  collisions: VaultPathCollision[],
   options: {
     responseFormat: "json" | "markdown";
     responseMode?: "legacy" | "compact" | "detailed";
@@ -931,7 +972,13 @@ function serializeTasksResponse(
   const nextOffset = offset + finalTasks.length;
   const hasMore = nextOffset < tasks.length;
 
+  const diagnostic = collisions.slice(0, 25).map(collision => collision.code + ": " + collision.path);
   if (responseMode === "legacy" && !options.cursor) {
+    if (diagnostic.length && options.responseFormat === "json") {
+      throw new McpError(BaseErrorCode.CONFLICT, "Some task paths have ambiguous Unicode spellings.",
+        { reasonCode: PATH_NORMALIZATION_COLLISION });
+    }
+    if (diagnostic.length) return [...diagnostic, serializeTasksToMarkdown(finalTasks)].join("\n");
     return options.responseFormat === "markdown"
       ? serializeTasksToMarkdown(finalTasks)
       : serializeTasksToJson(finalTasks);
@@ -946,10 +993,11 @@ function serializeTasksResponse(
     nextCursor: hasMore ? String(nextOffset) : undefined,
     hasMore,
     tasks: responseMode === "compact" ? finalTasks.map(compactTask) : finalTasks,
+    ...(collisions.length ? { pathNormalizationCollisions: collisions.slice(0, 25), pathNormalizationCollisionCount: collisions.length } : {}),
   };
 
   if (options.responseFormat === "markdown") {
-    const lines = finalTasks.map(taskToString);
+    const lines = [...diagnostic, ...finalTasks.map(taskToString)];
     if (hasMore) {
       lines.push(``);
       lines.push(`More tasks available. Re-run with cursor="${nextOffset}".`);
@@ -1063,7 +1111,7 @@ export async function processListAllTasks(
   const maxTasks =
     limit && limit > 0 && !effectiveGlobalFilter ? limit : undefined;
 
-  const tasks = await findAllTasks(
+  const { tasks, collisions } = await findAllTasks(
     resolvedPath,
     pluginConfig.statusMap,
     pluginConfig.statusNameMap,
@@ -1089,7 +1137,7 @@ export async function processListAllTasks(
     ...context,
     resultCount: filteredTasks.length,
   });
-  return serializeTasksResponse(filteredTasks, {
+  return serializeTasksResponse(filteredTasks, collisions, {
     responseFormat,
     responseMode: validated.responseMode,
     responseLimit: limit,
@@ -1130,7 +1178,7 @@ export async function processQueryTasks(
     ...(validated.excludePaths ?? []),
   ];
 
-  const allTasks = await findAllTasks(
+  const { tasks: allTasks, collisions } = await findAllTasks(
     resolvedPath,
     pluginConfig.statusMap,
     pluginConfig.statusNameMap,
@@ -1155,7 +1203,7 @@ export async function processQueryTasks(
     ...context,
     resultCount: filteredTasks.length,
   });
-  return serializeTasksResponse(filteredTasks, {
+  return serializeTasksResponse(filteredTasks, collisions, {
     responseFormat,
     responseMode: validated.responseMode,
     responseLimit: limit,

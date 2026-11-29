@@ -64,6 +64,7 @@ const live = {
 };
 const cache = {
   isReady: () => true,
+  getPathNormalizationCollisions: () => [],
   getEntriesByPrefix(prefix) {
     const p = clean(prefix);
     return entries.filter(

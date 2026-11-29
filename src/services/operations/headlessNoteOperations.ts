@@ -1,3 +1,4 @@
+import { normalizeVaultPathIdentity, isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -43,6 +44,8 @@ function graphProof(references: readonly MarkdownLinkReference[], note: string, 
 }
 
 function planConflictReason(error: McpError) {
+  if (isVaultPathCollision(error)) return PATH_NORMALIZATION_COLLISION;
+  if (error.details?.reasonCode === "headless_destination_exists") return "headless_destination_exists";
   return error.details?.reasonCode === HEADLESS_LINK_COVERAGE_INCOMPLETE
     ? HEADLESS_LINK_COVERAGE_INCOMPLETE : "headless_plan_stale";
 }
@@ -85,6 +88,12 @@ export class HeadlessNoteOperations {
   }
 
   private async capture(intent: Intent, files: HeadlessVaultFiles): Promise<Snapshot> {
+    const diskPath = (relative: string, moveDestination = false) =>
+      path.relative(files.root, files.locate(relative, false, moveDestination)).split(path.sep).join("/");
+    const sourcePath = diskPath(intent.source);
+    intent = intent.kind === "move"
+      ? { ...intent, source: sourcePath, destination: diskPath(intent.destination, true) }
+      : { ...intent, source: sourcePath };
     const settings = readVaultAppSettings(files.root);
     const inspectLinks = intent.kind === "delete" || settings.updateLinks;
     const inventory = await this.cache.readFilesystemMoveInventory(intent.source, intent.kind === "move" ? intent.destination : undefined,
@@ -111,7 +120,9 @@ export class HeadlessNoteOperations {
     if (intent.kind === "move" && (isTrash(destination) || !this.cache.allowsHeadlessOperationSource(destination))) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The destination is outside the filesystem link inventory.");
     }
-    if (files.state(destination, { allowMissingParents: intent.kind === "delete" })) filesystemConflict("The destination already exists.");
+    if (files.state(destination, { allowMissingParents: intent.kind === "delete" })) {
+      filesystemConflict("The destination already exists.", "headless_destination_exists");
+    }
     const after = MarkdownLinkResolver.fromPaths(inventory.paths.filter(item => item !== source).concat("/" + destination));
     const snapshot: Snapshot = { intent, destination, beforeHash: original.hash, identity: original.identity,
       size: original.size, settings, rewrites: [], backlinks: [], graphProofs: [] };
@@ -158,7 +169,7 @@ export class HeadlessNoteOperations {
         if (!files.state(candidate, { allowMissingParents: true })) return candidate;
       } catch (error) {
         if (!(error instanceof McpError && error.code === BaseErrorCode.CONFLICT &&
-            error.message === "The vault path has a case or Unicode collision.")) throw error;
+            error.message === "Use the exact case of the existing vault path.")) throw error;
       }
     }
     return filesystemConflict("No collision-free trash destination is available.");
@@ -188,7 +199,12 @@ export class HeadlessNoteOperations {
     const { files, journal } = this.bound();
     const internalKey = this.key(intent.kind, key);
     const replay = (existing: HeadlessRow<Snapshot>) => {
-      if (nativeDigest(intent) !== nativeDigest(existing.payload.intent)) filesystemConflict("The idempotency key names another request.");
+      const identity = (value: Intent) => value.kind === "move"
+        ? { ...value, source: normalizeVaultPathIdentity(value.source), destination: normalizeVaultPathIdentity(value.destination) }
+        : { ...value, source: normalizeVaultPathIdentity(value.source) };
+      if (nativeDigest(identity(intent)) !== nativeDigest(identity(existing.payload.intent))) {
+        filesystemConflict("The idempotency key names another request.");
+      }
       return this.receipt(existing);
     };
     const existing = journal.transaction(tx => tx.read(internalKey, true));
@@ -231,15 +247,17 @@ export class HeadlessNoteOperations {
       tx.ensureVaultAvailable();
       return tx.revision();
     });
-    let fresh: Snapshot | undefined;
+    let eligible = false;
     let conflictReason = "headless_plan_stale";
-    try { fresh = await this.capture(row.payload.intent, files); }
+    try {
+      const fresh = await this.capture(row.payload.intent, files);
+      eligible = nativeDigest(fresh) === nativeDigest(row.payload) && this.allBefore(files, row.payload);
+    }
     catch (error) {
       if (!(error instanceof McpError && [BaseErrorCode.NOT_FOUND, BaseErrorCode.CONFLICT, BaseErrorCode.VALIDATION_ERROR].includes(error.code))) throw error;
       conflictReason = planConflictReason(error);
     }
     if (this.bound().fingerprint !== fingerprint) filesystemConflict("The configured vault changed.");
-    const eligible = fresh && nativeDigest(fresh) === nativeDigest(row.payload) && this.allBefore(files, row.payload);
     const claimed = journal.transaction(tx => {
       const current = tx.read(row.id)!;
       if (current.phase !== "planned") return { row: current, run: false };
@@ -316,6 +334,12 @@ export class HeadlessNoteOperations {
     const settle = (phase: HeadlessRow<Snapshot>["phase"], reason?: string) =>
       journal.transaction(tx => tx.settle(row, phase, reason));
     try {
+      try {
+        for (const target of this.paths(plan)) files.locate(target, plan.intent.kind === "delete");
+      } catch (error) {
+        if (isVaultPathCollision(error)) return this.receipt(row, false, true, PATH_NORMALIZATION_COLLISION);
+        // Observation below handles other missing or inaccessible paths.
+      }
       let observed = this.tryObserve(files, plan);
       if (observed.complete) return await this.withCache(settle("committed"), files, journal);
       if (action === "abandon") {
@@ -361,6 +385,7 @@ export class HeadlessNoteOperations {
           files.replace(target, rewrite.beforeHash, Buffer.from(applyLinkEdits(state.bytes.toString("utf8"), rewrite.edits)), row.id);
         }
       } catch (error) {
+        if (isVaultPathCollision(error)) return this.receipt(row, false, true, PATH_NORMALIZATION_COLLISION);
         if (noEffect()) {
           const reason = error instanceof McpError && error.details?.reasonCode === "hard_links_unsupported"
             ? "hard_links_unsupported" : "headless_plan_stale";

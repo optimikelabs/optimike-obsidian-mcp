@@ -4,6 +4,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
@@ -106,6 +107,7 @@ export class NoteCreateOperationAdapter {
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
+    if (this.isFilesystem) input = { ...input, path: normalizeVaultPathIdentity(input.path) };
     assertNewNotePath(input.path);
     validateNoteCreate(input.path, input.content, { version: 1, utcOffsetMinutes: 0, fields: [] }, this.isFilesystem);
     if (!validateObsidianMarkdown(this.isFilesystem ? input.content.replace(/^\uFEFF/u, "") : input.content).ok) bad("create_markdown_invalid");
@@ -167,10 +169,19 @@ export class NoteCreateOperationAdapter {
       if (result.operationId !== row.operationId || result.path !== row.path || result.bindingFingerprint !== row.bindingFingerprint ||
           result.contentSha256 !== row.afterSha256 || result.policyDigest !== plan.policyDigest) bad("create_result_identity_mismatch");
       if (result.outcome !== "created") {
-        row = this.journal.transition(row.operationId, ["applying"], result.outcome, "create_not_acknowledged", attempt);
+        row = this.journal.transition(row.operationId, ["applying"], result.outcome,
+          row.filesystem && result.reason === "headless_create_target_exists" ? result.reason : "create_not_acknowledged", attempt);
       }
     } catch (error) {
       if (row.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (row.filesystem && isVaultPathCollision(error)) {
+        const current = this.require(ref);
+        try {
+          row = this.journal.transition(row.operationId, ["applying"],
+            current.filesystem?.stagedIdentity ? "outcome_unknown" : "conflict", PATH_NORMALIZATION_COLLISION, attempt);
+        } catch (race) { if (!(race instanceof ObsidianNoteReplaceConcurrencyError)) throw race; row = this.require(ref); }
+        return this.receipt(row);
+      }
       try { row = this.journal.transition(row.operationId, ["applying"], dispatched ? "outcome_unknown" : "rejected", "create_dispatch_unverified", attempt); }
       catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; }
     }
@@ -246,6 +257,8 @@ export class NoteCreateOperationAdapter {
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       ...(row.filesystem && postflight === "verified" ? { postflightSource: "filesystem-reread" } : {}),
       ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true } : {}),
+      ...(row.failure === PATH_NORMALIZATION_COLLISION || row.failure === "headless_create_target_exists"
+        ? { reasonCode: row.failure } : {}),
       automaticDateFields: row.projection?.proof.filesystemDateFields ??
         plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],

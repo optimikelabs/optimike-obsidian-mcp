@@ -1,3 +1,4 @@
+import { normalizeVaultPathIdentity, type VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 /**
  * @fileoverview Core logic for the 'obsidian_list_notes' tool.
  * This module defines the input schema, response types, and processing logic for
@@ -128,6 +129,8 @@ interface CompactFileEntry {
  */
 export interface ObsidianListNotesResponse {
   directoryPath: string;
+  pathNormalizationCollisions?: VaultPathCollision[];
+  pathNormalizationCollisionCount?: number;
   tree?: string;
   entries?: CompactFileEntry[];
   totalEntries: number;
@@ -347,7 +350,7 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
-    let cacheListing: ReturnType<typeof buildFileTreeFromCache> | undefined;
+    let usedCache = false;
     try {
       if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
@@ -362,12 +365,12 @@ export const processObsidianListNotes = async (
             { ...buildTreeContext, cacheStats: stats },
           );
         }
-        cacheListing = buildFileTreeFromCache(
-          dirPath,
+        usedCache = true;
+        fileTree = buildFileTreeFromCache(
+          effectiveDirPath,
           params,
           vaultCacheService,
         );
-        fileTree = cacheListing.nodes;
       } else {
         fileTree = await retryWithDelay(
           () =>
@@ -397,35 +400,34 @@ export const processObsidianListNotes = async (
           `Falling back to shared cache tree for ${effectiveDirPath}.`,
           { ...buildTreeContext, fallbackMode: "shared-cache" },
         );
-        cacheListing = buildFileTreeFromCache(
-          dirPath,
+        usedCache = true;
+        fileTree = buildFileTreeFromCache(
+          effectiveDirPath,
           params,
           vaultCacheService,
         );
-        fileTree = cacheListing.nodes;
       } else {
         throw error;
       }
     }
 
+    const collisions = usedCache ? vaultCacheService?.getPathNormalizationCollisions(effectiveDirPath) : undefined;
+    const diagnostics = collisions?.length ? {
+      pathNormalizationCollisions: collisions.slice(0, 25),
+      pathNormalizationCollisionCount: collisions.length,
+    } : {};
+    const responseDirectory = effectiveDirPath === (normalizeVaultSlashes(dirPath) || "/")
+      ? dirPathForLog : effectiveDirPath;
     // --- Step 2: Format the tree and count entries ---
     const formatContext = { ...context, operation: "formatResponse" };
-    const preserveDirectorySpelling =
-      effectiveDirPath === (normalizeVaultSlashes(dirPath) || "/") &&
-      (!cacheListing || cacheListing.rawDirectory === effectiveDirPath);
-    const rawDirectory = preserveDirectorySpelling
-      ? dirPathForLog
-      : cacheListing?.rawDirectory ?? effectiveDirPath;
-    const directoryPath = !preserveDirectorySpelling && params.responseMode === "compact"
-      ? cacheListing?.vaultDirectory ?? effectiveDirPath
-      : rawDirectory;
     if (fileTree.length === 0) {
       logger.debug(
         "Directory is empty or all items were filtered out.",
         formatContext,
       );
       return {
-        directoryPath,
+        directoryPath: responseDirectory,
+        ...diagnostics,
         tree: "(empty or all items filtered)",
         totalEntries: 0,
         count: 0,
@@ -436,17 +438,18 @@ export const processObsidianListNotes = async (
 
     const { tree, count } = formatTree(fileTree);
     if (params.responseMode === "compact") {
-      const allEntries = flattenTree(fileTree, rawDirectory);
+      const allEntries = flattenTree(fileTree, responseDirectory);
       const offset = parseCursor(params.cursor);
       const limit = params.limit ?? 100;
       const entries = allEntries.slice(offset, offset + limit);
-      if (!cacheListing) {
+      if (!usedCache) {
         await addLiveDiskPaths(config.obsidianVaultPath, entries);
       }
       const nextOffset = offset + entries.length;
       const hasMore = nextOffset < allEntries.length;
       return {
-        directoryPath,
+        directoryPath: responseDirectory,
+        ...diagnostics,
         entries,
         totalEntries: allEntries.length,
         count: entries.length,
@@ -459,7 +462,8 @@ export const processObsidianListNotes = async (
 
     // --- Step 3: Construct and return the response ---
     const response: ObsidianListNotesResponse = {
-      directoryPath,
+      directoryPath: responseDirectory,
+        ...diagnostics,
       tree: tree.trimEnd(), // Remove trailing newline
       totalEntries: count,
       responseMode: "tree",
@@ -504,52 +508,24 @@ function buildFileTreeFromCache(
   dirPath: string,
   params: ObsidianListNotesInput,
   vaultCacheService: VaultCacheService,
-) {
-  const entries = vaultCacheService.getEntriesByPrefix("/");
-  // Keep exact physical spellings available when several paths share an alias.
-  const files = new Map<string, string | null>();
-  const directories = new Map<string, string | null>();
-  const rawDirectories = new Set<string>();
-  const rememberAlias = (aliases: Map<string, string | null>, rawPath: string) => {
-    const alias = toVaultPath(rawPath);
-    aliases.set(alias, aliases.has(alias) ? null : rawPath);
-  };
-  for (const entry of entries) {
-    const rawPath = entry.path.replace(/^\//u, "");
-    if (params.responseMode === "compact") rememberAlias(files, rawPath);
-    let parent = path.posix.dirname(rawPath);
-    while (parent !== "." && !rawDirectories.has(parent)) {
-      rawDirectories.add(parent);
-      rememberAlias(directories, parent);
-      parent = path.posix.dirname(parent);
-    }
-  }
-
-  const requestedDirectory = normalizeVaultSlashes(dirPath);
-  const rawDirectory = rawDirectories.has(requestedDirectory)
-    ? requestedDirectory
-    : directories.get(toVaultPath(requestedDirectory)) ?? requestedDirectory;
-  const normalizedDirectory = toVaultPath(rawDirectory);
-  const vaultDirectory = directories.get(normalizedDirectory) === rawDirectory
-    ? normalizedDirectory : rawDirectory;
-  const prefix = rawDirectory ? rawDirectory + "/" : "";
-  let filesystemBacked: boolean | undefined;
-  const projectPath = (rawPath: string, aliases: Map<string, string | null>) => {
-    const vaultPath = toVaultPath(rawPath);
-    if (vaultPath === rawPath || aliases.get(vaultPath) !== rawPath) return {};
-    filesystemBacked ??= vaultCacheService.isFilesystemBacked();
-    return { vaultPath, ...(filesystemBacked ? { diskPath: rawPath } : {}) };
-  };
+): FileTreeNode[] {
+  const effectiveDirPath = dirPath === "" ? "/" : normalizeVaultPathIdentity(dirPath);
+  const normalizedPrefix =
+    effectiveDirPath === "/"
+      ? "/"
+      : path.posix.normalize(
+          effectiveDirPath.startsWith("/") ? effectiveDirPath : `/${effectiveDirPath}`,
+        );
   const regex =
     params.nameRegexFilter && params.nameRegexFilter.trim() !== ""
       ? new RegExp(params.nameRegexFilter)
       : null;
   const root: FileTreeNode[] = [];
+  const entries = vaultCacheService.getEntriesByPrefix(normalizedPrefix);
 
   const getOrCreateDirectory = (
     parent: FileTreeNode[],
     name: string,
-    rawPath: string,
   ): FileTreeNode => {
     const key = `${name}/`;
     const existing = parent.find(
@@ -563,16 +539,19 @@ function buildFileTreeFromCache(
       name: `${name}/`,
       type: "directory",
       children: [],
-      ...(params.responseMode === "compact" ? projectPath(rawPath, directories) : {}),
     };
     parent.push(created);
     return created;
   };
 
   for (const entry of entries) {
-    const rawPath = entry.path.replace(/^\//u, "");
-    if (!rawPath.startsWith(prefix)) continue;
-    const relative = rawPath.slice(prefix.length);
+    const relative =
+      normalizedPrefix === "/"
+        ? entry.path.replace(/^\/+/u, "")
+        : path.posix.relative(normalizedPrefix, `/${entry.path.replace(/^\/+/, "")}`);
+    if (!relative || relative.startsWith("..")) {
+      continue;
+    }
 
     const segments = relative.split("/").filter(Boolean);
     if (segments.length === 0) {
@@ -585,10 +564,15 @@ function buildFileTreeFromCache(
         ? Math.max(segments.length - 1, 0)
         : Math.min(params.recursionDepth + 1, Math.max(segments.length - 1, 0));
 
-    let parentPath = rawDirectory;
+    const identityParts = entry.path.slice(1).split("/");
+    const diskParts = "diskPath" in entry ? entry.diskPath?.slice(1).split("/") : undefined;
     for (let index = 0; index < maxDirectoryDepth; index++) {
-      parentPath = path.posix.join(parentPath, segments[index]);
-      const directoryNode = getOrCreateDirectory(currentLevel, segments[index], parentPath);
+      const directoryNode = getOrCreateDirectory(currentLevel, segments[index]);
+      const depth = identityParts.length - segments.length + index + 1;
+      if (diskParts && diskParts.length === identityParts.length) {
+        const diskDirectory = diskParts.slice(0, depth).join("/");
+        if (diskDirectory !== identityParts.slice(0, depth).join("/")) directoryNode.diskPath = diskDirectory;
+      }
       currentLevel = directoryNode.children;
     }
 
@@ -612,7 +596,7 @@ function buildFileTreeFromCache(
         name: fileName,
         type: "file",
         children: [],
-        ...projectPath(rawPath, files),
+        ...("diskPath" in entry && entry.diskPath ? { diskPath: entry.diskPath.replace(/^\//u, "") } : {}),
       });
     }
   }
@@ -621,11 +605,7 @@ function buildFileTreeFromCache(
     node.children = prune(node.children);
     return node.type === "file" || !regex || regex.test(node.name.replace(/\/$/u, "")) || node.children.length > 0;
   });
-  return {
-    nodes: sortTreeNodes(prune(root)),
-    rawDirectory: rawDirectory || "/",
-    vaultDirectory: vaultDirectory || "/",
-  };
+  return sortTreeNodes(prune(root));
 }
 
 function sortTreeNodes(nodes: FileTreeNode[]): FileTreeNode[] {

@@ -17,6 +17,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "./vaultPathIdentity.js";
 import { assertHeadlessSyncWriteAllowed } from "./upstreamSyncEvidence.js";
 import { prependMarkdownBody } from "./obsidianFrontmatterFormat.js";
 
@@ -188,6 +189,17 @@ export class VaultFileService {
     return absolutePath;
   }
 
+  async resolveUniqueVaultPath(filePath: string, context: RequestContext): Promise<string> {
+    const absolute = this.resolveVaultPath(filePath, context);
+    const relative = path.relative(this.vaultRoot, absolute).split(path.sep).join("/");
+    try {
+      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative);
+    } catch (error) {
+      if (hasFsCode(error, "ENOENT")) await this.resolveRealPathForWrite(this.vaultRoot, context);
+      throw error;
+    }
+  }
+
   /**
    * A file that does not exist yet gets a NEW name: apply the shared
    * cross-platform rule and refuse a case/Unicode-folded sibling. Existing
@@ -251,12 +263,10 @@ export class VaultFileService {
     context: RequestContext,
     operation: () => Promise<T>,
   ): Promise<T> {
-    const absolutePaths = filePaths.map((file) =>
-      this.resolveVaultPath(file, context),
-    );
     const getKeys = async () => {
       const targets = await Promise.all(
-        absolutePaths.map(async (absolutePath) => {
+        filePaths.map(async (filePath) => {
+          const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
           const [target, parent] = await Promise.all([
             this.resolveRealPathForWrite(absolutePath, context),
             this.resolveRealPathForWrite(path.dirname(absolutePath), context),
@@ -267,8 +277,8 @@ export class VaultFileService {
       );
       const keys = targets.flat().map((target) =>
         process.platform === "win32" || process.platform === "darwin"
-          ? target.normalize("NFC").toLowerCase()
-          : target,
+          ? normalizeVaultPathIdentity(target).toLowerCase()
+          : normalizeVaultPathIdentity(target),
       );
       // Moves lock both paths in the same order to avoid deadlocks.
       return [...new Set(keys)].sort();
@@ -343,14 +353,14 @@ export class VaultFileService {
     filePath: string,
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
     await this.assertRealPathInsideVault(absolutePath, context);
     const [content, fileStat] = await Promise.all([
       readFile(absolutePath, "utf8"),
       stat(absolutePath),
     ]);
     return {
-      path: filePath.replace(/\\/g, "/").replace(/^\/+/u, ""),
+      path: normalizeVaultPathIdentity(path.relative(this.vaultRoot, absolutePath).split(path.sep).join("/")),
       content,
       ctime: Math.round(fileStat.ctimeMs),
       mtime: Math.round(fileStat.mtimeMs),
@@ -376,7 +386,6 @@ export class VaultFileService {
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
     return this.withLockedFiles([filePath], context, async () => {
-      await this.assertUnchanged(filePath, undefined, context);
       return this.replaceFile(filePath, content, undefined, context);
     });
   }
@@ -392,10 +401,14 @@ export class VaultFileService {
 
   private async assertUnchanged(
     filePath: string,
+    expectedPath: string,
     snapshotHash: string | undefined,
     context: RequestContext,
   ): Promise<void> {
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
+    if (absolutePath !== expectedPath) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The vault path spelling changed before publication.", context);
+    }
     try {
       if (snapshotHash === undefined) {
         await lstat(absolutePath);
@@ -424,7 +437,8 @@ export class VaultFileService {
     snapshotHash: string | undefined,
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
-    const absolutePath = this.resolveVaultPath(filePath, context);
+    const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
+    if (snapshotHash === undefined) await this.assertUnchanged(filePath, absolutePath, undefined, context);
     const parent = path.dirname(absolutePath);
     await this.resolveRealPathForWrite(parent, context);
     await this.assertNewFileName(filePath, absolutePath);
@@ -442,7 +456,7 @@ export class VaultFileService {
       // This recheck narrows the race with external writers. Another process
       // can still change the target between the snapshot check and the rename.
       await this.assertRealPathInsideVault(parent, context);
-      await this.assertUnchanged(filePath, snapshotHash, context);
+      await this.assertUnchanged(filePath, absolutePath, snapshotHash, context);
       await rename(tempPath, absolutePath);
     } catch (error) {
       await rm(tempPath, { force: true });
@@ -736,8 +750,8 @@ export class VaultFileService {
     return this.withLockedFiles([sourcePath, targetPath], context, async () => {
       const previous = await this.read(sourcePath, context);
       this.assertWritePreconditions(previous, preconditions, context);
-      const sourceAbsolutePath = this.resolveVaultPath(sourcePath, context);
-      const targetAbsolutePath = this.resolveVaultPath(targetPath, context);
+      const sourceAbsolutePath = await this.resolveUniqueVaultPath(sourcePath, context);
+      const targetAbsolutePath = await this.resolveUniqueVaultPath(targetPath, context);
       const targetParent = path.dirname(targetAbsolutePath);
       const target = overwrite
         ? await this.readIfPresent(targetPath, context)
@@ -760,8 +774,8 @@ export class VaultFileService {
       await mkdir(targetParent, { recursive: true });
       await this.assertRealPathInsideVault(targetParent, context);
 
-      await this.assertUnchanged(targetPath, target?.hash, context);
-      await this.assertUnchanged(sourcePath, previous.hash, context);
+      await this.assertUnchanged(targetPath, targetAbsolutePath, target?.hash, context);
+      await this.assertUnchanged(sourcePath, sourceAbsolutePath, previous.hash, context);
       await rename(sourceAbsolutePath, targetAbsolutePath);
       return { previous, result: await this.read(targetPath, context) };
     });
@@ -775,9 +789,9 @@ export class VaultFileService {
     return this.withLockedFiles([filePath], context, async () => {
       const current = await this.read(filePath, context);
       this.assertWritePreconditions(current, preconditions, context);
-      const absolutePath = this.resolveVaultPath(filePath, context);
+      const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
       await assertHeadlessSyncWriteAllowed(context);
-      await this.assertUnchanged(filePath, current.hash, context);
+      await this.assertUnchanged(filePath, absolutePath, current.hash, context);
       await rm(absolutePath, { force: false });
       return current;
     });

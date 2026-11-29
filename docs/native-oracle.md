@@ -49,7 +49,7 @@ The runner stages the build and runs the real cache reader, local Bases query an
 
 Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path/to/checkout/dist` for another built checkout, and `--scratch DIRECTORY` to set the temporary parent. An optional trusted ES module passed via `--selector` exports `select({ basePath, view, yaml, markdownPaths })` and returns `{ status: "selected", paths }` or `{ status: "refused", reason, feature? }`. It receives the original table YAML and synthetic candidates. The runner automatically uses PR #256's `compileHeadlessBaseSelection(yaml, view)` when built into that checkout. The selector receives no Desktop results.
 
-CI runs replay with `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. The [exception list](../scripts/native-oracle/fixtures/allowed-exceptions.json) requires the known headless results and exact unavailability reasons. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes. The main build has neither link index nor section extractor, so its CI replay does not judge links. Link alias and position regressions are also exercised in the comparator unit tests.
+CI verifies the [path-identity exception list](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) and the pinned digest for the path-spaces replay. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes. The main build has neither link index nor section extractor, so its CI replay does not judge links. Link alias and position regressions are also exercised in the comparator unit tests.
 
 ## Verified observations and remaining inference
 
@@ -67,6 +67,16 @@ The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.
 | `Comments.md` | MetadataCache includes the links in the paired inline comment, the closed block comment and the unclosed block comment. It also records the comment's tag. This measures metadata, with no observation of Reading View. |
 | `ObjectProperties.md`, `InlineHtml.md` | Nested property links report the full key, including array indices. Desktop indexes wikilinks inside inline tags and skips the HTML block and comment in this fixture. |
 
+The [path-spaces capture](../scripts/native-oracle/fixtures/path-spaces-1.15.1.json)
+tests both the physical spelling and an ordinary-space literal for each note.
+Obsidian Desktop 1.15.1 on WSL ext4 displays U+202F as an ordinary space and
+matches only the ordinary-space literal. It preserves U+2007 and U+3000 and
+matches only their physical spelling. Use `--path-spaces-probe` for capture and replay.
+
+The replay records an ambiguous note read as an explicit `path_normalization_collision`
+refusal. It projects selector results to the shared vault identity and compares
+the resulting set with Desktop's observed row paths.
+
 **Still inferred or outside this corpus:** general YAML link recognition and comment rendering beyond the captured cases, other Desktop versions and filesystems, and Operon scheduling normalization for datetimeStart/End. Operon is not a core Desktop API and the synthetic vault does not load it.
 
 On the main baseline, the cache preserves both disk names and serves the composed file's text and properties for the NFC path. It serializes the bare date as a timestamp. The local Bases query follows its legacy Markdown scan contract. The headless link index and strict row selector are absent from that build.
@@ -75,6 +85,6 @@ The headless metadata fixes in [#258](https://github.com/optimikelabs/optimike-o
 
 ## Integration replay and rename probe
 
-The replay workflow accepts two exact exception profiles for the original fixture. The exp profile records each persisted Bases refusal by view, marks Bases row properties unavailable and pins the pre-correction link outputs. An unexpected or stale entry fails the selected profile.
+The workflow checks the exact path-identity profile for the original fixture. It records the ambiguous note read and persisted Bases refusals by view. An unexpected or stale exception fails the job.
 
 Run the synthetic rename capture with the usual Linux launcher arguments and the additional flag `--rename-probe`. `fixtures/rename-links-1.15.1.json` records the metadata before rename and the source note before and after `FileManager.renameFile` with automatic link updates. Desktop updates the links in comments, inline HTML, a YAML list and a nested YAML object. It also reformats the frontmatter.

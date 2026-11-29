@@ -507,7 +507,9 @@ try {
         await cold.buildVaultCache();
         assert.equal(timedOut, false, "the controlled reads all completed");
         assert.equal(cold.isReady(), true);
-        assert.deepEqual(cold.getEntriesByPrefix("/Ties/").map(entry => entry.path), order);
+        const entries = cold.getEntriesByPrefix("/Ties/");
+        assert.deepEqual(entries.map(entry => entry.diskPath ?? entry.path), order);
+        assert.deepEqual(entries.map(entry => entry.path), order.map(file => file.normalize("NFC")));
         runs.push(await readPages(cold));
       } finally {
         clearTimeout(deadline);
@@ -517,7 +519,9 @@ try {
     const reopened = new VaultCacheService();
     try {
       assert.equal(reopened.isReady(), true);
-      assert.deepEqual(reopened.getEntriesByPrefix("/Ties/").map(entry => entry.path), [...paths].sort());
+      const entries = reopened.getEntriesByPrefix("/Ties/");
+      assert.deepEqual(entries.map(entry => entry.diskPath ?? entry.path), [...paths].sort());
+      assert.deepEqual(entries.map(entry => entry.path), [...paths].sort().map(file => file.normalize("NFC")));
       runs.push(await readPages(reopened));
     } finally {
       await reopened.close();

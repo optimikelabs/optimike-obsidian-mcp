@@ -33,6 +33,32 @@ Use the same `OBSIDIAN_LINK_*` settings for processes sharing a cache database, 
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Move/delete, minimal Bases writes, format validation and minimal Canvas helpers have bounded filesystem contracts.
 
+## Unicode path identity
+
+Filesystem inventory, note reads, global search, Tasks and local Bases rows
+use vault-relative identities in NFC. Obsidian Desktop 1.15.1 on WSL ext4
+displays U+00A0 and U+202F as ordinary spaces and preserves U+2007 and U+3000. The oracle
+verified that the composed and decomposed spellings of the same path appear
+once under the composed identity. A single decomposed path from Sync is read
+at its original disk spelling and displayed in NFC.
+
+When multiple disk spellings share an identity, reads show one canonical
+path and report the competing spellings with `path_normalization_collision`.
+A direct read returns `CONFLICT` with the canonical path and competing spellings in
+`error.details.normalizationCollision`. When the ready filesystem cache misses a note, the server
+checks the exact path on disk before returning `NOT_FOUND`. If present, it returns the note and
+refreshes that entry. Search, Tasks, and
+filtered local Bases queries leave ambiguous content out of their results
+and report the collision. An unfiltered local Bases query can show the
+identity with empty properties. A collision on an ancestor directory also
+makes its descendants ambiguous.
+
+The Desktop content choice was observed only on ext4 and may vary by
+filesystem. Headless withholds the content of every competing entry.
+Governed filesystem writes, including move, delete, recover and revert, recheck the target and every ancestor and refuse
+with `path_normalization_collision` until the disk entries are disambiguated.
+The native oracle verifies path identity on the synthetic ext4 vault.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

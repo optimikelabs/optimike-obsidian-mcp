@@ -205,7 +205,7 @@ async function refreshIndex(cache: VaultCacheService, previous?: LexicalIndex): 
   const generation = cache.getMetadataGeneration();
   const groups: CacheIndexEntry[][] = Array.from({ length: shardCount }, () => []);
   for (const entry of cache.getEntriesByPrefix()) {
-    if (entry.path.toLowerCase().endsWith(".md")) {
+    if (!entry.normalizationCollision && entry.path.toLowerCase().endsWith(".md")) {
       const shard = Number.parseInt(smartTextHash(entry.path), 36) % shardCount;
       groups[shard]!.push(entry);
     }
