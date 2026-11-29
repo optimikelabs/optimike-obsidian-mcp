@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { compileSavedFilterOrder } from "../dist/services/operon/filesystemFilters.js";
 
 const server = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 export async function withOperonClient({ vault, cache, mode, url, token, profile = "tasks",
@@ -157,6 +158,46 @@ export function parityHasUnexpectedDifferences(result) {
   return result.differences.length > 0 || Object.values(result.surfaces).some(surface => surface.different > 0);
 }
 
+export function groupSavedFilterTasks(tasks, compare) {
+  const groups = [];
+  let first;
+  for (const task of tasks) {
+    if (!first || compare(first, task) !== 0) {
+      groups.push([]);
+      first = task;
+    }
+    groups.at(-1).push(task.operonId);
+  }
+  return groups.map(ids => ids.sort());
+}
+
+const savedFilterTool = "operon_query_saved_filter";
+const availableFilterPage = page => !page.error && page.ok === true && !page.stale && !page.partial;
+
+async function collectSavedFilter(client, args, firstPage) {
+  const tasks = [];
+  const seen = new Set();
+  let page = firstPage;
+  while (true) {
+    if (!availableFilterPage(page) || page.total !== firstPage.total ||
+        !Array.isArray(page.tasks) || page.count !== page.tasks.length) {
+      throw new Error("Parity requires a settled saved-filter page.");
+    }
+    tasks.push(...page.tasks);
+    if (!page.hasMore) break;
+    const cursor = page.nextCursor;
+    if (!cursor || !page.tasks.length || seen.has(cursor) || seen.size >= 10_000) {
+      throw new Error("Invalid saved-filter parity continuation.");
+    }
+    seen.add(cursor);
+    page = await callOperon(client, savedFilterTool, { ...args, cursor });
+  }
+  if (tasks.length !== firstPage.total || new Set(tasks.map(task => task.operonId)).size !== tasks.length) {
+    throw new Error("Incomplete or duplicate saved-filter parity results.");
+  }
+  return tasks;
+}
+
 export async function compareSurfaces(live, filesystem, tasks) {
   const report = {};
   const record = (name, classify) => {
@@ -193,16 +234,36 @@ export async function compareSurfaces(live, filesystem, tasks) {
     }));
   }
   if (!roots.length) record("operon_get_relationships", "unavailable");
-  const filters = new Set([
+  const configuration = settingsFilesystem.configuration;
+  const filters = new Map([
     ...(settingsLive.configuration?.views?.filters ?? []),
-    ...(settingsFilesystem.configuration?.views?.filters ?? []),
-  ].map(filter => filter.id));
-  for (const filterSetId of filters) {
-    await compare("operon_query_saved_filter", { filterSetId, limit: 100 }, result => ({
-      ids: result.tasks.map(identity), total: result.total, hasMore: result.hasMore,
-    }));
+    ...(configuration?.views?.filters ?? []),
+  ].map(filter => [filter.id, filter.definition]));
+  const determinism = "operon_query_saved_filter_determinism";
+  if (!filters.size) {
+    record(savedFilterTool, "unavailable");
+    record(determinism, "unavailable");
   }
-  if (!filters.size) record("operon_query_saved_filter", "unavailable");
+  for (const [filterSetId, definition] of filters) {
+    const args = { filterSetId, limit: 100 };
+    const [a, b] = await pair(savedFilterTool, args);
+    if (availableFilterPage(b)) {
+      const filesystemTasks = await collectSavedFilter(filesystem, args, b);
+      const alternate = { ...args, limit: 17 };
+      const repeated = await collectSavedFilter(filesystem, alternate, await callOperon(filesystem, savedFilterTool, alternate));
+      record(determinism, isDeepStrictEqual(filesystemTasks.map(identity), repeated.map(identity)) ? "equal" : "different");
+      if (availableFilterPage(a) && configuration && definition) {
+        const liveTasks = await collectSavedFilter(live, args, a);
+        const compareKeys = compileSavedFilterOrder(definition, configuration);
+        record(savedFilterTool, isDeepStrictEqual(groupSavedFilterTasks(liveTasks, compareKeys),
+          groupSavedFilterTasks(filesystemTasks, compareKeys)) ? "equal" : "different");
+        continue;
+      }
+    } else {
+      record(determinism, "unavailable");
+    }
+    record(savedFilterTool, "unavailable");
+  }
   return report;
 }
 

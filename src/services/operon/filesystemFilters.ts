@@ -128,14 +128,9 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   throw new Error("unsupported condition");
 }
 
-export function compileSavedFilter(
-  definition: Record<string, unknown>, pinned: ReadonlySet<string> | null,
-  configuration: FilesystemConfiguration, now: Date, timeZone?: string,
+export function compileSavedFilterOrder(
+  definition: Record<string, unknown>, configuration: Pick<FilesystemConfiguration, "workflow" | "priorities">,
 ) {
-  if (definition.groupBy || definition.subgroupBy) throw new Error("grouped filter");
-  const predicate = compileNode(definition.rootGroup ?? {
-    logic: definition.matchLogic, children: definition.conditions,
-  }, pinned, localDate(now, timeZone));
   const specs = Array.isArray(definition.sorts) ? definition.sorts :
     definition.sortBy ? [{ field: definition.sortBy, order: definition.sortOrder }] : [];
   const normalizePriority = (value: string) => value.trim().toLowerCase();
@@ -177,11 +172,31 @@ export function compileSavedFilter(
       return order * value(left).localeCompare(value(right));
     };
   });
-  return { predicate, compare: (a: OperonTask, b: OperonTask) => {
+  return (a: OperonTask, b: OperonTask) => {
     for (const compare of comparators) {
       const result = compare(a, b);
       if (result) return result;
     }
     return 0;
-  } };
+  };
+}
+
+const compareOrdinal = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+
+export function compareSavedFilterIdentity(a: OperonTask, b: OperonTask): number {
+  // File tasks have no source line. Inline source lines are one-based.
+  return compareOrdinal(a.path.normalize("NFC"), b.path.normalize("NFC")) ||
+    (a.line ?? 0) - (b.line ?? 0) ||
+    compareOrdinal(a.operonId, b.operonId) || compareOrdinal(a.path, b.path);
+}
+
+export function compileSavedFilter(
+  definition: Record<string, unknown>, pinned: ReadonlySet<string> | null,
+  configuration: FilesystemConfiguration, now: Date, timeZone?: string,
+) {
+  if (definition.groupBy || definition.subgroupBy) throw new Error("grouped filter");
+  const predicate = compileNode(definition.rootGroup ?? {
+    logic: definition.matchLogic, children: definition.conditions,
+  }, pinned, localDate(now, timeZone));
+  return { predicate, compare: compileSavedFilterOrder(definition, configuration) };
 }
