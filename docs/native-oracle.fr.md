@@ -39,6 +39,24 @@ Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’il
 
 La CI vérifie la [liste d’exceptions de l’identité des chemins](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) et l’empreinte du rejeu des espaces dans les chemins. Un nouvel écart, un résultat connu qui change ou une vue Desktop indisponible hors liste fait échouer le replay. Régénérer la capture lors d’un changement de corpus ou de version Desktop. Le build de main ne fournit ni index de liens ni extracteur par sections. Son replay CI ne juge donc aucun lien. Des tests unitaires du comparateur couvrent aussi les régressions sur les alias et les positions.
 
+## Expressions de tables nommées
+
+La [fixture des expressions de table](../scripts/native-oracle/fixtures/base-expressions-1.15.1.json)
+capture la sélection, l’ordre et les valeurs typées via `BasesEntry.getValue`.
+Elle couvre la combinaison des filtres, l’égalité souple de zéro, faux et chaîne
+vide, les valeurs nulles et absentes, les frontières des dossiers, les opérations
+sur listes et chaînes, l’égalité et les libellés des liens, la date de modification,
+les formules et le tri multiclés stable. Les dates sont capturées en UTC.
+Le rejeu strict vérifie la sélection, l’ordre et les valeurs. Deux tris observés
+avec des types mélangés donnent lieu à des refus explicites.
+
+```bash
+node scripts/native-oracle/capture.mjs --base-expressions-probe --out ~/tmp/bases-oracle.json
+node scripts/native-oracle/replay.mjs --base-expressions-probe \
+  --capture ~/tmp/bases-oracle.json \
+  --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
+```
+
 ## Observations vérifiées et inférences
 
 La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.

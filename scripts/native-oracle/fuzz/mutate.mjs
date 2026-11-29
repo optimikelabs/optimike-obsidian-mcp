@@ -5,7 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runReplay } from "../replay.mjs";
-import { targetMismatches } from "./reduce.mjs";
 
 const linkFile = "services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
 const frontmatterFile = "services/readMarkdownFrontmatter.js";
@@ -94,7 +93,7 @@ async function mutations(options) {
         const { report } = await runReplay({
           dist: target, input: prefix + ".input.json", capture: prefix + ".native.json", scratch,
         });
-        const rows = [...targetMismatches(report), ...report.refusals, ...report.unavailable];
+        const rows = [...report.mismatches, ...report.refusals, ...report.unavailable];
         const needed = target === selector ? ["base-row-selector"] : ["link-index", "frontmatter-key"];
         if (report.unavailable.some(({ surface, scope }) => !scope && needed.includes(surface))) {
           throw new Error("Required mutation surface absent in supplied build");

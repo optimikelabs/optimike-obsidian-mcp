@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
+import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
 
@@ -192,4 +193,29 @@ test("unavailable Bases row properties allow only the recorded refusal reason", 
   });
   verifyExceptions(report, [expected]);
   assert.throws(() => verifyExceptions(report, []), /base_query_requires_obsidian/u);
+});
+
+
+test("ordered table observations catch reversed rows with unchanged membership and values", () => {
+  const tables = JSON.parse(readFileSync(new URL("./fixtures/base-expressions-1.15.1.json", import.meta.url), "utf8"));
+  validateCapture(tables, baseExpressionsProbe);
+  const view = tables.bases.find(({ path }) => path === "Bases/multi-sort.base");
+  const expected = { ...tables, files: [], notes: {}, bases: [view] };
+  const headless = { inventory: [], notes: {}, hasLinks: true, hasSelector: true, queries: [{
+    query: { status: "selected", paths: view.paths, rows: view.rows },
+  }] };
+  assert.deepEqual(compare(expected, headless).mismatches, []);
+  headless.queries[0].query.rows = view.rows.toReversed();
+  assert.deepEqual(compare(expected, headless).mismatches.map(({ surface }) => surface), ["local-bases-values"]);
+});
+
+test("an allowed query refusal requires the recorded unsupported feature", () => {
+  const report = { mismatches: [], unavailable: [], refusals: [{
+    surface: "local-bases-query", scope: "Bases/sort-types.base#Rows",
+    reason: "base_query_requires_obsidian", feature: "sort_mixed_types",
+  }] };
+  const allow = [{ kind: "refusal", ...report.refusals[0], scopes: [report.refusals[0].scope], rationale: "Mixed types" }];
+  verifyExceptions(report, allow);
+  report.refusals[0].feature = "sort";
+  assert.throws(() => verifyExceptions(report, allow), /local-bases-query/u);
 });

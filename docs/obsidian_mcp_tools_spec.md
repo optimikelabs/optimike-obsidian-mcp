@@ -389,10 +389,10 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
 - `bases_upsert_rows`: live REST row upsert. In headless, edit note properties
   through `obsidian_frontmatter_patch_plan/apply`.
 
-Base rows require Obsidian and the Bases Bridge, including for filterless
-Bases. Without REST, `bases_query` returns `SERVICE_UNAVAILABLE` with reason
-`base_query_requires_obsidian` unless `property_only: true` is set. The value
-of `evaluate` does not change this requirement.
+Without REST, set `view` to evaluate a [supported table](headless-server-profile.md#base-queries-and-edits)
+over cached Markdown. It combines the saved Base and view filters and applies
+the saved formulas and sort. Unsupported named views return
+`base_query_requires_obsidian` with the unsupported `feature`.
 
 Set `property_only: true` to explicitly scan cached Markdown notes in the
 local fallback. The Base must exist. The scan applies ad-hoc filters and sorts

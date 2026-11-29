@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runReplay } from "../replay.mjs";
 import { materialize } from "./corpus.mjs";
-import { difference, minimize, targetMismatches } from "./reduce.mjs";
+import { difference, minimize } from "./reduce.mjs";
 
 const launcher = fileURLToPath(new URL("../capture.mjs", import.meta.url));
 const fixtures = fileURLToPath(new URL("../fixtures/fuzz/", import.meta.url));
@@ -94,7 +94,7 @@ async function campaign(options) {
       };
       const initial = options["seed-captures"]
         ? JSON.parse(await readFile(join(options["seed-catalog"], "seed-" + seed + ".input.json"), "utf8"))
-        : { seed, version: 2 };
+        : { seed, version: 3 };
       if (initial.seed !== seed || initial.omit?.length) throw new Error("Seed capture must use the full requested seed");
       const observation = await evaluate(initial);
       const { report } = observation;
@@ -110,7 +110,7 @@ async function campaign(options) {
         await json(join(seedPath, "report.json"), report);
       }
       const cases = [];
-      const unique = new Map(targetMismatches(report).map((row) => [difference(row), row]));
+      const unique = new Map(report.mismatches.map((row) => [difference(row), row]));
       for (const [signature, mismatch] of unique) {
         const name = mismatch.surface + "-" + sha(signature).slice(0, 12);
         if (options["capture-only"]) break;
@@ -121,12 +121,12 @@ async function campaign(options) {
             ...options, input: join(path, "input.json"), capture: join(path, "native.json"), scratch,
           });
           counters.replayed++;
-          observed = targetMismatches(report).find((row) => difference(row) === signature);
+          observed = report.mismatches.find((row) => difference(row) === signature);
           if (!observed) throw new Error("Saved case no longer reproduces: " + name);
           console.log("Seed " + seed + ": verified saved case " + name);
         } else {
           const { spec, result } = await minimize(initial, mismatch, evaluate);
-          observed = targetMismatches(result.report).find((row) => difference(row) === signature);
+          observed = result.report.mismatches.find((row) => difference(row) === signature);
           await mkdir(path);
           await json(join(path, "input.json"), spec);
           await writeFile(join(path, "native.json"), await readFile(result.capture), { flag: "wx" });
@@ -136,7 +136,6 @@ async function campaign(options) {
         cases.push({ name, severity: observed.severity, surface: observed.surface, scope: observed.scope });
       }
       const entry = { seed, cases, mismatches: unique.size, ...counters,
-        legacyQueryDifferences: report.mismatches.length - targetMismatches(report).length,
         refusals: report.refusals, unavailable: report.unavailable };
       const previous = summary.findIndex((row) => row.seed === seed);
       if (previous === -1) summary.push(entry);

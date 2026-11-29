@@ -51,6 +51,24 @@ Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path
 
 CI verifies the [path-identity exception list](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) and the pinned digest for the path-spaces replay. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes. The main build has neither link index nor section extractor, so its CI replay does not judge links. Link alias and position regressions are also exercised in the comparator unit tests.
 
+## Named table expressions
+
+The [table expressions fixture](../scripts/native-oracle/fixtures/base-expressions-1.15.1.json)
+records membership, ordered rows and typed values from `BasesEntry.getValue`.
+It covers combined filters, loose equality of zero, false and empty strings,
+null and missing properties, folder boundaries, list and string methods,
+link equality and labels, deterministic modification dates, formulas and
+stable multi-key sorts. Date values use the pinned build’s timestamp and
+are recorded in UTC. The strict replay checks membership, order and
+column values. Two observed sorts with mixed types are explicit refusals.
+
+```bash
+node scripts/native-oracle/capture.mjs --base-expressions-probe --out ~/tmp/bases-oracle.json
+node scripts/native-oracle/replay.mjs --base-expressions-probe \
+  --capture ~/tmp/bases-oracle.json \
+  --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
+```
+
 ## Verified observations and remaining inference
 
 The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, records these **verified Desktop observations** for this sample.

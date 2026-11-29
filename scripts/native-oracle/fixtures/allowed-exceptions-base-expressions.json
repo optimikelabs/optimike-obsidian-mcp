@@ -1,0 +1,13 @@
+[
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/sort-types.base#Rows",
+      "Bases/sort-mixed.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "feature": "sort_mixed_types",
+    "rationale": "Mixed primitive sort keys have Desktop-specific order. Normalize the key with a formula before sorting headlessly."
+  }
+]

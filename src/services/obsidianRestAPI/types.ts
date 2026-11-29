@@ -542,6 +542,7 @@ export interface BaseQueryRow {
   };
   props: Record<string, unknown>;
   computed?: Record<string, unknown>;
+  values?: Record<string, unknown>;
 }
 
 /**
@@ -554,7 +555,7 @@ export interface BaseQueryResponse {
   rows: BaseQueryRow[];
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback";
-  mode?: "property-scan";
+  mode?: "property-scan" | "base-view";
   limitations?: string[];
 }
 

@@ -231,9 +231,10 @@ The final server can expose different capabilities depending on which Obsidian p
 - Local Bases fallback
 
   - available in headless modes for `bases_list`, `bases_get_schema`, and `bases_query`
-  - Base rows require Obsidian and the Bases Bridge, even for a filterless
-    Base and regardless of `evaluate`. Without Obsidian REST, `bases_query`
-    returns `SERVICE_UNAVAILABLE` unless `property_only: true` is set
+  - without Obsidian REST, pass a supported table `view` to evaluate the
+    persisted filters, formulas and sort over cached Markdown. Unsupported
+    expressions and view rules return `base_query_requires_obsidian` with
+    the unsupported `feature`. See the [headless Base view contract](docs/headless-server-profile.md#base-queries-and-edits)
   - `property_only: true` scans cached Markdown properties independently
     of the Base and its views. The Base file must exist
   - a scan reports `source: "local-fallback"`, `mode: "property-scan"`,

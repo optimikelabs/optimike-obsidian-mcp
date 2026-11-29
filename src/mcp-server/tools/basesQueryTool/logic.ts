@@ -41,15 +41,15 @@ export const BasesQueryInputSchema = z
       .string()
       .min(1)
       .optional()
-      .describe("Vue de la Base à interroger via Obsidian et le Bases Bridge. Le parcours property_only ignore la vue."),
+      .describe("Nom de la vue de la Base. En headless, indique une vue de type table. Le parcours property_only ignore la vue."),
     filter: z
       .record(z.unknown())
       .optional()
-      .describe(BASE_QUERY_FILTER_DESCRIPTION + " Headless property scans require property_only: true."),
+      .describe(BASE_QUERY_FILTER_DESCRIPTION + " En headless, seuls les parcours property_only acceptent un filtre de requête."),
     sort: z
       .array(SortSchema)
       .optional()
-      .describe("Critères de tri supplémentaires (en plus de la vue)."),
+      .describe("Critères de tri supplémentaires. Sans REST, utilisables avec property_only: true."),
     limit: z
       .number()
       .min(1)
@@ -64,14 +64,14 @@ export const BasesQueryInputSchema = z
     evaluate: z
       .boolean()
       .optional()
-      .describe("Demande les valeurs évaluées via REST, avec true par défaut. Le parcours property_only est toujours sans calcul."),
+      .describe("Demande les valeurs évaluées. Sans REST, une vue nommée calcule ses valeurs et property_only renvoie les propriétés brutes."),
     property_only: z
       .boolean()
       .optional()
-      .describe("Sans REST, true est requis pour obtenir un parcours des propriétés des notes Markdown en cache. Ignore les filtres de la Base, les règles de vue et les formules. Sans effet via REST."),
+      .describe("Sans REST, true sélectionne le parcours des propriétés des notes Markdown en cache. Ignore les filtres de la Base, les règles de vue et les formules. Sans effet via REST."),
   })
   .describe(
-    "Interroge une Base via Obsidian ou renvoie un parcours local de propriétés Markdown.",
+    "Interroge une vue de Base ou les propriétés Markdown en cache.",
   );
 
 // Keep the object shape in tools/list while letting the handler diagnose an

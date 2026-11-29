@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(script), "../..");
@@ -110,7 +111,7 @@ function projectLinks(result) {
   };
 }
 
-async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
+async function collect(dist, work, adapterFile, selectorDist, { bases, files, readViewsOnly }) {
   const diskNotes = Object.keys(files).filter(markdown);
   const entry = (path) => pathToFileURL(join(dist, path)).href;
   const identityModule = join(dist, "services/vaultPathIdentity.js");
@@ -202,22 +203,34 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     const baseService = new LocalBasesService(cache);
     const queries = [];
     const baseProperties = {};
-    for (const { path, view } of bases) {
+    for (const { path, view, columns, ordered } of bases) {
       let query;
       try {
         const result = await baseService.queryBase(path, { view, limit: 500 }, context);
         query = { status: "selected", paths: sorted(result.rows.map((row) => relative(row.file.path))) };
-        for (const row of result.rows) {
-          baseProperties[relative(row.file.path)] = Object.fromEntries(
-            Object.entries(row.props).filter(([key]) => !key.startsWith("file.")),
-          );
+        if (columns) {
+          query.rows = result.rows.map(row => ({
+            path: relative(row.file.path),
+            values: Object.fromEntries(columns.map(column => [
+              column,
+              column.startsWith("formula.") ? row.computed?.[column.slice("formula.".length)] : row.values?.[column],
+            ])),
+          }));
+          if (!ordered) query.rows.sort((a, b) => a.path < b.path ? -1 : 1);
+        }
+        if (result.mode !== "base-view") {
+          for (const row of result.rows) {
+            baseProperties[relative(row.file.path)] = Object.fromEntries(
+              Object.entries(row.props).filter(([key]) => !key.startsWith("file.")),
+            );
+          }
         }
       } catch (error) {
         if (typeof error.code !== "string") throw error;
-        query = { status: "refused", reason: error.details?.reasonCode ?? error.code };
+        query = { status: "refused", reason: error.details?.reasonCode ?? error.code, feature: error.details?.feature };
       }
       let selection;
-      if (select) {
+      if (select && !readViewsOnly) {
         selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
         if (selection?.status === "selected") {
           if (!Array.isArray(selection.paths) || selection.paths.some((item) =>
@@ -237,7 +250,7 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       queries.every(({ query }) => query.reason === "base_query_requires_obsidian");
     await writeFile(join(work, "headless.json"), JSON.stringify({
       inventory, notes, queries,
-      ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : queries.length ? { baseProperties } : {}),
+      ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : Object.keys(baseProperties).length ? { baseProperties } : {}),
       hasLinks, hasSelector: !!select,
       hasBounded: !!bounded, hasFrontmatterTool: !!getFrontmatter,
     }));
@@ -266,10 +279,16 @@ export function validateCapture(capture, { corpusId, corpusDigest, bases, files 
     }
   }
   assert.equal(capture.notes["Probe.md"].resolved["Ready.md"], 1, "Capture did not resolve its readiness probe");
-  assert.deepEqual(capture.bases.map(({ path, view }) => ({ path, view })), bases);
+  assert.deepEqual(capture.bases.map(({ path, view, columns, ordered }) => ({
+    path, view, ...(columns && { columns }), ...(ordered && { ordered }),
+  })), bases);
   for (const base of capture.bases) {
     if (base.status === "observed") {
       assert.ok(base.paths.every((path) => capture.files.includes(path)), "Bases returned a path outside the native inventory");
+      if (base.columns) {
+        assert.deepEqual(sorted(base.rows.map(row => row.path)), sorted(base.paths));
+        for (const row of base.rows) assert.deepEqual(sorted(Object.keys(row.values)), sorted(base.columns));
+      }
     } else {
       assert.equal(base.status, "unavailable");
       assert.equal(typeof base.reason, "string");
@@ -347,6 +366,9 @@ export function compare(native, headless) {
         refusals.push({ surface, scope, reason: actual.reason, ...(actual.feature && { feature: actual.feature }) });
       } else {
         inspect(surface, scope, severity, nativeRows, actual.paths);
+        if (key === "query" && view.columns) {
+          inspect("local-bases-values", scope, severity, view.rows.filter(row => markdown(row.path)), actual.rows);
+        }
       }
     }
   }
@@ -357,7 +379,7 @@ export function verifyExceptions(report, exceptions) {
   const key = (kind, surface, scope, reason) => JSON.stringify([kind, surface, scope, reason]);
   const observed = [
     ...report.mismatches.map(({ surface, scope, headless }) => ({ id: key("mismatch", surface, scope, null), headless })),
-    ...report.refusals.map(({ surface, scope, reason }) => ({ id: key("refusal", surface, scope, reason) })),
+    ...report.refusals.map(({ surface, scope, reason, feature }) => ({ id: key("refusal", surface, scope, reason), feature })),
     ...report.unavailable.map(({ surface, scope, reason }) => ({ id: key("unavailable", surface, scope ?? null, reason) })),
   ];
   const allowed = exceptions.flatMap((entry) => {
@@ -367,7 +389,8 @@ export function verifyExceptions(report, exceptions) {
     return scopes.map((scope) => ({ ...entry, id: key(kind, surface, scope, reason ?? null) }));
   });
   const matches = (actual, expected) => actual.id === expected.id &&
-    (!Object.hasOwn(expected, "headless") || canonical(actual.headless) === canonical(expected.headless));
+    (!Object.hasOwn(expected, "headless") || canonical(actual.headless) === canonical(expected.headless)) &&
+    (!Object.hasOwn(expected, "feature") || actual.feature === expected.feature);
   const unexpected = observed.filter((actual) => !allowed.some((expected) => matches(actual, expected)));
   const stale = allowed.filter((expected) => !observed.some((actual) => matches(actual, expected)));
   if (unexpected.length || stale.length) {
@@ -384,6 +407,7 @@ async function replay() {
     dist: { type: "string", default: join(repo, "dist") },
     input: { type: "string" },
     "path-spaces-probe": { type: "boolean" },
+    "base-expressions-probe": { type: "boolean" },
     selector: { type: "string" },
     "selector-dist": { type: "string" },
     scratch: { type: "string", default: tmpdir() },
@@ -419,8 +443,11 @@ async function replay() {
 
 export async function runReplay(values) {
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
-  if (values["path-spaces-probe"] && values.input) throw new Error("Choose one corpus");
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
+  if ([values["base-expressions-probe"], values["path-spaces-probe"], values.input].filter(Boolean).length > 1) {
+    throw new Error("Choose one corpus");
+  }
+  const corpus = values["base-expressions-probe"] ? baseExpressionsProbe
+    : values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native, corpus);
   await mkdir(resolve(values.scratch), { recursive: true });
@@ -431,6 +458,7 @@ export async function runReplay(values) {
       const target = join(vault, path);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content, { flag: "wx" });
+      if (corpus.mtimes?.[path] !== undefined) await utimes(target, corpus.mtimes[path], corpus.mtimes[path]);
     }
     // Runtime config only permits log directories inside its package root.
     // Stage the build in the temporary package and read dependencies through a link.
@@ -449,7 +477,7 @@ export async function runReplay(values) {
         TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"), MCP_LOG_LEVEL: "error",
         OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
         OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
-        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "America/Los_Angeles",
+        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: corpus.mtimes || corpus.utc ? "UTC" : "America/Los_Angeles",
       },
     });
     if (child.status !== 0) {

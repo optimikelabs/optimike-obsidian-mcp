@@ -7,18 +7,18 @@ import { difference, minimize } from "./reduce.mjs";
 
 test("fixed seed captures match the deterministic generator", async () => {
   const captures = [];
-  for (const seed of [1729, 2718]) {
+  for (const seed of [1729, 2718, 31415]) {
     const uri = new URL("../fixtures/fuzz/seed-" + seed, import.meta.url);
     const input = JSON.parse(await readFile(new URL(uri.href + ".input.json"), "utf8"));
     const native = JSON.parse(await readFile(new URL(uri.href + ".native.json"), "utf8"));
     const corpus = materialize(input);
     assert.equal(input.seed, seed);
-    assert.deepEqual(materialize({ seed, version: 2 }), corpus);
+    assert.deepEqual(materialize({ seed, version: seed === 31415 ? 3 : 2 }), corpus);
     validateCapture(native, corpus);
     assert.ok(native.bases.every(({ status }) => status === "observed"));
     captures.push(corpus.corpusDigest);
   }
-  assert.notEqual(captures[0], captures[1]);
+  assert.equal(new Set(captures).size, captures.length);
   assert.throws(() => materialize({ seed: 1, omit: [".obsidian/config"] }), /Unknown/);
 });
 
@@ -35,6 +35,15 @@ test("versioned seeds add coverage without changing old reduction recipes", () =
   assert.ok(current.files["Upper.MD"]);
   assert.ok(current.files["Groupie/Neighbor.md"]);
   assert.match(current.files["Bases/or-supported.base"], /or:\n    - .*\n    - /u);
+});
+
+test("generated expressions and formula sorting vary with the seed", () => {
+  const a = materialize({ seed: 31415, version: 3 });
+  const b = materialize({ seed: 31416, version: 3 });
+  assert.notEqual(a.files["Bases/expressions.base"], b.files["Bases/expressions.base"]);
+  assert.match(a.files["Bases/expressions.base"], /contains\(/u);
+  assert.match(a.files["Bases/formulas.base"], /formula\.score/u);
+  assert.ok(a.bases.some(view => view.ordered && view.columns?.includes("formula.score")));
 });
 
 test("minimization removes files and source units while preserving the same difference", async () => {

@@ -10,6 +10,7 @@ function signatureValue(value) {
 }
 
 export function difference({ surface, scope, native, headless }) {
+  if (surface === "local-bases-values") return JSON.stringify([surface, scope, native, headless]);
   if (surface === "note-content" || surface === "link-position") return JSON.stringify([surface, scope]);
   const expected = signatureValue(native);
   const actual = signatureValue(headless);
@@ -34,17 +35,11 @@ export function difference({ surface, scope, native, headless }) {
   return JSON.stringify([surface, scope, expected, actual]);
 }
 
-export function targetMismatches(report) {
-  // The legacy local query deliberately scans Markdown without persisted
-  // view filters. Keep its results in the raw report, outside selector parity.
-  return report.mismatches.filter(({ surface }) => surface !== "local-bases-query");
-}
-
 export async function minimize(initial, mismatch, evaluate) {
   const signature = difference(mismatch);
   let spec = initial;
   let result = await evaluate(spec);
-  if (!targetMismatches(result.report).some((row) => difference(row) === signature)) {
+  if (!result.report.mismatches.some((row) => difference(row) === signature)) {
     throw new Error("The initial corpus does not reproduce the requested mismatch");
   }
   const { groups } = materialize(initial);
@@ -55,7 +50,7 @@ export async function minimize(initial, mismatch, evaluate) {
   async function remove(ids) {
     const candidate = { ...spec, omit: [...new Set([...(spec.omit ?? []), ...ids])].sort() };
     const observation = await evaluate(candidate);
-    if (!targetMismatches(observation.report).some((row) => difference(row) === signature)) return false;
+    if (!observation.report.mismatches.some((row) => difference(row) === signature)) return false;
     spec = candidate;
     result = observation;
     return true;

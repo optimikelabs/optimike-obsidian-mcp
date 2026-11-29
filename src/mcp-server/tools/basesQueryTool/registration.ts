@@ -21,7 +21,7 @@ import { mcpSchema } from "../../mcpSchema.js";
 
 const TOOL_NAME = "bases_query";
 const TOOL_DESCRIPTION =
-  "Interroge les lignes d’une Base (.base) via Obsidian et le Bases Bridge. Sans REST, property_only: true est requis pour parcourir les propriétés des notes Markdown en cache, indépendamment des règles de la Base et de ses vues.";
+  "Interroge les lignes d’une Base (.base) via Obsidian et le Bases Bridge. Sans REST, indique la vue d’une table prise en charge pour appliquer ses filtres, formules et tris aux notes Markdown en cache. property_only: true parcourt les propriétés indépendamment de la Base.";
 
 export async function registerBasesQueryTool(
   server: McpServer,

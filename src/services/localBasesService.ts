@@ -1,8 +1,10 @@
-import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION, type VaultPathCollision } from "./vaultPathIdentity.js";
+import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision, PATH_NORMALIZATION_COLLISION, type VaultPathCollision } from "./vaultPathIdentity.js";
 import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
 import { config } from "./../config/index.js";
+import { compileHeadlessBaseView, requiresObsidianBaseQuery } from "./headlessBaseView.js";
+import { MarkdownLinkResolver } from "./obsidianRestAPI/vaultCache/markdownLinkResolver.js";
 import { compileBaseQueryFilter } from "./baseQueryFilter.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
 import type {
@@ -29,6 +31,7 @@ type ParsedBase = {
   path: string;
   name: string;
   config: Record<string, unknown>;
+  yaml: string;
 };
 
 type LocalBaseRow = {
@@ -117,9 +120,16 @@ export class LocalBasesService {
     const definitions: ParsedBase[] = [];
     for (const [canonical, diskPath] of inventory.paths) {
       const collision = inventory.collisionFor(canonical);
-      const parsed = !collision && diskPath ? load(await readFile(path.join(config.obsidianVaultPath, diskPath), "utf8")) : {};
+      const yaml = !collision && diskPath ? await readFile(path.join(config.obsidianVaultPath, diskPath), "utf8") : "";
+      let parsed: unknown;
+      try {
+        parsed = load(yaml);
+      } catch {
+        // A malformed definition must not prevent querying other Bases.
+        parsed = {};
+      }
       definitions.push({ id: canonical, path: canonical, name: path.posix.basename(canonical, ".base"),
-        ...(collision ? { normalizationCollision: collision } : {}), config: isRecord(parsed) ? parsed : {} });
+        ...(collision ? { normalizationCollision: collision } : {}), config: isRecord(parsed) ? parsed : {}, yaml });
     }
     return definitions.sort((a, b) => a.path.localeCompare(b.path));
   }
@@ -214,8 +224,74 @@ export class LocalBasesService {
       })),
       limitations: [
         "Local fallback parses .base YAML and cached Markdown frontmatter only.",
-        "Obsidian formulas, plugin-specific filters, calculated properties, and UI view semantics are not evaluated.",
+        "Named table queries evaluate a supported subset of Bases expressions and ordering.",
       ],
+    };
+  }
+
+  private async queryNamedView(
+    baseId: string,
+    request: BaseQueryRequest & { view: string },
+    context: RequestContext,
+  ): Promise<BaseQueryResponse> {
+    if (request.filter !== undefined) return requiresObsidianBaseQuery("request_filter");
+    if (request.sort?.length) return requiresObsidianBaseQuery("request_sort");
+    if (request.evaluate === false) return requiresObsidianBaseQuery("evaluate_false");
+
+    const base = await this.getParsedBase(baseId, context);
+    const view = compileHeadlessBaseView(base.yaml, request.view);
+    const entries = this.vaultCacheService.getEntriesByPrefix()
+      .filter(entry => entry.path.toLowerCase().endsWith(".md"));
+    const resolver = MarkdownLinkResolver.fromPaths(entries.map(entry => entry.path));
+    const rows: Array<{ row: BaseQueryResponse["rows"][number]; sortKeys: unknown[] }> = [];
+    for (const entry of entries) {
+      const relative = entry.path.replace(/^\//u, "");
+      const name = path.posix.basename(relative, path.posix.extname(relative));
+      const resolveLink = (link: string) => {
+        const target = resolver.resolve(entry.path, link);
+        if (target?.ambiguous) return requiresObsidianBaseQuery("ambiguous_link_target");
+        return target?.path ?? link;
+      };
+      if (entry.normalizationCollision) {
+        const unavailable = () => refuseVaultPathCollision();
+        if (view.matches({ path: relative, note: unavailable, mtime: unavailable, resolveLink })) {
+          refuseVaultPathCollision();
+        }
+        continue;
+      }
+      const cached = await this.vaultCacheService.getEntry(entry.path);
+      if (!cached) continue;
+      const { frontmatter } = readMarkdownFrontmatter(cached.content);
+      const input = {
+        path: relative,
+        mtime: () => entry.mtime,
+        note: (key: string) => Object.hasOwn(frontmatter, key) ? frontmatter[key] : null,
+        resolveLink,
+      };
+      if (!view.matches(input)) continue;
+      rows.push({
+        sortKeys: view.sortKeys(input),
+        row: {
+          file: { path: entry.path, name },
+          props: { ...frontmatter, "file.path": entry.path, "file.name": name, "file.mtime": entry.mtime },
+          computed: view.computed(input),
+          values: view.values(input),
+        },
+      });
+    }
+    rows.sort(view.compare);
+
+    const limit = Math.min(Math.max(request.limit ?? 50, 1), 500);
+    const page = Math.max(request.page ?? 1, 1);
+    const start = (page - 1) * limit;
+    return {
+      source: "local-fallback",
+      mode: "base-view",
+      evaluate: true,
+      total: rows.length,
+      page,
+      rows: rows.slice(start, start + limit).map(({ row }) => row),
+      limitations: ["Only cached Markdown notes participate in the headless Base view."],
     };
   }
 
@@ -223,25 +299,19 @@ export class LocalBasesService {
     baseId: string,
     request: BaseQueryRequest & { property_only?: boolean },
     context: RequestContext,
-  ): Promise<
-    BaseQueryResponse & {
-      source: "local-fallback";
-      mode: "property-scan";
-      rows: LocalBaseRow[];
-      pathNormalizationCollisions?: VaultPathCollision[];
-      pathNormalizationCollisionCount?: number;
-      limitations: string[];
-    }
-  > {
+  ): Promise<BaseQueryResponse & {
+    pathNormalizationCollisions?: VaultPathCollision[];
+    pathNormalizationCollisionCount?: number;
+  }> {
     const filter = compileBaseQueryFilter(request.filter, false);
     if (request.property_only !== true) {
+      if (request.view) return this.queryNamedView(baseId, { ...request, view: request.view }, context);
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
-        "Base query requires Obsidian.",
-        { ...context, reasonCode: "base_query_requires_obsidian", retryable: false },
+        "Name a supported Obsidian table view or request property_only: true.",
+        { ...context, reasonCode: "base_query_requires_obsidian", feature: "named_view", retryable: false },
       );
     }
-
     await this.getParsedBase(baseId, context);
     const sort = request.sort ?? [];
     if (sort.some(({ prop }) => !isLocalBaseProperty(prop) || prop.startsWith("formula."))) {

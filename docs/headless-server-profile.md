@@ -296,9 +296,9 @@ The server-profile smoke checks that:
 - `obsidian_runtime_maintenance refresh_all` works;
 - runtime status reports readonly write policy;
 - list/read/tasks run against the vault;
-- local Bases list and schema inspection are available. Base rows require
-  Obsidian and the Bases Bridge. In headless mode, `bases_query` requires
-  `property_only: true` for a [Markdown property scan](../OPERATIONS.md#required-dependencies).
+- `bases_query` can evaluate a [supported named table view](#base-queries-and-edits)
+  or run a [Markdown property scan](../OPERATIONS.md#required-dependencies)
+  with `property_only: true`.
 
 ## Guarded Writes
 
@@ -434,6 +434,26 @@ date policy applied. Undoing a creation restores path absence and requires
 `MCP_WRITE_MODE=full` and journal storage on the same filesystem as the vault.
 
 ### Base queries and edits
+
+Pass `view` with the name of a table to evaluate its saved filters, formulas
+and sort over cached Markdown notes. The global filter and the view filter both
+apply. Supported expressions include YAML properties, `file.path`, `file.folder`,
+`file.name`, `file.ext`, `file.mtime`, Boolean groups, `!`, `==`, `!=`,
+`>`, `>=`, `&&`, `||`, `contains`, `link`, `file.inFolder` and
+`startsWith`. Formulas support `if`, `number`, `formula.*`, `isType`,
+`date` and unary minus. For example, Desktop groups `0`, `false` and `""`
+under loose equality while preserving their types as row values. A missing
+property and an explicit null both evaluate to null.
+
+Results use `source: "local-fallback"`, `mode: "base-view"` and
+`evaluate: true`. Rows include `computed` formula values and `values` keyed
+by the saved column IDs. Date values use `{ "date": "<ISO timestamp>" }`.
+Pagination follows the saved multi-key sort. Unsupported expressions,
+grouping, view limits, sort keys with mixed types, and query-time filters or sorts return
+`base_query_requires_obsidian` with the responsible `feature`. Ambiguous
+file identities return `path_normalization_collision` when they can affect
+the result. The [Desktop fixture](native-oracle.md#named-table-expressions)
+documents the cases verified against Obsidian.
 
 `bases_get_schema` reads Base metadata and formula definitions. Its local
 projection exposes mapping-valued filters. In headless, `bases_query` with

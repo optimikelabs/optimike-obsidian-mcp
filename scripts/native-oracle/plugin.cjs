@@ -1,11 +1,22 @@
 const { createHash } = require("node:crypto");
-const { Plugin, BasesView, apiVersion, getAllTags } = require("obsidian");
+const { Plugin, BasesView, apiVersion, getAllTags, NumberValue, BooleanValue, StringValue, NullValue } = require("obsidian");
 
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
 const viewDeadlineMs = 2_000;
 const sort = (items) => [...items].sort();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function observeValue(value) {
+  if (value == null || value instanceof NullValue) return null;
+  if (value instanceof NumberValue) return Number(value.toString());
+  if (value instanceof BooleanValue) return value.isTruthy();
+  if (value instanceof StringValue) return value.toString();
+  if (value.date instanceof Date) return { date: value.date.toISOString() };
+  const text = value.toString();
+  if (text.startsWith("Error: ")) return { error: text.slice("Error: ".length) };
+  return { nativeValue: text };
+}
 
 module.exports = class NativeOracle extends Plugin {
   onload() {
@@ -24,6 +35,7 @@ module.exports = class NativeOracle extends Plugin {
   }
 
   viewSpec() {
+    const oracle = this;
     const views = this.views;
     return {
       name: "Native oracle rows",
@@ -31,9 +43,15 @@ module.exports = class NativeOracle extends Plugin {
       factory: (controller, container) => new class extends BasesView {
         type = viewType;
         onDataUpdated() {
-          const rows = this.data.data.map((entry) => entry.file.path);
+          const entries = this.data.data;
+          const rows = entries.map((entry) => entry.file.path);
+          const columns = oracle.columns;
+          const values = columns && entries.map((entry) => ({
+            path: entry.file.path,
+            values: Object.fromEntries(columns.map((column) => [column, observeValue(entry.getValue(column))])),
+          }));
           views.set(this, {
-            container,
+            container, values,
             paths: rows.every((path) => typeof path === "string") ? sort(rows) : undefined,
             updatedAt: performance.now(),
           });
@@ -84,7 +102,7 @@ module.exports = class NativeOracle extends Plugin {
 
     const bases = [];
     for (const specificationEntry of specification.bases) {
-      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path) });
+      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path, specificationEntry.columns, specificationEntry.ordered) });
     }
     await this.waitForMetadata();
     const files = sort(vault.getFiles().map((file) => file.path));
@@ -137,12 +155,13 @@ module.exports = class NativeOracle extends Plugin {
     return { from, to, dependent, before, after: await vault.read(note) };
   }
 
-  async readBase(path) {
+  async readBase(path, columns, ordered) {
     if (!this.registered) return { status: "unavailable", reason: "view-registration-unavailable" };
     const file = this.app.vault.getFileByPath(path);
     if (!file) return { status: "unavailable", reason: "base-file-not-in-vault" };
     const leaf = this.app.workspace.getLeaf("tab");
     this.views.clear();
+    this.columns = columns;
     try {
       await leaf.openFile(file);
       const deadline = performance.now() + viewDeadlineMs;
@@ -157,7 +176,9 @@ module.exports = class NativeOracle extends Plugin {
         if (rows) {
           updated = true;
           if (rows.paths && performance.now() - rows.updatedAt >= viewQuietMs) {
-            return { status: "observed", paths: rows.paths };
+            return { status: "observed", paths: rows.paths, ...(columns && {
+              rows: ordered ? rows.values : rows.values.toSorted((a, b) => a.path < b.path ? -1 : 1),
+            }) };
           }
         }
         await delay(25);

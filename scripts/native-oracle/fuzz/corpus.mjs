@@ -21,6 +21,23 @@ function grammar(seed, version) {
   const view = (id, type, clauses) => ({
     path: "Bases/" + id + ".base", type, clauses,
   });
+  const threshold = version >= 3 ? pick([0, 2, 4, 6]) : 0;
+  const marker = version >= 3 ? pick(["red", "blue", "green"]) : "";
+  const expressions = version >= 3 ? [
+    view("expressions", "and", [
+      'file.inFolder("Generated")',
+      '(note.rank > ' + threshold + ' && note.labels.contains(' + JSON.stringify(marker) + ')) || (!note.enabled && note.value != null)',
+    ]),
+    view("link-expressions", "and", [
+      'file.folder.startsWith("Generated")',
+      'note.ref == link("Ready") || note.rank >= ' + threshold,
+    ]),
+    { ...view("formulas", "and", ['file.inFolder("Generated")']), formulas: {
+      score: 'if(note.rank.isType("number"), -note.rank, number(note.rank))',
+      copy: "formula.score", when: "date(note.when)",
+    }, sort: [{ property: "formula.score", direction: pick(["ASC", "DESC"]) },
+      { property: "file.name", direction: "ASC" }], columns: ["formula.score", "formula.copy", "formula.when"] },
+  ] : [];
   return {
     notes: [
       { path: "Subject.md", properties: [
@@ -52,30 +69,43 @@ function grammar(seed, version) {
       { path: nbsp, blocks: ["# Non-breaking space"] },
       { path: "group/Case " + suffix + ".md", blocks: ["# Lowercase folder"] },
       { path: hidden, blocks: ["# Hidden file"] },
-      ...(version === 2 ? [
+      ...(version >= 2 ? [
         { path: "Groupie/Neighbor.md", blocks: ["# Adjacent folder"] },
         { path: "Upper.MD", blocks: ["# Uppercase extension"] },
         { path: "Empty.md", empty: true },
         { path: "Crlf.md", eol: "\r\n", properties: ["format: CRLF"], blocks: ["# CRLF"] },
         { path: "Bom.md", bom: "\uFEFF", properties: ["format: BOM"], blocks: ["# BOM"] },
       ] : []),
+      ...(version >= 3 ? [0, 1, 2, 3].map(index => ({
+        path: "Generated/Row " + (index + 1) + ".md",
+        properties: [
+          "rank: " + pick(["4", '"8"', "2", "0"]),
+          "value: " + pick(["0", "false", '""', "null", "1"]),
+          "enabled: " + pick(["true", "false"]),
+          "labels: " + pick(["[red, blue]", "[blue]", "[green]"]),
+          'ref: "[[Ready]]"',
+          "when: 2026-02-0" + (index + 1) + "T01:00:00Z",
+        ],
+        blocks: ["# Generated row"],
+      })) : []),
     ],
     bases: [
       view("and", "and", ['file.ext == "md"', 'file.inFolder("Group")']),
       view("or", "or", ['file.name == ' + JSON.stringify(target), 'file.path == ' + JSON.stringify(accented)]),
-      ...(version === 2 ? [view("or-supported", "or", ['file.inFolder("Group")', 'file.path == "Ready.md"'])] : []),
+      ...(version >= 2 ? [view("or-supported", "or", ['file.inFolder("Group")', 'file.path == "Ready.md"'])] : []),
       view("not", "not", ['file.inFolder("Group/Sub")']),
       view("not-equal", "and", ['file.path != ' + JSON.stringify(pick([nfd, nfd.normalize("NFC"), nbsp]))]),
       view("ext", "and", ['file.ext == ' + JSON.stringify(pick(["md", ".md", "MD"]))]),
       view("name", "and", ['file.name == ' + JSON.stringify(pick(["Subject", "subject", "Subject.md"]))]),
       view("context", "and", ['file.path == this.file.path']),
+      ...expressions,
     ],
   };
 }
 
 export function materialize(spec) {
   if (!spec || !Number.isInteger(spec.seed) || spec.seed < 0 || spec.seed > 0xffffffff ||
-      (spec.version !== undefined && spec.version !== 2) ||
+      (spec.version !== undefined && spec.version !== 2 && spec.version !== 3) ||
       Object.keys(spec).some((key) => key !== "seed" && key !== "omit" && key !== "version")) {
     throw new Error("Expected a generated corpus specification with an unsigned 32-bit seed");
   }
@@ -105,18 +135,21 @@ export function materialize(spec) {
       ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol);
   }
   const views = [];
-  for (const { path, type, clauses } of bases) {
+  for (const { path, type, clauses, formulas, columns, sort } of bases) {
     if (dropped.has(path)) continue;
     const filters = kept(path, "clause", clauses);
     const text = filters.length ? "filters:\n  " + type + ":\n" +
       filters.map((filter) => "    - '" + filter.replaceAll("'", "''") + "'\n").join("") : "";
-    files[path] = text + "views:\n  - type: table\n    name: Rows\n";
-    views.push({ path, view: "Rows" });
+    files[path] = text + (formulas ? "formulas: " + JSON.stringify(formulas) + "\n" : "") +
+      "views:\n  - type: table\n    name: Rows\n" +
+      (sort ? "    sort: " + JSON.stringify(sort) + "\n" : "") +
+      (columns ? "    order: " + JSON.stringify(columns) + "\n" : "");
+    views.push({ path, view: "Rows", ...(columns && { columns }), ...(sort && { ordered: true }) });
   }
   return {
     corpusId: "fuzz-v" + version + "-" + spec.seed,
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views })).digest("hex"),
-    files, bases: views, groups,
+    files, bases: views, groups, ...(version === 3 && { utc: true }),
   };
 }
 

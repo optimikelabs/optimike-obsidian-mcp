@@ -236,6 +236,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "syncWriteRefusal",
   "validationIssues",
   "filterNode",
+  "feature",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -258,7 +259,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
 type PublicPathCollision = { code: "path_normalization_collision"; path: string; diskPaths: string[] };
 type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | LimitedLinkSource[] | PublicPathCollision;
 
-const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
+const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName", "feature"]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "path_normalization_collision",
@@ -680,6 +681,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "preparationCheck") return isDatePreparationCheck(value);
   if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
   if (field === "filterNode") return isBaseQueryFilterNode(value);
+  if (field === "feature") return /^[a-z][a-z0-9_]{0,47}(?:\.[a-z][a-z0-9_]{0,47})?$/iu.test(value);
   if (field === "upstreamSync") return ["unknown", "current", "lagging", "stalled", "error"].includes(value);
   if (field === "syncWriteRefusal") return ["evidence_unavailable", "pull_too_old", "stalled", "error"].includes(value);
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
@@ -745,6 +747,7 @@ function safeDiagnosticFields(
     } catch {
       continue;
     }
+    if (field === "feature" && readOwnDataProperty(source, "reasonCode") !== "base_query_requires_obsidian") continue;
     if (!isSafeDiagnosticValue(field, value)) continue;
     if (
       typeof value === "string" &&
@@ -816,12 +819,12 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     code === BaseErrorCode.SERVICE_UNAVAILABLE &&
     reasonCode === "base_query_requires_obsidian"
   )
-    return "Base rows require Obsidian and the Bases Bridge, including for Bases without filters. Set property_only: true to scan cached Markdown properties independently of the Base and its views. Filters using file.ext, note.*, formula.* or file.hasTag(...) require Obsidian.";
+    return "Obsidian is required for this request. Use a supported named table view or set property_only: true for a Markdown property scan.";
   if (
     code === BaseErrorCode.VALIDATION_ERROR &&
     reasonCode === "base_query_unsupported_local_input"
   )
-    return "Unsupported local Base query sort. Use unprefixed frontmatter keys or file.path, file.name, file.ctime, file.mtime, file.size. Sorting on evaluated formulas requires Obsidian and the Bases Bridge.";
+    return "Unsupported local Base query sort. Use unprefixed frontmatter keys or file.path, file.name, file.ctime, file.mtime, file.size. Use a named table view with a saved formula sort to order by evaluated formulas.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

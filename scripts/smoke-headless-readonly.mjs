@@ -164,6 +164,23 @@ async function createTempVault() {
     "utf8",
   );
   await writeFile(
+    path.join(vaultRoot, "Table.base"),
+    [
+      "filters: 'file.inFolder(\"Projects\")'",
+      "formulas: {score: 'if(type == \"smoke\", -1, 0)'}",
+      "views:",
+      "  - type: table",
+      "    name: Rows",
+      "    filters: 'type == \"smoke\"'",
+      "    order: [formula.score]",
+      "  - type: table",
+      "    name: Unsupported",
+      "    filters: 'file.hasTag(\"sample\")'",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
     path.join(vaultRoot, "Smoke.base"),
     [
       "properties:",
@@ -929,6 +946,28 @@ async function main() {
       );
       assertTextIncludes(schema, "local-fallback", "bases schema");
       assertTextIncludes(schema, "file.name", "bases schema");
+
+      const namedView = await withTimeout(client.callTool({
+        name: "bases_query",
+        arguments: { base_id: "Table.base", view: "Rows" },
+      }), "headless saved table");
+      assert.equal(namedView.isError, false);
+      const rows = jsonOf(namedView, "headless saved table");
+      assert.equal(rows.mode, "base-view");
+      assert.equal(rows.evaluate, true);
+      assert.deepEqual(rows.rows.map(row => [row.file.path, row.computed]), [
+        ["/Projects/Headless.md", { score: -1 }],
+      ]);
+
+      const unsupportedView = await withTimeout(client.callTool({
+        name: "bases_query",
+        arguments: { base_id: "Table.base", view: "Unsupported" },
+      }), "headless table refusal");
+      assert.equal(unsupportedView.isError, true);
+      const refusal = jsonOf(unsupportedView, "headless table refusal");
+      assert.equal(refusal.error.details.reasonCode, "base_query_requires_obsidian");
+      assert.equal(refusal.error.details.feature, "file.hasTag");
+      assert.equal(refusal.error.details.retryable, false);
 
       for (const [regression, args] of [
         ["a filterless calendar cannot silently become a Markdown scan", { base_id: "Calendar.base" }],

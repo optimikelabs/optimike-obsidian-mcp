@@ -237,10 +237,10 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 - Fallback local Bases
 
   - disponible en modes headless pour `bases_list`, `bases_get_schema` et `bases_query`
-  - les lignes d’une Base nécessitent Obsidian et le Bases Bridge, même pour
-    une Base sans filtre et quelle que soit la valeur de `evaluate`. Sans l’API
-    REST d’Obsidian, `bases_query` renvoie `SERVICE_UNAVAILABLE` sauf avec
-    `property_only: true`
+  - sans REST d’Obsidian, indiquez une `view` de type table prise en charge
+    pour appliquer ses filtres, formules et tris aux notes Markdown en cache.
+    Pour les expressions et règles non prises en charge, `base_query_requires_obsidian`
+    indique la `feature` en cause. Voir le [contrat des vues headless](docs/headless-server-profile.fr.md#lecture-et-édition-des-bases)
   - `property_only: true` parcourt les propriétés Markdown en cache
     indépendamment de la Base et de ses vues. Le fichier Base doit exister
   - le parcours renvoie `source: "local-fallback"`, `mode: "property-scan"`,

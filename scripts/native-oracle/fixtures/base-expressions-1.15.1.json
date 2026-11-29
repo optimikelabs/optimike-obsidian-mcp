@@ -1,0 +1,1291 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "base-expressions-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/combined.base",
+    "Bases/comparison.base",
+    "Bases/contains.base",
+    "Bases/default-order.base",
+    "Bases/formulas.base",
+    "Bases/link-list.base",
+    "Bases/link-named.base",
+    "Bases/link-value.base",
+    "Bases/mtime.base",
+    "Bases/multi-sort.base",
+    "Bases/null-comparison.base",
+    "Bases/sort-booleans.base",
+    "Bases/sort-dates.base",
+    "Bases/sort-mixed.base",
+    "Bases/sort-strings.base",
+    "Bases/sort-types.base",
+    "Bases/starts-with.base",
+    "Bases/truth.base",
+    "Bases/typed-distinct.base",
+    "Bases/typed-empty.base",
+    "Bases/typed-false.base",
+    "Bases/typed-null.base",
+    "Bases/typed-zero.base",
+    "Group/Alpha.md",
+    "Group/Beta.md",
+    "Group/Epsilon.md",
+    "Group/Eta.md",
+    "Group/Gamma.md",
+    "Group/Inside/Delta.md",
+    "Group/Theta.md",
+    "Groupie/Zeta.md",
+    "Probe.md",
+    "Ready.md",
+    "Types/A-Null.md",
+    "Types/B-Negative.md",
+    "Types/C-True.md",
+    "Types/D-Zero.md",
+    "Types/E-False.md",
+    "Types/F-Empty.md",
+    "Types/G-Positive.md",
+    "Types/H-Text.md",
+    "Types/I-StringNumber.md",
+    "Types/J-Missing.md",
+    "Types/K-StringTwo.md"
+  ],
+  "notes": {
+    "Group/Alpha.md": {
+      "contentSha256": "c194d5b77a68d2ace802c7da362f3fc39ec678cfa95e4b79ae282350020c256a",
+      "frontmatter": {
+        "value": 0,
+        "rank": 4,
+        "kind": "article",
+        "labels": [
+          "red",
+          "blue"
+        ],
+        "refs": [
+          "[[Ready|Label]]"
+        ],
+        "ref": "[[Ready]]",
+        "when": "2026-02-03"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "refs.0",
+          "link": "Ready",
+          "original": "[[Ready|Label]]",
+          "displayText": "Label"
+        },
+        {
+          "key": "ref",
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 2
+      },
+      "unresolved": {}
+    },
+    "Group/Beta.md": {
+      "contentSha256": "6d9349b5655677cdde7fcad82b2a340bc451e5221eb7510aa136ca8afc89eefa",
+      "frontmatter": {
+        "value": false,
+        "rank": 4,
+        "kind": "article",
+        "labels": [
+          "blue"
+        ],
+        "refs": [
+          "Ready"
+        ],
+        "ref": "[[Ready|Alias]]",
+        "when": "2026-02-02"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready",
+          "original": "[[Ready|Alias]]",
+          "displayText": "Alias"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Group/Epsilon.md": {
+      "contentSha256": "119abc211507e11d84bdd574239d1f2c10cd8fb6172b8247ccb966e8d68bb7e0",
+      "frontmatter": {
+        "rank": "invalid",
+        "kind": "post"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Eta.md": {
+      "contentSha256": "bb9fe0fd2547ad7b0e453d7e91e635d7d38189ac7e9fbba8790ab15c8d47790f",
+      "frontmatter": {
+        "value": true,
+        "rank": 4,
+        "kind": "post",
+        "when": "2026-02-05T03:00:00+02:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Gamma.md": {
+      "contentSha256": "aca967799228a22f51cb4ff6ce424e111bf3865fad8e8bd12456037f7d8c32e5",
+      "frontmatter": {
+        "value": "",
+        "rank": "7",
+        "kind": "video",
+        "labels": "reddish",
+        "when": "2026-02-01"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Inside/Delta.md": {
+      "contentSha256": "6681d02a316773dd9ef0ec4aea9f100be4a065c732f3e742d6d6e03eda0c007f",
+      "frontmatter": {
+        "value": null,
+        "rank": 2,
+        "kind": "video",
+        "labels": [
+          "red"
+        ],
+        "when": "2026-02-04"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Theta.md": {
+      "contentSha256": "6cd27ee8c136fc9082c7987c9493a1e844e6651bb2de9c4d89fd0b74fe1fd7d9",
+      "frontmatter": {
+        "kind": "post"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Groupie/Zeta.md": {
+      "contentSha256": "05f8cd021d93235b499d51c440d25ec738146891f3d2b662848845a8d9cd13ee",
+      "frontmatter": {
+        "value": 1,
+        "rank": 9,
+        "kind": "article",
+        "labels": [
+          "red"
+        ],
+        "when": "2026-02-05"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/A-Null.md": {
+      "contentSha256": "da938cc4b358c5d65f0f8a9df3679a9a897725937cc97f24206dbf1b7c30314f",
+      "frontmatter": {
+        "value": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/B-Negative.md": {
+      "contentSha256": "120053b650c560cfa580968b1a4985df12f27d77577e5ff9c858ff6ccb94c016",
+      "frontmatter": {
+        "value": -2
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/C-True.md": {
+      "contentSha256": "cd7f2b2d3d6dc11b35c7416a63527b263c68e3292d5d76808dd7df7df9751046",
+      "frontmatter": {
+        "value": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/D-Zero.md": {
+      "contentSha256": "97650e70e854ddbb6c8cadd52ebbba1ce91aed448a83d4828469446b35ed13ea",
+      "frontmatter": {
+        "value": 0
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/E-False.md": {
+      "contentSha256": "984826e5a1cc8f10b34cfb6fa928d9a3ff9cf72ea747ec31c62a69c136d07828",
+      "frontmatter": {
+        "value": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/F-Empty.md": {
+      "contentSha256": "a5c8430a0975420335cbb572f80c17d06e71546306b5d4b3f8b0ddd093842895",
+      "frontmatter": {
+        "value": ""
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/G-Positive.md": {
+      "contentSha256": "2030cd10b045f0d0dcaaa78cabd0be38509981489edf7a86ce010eb293b47cb7",
+      "frontmatter": {
+        "value": 3
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/H-Text.md": {
+      "contentSha256": "378e021b13d29d760f8f369a4caf843ff15a46185a1350196e2f0db3aa6702b3",
+      "frontmatter": {
+        "value": "sample"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/I-StringNumber.md": {
+      "contentSha256": "9f545c19bb3267566127abf5f39ffdd1986ce5324bdabff00031870c28e34a85",
+      "frontmatter": {
+        "value": "10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/J-Missing.md": {
+      "contentSha256": "979b67f3799005614688ca1a6e7d85943950cc8e17667964ae61016feb6dd033",
+      "frontmatter": {
+        "kind": "article"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/K-StringTwo.md": {
+      "contentSha256": "e2be427d650d287bf82b3dcfe154564ffd1e9a445da2148cf5a0a6a43ac0bd12",
+      "frontmatter": {
+        "value": "2"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/sort-types.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Types/A-Null.md",
+        "Types/B-Negative.md",
+        "Types/C-True.md",
+        "Types/D-Zero.md",
+        "Types/E-False.md",
+        "Types/F-Empty.md",
+        "Types/G-Positive.md",
+        "Types/H-Text.md",
+        "Types/I-StringNumber.md",
+        "Types/J-Missing.md",
+        "Types/K-StringTwo.md"
+      ],
+      "rows": [
+        {
+          "path": "Types/F-Empty.md",
+          "values": {
+            "note.value": ""
+          }
+        },
+        {
+          "path": "Types/B-Negative.md",
+          "values": {
+            "note.value": -2
+          }
+        },
+        {
+          "path": "Types/D-Zero.md",
+          "values": {
+            "note.value": 0
+          }
+        },
+        {
+          "path": "Types/K-StringTwo.md",
+          "values": {
+            "note.value": "2"
+          }
+        },
+        {
+          "path": "Types/G-Positive.md",
+          "values": {
+            "note.value": 3
+          }
+        },
+        {
+          "path": "Types/I-StringNumber.md",
+          "values": {
+            "note.value": "10"
+          }
+        },
+        {
+          "path": "Types/A-Null.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Types/E-False.md",
+          "values": {
+            "note.value": false
+          }
+        },
+        {
+          "path": "Types/J-Missing.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Types/C-True.md",
+          "values": {
+            "note.value": true
+          }
+        },
+        {
+          "path": "Types/H-Text.md",
+          "values": {
+            "note.value": "sample"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/null-comparison.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/combined.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Inside/Delta.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-zero.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Gamma.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "note.value": 0
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "note.value": false
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "note.value": ""
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-false.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-empty.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-null.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "status": "observed",
+      "paths": [
+        "Group/Epsilon.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "note.value": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-distinct.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Eta.md"
+      ]
+    },
+    {
+      "path": "Bases/truth.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/comparison.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md"
+      ]
+    },
+    {
+      "path": "Bases/contains.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md"
+      ]
+    },
+    {
+      "path": "Bases/starts-with.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Inside/Delta.md"
+      ]
+    },
+    {
+      "path": "Bases/default-order.base",
+      "view": "Rows",
+      "columns": [
+        "file.name"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "file.name": "Alpha"
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "file.name": "Beta"
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "file.name": "Delta"
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "file.name": "Epsilon"
+          }
+        },
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "file.name": "Eta"
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "file.name": "Gamma"
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "file.name": "Theta"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/link-value.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md"
+      ]
+    },
+    {
+      "path": "Bases/link-list.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md"
+      ]
+    },
+    {
+      "path": "Bases/link-named.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md"
+      ]
+    },
+    {
+      "path": "Bases/mtime.base",
+      "view": "Rows",
+      "columns": [
+        "file.mtime"
+      ],
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "file.mtime": {
+              "date": "2026-02-03T00:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "file.mtime": {
+              "date": "2026-02-03T01:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "file.mtime": {
+              "date": "2026-02-03T04:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "file.mtime": {
+              "date": "2026-02-03T02:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "file.mtime": {
+              "date": "2026-02-03T03:00:00.000Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/formulas.base",
+      "view": "Rows",
+      "columns": [
+        "formula.score",
+        "formula.copy",
+        "formula.dateValue",
+        "formula.truth",
+        "formula.empty",
+        "formula.optional",
+        "formula.directDate",
+        "formula.negate",
+        "formula.asNumber",
+        "formula.booleanOr",
+        "formula.booleanAnd",
+        "formula.notNull",
+        "formula.link",
+        "formula.rawRef",
+        "formula.dateType",
+        "formula.linkType",
+        "formula.stringType"
+      ],
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "formula.score": -4,
+            "formula.copy": -4,
+            "formula.dateValue": {
+              "date": "2026-02-03T00:00:00.000Z"
+            },
+            "formula.truth": "no",
+            "formula.empty": null,
+            "formula.optional": null,
+            "formula.directDate": {
+              "date": "2026-02-03T00:00:00.000Z"
+            },
+            "formula.negate": -4,
+            "formula.asNumber": 0,
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": true,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": "[[Ready]]",
+            "formula.dateType": true,
+            "formula.linkType": true,
+            "formula.stringType": true
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "formula.score": -4,
+            "formula.copy": -4,
+            "formula.dateValue": {
+              "date": "2026-02-02T00:00:00.000Z"
+            },
+            "formula.truth": "no",
+            "formula.empty": null,
+            "formula.optional": null,
+            "formula.directDate": {
+              "date": "2026-02-02T00:00:00.000Z"
+            },
+            "formula.negate": -4,
+            "formula.asNumber": 0,
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": true,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": "[[Ready|Alias]]",
+            "formula.dateType": true,
+            "formula.linkType": true,
+            "formula.stringType": true
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "formula.score": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.copy": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.dateValue": null,
+            "formula.truth": "no",
+            "formula.empty": "invalid",
+            "formula.optional": null,
+            "formula.directDate": null,
+            "formula.negate": {
+              "error": "Unable to negate invalid"
+            },
+            "formula.asNumber": null,
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": null,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": null,
+            "formula.dateType": false,
+            "formula.linkType": false,
+            "formula.stringType": false
+          }
+        },
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "formula.score": -4,
+            "formula.copy": -4,
+            "formula.dateValue": {
+              "date": "2026-02-05T01:00:00.000Z"
+            },
+            "formula.truth": "yes",
+            "formula.empty": null,
+            "formula.optional": "yes",
+            "formula.directDate": {
+              "date": "2026-02-05T01:00:00.000Z"
+            },
+            "formula.negate": -4,
+            "formula.asNumber": 1,
+            "formula.booleanOr": true,
+            "formula.booleanAnd": true,
+            "formula.notNull": false,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": null,
+            "formula.dateType": true,
+            "formula.linkType": false,
+            "formula.stringType": false
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "formula.score": 7,
+            "formula.copy": 7,
+            "formula.dateValue": {
+              "date": "2026-02-01T00:00:00.000Z"
+            },
+            "formula.truth": "no",
+            "formula.empty": "7",
+            "formula.optional": null,
+            "formula.directDate": {
+              "date": "2026-02-01T00:00:00.000Z"
+            },
+            "formula.negate": {
+              "error": "Unable to negate 7"
+            },
+            "formula.asNumber": {
+              "error": "Unable to parse \"\" as a number."
+            },
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": true,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": null,
+            "formula.dateType": true,
+            "formula.linkType": false,
+            "formula.stringType": false
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "formula.score": -2,
+            "formula.copy": -2,
+            "formula.dateValue": {
+              "date": "2026-02-04T00:00:00.000Z"
+            },
+            "formula.truth": "no",
+            "formula.empty": null,
+            "formula.optional": null,
+            "formula.directDate": {
+              "date": "2026-02-04T00:00:00.000Z"
+            },
+            "formula.negate": -2,
+            "formula.asNumber": null,
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": null,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": null,
+            "formula.dateType": true,
+            "formula.linkType": false,
+            "formula.stringType": false
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "formula.score": null,
+            "formula.copy": null,
+            "formula.dateValue": null,
+            "formula.truth": "no",
+            "formula.empty": null,
+            "formula.optional": null,
+            "formula.directDate": null,
+            "formula.negate": null,
+            "formula.asNumber": null,
+            "formula.booleanOr": false,
+            "formula.booleanAnd": false,
+            "formula.notNull": null,
+            "formula.link": "[[Ready|Visible]]",
+            "formula.rawRef": null,
+            "formula.dateType": false,
+            "formula.linkType": false,
+            "formula.stringType": false
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/sort-mixed.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "note.value": 0
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "note.value": false
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "note.value": ""
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "note.value": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/sort-booleans.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "note.value": false
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "note.value": null
+          }
+        },
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "note.value": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/sort-strings.base",
+      "view": "Rows",
+      "columns": [
+        "note.rank"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Epsilon.md",
+        "Group/Gamma.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "note.rank": "invalid"
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "note.rank": "7"
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "note.rank": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/sort-dates.base",
+      "view": "Rows",
+      "columns": [
+        "note.when"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "note.when": {
+              "date": "2026-02-05T01:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "note.when": {
+              "date": "2026-02-04T00:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "note.when": {
+              "date": "2026-02-03T00:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "note.when": {
+              "date": "2026-02-02T00:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "note.when": {
+              "date": "2026-02-01T00:00:00.000Z"
+            }
+          }
+        },
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "note.when": null
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "note.when": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/multi-sort.base",
+      "view": "Rows",
+      "columns": [
+        "formula.score",
+        "note.kind"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Group/Alpha.md",
+        "Group/Beta.md",
+        "Group/Epsilon.md",
+        "Group/Eta.md",
+        "Group/Gamma.md",
+        "Group/Inside/Delta.md",
+        "Group/Theta.md"
+      ],
+      "rows": [
+        {
+          "path": "Group/Epsilon.md",
+          "values": {
+            "formula.score": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "note.kind": "post"
+          }
+        },
+        {
+          "path": "Group/Gamma.md",
+          "values": {
+            "formula.score": 7,
+            "note.kind": "video"
+          }
+        },
+        {
+          "path": "Group/Alpha.md",
+          "values": {
+            "formula.score": 4,
+            "note.kind": "article"
+          }
+        },
+        {
+          "path": "Group/Beta.md",
+          "values": {
+            "formula.score": 4,
+            "note.kind": "article"
+          }
+        },
+        {
+          "path": "Group/Eta.md",
+          "values": {
+            "formula.score": 4,
+            "note.kind": "post"
+          }
+        },
+        {
+          "path": "Group/Inside/Delta.md",
+          "values": {
+            "formula.score": 2,
+            "note.kind": "video"
+          }
+        },
+        {
+          "path": "Group/Theta.md",
+          "values": {
+            "formula.score": null,
+            "note.kind": "post"
+          }
+        }
+      ]
+    }
+  ],
+  "corpusDigest": "87b2617d535d7abf8869dd0fadfec5501f188fa182494d1bd20a72d60f205d53",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

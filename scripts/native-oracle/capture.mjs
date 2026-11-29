@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile, copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -36,7 +37,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files, rename }) {
+async function provision(work, archive, { bases, corpusId, files, rename, mtimes }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -53,6 +54,7 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
     await mkdir(dirname(target), { recursive: true });
     const materialized = path.endsWith(".base") ? content.replace("  - type: table\n", "  - type: " + viewType + "\n") : content;
     await writeFile(target, materialized);
+    if (mtimes?.[path] !== undefined) await utimes(target, mtimes[path], mtimes[path]);
   }
   await mkdir(join(work, "home"));
   await json(join(work, "profile", "obsidian", "obsidian.json"), {
@@ -75,13 +77,14 @@ async function main() {
   }
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
-    "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "base-expressions-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  if ([values["rename-probe"], values["path-spaces-probe"], values.input].filter(Boolean).length > 1) {
+  if ([values["rename-probe"], values["path-spaces-probe"], values["base-expressions-probe"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe
+  const corpus = values["base-expressions-probe"] ? baseExpressionsProbe
+    : values["path-spaces-probe"] ? pathSpacesProbe
     : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });

@@ -300,9 +300,9 @@ Le smoke serveur vérifie que :
 - `obsidian_runtime_maintenance refresh_all` fonctionne ;
 - le status runtime confirme la politique `readonly` ;
 - list/read/tasks passent sur le vault ;
-- la liste et le schéma des Bases sont disponibles localement. Les lignes d’une
-  Base nécessitent Obsidian et le Bases Bridge. En headless, `bases_query` exige
-  `property_only: true` pour [parcourir les propriétés des notes Markdown en cache](../OPERATIONS.fr.md#dépendances-requises).
+- `bases_query` peut évaluer une [vue de type table prise en charge](#lecture-et-édition-des-bases)
+  ou [parcourir les propriétés des notes Markdown en cache](../OPERATIONS.fr.md#dépendances-requises)
+  avec `property_only: true`.
 
 ## Écritures guarded
 
@@ -449,6 +449,27 @@ en vigueur. Annuler une création rétablit l’absence du chemin et exige
 `MCP_WRITE_MODE=full` ainsi qu’un journal sur le même système de fichiers.
 
 ### Lecture et édition des Bases
+
+Indiquez le nom d’une table dans `view` pour appliquer ses filtres, formules et
+tris aux notes Markdown en cache. Le filtre global et celui de la vue
+s’appliquent ensemble. Les expressions acceptent les propriétés YAML,
+`file.path`, `file.folder`, `file.name`, `file.ext`, `file.mtime`, les
+groupes booléens, `!`, `==`, `!=`, `>`, `>=`, `&&`, `||`,
+`contains`, `link`, `file.inFolder` et `startsWith`. Les formules prennent
+en charge `if`, `number`, `formula.*`, `isType`, `date` et le moins
+unaire. Desktop considère par exemple `0`, `false` et `""` égaux dans une
+comparaison souple, tout en conservant leur type dans les lignes. Une
+propriété absente ou explicitement nulle s’évalue à null.
+
+La réponse indique `source: "local-fallback"`, `mode: "base-view"` et
+`evaluate: true`. Chaque ligne expose ses formules dans `computed` et ses
+colonnes enregistrées, par identifiant, dans `values`. Une valeur de date prend
+la forme `{ "date": "<horodatage ISO>" }`. Le tri multiclés précède la
+pagination. Les expressions, regroupements, limites de vue, clés de tri à types mixtes, filtres et tris
+de requête non pris en charge renvoient `base_query_requires_obsidian` avec
+la `feature` en cause. Une ambiguïté de chemin qui peut changer le résultat
+renvoie `path_normalization_collision`. Le [banc Desktop](native-oracle.fr.md#expressions-de-tables-nommées)
+détaille les cas vérifiés dans Obsidian.
 
 `bases_get_schema` lit les métadonnées et les définitions des formules. Sa
 projection locale expose les filtres représentés par un objet YAML.
