@@ -1,6 +1,7 @@
-import { readdir } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import { assertNewNotePath } from "./noteNameMcp.js";
 
 export const PATH_NORMALIZATION_COLLISION = "path_normalization_collision";
 
@@ -81,21 +82,47 @@ export function indexVaultPathIdentities(diskPaths: Iterable<string>, otherDiskP
  */
 export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
   const parts = relative.split("/");
-  if (parts.some(part => !part || part === "." || part === ".." || /[\\:\u0000-\u001f]/u.test(part))) {
+  if (parts.some(part => !part || part === "." || part === ".." || /[\\\u0000]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
+  }
+  // Do not open Windows alternate data streams as vault files. Preserve the
+  // public name-violation details for callers attempting to create such names.
+  if (process.platform === "win32" && /[:\u0001-\u001f]/u.test(relative)) {
+    assertNewNotePath(relative, { extensions: null });
   }
   let current = path.resolve(root);
   for (let index = 0; index < parts.length; index++) {
     const name = parts[index];
-    const identity = normalizeVaultPathIdentity(name);
     const entries = await readdir(current, { withFileTypes: true });
-    const matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+    let identity = normalizeVaultPathIdentity(name);
+    let matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+
+    if (matches.length === 0) {
+      // A case-insensitive filesystem can still open this component. Resolve
+      // its actual spelling before checking collisions or walking descendants.
+      const candidate = path.join(current, name);
+      try {
+        if ((await lstat(candidate)).isSymbolicLink()) {
+          throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
+        }
+        identity = normalizeVaultPathIdentity(path.basename(await realpath(candidate)));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return path.join(current, ...parts.slice(index));
+        }
+        throw error;
+      }
+      matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+      if (matches.length === 0) {
+        throw new McpError(BaseErrorCode.CONFLICT, "The vault path spelling changed during lookup.");
+      }
+    }
+
     if (matches.length > 1) {
       throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this NFC vault path.",
         { reasonCode: PATH_NORMALIZATION_COLLISION });
     }
     const entry = matches[0];
-    if (!entry) return path.join(current, ...parts.slice(index));
     if (entry.isSymbolicLink()) {
       throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
     }

@@ -1,6 +1,6 @@
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,7 +94,16 @@ try {
   const allTasks = await call("list_all_tasks", { responseMode: "compact" });
   assert.deepEqual(allTasks.tasks.map(task => task.description), ["nfcfixture Sync path"]);
   assert.ok(allTasks.tasks[0].filePath.replaceAll("\\", "/").endsWith("/" + canonicalSync));
-  for (const target of [nfcTwin, nfdTwin, mixed, "A\u00e9-empty/New.md"]) {
+  const targets = [nfcTwin, nfdTwin, mixed, "A\u00e9-empty/New.md"];
+  // If the filesystem accepts a case alias, that alias still addresses the collision.
+  const caseAlias = nfcTwin.toLowerCase();
+  try {
+    await lstat(path.join(vault, caseAlias));
+    targets.push(caseAlias);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  for (const target of targets) {
     const error = await call("obsidian_update_note", { targetType: "filePath", targetIdentifier: target, modificationType: "wholeFile", wholeFileMode: "append", content: "refused" }, true);
     assert.equal(error.error.details.reasonCode, "path_normalization_collision", JSON.stringify(error));
   }

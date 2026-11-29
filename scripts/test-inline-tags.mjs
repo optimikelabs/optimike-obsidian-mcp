@@ -102,6 +102,7 @@ const stat = { ctime: 1700000000000, mtime: 1700000000000, size: content.length 
 const cache = {
   isReady: () => true,
   findMatchingPath: (path) => path,
+  getPathNormalizationCollision: () => undefined,
   getEntry: async () => ({ content, ...stat }),
 };
 const context = {
