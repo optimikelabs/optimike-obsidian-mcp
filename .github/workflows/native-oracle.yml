@@ -1,0 +1,29 @@
+name: Native oracle replay
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node --test scripts/native-oracle/replay.test.mjs
+      - name: Replay the committed Desktop capture
+        run: >-
+          node scripts/native-oracle/replay.mjs
+          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json
+          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-exp.json
