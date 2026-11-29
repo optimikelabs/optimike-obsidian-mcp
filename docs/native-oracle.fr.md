@@ -37,7 +37,7 @@ Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’il
 
 `--capture FICHIER` relit une nouvelle capture du même corpus. `--dist /chemin/du/checkout/dist` désigne un autre build. `--scratch DOSSIER` change le parent du dossier temporaire. Un module ES de confiance fourni via `--selector` exporte `select({ basePath, view, yaml, markdownPaths })` et renvoie `{ status: "selected", paths }` ou `{ status: "refused", reason, feature? }`. Le comparateur utilise automatiquement le compilateur de #256 lorsqu’il est présent dans le build. Le sélecteur reçoit le YAML de la vue table et les candidats synthétiques.
 
-La CI utilise `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. La [liste d’exceptions](../scripts/native-oracle/fixtures/allowed-exceptions.json) exige les résultats headless connus et les motifs précis des surfaces indisponibles. Un nouvel écart, un résultat connu qui change ou une vue Desktop indisponible hors liste fait échouer le replay. Régénérer la capture lors d’un changement de corpus ou de version Desktop. Le build de main ne fournit ni index de liens ni extracteur par sections. Son replay CI ne juge donc aucun lien. Des tests unitaires du comparateur couvrent aussi les régressions sur les alias et les positions.
+La CI vérifie la [liste d’exceptions de l’identité des chemins](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) et l’empreinte du rejeu des espaces dans les chemins. Un nouvel écart, un résultat connu qui change ou une vue Desktop indisponible hors liste fait échouer le replay. Régénérer la capture lors d’un changement de corpus ou de version Desktop. Le build de main ne fournit ni index de liens ni extracteur par sections. Son replay CI ne juge donc aucun lien. Des tests unitaires du comparateur couvrent aussi les régressions sur les alias et les positions.
 
 ## Observations vérifiées et inférences
 
@@ -48,7 +48,6 @@ La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.1
 | `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | Les deux chemins disque canoniquement équivalents deviennent un seul chemin NFC sur ext4 sous WSL. Son SHA-256 et la propriété `spelling: NFD` identifient le fichier NFD, dont le titre est `# Decomposed`. Le choix du fichier reste à vérifier sur les autres systèmes de fichiers. Le littéral NFC l’exclut sous les deux négations. Le littéral NFD le conserve. |
 | `standalone-eq-*`, `standalone-ne-*` | Le seul fichier NFD apparaît sous le chemin `Unicode/Solo/Café NFD.md`. Le hachage du contenu et la propriété `spelling: NFD-only` identifient l’unique fichier sur disque. Dans le dossier isolé, `==` sélectionne la note avec le littéral NFC uniquement. `!=` la sélectionne avec le littéral NFD uniquement. Observé sous WSL ext4. |
 | `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | La vue du dossier renvoie les deux lignes accentuées. Le fichier avec espace insécable s’affiche avec une espace ordinaire et conserve son contenu. Seul le littéral avec espace ordinaire le sélectionne. Observé sous WSL ext4. |
-
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | L’égalité de chemin et de nom distingue la casse dans ces cas. `file.name` correspond à `Alpha` sans l’extension. `file.inFolder("Projets")` inclut ses descendants et exclut `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` sélectionne le Markdown. `.md` et `MD` donnent zéro ligne. |
 | `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les quatorze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
@@ -76,6 +75,6 @@ Les correctifs de métadonnées headless de [#258](https://github.com/optimikela
 
 ## Replay d’intégration et sonde de renommage
 
-Le workflow accepte deux profils d’exceptions exacts pour la fixture d’origine. Le profil exp consigne chaque refus de vue Bases persistée et signale l’indisponibilité des propriétés des lignes. Il épingle les sorties de liens précédant les corrections. Une entrée inattendue ou devenue obsolète fait échouer le profil.
+Le workflow vérifie le profil exact de l’identité des chemins pour la fixture d’origine. Il consigne le refus de lecture ambiguë et les refus de requête Bases par vue. Une exception inattendue ou devenue obsolète fait échouer le contrôle.
 
 Pour recapturer le renommage synthétique, ajoutez `--rename-probe` aux arguments habituels du lanceur Linux. `fixtures/rename-links-1.15.1.json` enregistre les métadonnées avant le renommage ainsi que la note avant et après `FileManager.renameFile`, avec la mise à jour automatique. Desktop réécrit les liens dans les commentaires, le HTML en ligne, une liste et un objet YAML. Il reformate aussi le frontmatter.
