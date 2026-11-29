@@ -264,6 +264,37 @@ test("headless read repairs an edit missed by the cold scan without advancing it
   }
 });
 
+test("a verified note read retries when the file changes before the final stat", async (t) => {
+  const vault = mkdtempSync(path.join(root, "retry-read-"));
+  const note = path.join(vault, "Racing.md");
+  const saved = { obsidianVaultPath: config.obsidianVaultPath, obsidianCacheSource: config.obsidianCacheSource,
+    obsidianSharedCacheDbPath: config.obsidianSharedCacheDbPath };
+  Object.assign(config, { obsidianVaultPath: vault, obsidianCacheSource: "filesystem",
+    obsidianSharedCacheDbPath: path.join(vault, "cache.sqlite") });
+  const instance = new VaultCacheService(rest);
+  try {
+    writeFileSync(note, "initial");
+    await instance.buildVaultCache();
+    writeFileSync(note, "before the race");
+    const stat = fs.stat;
+    let revised = false;
+    t.mock.method(fs, "stat", async (filePath, options) => {
+      if (filePath === note && !revised) {
+        revised = true;
+        writeFileSync(note, "latest complete version");
+      }
+      return stat(filePath, options);
+    });
+    const receipt = await instance.readVerifiedFilesystemNote("Racing.md", context);
+    assert.ok(revised);
+    assert.equal(receipt?.content, "latest complete version");
+    assert.equal((await instance.getEntry("/Racing.md")).content, receipt.content);
+  } finally {
+    await instance.close();
+    Object.assign(config, saved);
+  }
+});
+
 test("live note reads include the content digest without headless provenance", async (t) => {
   const previousMode = config.obsidianRuntimeMode;
   config.obsidianRuntimeMode = "live";

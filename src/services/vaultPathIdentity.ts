@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { BigIntStats, Dirent } from "node:fs";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { assertNewNotePath } from "./noteNameMcp.js";
@@ -111,11 +112,53 @@ export function indexVaultPathIdentities(diskPaths: Iterable<string>, otherDiskP
   };
 }
 
+type DirectoryNames = Map<string, Dirent[]>;
+function sameDirectoryVersion(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+/** Small in-process index for read lookups. Writers resolve against a fresh listing. */
+export class VaultDirectoryReadCache {
+  private readonly snapshots = new Map<string, { stat: BigIntStats; names: DirectoryNames }>();
+
+  async names(directory: string, root: boolean): Promise<DirectoryNames> {
+    const stat = (root ? fs.stat : fs.lstat);
+    const before = await stat(directory, { bigint: true });
+    if (before.isSymbolicLink()) {
+      throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
+    }
+    if (!before.isDirectory()) {
+      throw Object.assign(new Error("Vault path component is not a directory."), { code: "ENOTDIR" });
+    }
+    const previous = this.snapshots.get(directory);
+    this.snapshots.delete(directory);
+    if (previous && sameDirectoryVersion(before, previous.stat)) {
+      this.snapshots.set(directory, previous);
+      return previous.names;
+    }
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    const after = await stat(directory, { bigint: true });
+    if (!sameDirectoryVersion(before, after)) throw new Error("directory_changed");
+    const names: DirectoryNames = new Map();
+    for (const entry of entries) {
+      const identity = normalizeVaultPathIdentity(entry.name);
+      const matches = names.get(identity);
+      if (matches) matches.push(entry);
+      else names.set(identity, [entry]);
+    }
+    if (entries.length <= 20_000) {
+      if (this.snapshots.size >= 32) this.snapshots.delete(this.snapshots.keys().next().value!);
+      this.snapshots.set(directory, { stat: after, names });
+    }
+    return names;
+  }
+}
+
 /**
  * Guard a write against current disk siblings, including directories absent
  * from a Markdown index. The caller still owns its containment and CAS checks.
  */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+export async function resolveUniqueVaultDiskPath(root: string, relative: string, readCache?: VaultDirectoryReadCache): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[\\\u0000]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -128,11 +171,17 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   let current = path.resolve(root);
   for (let index = 0; index < parts.length; index++) {
     const name = parts[index];
-    const entries = await fs.readdir(current, { withFileTypes: true });
-    const names = entries.map(entry => entry.name);
+    const names = readCache ? await readCache.names(current, index === 0) : undefined;
+    const entries = names ? undefined : await fs.readdir(current, { withFileTypes: true });
     const parent = path.relative(root, current).split(path.sep).join("/");
     const relativeParent = parent ? "/" + parent : "";
-    let match = uniqueVaultDiskName(names, name, relativeParent);
+    const find = (requested: string): Dirent | undefined => {
+      const identity = normalizeVaultPathIdentity(requested);
+      const matches = names ? names.get(identity) ?? [] : entries!.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+      const match = uniqueVaultDiskName(matches.map(entry => entry.name), requested, relativeParent);
+      return matches.find(entry => entry.name === match);
+    };
+    let match = find(name);
 
     if (match === undefined) {
       // A case-insensitive filesystem can still open this component. Resolve
@@ -142,7 +191,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
         if ((await fs.lstat(candidate)).isSymbolicLink()) {
           throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
         }
-        match = uniqueVaultDiskName(names, path.basename(await fs.realpath(candidate)), relativeParent);
+        match = find(path.basename(await fs.realpath(candidate)));
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
           return path.join(current, ...parts.slice(index));
@@ -154,11 +203,10 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
       }
     }
 
-    const entry = entries.find(candidate => candidate.name === match)!;
-    if (entry.isSymbolicLink()) {
+    if (match.isSymbolicLink()) {
       throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
     }
-    current = path.join(current, entry.name);
+    current = path.join(current, match.name);
   }
   return current;
 }

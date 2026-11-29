@@ -13,7 +13,10 @@ test("the harness projects Desktop aliases and rejects a selector that collapses
   const diskNotes = ["Cafe\u0301\u202fA.md", "Figure\u2007Space.md"];
   assert.deepEqual(projectSelectorRows([...diskNotes, "Caf\u00e9 A.md"], diskNotes),
     ["Caf\u00e9 A.md", "Figure\u2007Space.md"]);
-  assert.throws(() => projectSelectorRows(["Figure Space.md"], diskNotes), /outside its synthetic Markdown candidates/u);
+  assert.throws(() => projectSelectorRows(["Figure Space.md"], diskNotes, { basePath: "Bases/Spaces.base", view: "Rows" }),
+    error => /outside its synthetic Markdown candidates/u.test(error.message) &&
+      error.diagnostic?.basePath === "Bases/Spaces.base" && error.diagnostic?.view === "Rows" &&
+      error.diagnostic?.row === 1 && error.diagnostic?.path === "Figure Space.md");
 });
 
 function compareNote(path, note) {
