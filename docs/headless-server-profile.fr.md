@@ -61,7 +61,10 @@ varier selon le système de fichiers. Le mode headless ne renvoie le contenu
 d’aucune des entrées concurrentes. Les écritures gouvernées sur disque, y compris le déplacement, la suppression,
 la reprise et la restauration, vérifient de nouveau la cible et tous ses ancêtres, puis refusent avec
 `path_normalization_collision` tant que les entrées sont ambiguës.
-L’oracle natif vérifie l’identité des chemins sur un coffre synthétique ext4.
+Ce contrôle s’applique au plan, à la publication, à la reprise et au retour
+arrière, même si les instructions du coffre sont désactivées. Un fichier
+décomposé unique peut être édité via son chemin NFC et conserve sa graphie
+sur disque.
 
 ## Environnement
 
@@ -323,12 +326,8 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 
 Seulement après le palier `headless-guarded`, passer une copie ou un vault dédié en `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.
 
-1. Utiliser les opérations gouvernées ci-dessous. Les outils de compatibilité exigent `expectedHash` ou `expectedMtime`.
-2. Les outils filesystem Bases créent et configurent les fichiers `.base` YAML. Pour éditer les propriétés d’une ligne, utilisez le patch frontmatter gouverné. `bases_upsert_rows` exige le mode live.
-   `bases_query.filter` accepte les tables de propriétés comme `{"status":"open"}`
-   et les groupes `and`, `or` et `not` contenant des tables ou des expressions
-   simples. Un nœud non pris en charge ou une chaîne à la racine renvoie
-   `VALIDATION_ERROR`. [Voir la syntaxe du filtre](../plugins/obsidian-bases-bridge/README.md#requêtes-query).
+1. Pour move/delete, exiger `expectedHash` ou `expectedMtime`.
+2. Les outils filesystem Bases créent et configurent les fichiers `.base` YAML. Utilisez les patchs de lignes gouvernés pour modifier plusieurs notes sélectionnées par une table compatible. `bases_upsert_rows` reste un outil de compatibilité réservé au live.
 3. Pour Canvas, limiter le contrat à la structure JSON Canvas : create, ajout de nœud texte, connexion de nœuds, validation.
 4. Valider avec `npm run smoke:headless-filesystem`.
 
@@ -449,10 +448,59 @@ Une note existante retrouve son contenu antérieur avec la politique de dates
 en vigueur. Annuler une création rétablit l’absence du chemin et exige
 `MCP_WRITE_MODE=full` ainsi qu’un journal sur le même système de fichiers.
 
+### Lecture et édition des Bases
+
+`bases_get_schema` lit les métadonnées et les définitions des formules. Sa
+projection locale expose les filtres représentés par un objet YAML.
+En headless, `bases_query` avec `property_only: true` lit les propriétés Markdown du cache et applique les filtres
+de la requête par égalité, alternatives et `eq/ne/in/contains/gt/gte/lt/lte`,
+avec tri et pagination demandés. Les champs de fichier disponibles sont le
+chemin, le nom, les dates de création et modification et la taille.
+Cette lecture indique `evaluate: false`. Elle n’évalue ni les filtres de la
+Base ou de la vue, ni les formules, les colonnes calculées ou les règles d’affichage.
+
+`bases_rows_patch_plan` vérifie les filtres de la Base et de la vue sur disque
+pour 1 à 16 chemins Markdown explicites. Il accepte les tables sans limite
+de lignes, `file.inFolder("Dossier")`, les comparaisons littérales `==` et `!=`
+sur `file.path`, `file.basename` ou `file.ext`, et les combinaisons `and`, `or`
+et `not` à un seul opérande. Les formules, propriétés frontmatter dans les
+filtres, listes, dates, liens, tags et références contextuelles exigent Desktop
+et renvoient `base_row_selection_requires_desktop`.
+Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
+Le sélecteur évalue l’identité NFC des chemins et refuse tout littéral
+non NFC, y compris dans `==`, `!=` et `not`. Un chemin de ligne accepte
+le slash initial renvoyé par le cache pour désigner la racine du coffre.
+Les fichiers et dossiers dont le nom commence par un point sont exclus
+avant l’évaluation des filtres.
+Les chemins affichés convertissent les espaces insécables en espaces
+ordinaires. Les littéraux de filtre sont comparés tels qu’ils sont écrits.
+Deux graphies avec la même identité après normalisation des accents et des
+espaces renvoient `path_normalization_collision` au plan, à l’application,
+à la reprise et au retour arrière.
+L’oracle Obsidian 1.15.1 sur WSL ext4 confirme le résultat des cas capturés
+pour `!=` et `not` avec un littéral NFC, la casse, `Projets` face à `Projets2`,
+les formes de `file.ext` et les fusions `<<` ignorées par Desktop.
+La capture confirme aussi l’égalité et l’inégalité sur une note décomposée
+unique, et l’affichage d’une espace insécable comme espace ordinaire.
+Sept cas réduits testent aussi les espaces insécables et les chemins cachés.
+Les autres cas restent à vérifier sur Desktop.
+[Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
+
+Apply vérifie tous les hashes sous verrou avant la première écriture.
+Chaque note est publiée et journalisée séparément. Après interruption,
+status décrit chaque ligne et recover reprend le même plan après avoir
+revérifié les notes restantes. Une divergence qui ne peut être résolue que
+par l’opérateur clôt le lot. Le statut signale les lignes publiées et propose
+un retour arrière quand les preuves de la ligne le permettent. `note.propriété`
+désigne la clé `propriété`. Les clés virtuelles `file.*` et `formula.*` sont refusées.
+Les dates suivent la politique du gestionnaire et le mode lecture seule refuse
+les opérations d’écriture. Sous Windows, l’option documentée
+`MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE` reste nécessaire au remplacement.
+
 ### Déplacement et corbeille gouvernés
 
 En `headless-filesystem`, avec le cache filesystem et `MCP_WRITE_MODE=full`,
-appeler `obsidian_note_move_plan` avec les chemins exacts de départ et d’arrivée
+appeler `obsidian_note_move_plan` avec les chemins relatifs de départ et d’arrivée
 et une clé d’idempotence. Il inspecte les liens Markdown indexés et les embeds
 de pièces jointes. Il préserve la syntaxe et les libellés déjà présents, y
 compris dans les scalaires YAML. Il ajuste les liens sortants de la note

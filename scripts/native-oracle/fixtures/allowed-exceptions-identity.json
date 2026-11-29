@@ -39,13 +39,30 @@
     "rationale": "The local query does not evaluate the persisted view."
   },
   {
-    "kind": "unavailable",
+    "kind": "refusal",
     "surface": "base-row-selector",
     "scopes": [
-      null
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
     ],
-    "reason": "row-selector-absent",
-    "rationale": "The standalone path-identity branch has no write selector."
+    "reason": "base_row_selection_requires_desktop",
+    "rationale": "The write selector refuses an unsupported view or literal."
+  },
+  {
+    "kind": "refusal",
+    "surface": "base-row-selector",
+    "scopes": [
+      "Bases/ext-bare.base#Rows"
+    ],
+    "reason": "path_normalization_collision",
+    "rationale": "The selected rows would include an ambiguous disk path."
   },
   {
     "kind": "unavailable",

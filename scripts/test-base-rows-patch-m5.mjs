@@ -4,6 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
+import inferredSelection from "./fixtures/base-row-inferred-selection.json" with { type: "json" };
+import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
 import {
   GovernedFrontmatterAtomicServer,
   FRONTMATTER_FIXTURE_PATH as notePath,
@@ -36,6 +38,7 @@ const { BaseRowsPatchRuntime, BASE_ROWS_PREFIX } = await import(
 const { registerBaseRowsPatchTools } = await import(
   "../dist/mcp-server/tools/baseRowsPatchTools/index.js"
 );
+const { registerBasesQueryTool } = await import("../dist/mcp-server/tools/basesQueryTool/registration.js");
 const rest = new ObsidianRestApiService();
 const ownedRuntimes = [];
 function trackedNoteRuntime() { const runtime = createGovernedNoteReplaceRuntime(rest); ownedRuntimes.push(runtime); return runtime; }
@@ -308,16 +311,33 @@ try {
       server = new McpServer({ name: "rows-fixture", version: "1" }),
       client = new Client({ name: "test", version: "1" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
+    const handleNoteRpc = fixture.handle.bind(fixture);
+    fixture.handle = async (request, response) => {
+      if (request.method !== "POST" || request.url !== "/bases/Rows.base/query") return handleNoteRpc(request, response);
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      assert.equal(JSON.parse(body).view, "Main");
+      const rows = inferredSelection.paths.map(path => ({ file: { path }, props: {} }));
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ rows, total: rows.length, page: 1, source: "engine", evaluate: true, warnings: [] }));
+    };
     registerBaseRowsPatchTools(server, f.runtime);
+    await registerBasesQueryTool(server, rest);
     await server.connect(st);
     await client.connect(ct);
     try {
       const tools = (await client.listTools()).tools;
       assert.deepEqual(tools.map((t) => t.name).sort(), [
+        "bases_query",
         "bases_rows_patch_apply",
         "bases_rows_patch_plan",
         "bases_rows_patch_status",
       ]);
+      const query = await client.callTool({ name: "bases_query", arguments: { base_id: "Rows.base", view: "Main" } });
+      assert.equal(query.isError, false);
+      const fixturePaths = JSON.parse(query.content[0].text).rows.map(row => row.file.path);
+      const select = compileHeadlessBaseSelection(JSON.stringify(inferredSelection.base), "Main");
+      assert.deepEqual([...inferredSelection.paths, ...inferredSelection.excluded].filter(select), fixturePaths);
       assert.equal(
         tools.find((t) => t.name.endsWith("status")).annotations.readOnlyHint,
         true,
@@ -343,6 +363,7 @@ try {
       assert.equal(invalid.isError, true);
       assert.doesNotMatch(JSON.stringify(invalid), /\.sqlite|nextContent/);
     } finally {
+      fixture.handle = handleNoteRpc;
       await client.close();
       await server.close();
       f.notes.close();

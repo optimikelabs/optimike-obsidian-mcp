@@ -166,19 +166,20 @@ function lifecycleRolesByFamily(
   return lifecycleByFamily;
 }
 
-function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, headlessFilesystem: boolean): boolean {
-  const required = governedLifecycleRoles(family, headlessFilesystem);
-  return roles.size === required.length && required.every((role) => roles.has(role));
+function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, mode?: ToolRegistrationMode): boolean {
+  const required = governedLifecycleRoles(family, mode);
+  if (!required.every(role => roles.has(role))) return false;
+  return roles.size === required.length ||
+    (mode === undefined && ["base-rows", "note-move", "note-delete"].includes(family) && roles.size === required.length + 1 && roles.has("recover"));
 }
 
 function hideIncompleteGovernedFamilies(
-  entries: readonly ToolSurfaceEntry[],
-  headlessFilesystem: boolean,
+  entries: readonly ToolSurfaceEntry[], mode?: ToolRegistrationMode,
 ): readonly ToolSurfaceEntry[] {
   const lifecycleByFamily = lifecycleRolesByFamily(entries);
   const completeFamilies = new Set(
     [...lifecycleByFamily]
-      .filter(([family, roles]) => lifecycleIsComplete(family, roles, headlessFilesystem))
+      .filter(([family, roles]) => lifecycleIsComplete(family, roles, mode))
       .map(([family]) => family),
   );
 
@@ -188,11 +189,10 @@ function hideIncompleteGovernedFamilies(
 }
 
 function assertGovernedFamiliesAtomic(
-  entries: readonly ToolSurfaceEntry[],
-  headlessFilesystem: boolean,
+  entries: readonly ToolSurfaceEntry[], mode?: ToolRegistrationMode,
 ): void {
   for (const [family, roles] of lifecycleRolesByFamily(entries)) {
-    if (!lifecycleIsComplete(family, roles, headlessFilesystem)) {
+    if (!lifecycleIsComplete(family, roles, mode)) {
       throw new Error(
         `Tool profile exposes an incomplete governed lifecycle for ${family}: ${[...roles].sort().join(", ")}.`,
       );
@@ -226,6 +226,7 @@ function modernRuntimeAvailable(
 
 interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
+  registrationMode?: ToolRegistrationMode;
   operonFilesystem?: boolean;
 }
 
@@ -247,7 +248,7 @@ function finalizeProfileEntries(
   // reconciliation. Static profile compilation remains strict and will still
   // fail on an actually incomplete catalogue.
   if (options.tolerateIncompleteRegistration) {
-    selected = hideIncompleteGovernedFamilies(selected, headlessFilesystem);
+    selected = hideIncompleteGovernedFamilies(selected, options.registrationMode);
   }
 
   if (definition.preferCanonicalAlternatives) {
@@ -256,7 +257,7 @@ function finalizeProfileEntries(
   if (definition.id === "operational") {
     selected = selected.filter((entry) => entry.name !== "bases_upsert_config");
   }
-  assertGovernedFamiliesAtomic(selected, headlessFilesystem);
+  assertGovernedFamiliesAtomic(selected, options.registrationMode);
   return [...selected].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -278,7 +279,7 @@ export function compileToolProfile({
     entries,
     operonLiveForRegistrationMode(registrationMode),
     registrationMode === "headless-filesystem",
-    { operonFilesystem: registrationMode.startsWith("headless-") },
+    { registrationMode, operonFilesystem: registrationMode.startsWith("headless-") },
   );
 }
 
@@ -330,6 +331,7 @@ export function selectAvailableToolProfileNames({
   const headlessFilesystem = registrationMode === "headless-filesystem";
   return finalizeProfileEntries(definition, entries, operonLive, headlessFilesystem, {
     tolerateIncompleteRegistration: true,
+    registrationMode,
     operonFilesystem,
   }).map((entry) => entry.name);
 }

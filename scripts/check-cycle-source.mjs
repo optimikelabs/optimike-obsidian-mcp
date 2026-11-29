@@ -101,7 +101,7 @@ for (const registrationMode of ["live", ...nonLiveModes]) {
   for (const m of cycle.milestones) {
     const expected = registrationMode === "live" || (m.id === "M2" && registrationMode.startsWith("headless-")) ||
       (m.id === "M3" && registrationMode === "headless-filesystem") ||
-      (m.id === "M4" && ["headless-guarded", "headless-filesystem"].includes(registrationMode)) ? m.tools : [];
+      (["M4", "M5"].includes(m.id) && ["headless-guarded", "headless-filesystem"].includes(registrationMode)) ? m.tools : [];
     assert.deepEqual(names.filter(name => m.tools.includes(name)).sort(), [...expected].sort(),
       `${m.id} has an unexpected surface in ${registrationMode}`);
   }
@@ -113,7 +113,7 @@ for (const registrationMode of ["live", ...nonLiveModes]) {
   if (registrationMode !== "live") {
     const writableHeadless = ["headless-guarded", "headless-filesystem"].includes(registrationMode);
     assert.deepEqual(withoutCache.filter((name) => milestoneNames.has(name)),
-      writableHeadless ? [...expectedMilestoneTools.M4].sort() : [], `${registrationMode} without cache`);
+      writableHeadless ? [...expectedMilestoneTools.M4, ...expectedMilestoneTools.M5].sort() : [], `${registrationMode} without cache`);
   }
 }
 assert.deepEqual(json("evals/tool-catalog.v1.json"), buildCatalog(), "Regenerate stale tool catalogue");

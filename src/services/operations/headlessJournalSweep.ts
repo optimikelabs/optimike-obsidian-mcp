@@ -8,10 +8,11 @@ import {
   exchangeProbeName, filesystemJournalPath, filesystemLockDirectory, filesystemPathLock, filesystemProbeLock,
   PathLocks, vaultIdentity,
 } from "./filesystemNoteBackend.js";
-import { HEADLESS_RETENTION_STATES, NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { BASE_BATCH_CHILD_OWNER, HEADLESS_RETENTION_STATES, NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 import { headlessWitnessNotePath, headlessWitnesses } from "./headlessJournalWitnesses.js";
 
 const terminalRows = `${HEADLESS_RETENTION_STATES}
+  AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER})
   AND updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
   AND json_extract(payload_json, '$.bindingFingerprint') = ?`;
 const probeMinAgeMs = 24 * 60 * 60 * 1000;

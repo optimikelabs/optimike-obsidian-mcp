@@ -15,6 +15,7 @@ export function proxyMutationFailure(name: string, args: unknown) {
     bases_formula_patch_apply: "obsidian-base-formula-patch:v1:",
     bases_config_patch_apply: "obsidian-base-config-patch:v1:",
     bases_rows_patch_apply: "obsidian-base-rows-patch:v1:",
+    bases_rows_patch_recover: "obsidian-base-rows-patch:v1:",
   };
   const prefix = prefixes[name];
   if (!prefix || !args || typeof args !== "object" || Array.isArray(args)) return undefined;

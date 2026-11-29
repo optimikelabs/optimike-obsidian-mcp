@@ -174,8 +174,8 @@ try {
   assert.equal(plainWrite.json?.vaultInstructions, undefined);
   await plain.close();
 
-  // A unique NFD folder keeps its own rules. A collision makes both vault
-  // paths ambiguous and takes precedence over unread rules.
+  // A unique NFD folder keeps its own rules. A collision takes precedence over
+  // unread rules and prevents both spellings from reaching the write backend.
   const nfd = "Cafe\u0301";
   const nfc = "Caf\u00e9";
   const unicodeRoot = vault({ [`${nfd}/AGENTS.md`]: "# NFD rules\n", [`${nfd}/N.md`]: "before\n" });

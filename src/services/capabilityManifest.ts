@@ -287,6 +287,7 @@ const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
     "bases_rows_patch_plan",
     "bases_rows_patch_apply",
     "bases_rows_patch_status",
+    "bases_rows_patch_recover",
   ],
   "governed-note-create": [
     "obsidian_note_create_plan",
@@ -396,10 +397,10 @@ function boolean(value: unknown): boolean {
 
 function visible(
   visibleToolNames: ReadonlySet<string>,
-  capability: CapabilityId,
+  tools: readonly string[],
 ): boolean {
   const lifecycleFamilies = new Map<string, string[]>();
-  for (const name of TOOL_FAMILIES[capability]) {
+  for (const name of tools) {
     const entry = getToolSurfaceEntry(name);
     if (!entry?.lifecycleRole) {
       if (visibleToolNames.has(name)) return true;
@@ -423,12 +424,16 @@ function entry(
   nextAction: CapabilityNextAction,
   degraded = false,
 ): CapabilityManifestEntry {
-  const profileAllows = visible(new Set(input.profileToolNames), id);
-  const modeAllows = visible(new Set(input.modeToolNames), id);
-  const isDiscoverable = visible(new Set(input.visibleToolNames), id);
-  const preferredTools = id === "governed-note-write" && input.registrationMode === "headless-guarded"
-    ? TOOL_FAMILIES[id].filter(tool => input.modeToolNames.includes(tool))
+  const family = id === "governed-base-rows" &&
+    input.registrationMode !== "headless-guarded" && input.registrationMode !== "headless-filesystem"
+    ? TOOL_FAMILIES[id].filter(tool => tool !== "bases_rows_patch_recover")
     : TOOL_FAMILIES[id];
+  const profileAllows = visible(new Set(input.profileToolNames), family);
+  const modeAllows = visible(new Set(input.modeToolNames), family);
+  const isDiscoverable = visible(new Set(input.visibleToolNames), family);
+  const preferredTools = id === "governed-note-write" && input.registrationMode === "headless-guarded"
+    ? family.filter(tool => input.modeToolNames.includes(tool))
+    : family;
   if (!profileAllows) {
     return {
       id,
@@ -438,7 +443,7 @@ function entry(
       state: "hidden",
       reasonCode: "profile_hidden",
       nextAction: "switch_tool_profile",
-      preferredTools: TOOL_FAMILIES[id],
+      preferredTools: family,
     };
   }
   if (!modeAllows) {
@@ -450,7 +455,7 @@ function entry(
       state: "unavailable",
       reasonCode: "runtime_mode_unavailable",
       nextAction: "use_live_runtime",
-      preferredTools: TOOL_FAMILIES[id],
+      preferredTools: family,
     };
   }
   if (!isDiscoverable) {
@@ -462,7 +467,7 @@ function entry(
       state: "unavailable",
       reasonCode: "runtime_not_initialized",
       nextAction: "restart_mcp_runtime",
-      preferredTools: TOOL_FAMILIES[id],
+      preferredTools: family,
     };
   }
   return {
@@ -670,14 +675,14 @@ function atomicCapability(
 ): CapabilityManifestEntry {
   if ((id === "governed-native-move" || id === "governed-note-delete") &&
       input.registrationMode === "headless-filesystem") {
-    const available = visible(new Set(input.visibleToolNames), id);
+    const available = visible(new Set(input.visibleToolNames), TOOL_FAMILIES[id]);
     const authorized = available && input.writeMode === "full";
     return entry(input, id, available, authorized,
       !available ? "vault_backend_unavailable" : authorized ? "ready" : "write_policy_blocked",
       !available ? "refresh_vault_cache" : authorized ? "none" : "enable_write_policy");
   }
   const headless = input.registrationMode === "headless-guarded" || input.registrationMode === "headless-filesystem";
-  if (headless && ["governed-note-write", "governed-frontmatter-write", "governed-note-create"].includes(id) &&
+  if (headless && ["governed-note-write", "governed-frontmatter-write", "governed-note-create", "governed-base-rows"].includes(id) &&
       input.atomicWrite.state !== "ready") {
     return entry(input, id, false, false, "headless_date_policy_unavailable", "configure_headless_date_policy");
   }
@@ -707,7 +712,7 @@ function atomicCapability(
   const status = record(input.atomicWrite.value);
   const backend = record(status.backend);
   if (headless && backend.headlessReplacement === "unavailable" &&
-      (id === "governed-note-write" || id === "governed-frontmatter-write")) {
+      (id === "governed-note-write" || id === "governed-frontmatter-write" || id === "governed-base-rows")) {
     return entry(input, id, false, false, "headless_atomic_exchange_unavailable", "use_live_runtime");
   }
   const lifecycle = record(status.lifecycle);
@@ -750,7 +755,7 @@ function atomicCapability(
         nativeMove.preferenceReadable === true
       : canvas
         ? contractReady && lifecycleReady && backend.canvasAtomicCas === true
-    : contractReady && lifecycleReady && (!headless || id === "governed-note-write" || id === "governed-frontmatter-write");
+    : contractReady && lifecycleReady && (!headless || id === "governed-note-write" || id === "governed-frontmatter-write" || id === "governed-base-rows");
   const bridgeAuthorized = del
     ? noteDelete.enabled === true && trashUsable
     : create
@@ -804,7 +809,7 @@ function baseRowsCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
   const note = atomicCapability(input, "governed-base-rows");
-  if (!note.available) return note;
+  if (!note.available || input.registrationMode === "headless-guarded" || input.registrationMode === "headless-filesystem") return note;
   const probe = input.baseAtomicWrite;
   if (probe.state === "timed_out") {
     return entry(input, "governed-base-rows", false, false,
@@ -924,8 +929,8 @@ function assetCapability(
   const available = input.assetRuntimeAvailable === true;
   const enabled = input.assetImportEnabled === true;
   const writePolicyAllows = input.writeMode === "full";
-  const profileAllows = visible(new Set(input.profileToolNames), id);
-  const modeAllows = visible(new Set(input.modeToolNames), id);
+  const profileAllows = visible(new Set(input.profileToolNames), TOOL_FAMILIES[id]);
+  const modeAllows = visible(new Set(input.modeToolNames), TOOL_FAMILIES[id]);
 
   if (!profileAllows || !modeAllows) {
     return entry(

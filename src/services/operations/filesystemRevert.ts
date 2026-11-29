@@ -1,4 +1,5 @@
 import { z } from "zod/v3";
+import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX, canRevertBaseRow } from "../headlessBaseRowsPatch.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { assertWriteAllowed } from "../writePolicy.js";
@@ -8,6 +9,7 @@ import { ObsidianNoteReplaceConcurrencyError, displacedFilesystemEdit, replacedC
 
 const KIND = "obsidian.operation.revert";
 const SOURCES = new Map([
+  [BASE_ROW_CHILD_PREFIX, BASE_ROW_CHILD_KIND],
   ["obsidian-note-replace:v1:", undefined],
   ["obsidian-note-create:v1:", "obsidian.note.create"],
   ["obsidian-text-patch:v1:", "obsidian.text.patch"],
@@ -46,6 +48,7 @@ export class FilesystemRevert {
     const source = this.journal.get(operationId(input.operationRef, prefix));
     if (!source?.filesystem || normalizeVaultPathIdentity(source.path) !== normalizeVaultPathIdentity(input.path) ||
         source.projection?.kind !== SOURCES.get(prefix)) refuse("The headless operation does not match the target.");
+    if (prefix === BASE_ROW_CHILD_PREFIX && !canRevertBaseRow(source)) refuse("The Base row has no recoverable revert evidence.");
     const key = "optimike:projection:v1:revert:" + operationDigest(input.idempotencyKey);
     const identity = operationDigest({ path: source.path, sourceOperationId: source.operationId });
     const replay = this.journal.getByIdempotencyKey(key);
@@ -72,7 +75,10 @@ export class FilesystemRevert {
     if (!restoreAbsence && before === undefined) refuse("The operation has no retained before image.");
     const restoresAfterDivergence = divergent !== undefined || undoConcurrentRestore;
     this.authorize("plan", source.path, restoreAbsence || restoresAfterDivergence, before?.length);
-    const sealed = await this.backend.sealRevert(source.path, restoreAbsence ? undefined : before, afterSha256, restoreDisplaced);
+    const baseRowKeys = prefix === BASE_ROW_CHILD_PREFIX && !restoreDisplaced
+      ? z.array(z.string().min(1)).min(1).max(64).parse(source.projection?.proof.changedKeys)
+      : undefined;
+    const sealed = await this.backend.sealRevert(source.path, restoreAbsence ? undefined : before, afterSha256, restoreDisplaced, baseRowKeys);
     if (sealed.bindingFingerprint !== source.bindingFingerprint) refuse("The vault differs from the original operation.");
     if (sealed.policyDigest !== source.filesystem.policyDigest) refuse("The protected date policy differs from the original operation.");
     const replacesConcurrentEdit = undoConcurrentRestore || (displaced && replacedConcurrentEdit(source))

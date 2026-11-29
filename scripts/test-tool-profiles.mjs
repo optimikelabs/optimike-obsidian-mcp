@@ -138,11 +138,14 @@ for (const profile of TOOL_PROFILE_IDS) {
       lifecycleFamilies.set(entry.family, roles);
     }
     for (const [family, roles] of lifecycleFamilies) {
+      const hasRecovery = family === "base-rows"
+        ? ["headless-guarded", "headless-filesystem"].includes(registrationMode)
+        : ["note-move", "note-delete"].includes(family)
+          ? registrationMode === "headless-filesystem"
+          : !["note-create", "base-create", "canvas-create"].includes(family);
       assert.deepEqual(
         roles.sort(),
-        ["note-create", "base-create", "canvas-create", "base-rows"].includes(family) ||
-          (["note-move", "note-delete"].includes(family) && registrationMode !== "headless-filesystem")
-          ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"],
+        hasRecovery ? ["apply", "plan", "recover", "status"] : ["apply", "plan", "status"],
         `${profile}/${registrationMode} exposes a partial ${family} lifecycle`,
       );
     }
@@ -396,6 +399,11 @@ console.log(
 
 // M5 intentionally belongs to authoring/full, not standard/tasks; partial families stay hidden.
 const rowsNames = ["bases_rows_patch_plan", "bases_rows_patch_apply", "bases_rows_patch_status"];
+for (const registrationMode of ["headless-guarded", "headless-filesystem"]) {
+  const quartet = [...rowsNames, "bases_rows_patch_recover"].sort();
+  assert.deepEqual(compileToolProfileNames({ profile: "authoring", registrationMode }).filter(name => name.startsWith("bases_rows_patch_")), quartet);
+  assert.deepEqual(selectAvailableToolProfileNames({ profile: "authoring", registrationMode, availableNames: rowsNames }), []);
+}
 for (const profile of ["authoring", "full"]) {
   assert.deepEqual(selectAvailableToolProfileNames({ profile, availableNames: rowsNames }), [...rowsNames].sort());
   if (profile === "authoring") assert.deepEqual(selectAvailableToolProfileNames({ profile, availableNames: rowsNames.slice(0, 2) }), []);

@@ -522,6 +522,13 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_atomic_exchange_unavailable",
   "headless_vault_lock_busy",
   "headless_note_path_spelling",
+  "base_row_selection_requires_desktop",
+  "base_row_not_selected",
+  "base_row_path_missing",
+  "base_rows_reference_invalid",
+  "base_rows_duplicate_path",
+  "base_rows_child_mismatch",
+  "base_rows_idempotency_conflict",
   "headless_revert_target_missing",
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
@@ -844,6 +851,9 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "headless_vault_lock_busy")
     return "The headless vault lock is busy. No write was started. Retry with a new plan after the lock is released.";
   if (reasonCode === "headless_revert_target_missing") return "The note no longer exists.";
+  if (reasonCode === "base_row_selection_requires_desktop")
+    return "The Base or its view uses a selection feature that requires Obsidian Desktop.";
+  if (reasonCode === "base_row_path_missing") return "The Base row note no longer exists.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "invalid_tool_arguments")
     return "Invalid tool arguments. See validationIssues for the field and reason.";
   if (reasonCode === "headless_parent_missing")

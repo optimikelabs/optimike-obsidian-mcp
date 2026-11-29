@@ -1,20 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, mkdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
-import { load } from "js-yaml";
+import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
-import { nativeNotePath } from "../nativeNoteMoveContract.js";
+import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
+import { compileFrontmatterPatch, type FrontmatterJsonValue } from "../frontmatterPatchCompiler.js";
 import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
@@ -117,25 +119,48 @@ export function filesystemJournalPath(vaultRoot: string, candidate: string, fall
  * released on process death, without deleting a lock file or expiring a live
  * owner. Shards bound the on-disk footprint; collisions only serialize writes. */
 export class PathLocks {
+  private readonly held = new AsyncLocalStorage<ReadonlySet<string>>();
+
   constructor(private readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
 
-  private lockPath(key: string) {
-    return path.join(this.directory, hash(key).slice(0, 2) + ".sqlite");
+  private shard(key: string) {
+    return hash(key).slice(0, 2);
+  }
+
+  private lockPath(shard: string) {
+    return path.join(this.directory, shard + ".sqlite");
+  }
+
+  async runBatch<T>(keys: string[], write: () => Promise<T>): Promise<T> {
+    const shards = [...new Set(keys.map(key => this.shard(key)))].sort();
+    const held = new Set(shards);
+    const acquire = (index: number): Promise<T> => index === shards.length
+      ? this.held.run(held, async () => {
+          try { return await write(); } finally { held.clear(); }
+        })
+      : this.acquire(shards[index]!, () => acquire(index + 1), 15_000);
+    return acquire(0);
   }
 
   async tryRun<T>(key: string, write: () => Promise<T>): Promise<T> {
     if (path.relative(this.directory, realpathSync.native(this.directory))) throw new Error("The headless lock directory changed.");
     try {
-      const entry = lstatSync(this.lockPath(key));
+      const entry = lstatSync(this.lockPath(this.shard(key)));
       if (!entry.isFile() || entry.nlink !== 1) throw new Error("The headless lock is not an ordinary file.");
     } catch (error) { if (!absent(error)) throw error; }
     return this.run(key, write, 0);
   }
 
   async run<T>(key: string, write: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const db = new DatabaseSync(this.lockPath(key));
+    const shard = this.shard(key);
+    if (this.held.getStore()?.has(shard)) return write();
+    return this.acquire(shard, write, waitMs);
+  }
+
+  private async acquire<T>(shard: string, write: () => Promise<T>, waitMs: number): Promise<T> {
+    const db = new DatabaseSync(this.lockPath(shard));
     try {
       const deadline = Date.now() + waitMs;
       for (;;) {
@@ -335,6 +360,40 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private pathLock(relative: string) {
     return filesystemPathLock(relative);
+  }
+
+  withBatchLocks<T>(paths: string[], work: () => Promise<T>) {
+    return this.locks.runBatch(paths.map(relative => this.pathLock(relative)), work);
+  }
+
+  async readBase(relative: string) {
+    nativeVaultFilePath(relative, ".base");
+    const location = await this.physical(relative, false, true);
+    const { bytes, size, sha256 } = await this.rawSnapshot(location);
+    if (size > 256 * 1024) throw conflict("The Base is too large to seal its selection.");
+    return { yaml: new TextDecoder("utf-8", { fatal: true }).decode(bytes), sha256,
+      bindingFingerprint: this.bindingFingerprint };
+  }
+
+  async assertExistingNotePath(relative: string) {
+    try {
+      await this.target(relative, false, false);
+    } catch (error) {
+      if (absent(error)) throw new McpError(BaseErrorCode.NOT_FOUND, "The Base row note no longer exists.",
+        { reasonCode: "base_row_path_missing" });
+      throw error;
+    }
+  }
+
+  async matchesBatchBefore(plan: ObsidianNoteReplacePlan) {
+    try {
+      const observed = await this.rawSnapshot(await this.target(plan.path, false, false));
+      return plan.bindingFingerprint === this.bindingFingerprint &&
+        observed.sha256 === plan.beforeSha256 && (await this.policy()).digest === plan.filesystem?.policyDigest;
+    } catch (error) {
+      if (absent(error)) return false;
+      throw error;
+    }
   }
 
   private async withWriteLock<T>(plan: ObsidianNoteReplacePlan, write: () => Promise<T>): Promise<T> {
@@ -609,7 +668,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return false;
   }
 
-  async sealRevert(relative: string, source: string | undefined, expectedHash: string, restoreDisplaced: boolean) {
+  async sealRevert(relative: string, source: string | undefined, expectedHash: string, restoreDisplaced: boolean,
+    baseRowKeys?: string[]) {
     const current = await this.snapshot(relative).catch(error => {
       if (absent(error)) throw new McpError(BaseErrorCode.CONFLICT, "The note no longer exists.", {
         reasonCode: "headless_revert_target_missing",
@@ -627,7 +687,21 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
     }
     let content = source ?? "";
-    if (source !== undefined && !restoreDisplaced) {
+    if (source !== undefined && baseRowKeys) {
+      // Invert only the row patch. Managed dates remain in the current note
+      // and the normal policy decides whether to advance them.
+      const before = (load(frontmatterEnvelope(source)?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {}) as Record<string, FrontmatterJsonValue>;
+      const managed = new Set(policy.keys.map(normalizeDateKey));
+      if (baseRowKeys.some(key => managed.has(normalizeDateKey(key)))) throw conflict("A managed property cannot be reverted directly.");
+      const values = new Map(Object.entries(before).map(([key, value]) => [key.trim().toLowerCase(), { key, value }]));
+      content = compileFrontmatterPatch(current.content, baseRowKeys.map(key => {
+        const original = values.get(key.trim().toLowerCase());
+        return original ? { op: "set", ...original } : { op: "delete", key };
+      })).nextContent;
+      content = sealFilesystemDates(policy, relative, content, this.now(),
+        { content: current.content, birthtimeMs: Number(current.stat.birthtimeMs) });
+    }
+    if (source !== undefined && !restoreDisplaced && !baseRowKeys) {
       const original = frontmatter(source);
       const dates = frontmatter(current.content);
       // A prior write may have initialized creation. Keep that date when

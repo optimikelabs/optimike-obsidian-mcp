@@ -906,6 +906,18 @@ assert.equal(capability(projectCapabilityManifest(input({ profile: "authoring", 
 const unknownMajorRowsBridge = structuredClone(baseReady); unknownMajorRowsBridge.plugin.version = "2.0.0";
 assert.equal(capability(projectCapabilityManifest(input({ profile: "authoring", baseAtomicWrite: { state: "ready", value: unknownMajorRowsBridge } })), "governed-base-rows").available, false);
 
+for (const registrationMode of ["headless-guarded", "headless-filesystem"]) {
+  const localRows = input({ registrationMode, profile: "authoring", baseAtomicWrite: { state: "missing" },
+    atomicWrite: { state: "ready", value: { ...atomicReady, backend: { ...atomicReady.backend,
+      kind: "headless-filesystem", headlessReplacement: "exchange" } } } });
+  const rows = args => capability(projectCapabilityManifest(args), "governed-base-rows");
+  assert.equal(rows(localRows).state, "ready", `${registrationMode} row editing needs no Bases Bridge`);
+  assert.deepEqual([...rows(localRows).preferredTools].sort(),
+    ["bases_rows_patch_apply", "bases_rows_patch_plan", "bases_rows_patch_recover", "bases_rows_patch_status"]);
+  assert.equal(rows({ ...localRows, visibleToolNames: localRows.visibleToolNames.filter(tool => tool !== "bases_rows_patch_recover") }).discoverable, false);
+  assert.equal(rows({ ...localRows, writeMode: "readonly" }).authorized, false);
+}
+
 // VNext R1-C: lack of observation is not proof that Operon is absent.
 for (const observed of [
   { state: "unavailable" },

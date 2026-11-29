@@ -153,6 +153,7 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
   "bases_rows_patch_plan",
   "bases_rows_patch_apply",
   "bases_rows_patch_status",
+  "bases_rows_patch_recover",
   "obsidian_note_create_plan",
   "obsidian_note_create_apply",
   "obsidian_note_create_status",
@@ -329,8 +330,11 @@ function defineTool(
 }
 
 /** Recovery is a domain contract, not a mandatory synthetic fourth tool. */
-export function governedLifecycleRoles(family: string, headlessFilesystem = false): readonly GovernedLifecycleRole[] {
-  if (headlessFilesystem && (family === "note-move" || family === "note-delete")) return ["plan", "apply", "status", "recover"];
+export function governedLifecycleRoles(family: string, mode?: ToolRegistrationMode): readonly GovernedLifecycleRole[] {
+  if ((family === "base-rows" && (mode === "headless-guarded" || mode === "headless-filesystem")) ||
+      (mode === "headless-filesystem" && (family === "note-move" || family === "note-delete"))) {
+    return ["plan", "apply", "status", "recover"];
+  }
   return ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family)
     ? ["plan", "apply", "status"]
     : ["plan", "apply", "status", "recover"];
@@ -343,7 +347,7 @@ function governedFamily(
   modes: readonly ToolRegistrationMode[] = LIVE_MODES,
 ): readonly ToolSurfaceEntry[] {
   const headlessFileOperation = family === "note-move" || family === "note-delete";
-  const roles = governedLifecycleRoles(family, headlessFileOperation);
+  const roles = governedLifecycleRoles(family, headlessFileOperation ? "headless-filesystem" : undefined);
   return roles.map((role) =>
     defineTool(`${prefix}_${role}`, group, family,
       !headlessFileOperation ? modes : role === "recover" ? FILESYSTEM_ONLY : LIVE_OR_FILESYSTEM_MODES, {
@@ -449,7 +453,9 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     { surfaceClass: "direct", annotationClass: "destructive", preferredAlternativeFamily: "note-move" },
   ),
 
-  ...governedFamily("bases_rows_patch", "bases.governed", "base-rows"),
+  ...governedFamily("bases_rows_patch", "bases.governed", "base-rows", GUARDED_NOTE_MODES),
+  defineTool("bases_rows_patch_recover", "bases.governed", "base-rows", ["headless-guarded", "headless-filesystem"],
+    { annotationClass: "governed-mutation", lifecycleRole: "recover" }),
   ...governedFamily("obsidian_note_replace", "notes.governed", "note-replace", LIVE_OR_FILESYSTEM_MODES),
   ...governedFamily("obsidian_text_patch", "notes.governed", "text-patch", GUARDED_NOTE_MODES),
   ...governedFamily("obsidian_note_move", "notes.governed", "note-move"),

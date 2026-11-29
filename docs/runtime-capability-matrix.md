@@ -74,7 +74,7 @@ filesystem by default. Durable creation uses exclusive publication. See the
 | Governed native Markdown move M3 | Opt-in, full mode | Same while Desktop is live | No | No | No | No |
 | Governed filesystem move/relink | No | No | No | No | No | Shared filesystem index, sealed hashes, rewrite preview and recovery in full write mode |
 | Durable Markdown creation M4 | Opt-in, guarded/full | Same while Desktop is live | No | No | Exclusive creation | Exclusive creation |
-| Governed existing Base row patch M5 | Note CAS + Base snapshot | Same while Desktop is live | No | No | No | No |
+| Governed existing Base row patch M5 | Single note CAS + Base snapshot | Same while Desktop is live | No | No | Per-note CAS + strict Base filters | Per-note CAS + strict Base filters |
 | Active file / UI / commands        | Via Desktop/plugin      | Via Desktop/plugins while API available | No                       | No                      | No                               | No                                                                        |
 | Bases list/schema/query            | Bases Bridge REST       | Bases Bridge REST                       | No                       | Local list/schema and [opt-in property scan](../OPERATIONS.md#required-dependencies) | Same as headless-readonly | Same as headless-readonly |
 | Bases create/upsert                | Bases Bridge REST       | Bases Bridge REST                       | No                       | No                      | No                               | `.base` YAML create/config                    |
@@ -263,7 +263,7 @@ one absent file and never edit an existing Base or Canvas. See
 - `obsidian_admin_filesystem` is for explicit admin operations; it should not replace normal read/write tools.
 - `obsidian_validate_format` is a local validator. It improves agent output safety but does not render Obsidian, load plugins, or evaluate exact Bases UI semantics. In `live`/`hybrid` with Atomic Write Bridge 0.10.0 or later, Markdown is also checked against the open vault (links, embeds, headings, blocks, callout types, declared property types); headless modes keep the static checks.
 - `obsidian_manage_canvas` is intentionally minimal and filesystem-only: create, add text node, connect nodes, validate.
-- Headless Bases writes edit `.base` files. Edit note properties through governed frontmatter patches. The local Bases fallback does not evaluate Obsidian views, formulas, or calculated properties.
+- Headless Base row patches edit existing Markdown properties using [strict on-disk table filters](base-row-patch-m5.md#writable-headless-modes). The local cached query fallback does not evaluate Obsidian views, formulas, or calculated properties.
 - The vault exclusion policy protects Optimike cache/search/tasks/Bases scans. It does not stop Obsidian Sync from downloading files.
 - A local HTTP service should remain bound to loopback, validate supplied origins, ignore forwarding headers unless a trusted proxy is configured, and use a deterministic port by default.
 - Public `/healthz` is liveness-only and path-free; detailed runtime and integrity state remains behind the authenticated MCP tool.
@@ -284,4 +284,4 @@ one absent file and never edit an existing Base or Canvas. See
 
 In live/hybrid-live, creation requires the independent `allowNoteCreates` grant. In either writable headless mode, publication requires that the target path remain absent. All three tools remain subject to MCP write policy. [Contract, ambiguity and indexing limits](durable-note-create-m4.md).
 
-M5 patches one existing Markdown row, selected through a warning-free Base query snapshot; it never writes the Base itself. No insert/delete-note, native engine completeness or cross-file atomicity. [Contract](base-row-patch-m5.md).
+Live M5 patches one existing Markdown row selected through a warning-free Base query snapshot. Writable headless modes can patch multiple existing rows selected by strict local filters. Both write note properties and have no cross-file transaction. [Contract](base-row-patch-m5.md).

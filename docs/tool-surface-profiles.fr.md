@@ -49,7 +49,7 @@ smart_semantic_search
 
 Les anciens alias `smart_search` et `smart-search` ont été physiquement supprimés en 3.0. Les clients existants doivent appeler `smart_semantic_search`.
 
-`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète et n’est pas un fallback de l’édition gouvernée des formules. `authoring` conserve `bases_create`, `bases_upsert_rows` et les familles gouvernées complètes `bases_formula_patch_*` et `bases_rows_patch_*`. Cette dernière modifie une row existante et ne remplace pas le contrat batch direct.
+`bases_upsert_config` reste réservé à `full`. Il remplace une configuration Base complète. En live, `authoring` conserve `bases_create`, l’outil de compatibilité `bases_upsert_rows` et les familles gouvernées `bases_formula_patch_*` et `bases_rows_patch_*`. Le parcours gouverné live modifie une ligne. Les modes headless inscriptibles exposent le [patch gouverné par lot avec reprise](headless-server-profile.fr.md#lecture-et-édition-des-bases) pour les tables aux filtres pris en charge.
 
 ## Familles gouvernées
 
