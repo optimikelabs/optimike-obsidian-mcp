@@ -6,6 +6,7 @@
 // during the session, the off / no-AGENTS.md cases, a decomposed (NFD) folder
 // name next to its NFC twin, and a read-only tag audit under enforce.
 
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +35,7 @@ async function start(root, mode) {
     cwd: process.cwd(),
     stderr: "pipe",
     env: {
-      ...process.env,
+      ...isolatedStateEnv(),
       OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
       OBSIDIAN_VAULT: root,
       OBSIDIAN_CACHE_SOURCE: "filesystem",
@@ -169,8 +170,8 @@ try {
   assert.equal(plainWrite.json?.vaultInstructions, undefined);
   await plain.close();
 
-  // enforce, a decomposed (NFD) folder name: the write is checked against the
-  // folder the backend really writes, and against its NFC twin when it exists.
+  // A unique NFD folder keeps its own rules. A collision makes both vault
+  // paths ambiguous and takes precedence over unread rules.
   const nfd = "Cafe\u0301";
   const nfc = "Caf\u00e9";
   const unicodeRoot = vault({ [`${nfd}/AGENTS.md`]: "# NFD rules\n", [`${nfd}/N.md`]: "before\n" });
@@ -189,18 +190,17 @@ try {
 
   const twinsRoot = vault({ [`${nfd}/AGENTS.md`]: "# NFD rules\n", [`${nfc}/AGENTS.md`]: "# NFC rules\n", [`${nfd}/N.md`]: "before\n" });
   const twins = await start(twinsRoot, "enforce");
-  const twinsRefused = await twins.appendTo(`${nfd}/N.md`, "after");
-  assert.equal(twinsRefused.json.error.details.reasonCode, "vault_instructions_unread");
-  assert.deepEqual(
-    twinsRefused.json.vaultInstructions.files.map((entry) => entry.path).sort(),
-    [`${nfd}/AGENTS.md`, `${nfc}/AGENTS.md`].sort(),
-    "both spellings are checked when two folders exist",
-  );
-  await twins.read(`${nfd}/AGENTS.md`);
-  await twins.read(`${nfc}/AGENTS.md`);
-  const twinsWritten = await twins.appendTo(`${nfd}/N.md`, "after");
-  assert.equal(twinsWritten.result.isError, false, JSON.stringify(twinsWritten.json));
-  assert.match(readFileSync(path.join(twinsRoot, nfd, "N.md"), "utf8"), /after/u);
+  for (const spelling of [nfd, nfc]) {
+    const refused = await twins.appendTo(spelling + "/N.md", "after");
+    assert.equal(refused.result.isError, true);
+    assert.equal(refused.json.error.code, "CONFLICT");
+    assert.equal(refused.json.error.details.reasonCode, "path_normalization_collision");
+    const rule = JSON.parse((await twins.read(spelling + "/AGENTS.md")).content[0].text);
+    assert.equal(rule.path, "/" + nfc + "/AGENTS.md");
+    assert.equal(rule.content, null);
+    assert.equal(rule.normalizationCollision.code, "path_normalization_collision");
+  }
+  assert.equal(readFileSync(path.join(twinsRoot, nfd, "N.md"), "utf8"), "before\n");
   await twins.close();
 
   // enforce: a read-only tag audit is never gated.

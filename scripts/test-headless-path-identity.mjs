@@ -41,7 +41,7 @@ const fixture = new Map([
   ["Inventory.base", "views:\n  - type: table\n    name: All\n"],
 ]);
 const client = new Client({ name: "headless-path-identity-fixture", version: "1" });
-const transport = new StdioClientTransport({
+const transportOptions = {
   command: process.execPath,
   args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
   cwd: root,
@@ -50,9 +50,10 @@ const transport = new StdioClientTransport({
     OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
     OBSIDIAN_BASE_URL: "http://127.0.0.1:1", SEMANTIC_SEARCH_PREWARM: "false", MCP_LOG_LEVEL: "error", LOGS_DIR: logs },
   stderr: "ignore",
-});
-async function call(name, args, fails = false) {
-  const output = await client.callTool({ name, arguments: args });
+};
+const transport = new StdioClientTransport(transportOptions);
+async function call(name, args, fails = false, caller = client) {
+  const output = await caller.callTool({ name, arguments: args });
   assert.equal(Boolean(output.isError), fails, JSON.stringify(output.content));
   return JSON.parse(output.content[0].text);
 }
@@ -114,6 +115,18 @@ try {
   assert.equal(refreshed.normalizationCollision, undefined);
   for (const relative of [nfcTwin, nfdTwin, mixed]) {
     assert.equal(await readFile(path.join(vault, relative), "utf8"), fixture.get(relative));
+  }
+  const sqliteReader = new Client({ name: "headless-path-identity-shared-cache-reader", version: "1" });
+  const sqliteTransport = new StdioClientTransport({
+    ...transportOptions, env: { ...transportOptions.env, OBSIDIAN_ENABLE_CACHE: "false" },
+  });
+  try {
+    await sqliteReader.connect(sqliteTransport);
+    const sharedTasks = await call("list_all_tasks", { path: "A\u00e9-empty" }, false, sqliteReader);
+    assert.deepEqual(sharedTasks.tasks, []);
+    assert.ok(sharedTasks.pathNormalizationCollisions.some(item => item.path === "/A\u00e9-empty"));
+  } finally {
+    await sqliteTransport.close();
   }
   console.log("PASS: NFC identity, physical Sync spelling, cache/list/search/Tasks/Bases reads and colliding write refusals");
 } finally {

@@ -24,7 +24,15 @@ import {
   retryWithDelay,
 } from "../../../utils/index.js";
 import { NoteJson, ObsidianRestApiService } from "../index.js";
-import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, resolveUniqueVaultDiskPath, type VaultPathCollision } from "../../vaultPathIdentity.js";
+import {
+  FILESYSTEM_COLLIDING_PATHS_KEY,
+  findSiblingPathCollisions,
+  indexVaultPathIdentities,
+  normalizeVaultPathIdentity,
+  parseFilesystemCollidingPaths,
+  resolveUniqueVaultDiskPath,
+  type VaultPathCollision,
+} from "../../vaultPathIdentity.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import {
   applyWalSizeLimit,
@@ -192,17 +200,9 @@ export class VaultCacheService {
     this.loadMetadataSnapshot();
     this.filesystemInventory = this.readMetadataValue("last_refresh_source") === "filesystem";
     if (this.filesystemInventory) {
-      const storedPaths = this.readMetadataValue("filesystem_colliding_paths");
-      try {
-        const paths: unknown = storedPaths === undefined ? undefined : JSON.parse(storedPaths);
-        if (!Array.isArray(paths) || !paths.every(item => typeof item === "string")) {
-          this.isCacheReady = false;
-        } else {
-          this.filesystemCollidingPaths = paths;
-        }
-      } catch {
-        this.isCacheReady = false;
-      }
+      const paths = parseFilesystemCollidingPaths(this.readMetadataValue(FILESYSTEM_COLLIDING_PATHS_KEY));
+      if (paths) this.filesystemCollidingPaths = paths;
+      else this.isCacheReady = false;
     }
     logger.info(
       "VaultCacheService initialized with persistent shared store.",
@@ -940,7 +940,7 @@ export class VaultCacheService {
         if (this.isCacheReady) {
           this.upsertMetadataValue("last_refresh_at", String(Date.now()));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
-          this.upsertMetadataValue("filesystem_colliding_paths", JSON.stringify(filesystem?.collidingPaths ?? []));
+          this.upsertMetadataValue(FILESYSTEM_COLLIDING_PATHS_KEY, JSON.stringify(filesystem?.collidingPaths ?? []));
         }
         this.db.exec("COMMIT");
       } catch (error) {

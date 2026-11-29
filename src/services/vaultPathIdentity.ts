@@ -4,6 +4,18 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { assertNewNotePath } from "./noteNameMcp.js";
 
 export const PATH_NORMALIZATION_COLLISION = "path_normalization_collision";
+export const FILESYSTEM_COLLIDING_PATHS_KEY = "filesystem_colliding_paths";
+
+export function parseFilesystemCollidingPaths(value: unknown): string[] | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const paths: unknown = JSON.parse(value);
+    if (Array.isArray(paths) && paths.every(item => typeof item === "string")) return paths;
+  } catch {
+    // The caller must rebuild the inventory or refuse to read it.
+  }
+  return undefined;
+}
 
 /** Identity for already decoded vault paths. Case and whitespace remain distinct. */
 export function normalizeVaultPathIdentity(value: string): string {

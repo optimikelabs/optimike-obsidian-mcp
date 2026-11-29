@@ -1,5 +1,6 @@
 import {
-  indexVaultPathIdentities, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION,
+  FILESYSTEM_COLLIDING_PATHS_KEY,
+  indexVaultPathIdentities, normalizeVaultPathIdentity, parseFilesystemCollidingPaths, PATH_NORMALIZATION_COLLISION,
   type VaultPathCollision,
 } from "../../../services/vaultPathIdentity.js";
 import { createHash } from "node:crypto";
@@ -755,11 +756,16 @@ function hydrateTasksFromTaskFileRow(
   return tasks;
 }
 
-function usesFilesystemIdentity(db: DatabaseSync): boolean {
-  const source = db.prepare("SELECT value FROM shared_cache_metadata WHERE key = 'last_refresh_source'").get();
-  if (source?.value !== "filesystem") return false;
-  db.function("vault_nfc", { deterministic: true }, value => normalizeVaultPathIdentity(String(value)));
-  return true;
+function readFilesystemCollidingPaths(db: DatabaseSync): string[] | undefined {
+  const metadata = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shared_cache_metadata'").get();
+  if (!metadata) return undefined;
+  const readValue = db.prepare("SELECT value FROM shared_cache_metadata WHERE key = ?");
+  if (readValue.get("last_refresh_source")?.value !== "filesystem") return undefined;
+  const paths = parseFilesystemCollidingPaths(readValue.get(FILESYSTEM_COLLIDING_PATHS_KEY)?.value);
+  if (!paths) {
+    throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The shared vault cache needs a filesystem refresh to verify Unicode path identity.");
+  }
+  return paths;
 }
 
 async function findAllTasks(
@@ -789,12 +795,16 @@ async function findAllTasks(
 
   const db = openSharedCacheDb(false);
   try {
-    const filesystem = usesFilesystemIdentity(db);
+    const collidingPaths = readFilesystemCollidingPaths(db);
+    const filesystem = collidingPaths !== undefined;
+    if (filesystem) {
+      db.function("vault_nfc", { deterministic: true }, value => normalizeVaultPathIdentity(String(value)));
+    }
     const indexRows = loadSharedCacheIndexRows(db, directoryPath, prefix, includePaths, filesystem);
-    const identities = filesystem ? indexVaultPathIdentities(indexRows.map(row => row.path)) : undefined;
+    const identities = filesystem ? indexVaultPathIdentities(indexRows.map(row => row.path), collidingPaths) : undefined;
     const collisions = new Map<string, VaultPathCollision>();
     const sharedIndexRows = identities ? indexRows.filter(row => {
-      const collision = vaultCacheService?.getPathNormalizationCollision(row.path) ?? identities.collisionFor(row.path);
+      const collision = identities.collisionFor(row.path);
       if (!collision) return true;
       collisions.set(collision.path, collision);
       return false;
