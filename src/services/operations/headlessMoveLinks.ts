@@ -106,7 +106,7 @@ export function rewriteIncoming(content: string, note: string, source: string, d
       continue;
     }
     if (!ref.linkPath || (target !== source && projected?.path === wanted)) continue;
-    if (ref.frontmatterKey && /^(?:création|modification)$/iu.test(ref.frontmatterKey)) return unsupported();
+    if (ref.frontmatterKey && /^(?:création|modification)(?:\.|$)/iu.test(ref.frontmatterKey)) return unsupported();
     const style = note === source && target !== source && settings.format === "shortest" &&
       /^\.\.?\//u.test(ref.linkPath) ? { ...settings, format: "relative" as const } : settings;
     const edit = replacement(content, ref, after, nextNote, wanted, style);
