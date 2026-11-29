@@ -359,6 +359,13 @@ export function verifyExceptions(report, exceptions) {
   }
 }
 
+export async function verifyReplayProfile(report, profile) {
+  if (profile !== "main" && profile !== "exp") throw new Error("Choose oracle profile main or exp");
+  const filename = profile === "main" ? "allowed-exceptions.json" : "allowed-exceptions-exp.json";
+  const file = join(repo, "scripts", "native-oracle", "fixtures", filename);
+  verifyExceptions(report, JSON.parse(await readFile(file, "utf8")));
+}
+
 async function replay() {
   const { values } = parseArgs({ options: {
     capture: { type: "string", default: join(repo, "scripts", "native-oracle", "fixtures", "obsidian-1.15.1.json") },
@@ -369,27 +376,18 @@ async function replay() {
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
-    "allow-exceptions": { type: "string", multiple: true },
+    profile: { type: "string" },
+    "allow-exceptions": { type: "string" },
   } });
+  if (values.profile && values["allow-exceptions"]) throw new Error("Choose --profile or --allow-exceptions");
   const { report, digest } = await runReplay(values);
   const text = JSON.stringify(report, null, 2) + "\n";
   if (values.out) await writeFile(resolve(values.out), text, { flag: "wx" });
   else process.stdout.write(text);
   console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
+  if (values.profile) await verifyReplayProfile(report, values.profile);
   if (values["allow-exceptions"]) {
-    const failures = [];
-    for (const profile of values["allow-exceptions"]) {
-      const exceptions = JSON.parse(await readFile(profile, "utf8"));
-      try {
-        verifyExceptions(report, exceptions);
-        break;
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length === values["allow-exceptions"].length) {
-      throw new AggregateError(failures, "No exact oracle exception profile matched");
-    }
+    verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
   }
   if (values.expect) {
     const expected = (await readFile(values.expect, "utf8")).trim();

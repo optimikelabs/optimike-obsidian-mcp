@@ -443,7 +443,16 @@ avec la clé d’origine. Un plan périmé renvoie `headless_plan_stale`.
 `app.json` pilote l’actualisation via `alwaysUpdateLinks` et la forme des chemins
 via `newLinkFormat`. `useMarkdownLinks` concerne les liens générés. Le
 déplacement conserve les wikilinks et liens Markdown dans leur syntaxe
-d’origine. Voir les [réglages d’Obsidian](https://obsidian.md/help/settings#files-and-links).
+d’origine.
+
+Un déplacement peut réécrire un lien sous une clé YAML numérique en conservant
+la graphie de la clé. Le plan refuse si un rétrolien est porté par un alias YAML ou si sa cible est décodée
+depuis un échappement Unicode sans plage source directement vérifiable. Il
+refuse aussi pour les propriétés de création et de modification protégées.
+La capture Desktop réécrit l’alias, le lien échappé et la propriété de
+création en sérialisant le frontmatter. Une valeur
+telle que `"[[A]] [[A]]"` forme une seule référence non résolue et reste
+inchangée. Voir les [réglages d’Obsidian](https://obsidian.md/help/settings#files-and-links).
 
 Appeler `obsidian_note_delete_plan` pour examiner les liens entrants. S’il en
 existe, soumettre un nouveau plan avec `acknowledgeBacklinks: true` après les

@@ -121,20 +121,23 @@ module.exports = class NativeOracle extends Plugin {
     });
   }
 
-  async renameProbe({ from, to, dependent }) {
+  async renameProbe({ from, to, dependent, dependents }) {
     const { vault, fileManager } = this.app;
     const source = vault.getFileByPath(from);
-    const note = vault.getFileByPath(dependent);
-    if (!source || !note || vault.getFileByPath(to) || vault.getConfig("alwaysUpdateLinks") !== true) {
+    const notes = (dependents ?? [dependent]).map((path) => vault.getFileByPath(path));
+    if (!source || notes.some((note) => !note) || vault.getFileByPath(to) || vault.getConfig("alwaysUpdateLinks") !== true) {
       throw Object.assign(new Error("Unexpected rename fixture"), { captureReason: "rename-fixture-invalid" });
     }
-    const before = await vault.read(note);
+    const before = await Promise.all(notes.map((note) => vault.read(note)));
     await fileManager.renameFile(source, to);
     await this.waitForMetadata();
     if (vault.getFileByPath(from) || !vault.getFileByPath(to)) {
       throw Object.assign(new Error("Desktop did not rename the target"), { captureReason: "rename-not-observed" });
     }
-    return { from, to, dependent, before, after: await vault.read(note) };
+    const after = await Promise.all(notes.map((note) => vault.read(note)));
+    return dependents
+      ? { from, to, notes: Object.fromEntries(dependents.map((path, index) => [path, { before: before[index], after: after[index] }])) }
+      : { from, to, dependent, before: before[0], after: after[0] };
   }
 
   async readBase(path) {

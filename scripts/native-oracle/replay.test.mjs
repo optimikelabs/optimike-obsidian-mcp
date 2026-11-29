@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
-import { renameProbe } from "./rename-probe.mjs";
-import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
+import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
+import { compare, projectReferences, validateCapture, verifyExceptions, verifyReplayProfile } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
 
@@ -173,4 +173,27 @@ test("unavailable Bases row properties allow only the recorded refusal reason", 
   });
   verifyExceptions(report, [expected]);
   assert.throws(() => verifyExceptions(report, []), /base_query_requires_obsidian/u);
+});
+
+test("the main replay rejects an exact exp report and names the missing row", async () => {
+  const profile = JSON.parse(readFileSync(new URL("./fixtures/allowed-exceptions-exp.json", import.meta.url), "utf8"));
+  const report = { mismatches: [], refusals: [], unavailable: [] };
+  for (const { kind, surface, scopes, reason, headless } of profile) {
+    for (const scope of scopes) {
+      if (kind === "mismatch") report.mismatches.push({ surface, scope, headless });
+      if (kind === "refusal") report.refusals.push({ surface, scope, reason });
+      if (kind === "unavailable") report.unavailable.push({ surface, scope, reason });
+    }
+  }
+  await verifyReplayProfile(report, "exp");
+  await assert.rejects(verifyReplayProfile(report, "main"), /Oracle exception no longer matches: \["unavailable","link-index",null,"headless-link-index-absent"\]/u);
+});
+
+test("the native property rename capture covers exactly the synthetic probe", () => {
+  const probe = JSON.parse(readFileSync(new URL("./fixtures/rename-property-links-1.15.1.json", import.meta.url), "utf8"));
+  assert.equal(probe.corpusDigest, renamePropertyProbe.corpusDigest);
+  assert.equal(probe.obsidianVersion, capture.obsidianVersion);
+  for (const path of renamePropertyProbe.rename.dependents) {
+    assert.equal(probe.rename.notes[path].before, renamePropertyProbe.files[path]);
+  }
 });

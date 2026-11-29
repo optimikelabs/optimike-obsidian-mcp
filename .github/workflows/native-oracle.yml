@@ -23,6 +23,6 @@ jobs:
       - run: npm run build
       - run: node --test scripts/native-oracle/replay.test.mjs
       - name: Replay the committed Desktop capture
-        run: >-
-          node scripts/native-oracle/replay.mjs
-          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-exp.json
+        env:
+          ORACLE_PROFILE: ${{ (github.base_ref || github.ref_name) == 'main' && 'main' || 'exp' }}
+        run: node scripts/native-oracle/replay.mjs --profile "$ORACLE_PROFILE"

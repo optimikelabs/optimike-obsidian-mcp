@@ -75,6 +75,8 @@ The headless metadata fixes in [#258](https://github.com/optimikelabs/optimike-o
 
 ## Integration replay and rename probe
 
-The replay workflow accepts two exact exception profiles for the original fixture. The exp profile records each persisted Bases refusal by view, marks Bases row properties unavailable and pins the pre-correction link outputs. An unexpected or stale entry fails the selected profile.
+The replay workflow selects one exact exception profile for the original fixture from the target branch. Pull requests targeting main and runs on main use the main profile. Use `--profile main` or `--profile exp` to choose the same profile locally. The exp profile records each persisted Bases refusal by view, marks Bases row properties unavailable and pins the pre-correction link outputs. An unexpected or stale entry fails the selected profile.
 
 Run the synthetic rename capture with the usual Linux launcher arguments and the additional flag `--rename-probe`. `fixtures/rename-links-1.15.1.json` records the metadata before rename and the source note before and after `FileManager.renameFile` with automatic link updates. Desktop updates the links in comments, inline HTML, a YAML list and a nested YAML object. It also reformats the frontmatter.
+
+The `--rename-property-probe` capture in `fixtures/rename-property-links-1.15.1.json` adds separate notes for an alias, a numeric key, a Unicode escape, a protected creation property, a repeated wikilink value and YAML prose.

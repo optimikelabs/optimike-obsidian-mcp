@@ -166,15 +166,42 @@ try {
 
     const { rename: nativeRename } = JSON.parse(await readFile(
       new URL("./native-oracle/fixtures/rename-links-1.15.1.json", import.meta.url), "utf8"));
+    const { rename: propertyRename } = JSON.parse(await readFile(
+      new URL("./native-oracle/fixtures/rename-property-links-1.15.1.json", import.meta.url), "utf8"));
     const { from, to, dependent, before, after } = nativeRename;
     await put(from, renameProbe.files[from]);
     await put(dependent, before);
+    for (const name of ["Numeric.md", "Multiple.md", "Prose.md"]) {
+      await put(name, propertyRename.notes[name].before);
+    }
     const nativePlan = await movePlan(from, to, "native-capture");
     assert.equal((await lifecycle("move", "apply", nativePlan, "native-capture")).outcome, "committed");
     const rewritten = await read(dependent);
     assert.deepEqual(readMarkdownFrontmatter(rewritten), readMarkdownFrontmatter(after));
     assert.match(rewritten, /^---\nrelated: \["\[\[Renamed\]\]"\]\nobj: \{inner:/u);
+    const numeric = await read("Numeric.md");
+    assert.deepEqual(readMarkdownFrontmatter(numeric), readMarkdownFrontmatter(propertyRename.notes["Numeric.md"].after));
+    assert.match(numeric, /\n2026: "\[\[Renamed\]\]"/u);
+    for (const name of ["Multiple.md", "Prose.md"]) {
+      assert.equal(await read(name), propertyRename.notes[name].after);
+    }
     await missing(from);
+
+    await put(from, renameProbe.files[from]);
+    for (const name of ["Anchor.md", "Escape.md", "Protected.md"]) {
+      const { before: source } = propertyRename.notes[name];
+      await put(name, source);
+      const refusal = await rawCall("obsidian_note_move_plan", {
+        sourcePath: from, destinationPath: "Never renamed.md", idempotencyKey: "unsafe-property-" + name,
+      });
+      assert.equal(refusal.result.isError, true);
+      assert.equal(refusal.body.error.code, "VALIDATION_ERROR");
+      assert.equal(await read(name), source);
+      assert.equal(await read(from), renameProbe.files[from]);
+      await missing("Never renamed.md");
+      await unlink(at(name));
+    }
+    await unlink(at(from));
 
     await settings({ newLinkFormat: "relative" });
     await put("Reader/A.png", Buffer.from([0, 255, 32]));

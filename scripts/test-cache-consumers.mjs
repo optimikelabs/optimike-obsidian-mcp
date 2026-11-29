@@ -49,6 +49,16 @@ test('nested and self fragments and property labels match the native capture',()
  assert.deepEqual(observations(extractBoundedLinkSource(source,{...defaultLinkExtraction,sectionBytes:64}).references),
   fragmentObservations(nativeFragments));
 });
+test('whole YAML values follow the native index for repeated links and prose',()=>{
+ const capture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/rename-property-links-1.15.1.json',import.meta.url),'utf8'));
+ for (const name of ['Multiple.md','Prose.md']) {
+  const source=capture.rename.notes[name].before;
+  const actual=extractMarkdownLinkReferences(source).map(({frontmatterKey,linkText,original})=>[frontmatterKey,linkText,original]);
+  const native=capture.notes[name].frontmatterLinks.map(({key,link,original})=>[key,link,original]);
+  assert.deepEqual(actual,native);
+  assert.deepEqual(capture.notes[name].resolved,{});
+ }
+});
 test('bounded sections preserve list continuations and wikilinks on oversized lines',()=>{
  const list='- list\r\n'+'    [[Continuation]] and text\r\n'.repeat(3000);
  const longLine='x'.repeat(70*1024)+' [[LongLine]]\n';
