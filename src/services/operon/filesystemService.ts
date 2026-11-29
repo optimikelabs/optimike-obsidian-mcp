@@ -336,11 +336,11 @@ export class FilesystemOperonService {
     });
   }
 
-  async query(input: unknown, signal?: AbortSignal) {
+  async query(input: unknown, signal?: AbortSignal, observePage?: Parameters<typeof queryOperonSnapshot>[2]) {
     const query = parseToolInput(OperonQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
     const view = await this.view(query.forceRefresh);
     signal?.throwIfAborted();
-    return { ...queryOperonSnapshot(view.snapshot, query), ...view.provenance };
+    return { ...queryOperonSnapshot(view.snapshot, query, observePage), ...view.provenance };
   }
 
   async getTask(options: { operonId: string; includeProperties?: boolean; forceRefresh?: boolean }, signal?: AbortSignal) {
@@ -370,7 +370,10 @@ export class FilesystemOperonService {
       ] : configurationDifferences };
   }
 
-  async querySavedFilter(input: unknown) {
+  async querySavedFilter(input: unknown, observePage?: (
+    page: OperonTask[], compare: (left: OperonTask, right: OperonTask) => number,
+    before: OperonTask | undefined, after: OperonTask | undefined,
+  ) => void) {
     const query = parseToolInput(OperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
     const { snapshot, provenance, configuration, pinned } = await this.view();
     const filter = configuration.views.filters.find(item => item.id === query.filterSetId);
@@ -394,6 +397,7 @@ export class FilesystemOperonService {
     const offset = match ? Number(match[2]) : 0;
     const page = tasks.slice(offset, offset + query.limit);
     const next = offset + page.length;
+    observePage?.(page, compiled.compare, tasks[offset - 1], tasks[next]);
     const { tasks: _full, source: _source, ...metadata } = snapshot;
     return { ok: true, ...metadata, ...provenance, total: tasks.length, count: page.length, cursor: String(offset),
       hasMore: next < tasks.length, ...(next < tasks.length ? { nextCursor: "filesystem:" + binding + ":" + next } : {}),

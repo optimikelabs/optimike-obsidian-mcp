@@ -266,6 +266,74 @@ node scripts/operon-headless-parity.mjs /path/to/disposable-vault-copy
 
 Use `OPERON_PARITY_VERIFY_SSL=false` only for a self-signed loopback endpoint. The harness checks the marker through REST, uses private temporary caches, pages both versions of `operon_list_tasks`, and compares configuration and validation. It checks the first finder page, depth-one relationships for up to ten tasks, and all pages of each saved filter. Saved-filter parity compares the order of distinct sort groups and the member IDs of each tied group. A separate check requires the exact headless sequence to match across page sizes. The output reports separate aggregate counts for known configuration differences and unavailable comparisons. Runtime versions, revision tokens, the source kind and the `sourceMtime` transport field are excluded. Unexpected differences give a nonzero exit status. Keep the copy unchanged for the comparison.
 
+## Shadow parity on a live server
+
+Set `MCP_SHADOW_PARITY=true` on an `OBSIDIAN_RUNTIME_MODE=live` backend with
+an explicit `OBSIDIAN_VAULT`. The default is disabled. Enabling the mirror
+requires Node 24.10 or later with SQLite's native authorizer. Startup fails
+if the authorizer is unavailable. Node 22 mirror tests use synthetic vaults.
+`MCP_SHADOW_REPLICA` can point to an absolute replica path. By default the
+mirror reads the live vault's files. The regular response goes to the client
+first. A separate read-only process replays sampled note, frontmatter, link,
+listing, global search, Bases and Operon reads with an in-memory filesystem
+cache. Node permissions restrict ordinary filesystem calls to reads of the
+app, vault copy and optional heartbeat. A symbolic link or directory junction
+inside an allowed directory can still let the mirror read outside that
+directory. Check the vault or replica for links to private data before using it.
+
+SQLite has its own protections because its native file I/O falls outside
+Node's filesystem permission checks. A guard loads before the read services,
+opens only `:memory:` connections, keeps temporary storage in memory, and
+blocks SQL for attachment, detachment, vacuuming, extensions and unrestricted
+PRAGMAs. Startup refuses unexpected Node preloads or earlier SQLite loading
+and checks the guarded SQLite export before opening the read services.
+The guard disables file backups and extension loading. SQLite's authorizer
+also denies `ATTACH`, `DETACH` and PRAGMAs outside the same allowlist. The
+guard enables SQLite defensive mode and sets the attachment limit to zero
+when the runtime exposes those controls (both are active on Node 24.17).
+Native Bases views and filesystem-unsupported
+Operon filters can produce a refusal. Opaque Desktop continuations are refusals.
+Operon compares order between groups and membership within complete ties.
+A page containing only a truncated tie is excluded from the agreement rate.
+
+| Setting | Default |
+| --- | --- |
+| `MCP_SHADOW_SAMPLE_RATE` | `0.05` probability per eligible call |
+| `MCP_SHADOW_QUEUE_SIZE` | `4` retained requests, including the active replay |
+| `MCP_SHADOW_BUDGET_MS` | `5000` ms per replay with a warm worker |
+| `MCP_SHADOW_COLD_BUDGET_MS` | `120000` ms when starting a worker and its first scan |
+| `MCP_SHADOW_MIN_INTERVAL_MS` | `15000` ms between replay starts |
+
+One worker runs at a time. A replay deadline records a budget error, abandons
+the comparison and keeps the worker warm. An in-progress cache refresh can
+settle before another replay starts. Consecutive deadlines cause exponential
+backoff. A separate hard watchdog stops a worker that fails to settle.
+The worker refreshes its index at most once per minute unless a tool
+requests a refresh. Large payloads and samples that exceed capacity may be
+skipped. A cold full scan on a large vault may need a larger budget.
+
+Run `npm run shadow:parity -- pause` or `npm run shadow:parity -- resume` with
+the backend's `OBSIDIAN_VAULT`, replica setting and app state environment to
+toggle it while running. `npm run shadow:parity -- report` prints aggregate
+agreement by tool among comparable calls, discrepancy frequencies and p50,
+p95 and maximum upstream lag bounds. Lag requires an
+`OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to the replica. When evidence is absent,
+the lag is unknown.
+
+The private journal lives in the app state directory under
+`optimike-obsidian-mcp/shadow-parity`, with one 4 MiB active file and one
+archive. The journal uses a locally generated key for argument fingerprints
+and hashes up to four vault-relative paths per discrepancy by default.
+`MCP_SHADOW_PATHS=omit` omits paths and `MCP_SHADOW_PATHS=clear` stores them
+in plain text. Agreement records carry an empty path list. The report
+distinguishes compared, never comparable and unsampled tools. It also counts
+journal locks recovered after a dead owner or stale ownerless lock.
+The shareable files are `shadow.jsonl` and its rotated archive
+`shadow.1.jsonl`, provided all their records were produced with hashed or
+omitted paths. Keep any journal produced with `MCP_SHADOW_PATHS=clear` private,
+including records in the archive. Keep the containing directory and its
+`fingerprint.key` private.
+
 ## Validation
 
 ```bash

@@ -1930,17 +1930,14 @@ function sortValue(
   }
 }
 
-export function sortOperonTasks(
-  tasks: OperonTask[],
-  query: OperonQuery,
-): OperonTask[] {
+export function compareOperonTaskSortGroups(query: OperonQuery) {
   const rules = query.sort?.length
     ? query.sort
     : [
         { field: "path" as const, direction: "asc" as const },
         { field: "line" as const, direction: "asc" as const },
       ];
-  return [...tasks].sort((left, right) => {
+  return (left: OperonTask, right: OperonTask) => {
     for (const rule of rules) {
       const direction = rule.direction === "desc" ? -1 : 1;
       const leftValue = sortValue(left, rule.field);
@@ -1951,8 +1948,18 @@ export function sortOperonTasks(
           : String(leftValue).localeCompare(String(rightValue));
       if (compared !== 0) return compared * direction;
     }
-    return left.operonId.localeCompare(right.operonId);
-  });
+    return 0;
+  };
+}
+
+export function sortOperonTasks(
+  tasks: OperonTask[],
+  query: OperonQuery,
+): OperonTask[] {
+  const compare = compareOperonTaskSortGroups(query);
+  return [...tasks].sort((left, right) =>
+    compare(left, right) || left.operonId.localeCompare(right.operonId),
+  );
 }
 
 export function parseOperonCursor(cursor: string | undefined): number {
@@ -1973,6 +1980,7 @@ export function stripOperonTaskProperties(task: OperonTask): OperonTask {
 export function queryOperonSnapshot(
   snapshot: OperonSnapshotEnvelope,
   queryInput: unknown,
+  observePage?: (page: OperonTask[], before: OperonTask | undefined, after: OperonTask | undefined) => void,
 ): OperonTaskPage {
   const query = OperonQuerySchema.parse(queryInput);
   const filtered = sortOperonTasks(
@@ -1982,6 +1990,7 @@ export function queryOperonSnapshot(
   const offset = parseOperonCursor(query.cursor);
   const page = filtered.slice(offset, offset + query.limit);
   const nextOffset = offset + page.length;
+  observePage?.(page, filtered[offset - 1], filtered[nextOffset]);
   return {
     source: snapshot.source,
     stale: snapshot.stale,

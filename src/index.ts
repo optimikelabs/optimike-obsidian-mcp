@@ -14,6 +14,7 @@ import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService
 import { getLexicalIndex } from "./services/rankedVaultSearch.js";
 import { prewarmSemanticSearch } from "./mcp-server/tools/semanticSearchTool/registration.js";
+import { configuredShadowRunner } from "./services/shadowParity/runner.js";
 import {
   createGovernedNoteReplaceRuntime,
   type GovernedNoteReplaceRuntime,
@@ -167,6 +168,14 @@ const start = async () => {
     process.connected;
   if (reportHttpStartup) {
     process.send?.({ httpStartup: "initializing" }, () => {});
+  }
+
+  try {
+    configuredShadowRunner();
+  } catch (error) {
+    process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
+    process.exitCode = 1;
+    return;
   }
 
   // --- Logger Initialization (Moved here AFTER config/dotenv is loaded) ---

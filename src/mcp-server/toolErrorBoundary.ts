@@ -4,6 +4,7 @@ import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
 import type { McpError } from "../types-global/errors.js";
 import { toolInvocation, withActiveToolName } from "../utils/internal/activeTool.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
+import { captureModernShadowResult } from "./transports/shadowTransport.js";
 
 const sdkBoundaries = new WeakSet<McpServer>();
 const applicationBoundaries = new WeakSet<McpServer>();
@@ -166,6 +167,7 @@ export function installMcpToolPublicErrorBoundary(
       }
       const state = toolInvocation.getStore();
       if (state) state.applicationError = result?.isError === true;
+      captureModernShadowResult(name, result);
       return result;
     });
   }) as typeof server.registerTool;
