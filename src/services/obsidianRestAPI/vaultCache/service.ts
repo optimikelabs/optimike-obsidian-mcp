@@ -68,7 +68,7 @@ export interface CacheIndexEntry {
   hash: string;
 }
 
-type VisibleCacheIndexEntry = (CacheIndexEntry & { normalizationCollision?: never }) |
+type VisibleCacheIndexEntry = (CacheIndexEntry & { diskPath?: string; normalizationCollision?: never }) |
   { path: string; normalizationCollision: VaultPathCollision };
 
 type CacheRow = CacheIndexEntry & { content: string };
@@ -594,7 +594,8 @@ export class VaultCacheService {
       if (scope && !identity.startsWith(scope)) continue;
       const collision = projection.collisionFor(identity);
       if (collision) entries.push({ path: identity, normalizationCollision: collision });
-      else if (diskPath) entries.push({ ...this.metadataCache.get(diskPath)!, path: identity });
+      else if (diskPath) entries.push({ ...this.metadataCache.get(diskPath)!, path: identity,
+        ...(diskPath !== identity ? { diskPath } : {}) });
     }
     return entries;
   }
