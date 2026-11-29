@@ -73,6 +73,11 @@ Obsidian Desktop 1.15.1 on WSL ext4 displays U+202F as an ordinary space and
 matches only the ordinary-space literal. It preserves U+2007 and U+3000 and
 matches only their physical spelling. Use `--path-spaces-probe` for capture and replay.
 
+The [directory listing capture](../scripts/native-oracle/fixtures/list-directories-1.15.1.json)
+checks a non-recursive Markdown listing. Desktop shows the empty folder and the
+folder containing only an attachment, while hiding the dot folder. Capture and
+replay it with `--list-directories-probe`.
+
 The replay records an ambiguous note read as an explicit `path_normalization_collision`
 refusal. It projects selector results to the shared vault identity and compares
 the resulting set with Desktop's observed row paths.

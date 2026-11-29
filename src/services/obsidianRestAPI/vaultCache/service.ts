@@ -30,6 +30,7 @@ import {
 import { NoteJson, ObsidianRestApiService } from "../index.js";
 import {
   FILESYSTEM_COLLIDING_PATHS_KEY,
+  PATH_NORMALIZATION_COLLISION,
   findSiblingPathCollisions,
   indexVaultPathIdentities,
   normalizeVaultPathIdentity,
@@ -583,6 +584,62 @@ export class VaultCacheService {
   /** Revision of the metadata visible to this process, independent of SQLite writers. */
   public getMetadataGeneration(): number {
     return this.metadataGeneration;
+  }
+
+  /**
+   * A Markdown cache cannot represent empty folders or attachment-only folders.
+   * Enumerate directory metadata for the requested listing scope.
+   */
+  public async listFilesystemDirectories(dirPath: string, recursionDepth: number): Promise<string[]> {
+    const root = getVaultRoot();
+    if (!root || !config.obsidianRuntimeMode.startsWith("headless-")) return [];
+    const relative = normalizeVaultRelativePath(dirPath).replace(/\/+$/u, "");
+    let scope: string;
+    try {
+      scope = relative ? await resolveUniqueVaultDiskPath(root, relative) : root;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR" ||
+          (error instanceof McpError && (error.code === BaseErrorCode.FORBIDDEN ||
+            error.details?.reasonCode === PATH_NORMALIZATION_COLLISION))) return [];
+      throw error;
+    }
+    const result: string[] = [];
+    let trashFolder: string | undefined;
+    if (config.obsidianRuntimeMode === "headless-filesystem") {
+      try { trashFolder = foldedPath(readVaultAppSettings(root).trashFolder); }
+      catch { /* The Markdown inventory also tolerates unreadable app settings. */ }
+    }
+    const excluded = (disk: string) =>
+      (trashFolder && (foldedPath(disk) === trashFolder || foldedPath(disk).startsWith(trashFolder + "/"))) ||
+      isVaultPathExcluded(disk + "/", this.vaultExclusionMatcher, true) ||
+      isVaultPathExcluded(normalizeVaultPathIdentity(disk) + "/", this.vaultExclusionMatcher, true);
+    if (relative && excluded(normalizeVaultRelativePath(path.relative(root, scope)))) return [];
+
+    const walk = async (directory: string, depth: number) => {
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") return;
+        throw error;
+      }
+      const aliases = new Set(findSiblingPathCollisions(entries.map(entry => entry.name)));
+      for (const entry of entries) {
+        if (!entry.isDirectory() || aliases.has(entry.name)) continue;
+        const absolute = path.join(directory, entry.name);
+        const disk = normalizeVaultRelativePath(path.relative(root, absolute));
+        if (excluded(disk)) continue;
+        // Negations can permit traversal to a specific file without making its
+        // parent visible as a standalone directory.
+        if (!isVaultPathExcluded(disk + "/", this.vaultExclusionMatcher) &&
+            !isVaultPathExcluded(normalizeVaultPathIdentity(disk) + "/", this.vaultExclusionMatcher)) result.push(disk);
+        if (recursionDepth === -1 || depth < recursionDepth) await walk(absolute, depth + 1);
+      }
+    };
+    await walk(scope, 0);
+    return result;
   }
 
   public getEntriesByPrefix(prefix?: string): VisibleCacheIndexEntry[] {

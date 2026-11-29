@@ -1,0 +1,106 @@
+{
+  "listing": {
+    "directoryPath": "Listing",
+    "entries": [
+      {
+        "path": "Listing/Attachments/",
+        "type": "directory"
+      },
+      {
+        "path": "Listing/Empty/",
+        "type": "directory"
+      },
+      {
+        "path": "Listing/Notes/",
+        "type": "directory"
+      },
+      {
+        "path": "Listing/Visible.md",
+        "type": "file"
+      }
+    ],
+    "totalEntries": 4
+  },
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "list-directories-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Listing/Attachments/card.txt",
+    "Listing/Notes/Child.md",
+    "Listing/Visible.md",
+    "Probe.md",
+    "Ready.md"
+  ],
+  "notes": {
+    "Listing/Notes/Child.md": {
+      "contentSha256": "b74c832ae01323da5fb17288d739782ccddbee4e9f98f4cb6041ca2d6447db7e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Listing/Visible.md": {
+      "contentSha256": "d0a739d4e91df6aa90f792d7077c081f9dc7d6486097bcae70181bc1da8be8ea",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [],
+  "corpusDigest": "ea39e8bd14095b346d7347b91d87ba665858bdffc246941ef08405017e0009f3",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

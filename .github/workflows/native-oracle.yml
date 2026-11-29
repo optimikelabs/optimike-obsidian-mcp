@@ -31,3 +31,7 @@ jobs:
           node scripts/native-oracle/replay.mjs --path-spaces-probe
           --capture scripts/native-oracle/fixtures/path-spaces-1.15.1.json
           --expect scripts/native-oracle/fixtures/path-spaces-1.15.1.sha256
+      - name: Replay the Desktop directory listing capture
+        run: >-
+          node scripts/native-oracle/replay.mjs --list-directories-probe
+          --capture scripts/native-oracle/fixtures/list-directories-1.15.1.json
