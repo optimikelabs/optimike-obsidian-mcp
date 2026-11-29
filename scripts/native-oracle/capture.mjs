@@ -11,6 +11,7 @@ import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { operonScheduleProbe, operonBundleDigest } from "./operon-scheduling.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -36,7 +37,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files, rename }) {
+async function provision(work, archive, { bases, corpusId, files, rename, operon }, operonDir) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -46,7 +47,19 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
   });
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename, operon });
+  if (operon) {
+    const bundle = join(operonDir, "main.js");
+    const manifest = JSON.parse(await readFile(join(operonDir, "manifest.json"), "utf8"));
+    if (manifest.id !== "operon" || manifest.version !== "4.6.0" || await getDigest(bundle) !== operonBundleDigest) {
+      throw new Error("An exact Operon 4.6.0 oracle bundle is required");
+    }
+    const destination = join(work, "vault", ".obsidian", "plugins", "operon");
+    await json(join(destination, "manifest.json"), manifest);
+    await json(join(destination, "data.json"), {});
+    await copyFile(bundle, join(destination, "main.js"));
+    await copyFile(join(tools, "operon-probe.cjs"), join(pluginDir, "operon-probe.cjs"));
+  }
   if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
@@ -75,13 +88,22 @@ async function main() {
   }
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
-    "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "path-spaces-probe": { type: "boolean" }, "operon-dir": { type: "string" }, "operon-zone": { type: "string" }, "operon-seed": { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  if ([values["rename-probe"], values["path-spaces-probe"], values.input].filter(Boolean).length > 1) {
+  if ([values["rename-probe"], values["path-spaces-probe"], values["operon-dir"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe
+  const operonZone = values["operon-zone"] ?? "UTC";
+  if (!["UTC", "Europe/Paris"].includes(operonZone) || (values["operon-zone"] && !values["operon-dir"])) {
+    throw new Error("Select an Operon capture zone: UTC or Europe/Paris");
+  }
+  const operonSeed = values["operon-seed"];
+  if (operonSeed !== undefined && (!values["operon-dir"] || !/^\d{1,6}$/u.test(operonSeed))) {
+    throw new Error("Select a numeric seed for an Operon capture");
+  }
+  const corpus = values["operon-dir"] ? operonScheduleProbe(operonZone, operonSeed === undefined ? undefined : Number(operonSeed))
+    : values["path-spaces-probe"] ? pathSpacesProbe
     : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
@@ -104,13 +126,13 @@ async function main() {
   } else {
     args.push("--symlink", "/run/system-bin/xkbcomp", "/usr/bin/xkbcomp");
   }
-  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system");
+  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system", operonZone);
   const abort = new AbortController();
   const cancel = () => abort.abort();
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await provision(work, values.deb && resolve(values.deb), corpus);
+    await provision(work, values.deb && resolve(values.deb), corpus, values["operon-dir"] && resolve(values["operon-dir"]));
     const child = spawn("/usr/bin/bwrap", args, { env: clean, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
@@ -125,8 +147,18 @@ async function main() {
       env: clean, encoding: "utf8",
     }).trim();
     capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
+    if (corpus.operon) {
+      if (capture.filesystem !== "ext4" || capture.operon?.version !== "4.6.0" || capture.operon.timeZone !== operonZone) {
+        throw new Error("Operon capture requires the pinned versions and an ext4 synthetic vault");
+      }
+      capture.operon.artifactDigest = operonBundleDigest;
+      console.log("Captured " + capture.operon.cases.length + " Operon scheduling cases in " + operonZone + ".");
+    } else {
+      console.log("Captured " + Object.keys(capture.notes).length + " notes and " +
+        capture.bases.filter(b => b.status === "observed").length + "/" + corpus.bases.length +
+        " Bases views on Obsidian " + pinnedVersion + ".");
+    }
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
-    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${corpus.bases.length} Bases views on Obsidian ${pinnedVersion}.`);
   } finally {
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
@@ -196,9 +228,9 @@ async function bootstrap(child) {
   throw new Error("Could not load the capture plugin in the synthetic vault");
 }
 
-async function runDesktop(portable) {
+async function runDesktop(portable, zone) {
   const env = {
-    ...clean, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
+    ...clean, TZ: zone, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
     XDG_CONFIG_HOME: "/work/profile", XDG_CACHE_HOME: "/work/cache", XDG_DATA_HOME: "/work/data",
   };
   const xvfb = portable ? "/display/usr/bin/Xvfb" : "/run/system-bin/Xvfb";
@@ -245,7 +277,7 @@ async function runDesktop(portable) {
 }
 
 try {
-  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable");
+  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable", process.argv[4]);
   else await main();
 } catch (error) {
   console.error(error.message);

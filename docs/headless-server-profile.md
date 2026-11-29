@@ -237,9 +237,19 @@ Before staging, a change to Operon settings or runtime state also closes recover
 The filesystem writer refuses repeating, tracked or related tasks and
 transitions that can unpin, move or archive a task or update project serials. File creation, automatic inline
 routing, templates, rich fields and unmanaged properties require Desktop.
-Start/end datetimes, estimates and any update to a task with stored start or end
-times require Desktop because Operon can derive scheduled dates, end times and
-additional workflow effects. See the [Operon 4.6.0 scheduling rules](https://github.com/hasanyilmaz/operon/blob/4.6.0/src/core/scheduling-rules.ts).
+Standalone tasks can store, display and update local start/end datetimes and
+positive estimates in whole seconds. Use ISO local datetimes from 1900 through 2099 without an offset. Pass
+estimates up to 365 days as strings. An empty string clears a scheduling field.
+Updates normalize existing slots even when the request edits only the inline
+description or tags. The writer can derive the scheduled day, end, estimate
+and the configured scheduled status. Duration measures elapsed seconds across
+daylight-saving changes. Exact-path inline creation stores the requested
+schedule fields without deriving the scheduled day or end, as the native
+creation route does. Move a standalone slot by editing its start. Saved filters
+can sort by start or end and use equality, before/after and presence checks
+on their complete local datetime values. Timed writes require canonical
+scheduling fields and LF source lines.
+
 Compatibility profiles retain explicit Desktop-required refusals for adoption
 (Tasks metadata conversion), periodic creation and scheduling (Daily/Weekly
 routes), batch updates (multiple sources), pinning (plugin data), relationships
@@ -247,10 +257,14 @@ routes), batch updates (multiple sources), pinning (plugin data), relationships
 instances), relocation and conversion (multiple sources).
 
 Run `node scripts/test-operon-headless-writes.mjs` after the build to compare
-the produced bytes with synthetic captures of the Operon 4.6.0 source writer
-and inline serializer. The file-task captures use the upstream test adapter's
-YAML stub. Obsidian's `stringifyYaml` and end-to-end Desktop/Bridge writes remain
-unverified. Like Operon, headless refuses a BOM before file-task frontmatter
+synthetic standalone writes against recorded Operon bytes. The original
+file-task fixtures used the upstream YAML stub. The scheduling oracle captures
+the Operon 4.6.0 native writer inside Obsidian 1.15.1 on WSL ext4 and replays both
+UTC and Europe/Paris in CI, including generated time slots. The oracle also
+records native next occurrences, daily and weekly note creation, and relocation.
+Those workflows still require Desktop because their native routing or
+transaction state exceeds the supported single-note mutation contract.
+Like Operon, headless refuses a BOM before file-task frontmatter
 with `malformed-frontmatter`. Headless preserves inline BOM and original line
 endings. Desktop can rewrite edited lines or frontmatter with LF.
 

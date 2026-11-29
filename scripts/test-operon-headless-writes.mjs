@@ -9,15 +9,22 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { compileToolProfileNames } from "../dist/mcp-server/toolProfiles.js";
 import { OperonFilesystemMutationResultSchema, OperonFilesystemPendingRecoveriesSchema } from "../dist/services/operon/contract.js";
 import native from "./fixtures/operon-4.6.0-native-write-bytes.json" with { type: "json" };
+import { operonScheduleProbe, operonBundleDigest } from "./native-oracle/operon-scheduling.mjs";
+import { pinnedDigest } from "./native-oracle/corpus.mjs";
+
+const fixturePath = process.argv[2];
+const scheduleCapture = fixturePath ? JSON.parse(await readFile(fixturePath, "utf8")) : undefined;
+const seed = process.argv[3] === undefined ? undefined : Number(process.argv[3]);
+const scheduleCorpus = scheduleCapture && operonScheduleProbe(scheduleCapture.operon.timeZone, seed);
 
 const root = await mkdtemp(path.join(os.tmpdir(), "operon-write-fixture-"));
 const vault = path.join(root, "vault");
 const before = native.inlineCompletion.before;
 const initialFile = native.fileDueUpdate.before;
 const timestamp = "2026-03-01T14:05:06";
-const instant = Date.parse(native.instant);
+const instant = Date.parse(scheduleCapture?.operon.instant ?? native.instant);
 const day = timestamp.slice(0, 10);
-const zone = native.timeZone;
+const zone = scheduleCapture?.operon.timeZone ?? native.timeZone;
 const textPath = "Synthetic\u00a0note.md";
 const filePath = "Synthetic file task.md";
 const racePath = "Race.md";
@@ -39,7 +46,6 @@ const beforeSources = new Map([
   ["File BOM.md", "\uFEFF" + initialFile.replace("file001", "bomfile")],
   ["Description.md", before.replace("target1", "descrip")],
   ["Tags.md", before.replace("target1", "tags001")],
-  ["Timed.md", initialFile.replace("file001", "timed01").replace("\n---\n#", "\ndatetimeEnd: 2026-04-02T10:00\n---\n#")],
   ["Timed inline.md", before.replace("target1", "timed02").replace(" {{datetimeCreated", " {{datetimeStart:: 2026-04-02T09:00}} {{datetimeCreated")],
   [racePath, before.replace("target1", "race001")],
   [phonePath, before.replace("target1", "phone01")],
@@ -174,13 +180,160 @@ const bytes = async (relative, expected) => assert.deepEqual(await read(relative
 const payload = (row, key, changes = {}) => ({ operonId: row.operonId, expectedRevision: row.revision,
   idempotencyKey: key, dryRun: false, ...changes });
 
-try {
-  for (const [relative, content] of setup) {
-    const target = path.join(vault, relative);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, content);
+if (scheduleCapture) {
+  const { pipelines, priorities, defaultPriority, defaultPipelineName } = scheduleCapture.operon;
+  const { filters } = scheduleCorpus.operon;
+  const dateConfig = JSON.parse(setup.get(".obsidian/plugins/frontmatter-date-manager/data.json"));
+  setup.clear();
+  for (const [relative, content] of Object.entries(scheduleCorpus.files)) setup.set(relative, content);
+  setup.set(".obsidian/community-plugins.json", JSON.stringify(["frontmatter-date-manager", "operon"]));
+  setup.set(".obsidian/plugins/frontmatter-date-manager/data.json", JSON.stringify({
+    ...dateConfig, filterRules: Object.keys(scheduleCorpus.files).join("\n"),
+  }));
+  setup.set(".obsidian/plugins/operon/manifest.json", JSON.stringify({ version: "4.6.0" }));
+  setup.set(".obsidian/plugins/operon/data.json", JSON.stringify({
+    schemaVersion: 3, taxonomy: { pipelines: { defaultPipelineName, pipelines }, priorities: { priorities, defaultPriority } },
+    views: { filters: { filterIds: filters.map(row => row.id),
+      itemsById: Object.fromEntries(filters.map(row => [row.id, { name: row.id, matchLogic: "all", ...row }])) } },
+  }));
+}
+
+function sortedGroups(ids, values) {
+  const groups = [];
+  for (const id of ids) {
+    const value = values.get(id) ?? "";
+    if (groups.at(-1)?.value !== value) groups.push({ value, ids: [] });
+    groups.at(-1).ids.push(id);
   }
-  await mkdir(state);
+  return groups.map(group => ({ ...group, ids: group.ids.sort() }));
+}
+
+async function replaySchedule() {
+  assert.equal(scheduleCapture.status, "captured");
+  assert.equal(scheduleCapture.obsidianVersion, "1.15.1");
+  assert.equal(scheduleCapture.operon.version, "4.6.0");
+  assert.equal(scheduleCapture.artifact.sha256, pinnedDigest);
+  assert.equal(scheduleCapture.operon.artifactDigest, operonBundleDigest);
+  assert.equal(scheduleCapture.filesystem, "ext4");
+  assert.equal(scheduleCapture.corpusDigest, scheduleCorpus.corpusDigest);
+  const client = await start("headless-filesystem", "full");
+  const nativeRows = new Map();
+  const unsupported = new Set();
+  const outcomes = scheduleCapture.operon.cases;
+  assert.equal(outcomes.length, scheduleCorpus.operon.cases.length);
+  for (const [index, scenario] of scheduleCorpus.operon.cases.entries()) {
+    const captured = outcomes[index];
+    const row = await task(client, scenario.id);
+    assert.equal(captured.name, scenario.name);
+    assert.equal(captured.before, scheduleCorpus.files[scenario.path]);
+    if (scenario.operation === "relocate-inline") {
+      assert.equal(captured.outcome, "committed");
+      assert.notEqual(captured.after, captured.before);
+      assert.ok(captured.destination.includes(row.operonId));
+      unsupported.add(row.operonId);
+      for (const id of captured.destination.matchAll(/\{\{operonId:: (\w+)\}\}/gu)) unsupported.add(id[1]);
+      const refusal = await rejects(client, "operon_relocate_task", payload(row, "native-" + scenario.name, { targetPath: "Move.md" }), "SERVICE_UNAVAILABLE");
+      assert.equal(refusal.reason, "operon_filesystem_live_required");
+      await bytes(scenario.path, captured.before);
+      await bytes("Move.md", scheduleCorpus.files["Move.md"]);
+      continue;
+    }
+    if (scenario.name === "repeat-complete") {
+      assert.equal(captured.outcome, "committed");
+      assert.match(captured.after, /repeatOccurrenceDate:: 2026-04-05/u);
+      assert.match(captured.after, /datetimeStart:: 2026-04-05T01:30:00/u);
+      assert.match(captured.after, /datetimeEnd:: 2026-04-05T04:30:00/u);
+      unsupported.add(row.operonId);
+      for (const id of captured.after.matchAll(/\{\{operonId:: (\w+)\}\}/gu)) unsupported.add(id[1]);
+      const refusal = await rejects(client, "operon_transition_task", payload(row, "native-" + scenario.name, { intent: "complete" }), "SERVICE_UNAVAILABLE");
+      assert.equal(refusal.reason, "operon_filesystem_live_required");
+      await bytes(scenario.path, captured.before);
+      continue;
+    }
+    assert.equal(captured.outcome, "committed", JSON.stringify(captured));
+    const name = scenario.operation === "transition" ? "operon_transition_task" : "operon_update_task";
+    const { description, tags, ...fields } = scenario.fields ?? {};
+    const patch = { description, tags, ...(Object.keys(fields).length ? { fields: Object.fromEntries(
+      Object.entries(fields).map(([key, value]) => [key, String(value ?? "")]),
+    ) } : {}) };
+    const request = payload(row, "native-" + scenario.name, scenario.operation === "transition"
+      ? { status: "Project." + scenario.status } : { patch });
+    const applied = await call(client, name, request);
+    assert.equal(applied.status, "applied", scenario.name);
+    if (scenario.name === "spring") {
+      const reverse = Object.fromEntries(Object.entries(patch.fields).reverse());
+      const reuse = await rejects(client, name, { ...request, patch: { fields: reverse } }, "CONFLICT");
+      assert.equal(reuse.reason, "idempotency_key_reused");
+    }
+    await bytes(scenario.path, captured.after);
+    const after = await task(client, row.operonId);
+    for (const [field, value] of [["datetimeStart", after.dates.datetimeStart], ["datetimeEnd", after.dates.datetimeEnd]]) {
+      const nativeValue = new RegExp("(?:^" + field + ": |\\{\\{" + field + ":: )([0-9T:-]+)", "mu").exec(captured.after)?.[1];
+      assert.equal(value, nativeValue ?? null, scenario.name + " " + field);
+    }
+    nativeRows.set(row.operonId, after);
+  }
+
+  let createdId;
+  if (scheduleCapture.operon.create) {
+    assert.equal(scheduleCapture.operon.create.outcome, "committed");
+    const status = scheduleCapture.operon.pipelines[0].statuses.find(row => row.label === "Planned");
+    const created = await call(client, "operon_create_task", { dryRun: false, idempotencyKey: "create-scheduled",
+      task: { source: "inline", targetPath: "Create.md", description: "Created slot", statusId: status.id,
+        fields: { datetimeStart: "2026-03-29T23:30:00", estimate: "7200" }, tags: [] } });
+    assert.equal(created.status, "applied");
+    createdId = created.after.operonId;
+    await bytes("Create.md", scheduleCapture.operon.create.after.replace("{{operonId:: created}}", "{{operonId:: " + createdId + "}}"));
+    nativeRows.set(createdId, await task(client, createdId));
+    for (const captured of scheduleCapture.operon.periodic) {
+      const { periodicKind, sources } = captured;
+      assert.equal(captured.outcome, "committed");
+      assert.equal(sources.length, 1);
+      assert.equal(sources[0].path, periodicKind === "daily" ? "2026-03-29.md" : "2026-03-23.md");
+      const periodic = await rejects(client, "operon_create_periodic_task", {
+        dryRun: false, idempotencyKey: "periodic-" + periodicKind,
+        periodic: { description: "Created slot", periodicKind, statusId: status.id,
+          ...(periodicKind === "daily" ? { routeDate: "2026-03-29" } : {}),
+          fields: { datetimeStart: "2026-03-29T23:30:00", estimate: "7200" } },
+      }, "SERVICE_UNAVAILABLE");
+      assert.equal(periodic.reason, "operon_filesystem_live_required");
+      for (const source of sources) {
+        for (const id of source.after.matchAll(/\{\{operonId:: (\w+)\}\}/gu)) unsupported.add(id[1]);
+        await bytes(source.path, source.before);
+      }
+    }
+  }
+
+  for (const [index, captured] of scheduleCapture.operon.filters.entries()) {
+    const spec = scheduleCorpus.operon.filters[index];
+    assert.equal(captured.ok, true, JSON.stringify(captured));
+    assert.equal(captured.id, spec.id);
+    const list = async () => {
+      const ids = [];
+      let cursor;
+      do {
+        const page = await call(client, "operon_query_saved_filter", { filterSetId: spec.id, limit: 3, cursor });
+        assert.equal(page.ok, true, JSON.stringify(page));
+        ids.push(...page.tasks.map(row => row.operonId));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return ids;
+    };
+    const actual = await list();
+    assert.deepEqual(await list(), actual, spec.id + " deterministic pagination");
+    const nativeIds = captured.ids.map(id => id === "created" ? createdId : id).filter(id => !unsupported.has(id));
+    const actualIds = actual.filter(id => !unsupported.has(id));
+    if (spec.sorts.length) {
+      const values = new Map([...nativeRows].map(([id, row]) => [id, row.fields[spec.sorts[0].field]]));
+      assert.deepEqual(sortedGroups(actualIds, values), sortedGroups(nativeIds, values), spec.id);
+    } else {
+      assert.deepEqual(actualIds.sort(), nativeIds.sort(), spec.id);
+    }
+  }
+  console.log("Operon native time-slot replay passed for " + zone + (seed === undefined ? "" : ", seed " + seed) + ".");
+}
+
+async function runMutationRegression() {
   const first = await start();
   const names = await profile(first, "tasks", "headless-filesystem");
   for (const name of ["operon_create_task", "operon_update_task", "operon_transition_task", "operon_resolve_task",
@@ -277,29 +430,13 @@ try {
 
     const fileTask = await task(first, "file001");
     const fileBeforeClear = await read(filePath);
-    for (const [index, expected] of native.scheduling.entries()) {
-      const [key, value] = Object.entries(expected)[0];
-      const inputValue = index === 3 ? "2026-04-02T10:00" : value;
-      const refusal = await rejects(first, "operon_update_task", payload(fileTask, `schedule-${index}`,
-        { patch: { fields: { [key]: inputValue } } }), "SERVICE_UNAVAILABLE");
-      assert.equal(refusal.reason, "operon_filesystem_live_required");
-    }
     for (const [index, invalidValue] of [7200, null, false].entries()) {
       await rejects(first, "operon_update_task", payload(fileTask, `invalid-estimate-${index}`,
         { patch: { fields: { estimate: invalidValue } } }), "VALIDATION_ERROR");
     }
     assert.deepEqual(await read(filePath), fileBeforeClear);
-    const timed = await rejects(first, "operon_update_task", payload(await task(first, "timed01"), "existing-time-slot",
-      { patch: { fields: { dateDue: "2026-04-03" } } }), "SERVICE_UNAVAILABLE");
-    assert.equal(timed.reason, "operon_filesystem_live_required");
-    await bytes("Timed.md", beforeSources.get("Timed.md"));
     const timedInline = await task(first, "timed02");
-    for (const [key, patch] of [["timed-description", { description: "New description" }], ["timed-tags", { tags: ["synthetic"] }]]) {
-      const refused = await rejects(first, "operon_update_task", payload(timedInline, key, { patch }), "SERVICE_UNAVAILABLE");
-      assert.equal(refused.reason, "operon_filesystem_live_required");
-      await bytes("Timed inline.md", beforeSources.get("Timed inline.md"));
-    }
-    // The Bridge's status-only transition carries no companion changes to prepareUpdate.
+    // Status-only transitions do not normalize the stored time slot.
     assert.equal((await call(first, "operon_transition_task", payload(timedInline, "timed-status-only", { intent: "complete" }))).status, "applied");
     assert.equal((await task(first, "timed02")).dates.scheduled, null);
     const cleared = await call(first, "operon_update_task", payload(fileTask, "clear-due",
@@ -414,6 +551,17 @@ try {
     assert.deepEqual(await read(filePath), fileBeforeRouting);
   }
   console.log("Headless Operon mutation, byte fixtures, refusal and profile checks passed.");
+}
+
+try {
+  for (const [relative, content] of setup) {
+    const target = path.join(vault, relative);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, content);
+  }
+  await mkdir(state);
+  if (scheduleCapture) await replaySchedule();
+  else await runMutationRegression();
 } finally {
   await Promise.allSettled(clients.map(({ transport }) => transport.close()));
   await Promise.all([root, logs].map(directory => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })));

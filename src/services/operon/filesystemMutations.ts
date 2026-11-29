@@ -15,15 +15,18 @@ import {
 } from "./contract.js";
 import { formatOperonLocalTime, parseOperonMarkdown, type FilesystemConfiguration } from "./filesystemFormat.js";
 import { editTaskSource, renderInlineTask, supportsFilesystemMutationFormat, unsupportedFilesystemMutation, type SimpleTaskEdit } from "./filesystemMutationFormat.js";
+import { hasFilesystemSchedule, isScheduledDateTime, isScheduledEstimate, scheduleUpdate, scheduledStatus } from "./filesystemScheduling.js";
 import type { FilesystemOperonService } from "./filesystemService.js";
 import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED, OPERON_REFUSAL_MESSAGES } from "./refusalCodes.js";
 
 const NOTE_REF = "obsidian-note-replace:v1:";
 const RECOVERY_REF = "operon-filesystem:v1:";
 const journalKey = (key: string) => "optimike:projection:v1:operon:" + operationDigest(key);
+const schedulingFields = new Set(["datetimeStart", "datetimeEnd", "estimate"]);
 const cacheExclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 type Snapshot = Awaited<ReturnType<FilesystemOperonService["mutationSnapshot"]>>;
 type WriteAction = "operon_create_task" | "operon_update_task" | "operon_transition_task";
+type ScheduledTaskEdit = SimpleTaskEdit & { noChange?: boolean; schedulingTimeZone?: string };
 type Control = { idempotencyKey: string; dryRun: boolean; operonId?: string; expectedRevision?: string };
 
 function conflict(message: string, reasonCode = "revision_conflict"): never {
@@ -100,12 +103,34 @@ function scalarFields(input: Record<string, unknown> | undefined, configuration:
       }
       fields[key] = value as string | null;
     } else if (key === "estimate" || key === "datetimeStart" || key === "datetimeEnd") {
-      unsupportedFilesystemMutation("Datetime scheduling and estimates can induce native scheduling and status changes.");
+      if (key === "estimate") {
+        if (value !== null && (typeof value !== "string" || !isScheduledEstimate(value))) {
+          invalid("Use a positive whole number of seconds (up to 365 days) for an Operon estimate.");
+        }
+        fields.estimate = value === null ? null : String(value);
+      } else {
+        if (value !== null && (typeof value !== "string" || !isScheduledDateTime(value))) {
+          invalid("Use a valid local datetime from 1900 through 2099, without a UTC offset.");
+        }
+        fields[key] = value === null ? null : String(value).length === 16 ? value + ":00" : String(value);
+      }
     } else {
       unsupportedFilesystemMutation("This field requires Operon's native typed writer.");
     }
   }
   return fields;
+}
+
+function writeTimeZone(view: Snapshot) {
+  return process.env.OPTIMIKE_VAULT_TIMEZONE?.trim() || view.provenance.timeZone;
+}
+
+function scheduleTimeZone(view: Snapshot) {
+  const zone = writeTimeZone(view);
+  if (!process.env.OPTIMIKE_VAULT_TIMEZONE?.trim()) {
+    return unsupportedFilesystemMutation("Set OPTIMIKE_VAULT_TIMEZONE to the Obsidian Desktop time zone before writing scheduled tasks.");
+  }
+  return zone;
 }
 
 /** Operon only supplies a projection and exact CAS base. The shared note
@@ -148,7 +173,13 @@ export class FilesystemOperonMutations {
       const initial = configuration.workflow.pipelines.find(pipeline => pipeline.name === configuration.workflow.defaultPipelineName)?.statuses[0];
       const selected = statusFor(configuration, { statusId: task.statusId ?? (typeof status === "string" ? undefined : initial?.id ?? undefined), status: status as string | undefined });
       if (selected.isFinished || selected.isCancelled) return unsupportedFilesystemMutation("Creating a terminal task requires native creation effects.");
-      const values = Object.fromEntries(Object.entries(scalarFields(fields, configuration)).filter((entry): entry is [string, string] => entry[1] !== null));
+      const schedule = hasFilesystemSchedule(fields);
+      const schedulingTimeZone = schedule ? scheduleTimeZone(view) : undefined;
+      const scalars = scalarFields(fields, configuration);
+      if (schedule && [...schedulingFields].some(key => scalars[key] === null)) {
+        return invalid("Omit unset scheduling fields when creating an Operon task.");
+      }
+      const values = Object.fromEntries(Object.entries(scalars).filter((entry): entry is [string, string] => entry[1] !== null));
       if (!Object.hasOwn(fields, "priority") && configuration.priorities.defaultPriority) {
         const priorities = configuration.priorities.items.filter(item => item.id === configuration.priorities.defaultPriority);
         if (priorities.length !== 1) invalid("The default Operon priority is ambiguous.");
@@ -161,7 +192,7 @@ export class FilesystemOperonMutations {
       }, "open");
       const eol = content.includes("\r\n") ? "\r\n" : "\n";
       const next = content.endsWith("\n") ? content + line + eol : content + (content && content !== "\uFEFF" ? eol : "") + line;
-      return { content: next, operonId };
+      return { content: next, operonId, schedulingTimeZone };
     });
   }
 
@@ -169,17 +200,25 @@ export class FilesystemOperonMutations {
     const params = parseToolInput(OperonUpdateTaskSchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
     if (params.patch.properties) return unsupportedFilesystemMutation("Unmanaged file properties require the native Operon property contract.");
     return this.edit("operon_update_task", params, (view, task) => {
-      // Operon normalizes existing time slots even during other field edits.
-      if (task.dates.datetimeStart || task.dates.datetimeEnd) {
-        return unsupportedFilesystemMutation("Updating a task with a time slot requires native scheduling normalization.");
+      const { description, tags } = params.patch;
+      const patch = scalarFields(params.patch.fields, view.configuration);
+      if (!hasFilesystemSchedule(patch, task)) return { description, tags, fields: patch };
+      const timeZone = scheduleTimeZone(view);
+      const fields = scheduleUpdate(patch, timeZone, task);
+      const status = scheduledStatus(task, fields, view.configuration);
+      if (status && status !== task.status) {
+        if (view.projectSerials || (task.source === "file" && view.filePipelineRouting)) {
+          return unsupportedFilesystemMutation("Scheduling this task can trigger native pipeline routing or project serials.");
+        }
+        fields.status = status;
       }
-      return { description: params.patch.description, tags: params.patch.tags, fields: scalarFields(params.patch.fields, view.configuration) };
-    });
+      return { description, tags, fields, schedulingTimeZone: timeZone };
+    }, Object.keys(params.patch.fields ?? {}).filter(field => schedulingFields.has(field)));
   }
 
   transitionTask(input: unknown) {
     const params = parseToolInput(OperonTransitionTaskSchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
-    return this.edit("operon_transition_task", params, (view, task, timestamp): SimpleTaskEdit & { noChange?: boolean } => {
+    return this.edit("operon_transition_task", params, (view, task, timestamp): ScheduledTaskEdit => {
       const taxonomy = view.configuration.workflow;
       if (view.projectSerials) return unsupportedFilesystemMutation("Configured project serial scopes require Operon's native transition transaction.");
       if (task.source === "file" && view.filePipelineRouting) {
@@ -194,13 +233,15 @@ export class FilesystemOperonMutations {
           (task.source === "file" && view.configuration.automation.fileTaskAutoArchiveEnabled))) {
         return unsupportedFilesystemMutation("This terminal transition can change pinned state or archive a file; use Desktop.");
       }
-      return { checkbox, fields: { status: selected.value,
+      const schedulingTimeZone = hasFilesystemSchedule(undefined, task) ? scheduleTimeZone(view) : undefined;
+      return { checkbox, schedulingTimeZone, fields: { status: selected.value,
         dateCompleted: checkbox === "done" ? task.dates.completed ?? timestamp.slice(0, 10) : null,
         dateCancelled: checkbox === "cancelled" ? task.dates.cancelled ?? timestamp.slice(0, 10) : null } };
     });
   }
 
-  private edit(action: WriteAction, params: Control & { operonId: string }, change: (view: Snapshot, task: OperonTask, timestamp: string) => SimpleTaskEdit & { noChange?: boolean }) {
+  private edit(action: WriteAction, params: Control & { operonId: string }, change: (view: Snapshot, task: OperonTask, timestamp: string) => ScheduledTaskEdit,
+    scheduleFieldOrder: string[] = []) {
     return this.execute(action, params, undefined, (view, content, timestamp, _path, task) => {
       ensureStandalone(view, task!);
       const edit = change(view, task!, timestamp);
@@ -208,16 +249,18 @@ export class FilesystemOperonMutations {
       const next = editTaskSource(content, task!, view.configuration, edit);
       if (next === content) return { content, operonId: task!.operonId, noChange: true };
       edit.fields.datetimeModified = timestamp;
-      return { content: editTaskSource(content, task!, view.configuration, edit), operonId: task!.operonId };
-    });
+      return { content: editTaskSource(content, task!, view.configuration, edit), operonId: task!.operonId,
+        schedulingTimeZone: edit.schedulingTimeZone };
+    }, scheduleFieldOrder);
   }
 
   private async execute(action: WriteAction, params: Control, explicitPath: string | undefined,
-    compile: (view: Snapshot, content: string, timestamp: string, path: string, task?: OperonTask) => { content: string; operonId: string; noChange?: boolean }) {
+    compile: (view: Snapshot, content: string, timestamp: string, path: string, task?: OperonTask) => { content: string; operonId: string; noChange?: boolean; schedulingTimeZone?: string },
+    scheduleFieldOrder: string[] = []) {
     if (!params.dryRun) requireApplyOptIn();
     assertWriteAllowed({ operation: action, action: params.dryRun ? "dry_run" : "apply", allowInGuarded: true, allowInReadonly: params.dryRun });
     const internalKey = journalKey(params.idempotencyKey);
-    const identity = operationDigest({ action, params });
+    const identity = operationDigest({ action, params, ...(scheduleFieldOrder.length > 1 ? { scheduleFieldOrder } : {}) });
     const existing = this.notes.findPlanByIdempotencyKey(internalKey);
     if (existing && existing.idempotencyIdentity !== identity) conflict("This idempotency key is already bound to an Operon request.", "idempotency_key_reused");
     let ref = existing && NOTE_REF + existing.operationId;
@@ -232,8 +275,13 @@ export class FilesystemOperonMutations {
       if (task?.source === "file" && source.content.startsWith("\uFEFF")) {
         throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Operon file tasks require frontmatter without a BOM.", { reasonCode: "malformed-frontmatter" });
       }
-      const timestamp = formatOperonLocalTime(this.now(), process.env.OPTIMIKE_VAULT_TIMEZONE?.trim() || view.provenance.timeZone);
+      const timestamp = formatOperonLocalTime(this.now(), writeTimeZone(view));
       const edit = compile(view, source.content, timestamp, path, task);
+      if (edit.schedulingTimeZone && (source.content.includes("\r") || view.configuration.keys.some(key =>
+          key.enabled && key.sync !== null && (schedulingFields.has(key.canonicalKey) || key.canonicalKey === "dateScheduled") &&
+          key.visiblePropertyName !== key.canonicalKey))) {
+        return unsupportedFilesystemMutation("Timed writes require LF and canonical scheduling field names for native byte parity.");
+      }
       const previewOnly = params.dryRun || edit.noChange === true;
       if (!previewOnly) await this.requireAtomicExchange();
       const projected = parseOperonMarkdown(edit.content, path, view.configuration);
@@ -245,6 +293,7 @@ export class FilesystemOperonMutations {
         projection: { contractVersion: 1, kind: FILESYSTEM_OPERON_PROJECTION, publicIdempotencyKey: params.idempotencyKey,
           intentDigest: identity, proof: { action, operonId: edit.operonId, before: task ? stripOperonTaskProperties(task) : null,
             settingsSignature: view.snapshot.settingsSignature, mutationBinding: view.mutationBinding,
+            ...(edit.schedulingTimeZone ? { schedulingTimeZone: edit.schedulingTimeZone } : {}),
             ...(previewOnly ? { previewOnly: true } : {}), ...(edit.noChange ? { noChange: true } : {}) } },
       }, source.sha256, previewOnly);
       ref = receipt.planRef;
@@ -255,11 +304,16 @@ export class FilesystemOperonMutations {
     if (params.dryRun || sealed.projection!.proof.noChange || previous.phase !== "planned") return this.result(previous, params, Boolean(existing));
     await this.requireAtomicExchange();
     const current = await this.reader.mutationSnapshot();
-    if (sealed.projection!.proof.mutationBinding !== current.mutationBinding) conflict("Operon settings or runtime state changed after planning.");
+    if (!this.matchesMutationBinding(sealed.projection!.proof, current)) conflict("Operon settings or runtime state changed after planning.");
     if (params.operonId) ensureStandalone(current, exactTask(current, params.operonId, params.expectedRevision!));
     else if (current.snapshot.tasks.some(task => task.operonId === sealed.projection!.proof.operonId)) conflict("The new task identity is already in use.");
     const receipt = await this.notes.apply(ref, internalKey);
     return this.result(receipt, params, false);
+  }
+
+  private matchesMutationBinding(proof: Record<string, unknown>, view: Snapshot) {
+    return proof.mutationBinding === view.mutationBinding &&
+      (proof.schedulingTimeZone === undefined || proof.schedulingTimeZone === process.env.OPTIMIKE_VAULT_TIMEZONE?.trim());
   }
 
   private async requireAtomicExchange() {
@@ -312,7 +366,7 @@ export class FilesystemOperonMutations {
     const receipt = await this.notes.recover(ref, sealed.idempotencyKey, "verified", async () => {
       await this.requireAtomicExchange();
       const view = await this.reader.mutationSnapshot();
-      if (view.mutationBinding !== sealed.projection!.proof.mutationBinding) return OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
+      if (!this.matchesMutationBinding(sealed.projection!.proof, view)) return OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
       const beforeTask = OperonTaskSchema.safeParse(sealed.projection!.proof.before);
       if (beforeTask.success) ensureStandalone(view, exactTask(view, beforeTask.data.operonId, beforeTask.data.revision));
       else if (view.snapshot.tasks.some(task => task.operonId === sealed.projection!.proof.operonId)) conflict("The new task identity is already in use.");

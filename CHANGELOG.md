@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support time slots in standalone headless Operon tasks, including exact-path
+  inline creation, slot changes, terminal transitions and saved-filter ordering.
+  Replay the native Obsidian 1.15.1 and Operon 4.6.0 results in UTC and Europe/Paris.
+
 - Add governed filesystem Operon writes for standalone Operon 4.6.0 tasks.
   Create inline tasks and update or transition canonical inline and file
   tasks through the existing tools, with atomic exchange and same-plan

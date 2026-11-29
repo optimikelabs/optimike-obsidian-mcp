@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'scripts/native-oracle/**'
+      - 'scripts/test-operon-headless-writes.mjs'
       - 'src/**'
       - 'package-lock.json'
       - '.github/workflows/native-oracle-fuzz.yml'
@@ -28,3 +29,9 @@ jobs:
       - run: npm run build
       - run: node --test scripts/native-oracle/fuzz/fuzz.test.mjs
       - run: node scripts/native-oracle/fuzz/campaign.mjs --replay --check --dist dist --seed 1729 --seed 2718
+      - name: Replay native Operon time slots
+        run: |
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-utc.json
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-paris.json
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-1729.json 1729
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-2718.json 2718

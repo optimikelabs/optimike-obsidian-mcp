@@ -80,6 +80,12 @@ module.exports = class NativeOracle extends Plugin {
   async capture() {
     const { vault, metadataCache: metadata } = this.app;
     const specification = JSON.parse(await vault.adapter.read(vault.configDir + "/native-oracle-input.json"));
+    if (specification.operon) {
+      const capture = require("/work/vault/.obsidian/plugins/native-oracle/operon-probe.cjs");
+      await this.write({ schemaVersion: 2, status: "captured", obsidianVersion: apiVersion,
+        corpus: specification.corpus, bases: [], notes: {}, operon: await capture(this, specification.operon) });
+      return;
+    }
     await this.waitForMetadata();
 
     const bases = [];

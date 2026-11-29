@@ -36,7 +36,8 @@ const numberOperators: Record<string, (actual: number, target: number) => boolea
   lte: (a, b) => a <= b, gte: (a, b) => a >= b,
   divisible: (a, b) => b !== 0 && a % b === 0, notDivisible: (a, b) => b !== 0 && a % b !== 0,
 };
-const sortFields = new Set(["description", "status", "priority", "checkbox", "dateDue", "dateScheduled", "datetimeModified", "folders"]);
+const timeSlotFields = new Set(["datetimeStart", "datetimeEnd"]);
+const sortFields = new Set(["description", "status", "priority", "checkbox", "dateDue", "dateScheduled", "datetimeModified", "folders", ...timeSlotFields]);
 export function localDate(now: Date, timeZone?: string): string {
   return formatOperonLocalTime(now, timeZone).slice(0, 10);
 }
@@ -91,6 +92,17 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
     if (Object.hasOwn(numberOperators, operator) && target.trim() && Number.isFinite(Number(target))) {
       return task => Number.isFinite(num(task)) && numberOperators[operator](num(task), Number(target));
     }
+  }
+  if (timeSlotFields.has(field)) {
+    const time = (task: OperonTask) => String(read(task) ?? "");
+    if (fieldType === "datetime") {
+      if (operator === "hasAnyValue") return task => Boolean(time(task).trim());
+      if (operator === "hasNoValue") return task => !time(task).trim();
+      if (operator === "dateIs") return task => time(task) === target;
+      if (operator === "before") return task => Boolean(time(task).trim()) && time(task) < target;
+      if (operator === "after") return task => Boolean(time(task).trim()) && time(task) > target;
+    }
+    throw new Error("unsupported time-slot condition");
   }
   if (fieldType === "date" || fieldType === "datetime") {
     const date = (task: OperonTask) => String(read(task) ?? "").slice(0, 10);

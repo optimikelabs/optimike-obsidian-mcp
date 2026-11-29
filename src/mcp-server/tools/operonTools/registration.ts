@@ -362,7 +362,7 @@ export async function registerOperonTools(
     "operon_create_task",
     {
       description: writer
-        ? "Create a standalone inline Operon 4.6.0 task in an explicit existing task.targetPath. Supported scalar fields and portable tags only. dryRun defaults to true; use a new idempotencyKey for apply. Apply requires an atomic exchange backend and OPERON_MUTATIONS_ENABLED=true."
+        ? "Create a standalone inline Operon 4.6.0 task in an explicit existing task.targetPath. Supports portable tags and scalar fields, including local datetimeStart, datetimeEnd and decimal estimate seconds. dryRun defaults to true; use a new idempotencyKey for apply. Apply requires an atomic exchange backend and OPERON_MUTATIONS_ENABLED=true."
         :
         "Create an Operon inline or file task through the loaded engine's supported official API. task.targetPath is the destination Markdown note of an inline task. A file task always goes to Operon's configured file-task folder: do not pass targetPath or targetFolder. targetFolder is legacy-only and rejected by official Developer API V1. fields.related takes Operon task ids; note links go in fields.links. taskFolder is not a supported argument. dateScheduled is reserved for operon_update_periodic_scheduling. dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused. Apply requires the live Bridge and an idempotencyKey; no raw Markdown fallback exists.",
       // Keep business refinements in the service, so their safe diagnostics
@@ -399,7 +399,7 @@ export async function registerOperonTools(
     "operon_update_task",
     {
       description: writer
-        ? "Update one standalone canonical Operon 4.6.0 task in a sealed filesystem plan. Supports inline description or tags, and scalar priority, dateDue or dateStarted. An empty string clears a supported scalar. Datetime scheduling and estimates require Desktop. Use the current filesystem expectedRevision. dryRun defaults to true; use a new idempotencyKey for apply."
+        ? "Update one standalone canonical Operon 4.6.0 task in a sealed filesystem plan. Supports inline description or tags and scalar priority, dateDue, dateStarted, datetimeStart, datetimeEnd and estimate. Use local datetimes and whole seconds as a string. An empty string clears a supported scalar. Updating a time slot can derive other scheduling fields and a configured scheduled status. Use the current filesystem expectedRevision. dryRun defaults to true; use a new idempotencyKey for apply."
         :
         "Change the due date (dateDue, deadline) or other fields of an existing Operon task. Update exactly one ordinary Operon mutation group: description, managed fields/tags, or one unmanaged file property. Do not use this tool for dateScheduled (use operon_update_periodic_scheduling), relationships (use operon_set_relationships), or recurrence fields (use operon_update_recurrence). expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
       inputSchema: mcpSchemaWithPublicValidation(OperonUpdateTaskSchema.shape),

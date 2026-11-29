@@ -237,10 +237,20 @@ reliées à d’autres tâches, ainsi que les transitions susceptibles de décle
 un déplacement, un archivage, un désépinglage ou une mise à jour de la
 numérotation des projets. La création de tâches-fichiers, le routage
 automatique, les modèles, les champs complexes et les propriétés non gérées
-exigent Desktop. Les dates-heures de début et de fin, l’estimation et toute
-mise à jour d’une tâche avec un début ou une fin de créneau enregistrés
-exigent aussi Desktop. Operon peut en déduire une date planifiée, une heure de
-fin et d’autres effets de workflow. Voir les [règles de planification d’Operon 4.6.0](https://github.com/hasanyilmaz/operon/blob/4.6.0/src/core/scheduling-rules.ts).
+exigent Desktop. Une tâche autonome peut stocker, afficher et modifier ses
+dates-heures locales de début et de fin, ainsi que son estimation en secondes
+entières positives. Indiquez une date-heure ISO locale sans décalage, comprise entre 1900 et 2099.
+Transmettez l’estimation en chaîne, jusqu’à 365 jours. Une chaîne vide efface le champ. Une mise
+à jour normalise le créneau même si elle porte uniquement sur la description
+ou les tags inline. Elle peut déduire la date planifiée, l’heure de fin,
+l’estimation et le statut de planification configuré. Les durées restent
+exprimées en secondes écoulées aux changements d’heure. La création inline
+dans une note exacte stocke les champs fournis sans déduire le jour planifié
+ni l’heure de fin, comme le parcours natif. Pour décaler un créneau autonome,
+modifiez son début. Les filtres enregistrés peuvent trier par début ou fin et
+tester l’égalité, la présence ou l’ordre des dates-heures complètes. Les
+écritures horaires exigent des champs canoniques et des lignes en LF.
+
 Les profils de compatibilité signalent aussi cette exigence
 pour l’adoption (conversion des métadonnées Tasks), les notes quotidiennes ou
 hebdomadaires (routage et réalignement), les mises à jour par lot (plusieurs
@@ -249,10 +259,14 @@ agrégats), la récurrence (séries et occurrences suivantes), les déplacements
 les conversions (plusieurs sources).
 
 Après le build, `node scripts/test-operon-headless-writes.mjs` compare les
-octets produits aux captures synthétiques du moteur d’écriture et du
-sérialiseur inline d’Operon 4.6.0. Les captures de tâches-fichiers utilisent le
-substitut YAML des tests amont. `stringifyYaml` d’Obsidian et la parité de bout
-en bout avec Desktop et le Bridge restent à vérifier. Comme Operon, le mode
+écritures synthétiques aux octets enregistrés d’Operon. Les références
+initiales des tâches-fichiers utilisaient le substitut YAML amont. L’oracle
+horaire capture le moteur natif d’Operon 4.6.0 dans Obsidian 1.15.1 sous WSL
+ext4. La CI rejoue les créneaux fixes et générés en UTC et Europe/Paris.
+L’oracle capture aussi la prochaine occurrence, la création dans une note
+quotidienne ou hebdomadaire et le déplacement natif. Ces opérations exigent encore Desktop
+pour leur routage ou leur transaction au-delà de l’écriture sur une note.
+Comme Operon, le mode
 headless refuse un BOM avant le frontmatter d’une tâche-fichier avec
 `malformed-frontmatter`. Il conserve le BOM inline et les fins de ligne
 d’origine. Desktop peut réécrire des lignes modifiées ou du frontmatter en LF.
