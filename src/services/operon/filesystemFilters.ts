@@ -187,7 +187,7 @@ export function compareSavedFilterIdentity(a: OperonTask, b: OperonTask): number
   // File tasks have no source line. Inline source lines are one-based.
   return compareOrdinal(a.path.normalize("NFC"), b.path.normalize("NFC")) ||
     (a.line ?? 0) - (b.line ?? 0) ||
-    compareOrdinal(a.operonId, b.operonId);
+    compareOrdinal(a.operonId, b.operonId) || compareOrdinal(a.path, b.path);
 }
 
 export function compileSavedFilter(

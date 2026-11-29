@@ -382,10 +382,38 @@ try {
   assert.deepEqual(groups, [["child02", "child03", "child04", "root001"], ["child01"]]);
   assert.notDeepEqual(groupSavedFilterTasks([expected[0], ...desktopIndexOrder.slice(0, -1)], compareDue), groups);
   assert.notDeepEqual(groupSavedFilterTasks(desktopIndexOrder.slice(1), compareDue), groups);
-  const sameLine = { ...clock, line: 6, path: "e\u0301.md", operonId: "ident01" };
-  const anotherId = { ...sameLine, path: "\u00e9.md", operonId: "ident02" };
-  assert.equal(compareSavedFilterIdentity(sameLine, anotherId), -1);
-  assert.equal(compareSavedFilterIdentity(anotherId, sameLine), 1);
+  const compareFullOrder = (a, b) => compareDue(a, b) || compareSavedFilterIdentity(a, b);
+  for (const line of [null, 4]) {
+    const nfc = { ...clock, path: "Caf\u00e9.md", line, operonId: "dup0001" };
+    const nfd = { ...nfc, path: "Cafe\u0301.md" };
+    for (const tasks of [[nfc, nfd], [nfd, nfc]]) {
+      assert.deepEqual(tasks.sort(compareFullOrder).map(task => task.path), [nfd.path, nfc.path]);
+    }
+  }
+  // The raw spelling only participates after the Operon ID.
+  const sameLine = { ...clock, line: 6, path: "e\u0301.md", operonId: "ident02" };
+  const anotherId = { ...sameLine, path: "\u00e9.md", operonId: "ident01" };
+  assert.equal(compareSavedFilterIdentity(sameLine, anotherId), 1);
+  assert.equal(compareSavedFilterIdentity(anotherId, sameLine), -1);
+
+  const witnessPaths = ["a.md", "B.md", "\u00e9.md", "e\u0301x.md", "z.md"];
+  const witness = Array.from({ length: 60 }, (_, i) => ({
+    ...clock, path: witnessPaths[i % witnessPaths.length], line: i % 3 ? 1 + (i % 7) : null,
+    operonId: "id" + i, fields: { dateDue: i % 4 ? "2099-01-0" + (i % 2 + 1) : "" },
+  }));
+  const ordered = [...witness].sort(compareFullOrder);
+  const orderedIds = ordered.map(task => task.operonId);
+  assert.deepEqual([...new Set(ordered.map(task => task.fields.dateDue))], ["", "2099-01-01", "2099-01-02"]);
+  let seed = 260;
+  for (let permutation = 0; permutation < 200; permutation++) {
+    const shuffled = [...witness];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = Math.floor(seed / 0x100000000 * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    assert.deepEqual(shuffled.sort(compareFullOrder).map(task => task.operonId), orderedIds);
+  }
   const week = filterSpec({ fieldType: "date", field: "dateDue", operator: "thisWeek" });
   const midnight = new Date("2026-01-04T23:30:00Z");
   const monday = { ...clock, fields: { dateDue: "2026-01-05" } };
