@@ -192,7 +192,8 @@ export class ShadowRunner {
   }
 
   private backoffMs() {
-    return Math.min(900_000, Math.max(1000, this.settings.intervalMs) *
+    const minimum = Math.max(1000, this.settings.intervalMs);
+    return Math.min(Math.max(900_000, minimum), minimum *
       2 ** Math.min(this.consecutiveTimeouts, 10));
   }
 

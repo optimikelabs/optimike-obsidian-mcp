@@ -216,10 +216,13 @@ try {
 
   // No timing race against a fast fake job: a cold Node process cannot handle
   // a call before the zero-delay watchdog is armed in the parent.
-  const short = new ShadowRunner({ vault, roots: [vault], sample: 1, queue: 1, budgetMs: 0, intervalMs: 0 });
+  const longInterval = 3_600_000;
+  const short = new ShadowRunner({ vault, roots: [vault], sample: 1, queue: 1,
+    budgetMs: 0, intervalMs: longInterval });
   cleanup.push(() => short.close());
   const timeout = await short.run(job, isolated);
   assert.equal(timeout.reason, "budget");
+  assert.ok(short.workStatus().backoffMs >= longInterval, "Backoff cannot shorten the configured interval");
   await verifyVaults();
 
   const tasks = ["a", "b", "c"].map((operonId, i) => ({ operonId, path: operonId + ".md", line: 1 + i }));
