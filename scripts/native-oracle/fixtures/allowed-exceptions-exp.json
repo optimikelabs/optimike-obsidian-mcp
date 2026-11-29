@@ -1,0 +1,538 @@
+[
+  {
+    "kind": "mismatch",
+    "surface": "markdown-inventory",
+    "scopes": [
+      "vault"
+    ],
+    "headless": [
+      "Cafe\u0301/Item.md",
+      "Caf\u00e9/Item.md",
+      "Comments.md",
+      "InlineHtml.md",
+      "ObjectProperties.md",
+      "Other.md",
+      "Probe.md",
+      "Projets/Alpha.md",
+      "Projets/Nested/Leaf.md",
+      "Projets2/alpha.md",
+      "Properties.md",
+      "Ready.md",
+      "Target.md",
+      "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
+      "Unicode/Solo/Cafe\u0301 NFD.md"
+    ],
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "note-content",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": "8432ec49fe4efe098b197088dfb289bd5b5c036659b3b5ee978690d2fa9d2689",
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter-key",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "bounded-body-links",
+    "scopes": [
+      "Comments.md"
+    ],
+    "headless": [
+      {
+        "displayText": "AfterBlank",
+        "kind": "link",
+        "link": "AfterBlank",
+        "original": "[[AfterBlank]]",
+        "position": {
+          "end": {
+            "col": 14,
+            "line": 3,
+            "offset": 83
+          },
+          "start": {
+            "col": 0,
+            "line": 3,
+            "offset": 69
+          }
+        }
+      },
+      {
+        "displayText": "AfterBlock",
+        "kind": "link",
+        "link": "AfterBlock",
+        "original": "[[AfterBlock]]",
+        "position": {
+          "end": {
+            "col": 17,
+            "line": 7,
+            "offset": 121
+          },
+          "start": {
+            "col": 3,
+            "line": 7,
+            "offset": 107
+          }
+        }
+      },
+      {
+        "displayText": "AfterStray",
+        "kind": "link",
+        "link": "AfterStray",
+        "original": "[[AfterStray]]",
+        "position": {
+          "end": {
+            "col": 23,
+            "line": 1,
+            "offset": 67
+          },
+          "start": {
+            "col": 9,
+            "line": 1,
+            "offset": 53
+          }
+        }
+      },
+      {
+        "displayText": "CrossLineFirst",
+        "kind": "link",
+        "link": "CrossLineFirst",
+        "original": "[[CrossLineFirst]]",
+        "position": {
+          "end": {
+            "col": 26,
+            "line": 9,
+            "offset": 149
+          },
+          "start": {
+            "col": 8,
+            "line": 9,
+            "offset": 131
+          }
+        }
+      },
+      {
+        "displayText": "CrossLineSecond",
+        "kind": "link",
+        "link": "CrossLineSecond",
+        "original": "[[CrossLineSecond]]",
+        "position": {
+          "end": {
+            "col": 19,
+            "line": 10,
+            "offset": 169
+          },
+          "start": {
+            "col": 0,
+            "line": 10,
+            "offset": 150
+          }
+        }
+      },
+      {
+        "displayText": "CrossLineThird",
+        "kind": "link",
+        "link": "CrossLineThird",
+        "original": "[[CrossLineThird]]",
+        "position": {
+          "end": {
+            "col": 41,
+            "line": 10,
+            "offset": 191
+          },
+          "start": {
+            "col": 23,
+            "line": 10,
+            "offset": 173
+          }
+        }
+      },
+      {
+        "displayText": "Other",
+        "kind": "link",
+        "link": "Other",
+        "original": "[[Other]]",
+        "position": {
+          "end": {
+            "col": 43,
+            "line": 0,
+            "offset": 43
+          },
+          "start": {
+            "col": 34,
+            "line": 0,
+            "offset": 34
+          }
+        }
+      },
+      {
+        "displayText": "Target",
+        "kind": "link",
+        "link": "Target",
+        "original": "[[Target]]",
+        "position": {
+          "end": {
+            "col": 10,
+            "line": 0,
+            "offset": 10
+          },
+          "start": {
+            "col": 0,
+            "line": 0,
+            "offset": 0
+          }
+        }
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "body-links",
+    "scopes": [
+      "Comments.md"
+    ],
+    "headless": [
+      {
+        "displayText": "AfterBlank",
+        "kind": "link",
+        "link": "AfterBlank",
+        "original": "[[AfterBlank]]"
+      },
+      {
+        "displayText": "AfterBlock",
+        "kind": "link",
+        "link": "AfterBlock",
+        "original": "[[AfterBlock]]"
+      },
+      {
+        "displayText": "AfterStray",
+        "kind": "link",
+        "link": "AfterStray",
+        "original": "[[AfterStray]]"
+      },
+      {
+        "displayText": "CrossLineFirst",
+        "kind": "link",
+        "link": "CrossLineFirst",
+        "original": "[[CrossLineFirst]]"
+      },
+      {
+        "displayText": "CrossLineSecond",
+        "kind": "link",
+        "link": "CrossLineSecond",
+        "original": "[[CrossLineSecond]]"
+      },
+      {
+        "displayText": "CrossLineThird",
+        "kind": "link",
+        "link": "CrossLineThird",
+        "original": "[[CrossLineThird]]"
+      },
+      {
+        "displayText": "Other",
+        "kind": "link",
+        "link": "Other",
+        "original": "[[Other]]"
+      },
+      {
+        "displayText": "Target",
+        "kind": "link",
+        "link": "Target",
+        "original": "[[Target]]"
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "unresolved-targets",
+    "scopes": [
+      "Comments.md"
+    ],
+    "headless": {
+      "AfterBlank": 1,
+      "AfterBlock": 1,
+      "AfterStray": 1,
+      "CrossLineFirst": 1,
+      "CrossLineSecond": 1,
+      "CrossLineThird": 1
+    },
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "bounded-body-links",
+    "scopes": [
+      "InlineHtml.md"
+    ],
+    "headless": [],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "body-links",
+    "scopes": [
+      "InlineHtml.md"
+    ],
+    "headless": [],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "unresolved-targets",
+    "scopes": [
+      "InlineHtml.md"
+    ],
+    "headless": {},
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "bounded-property-links",
+    "scopes": [
+      "ObjectProperties.md"
+    ],
+    "headless": [
+      {
+        "displayText": "Target",
+        "key": "obj",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "objlist",
+        "link": "Target",
+        "original": "[[Target]]"
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "property-links",
+    "scopes": [
+      "ObjectProperties.md"
+    ],
+    "headless": [
+      {
+        "displayText": "Target",
+        "key": "obj",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "objlist",
+        "link": "Target",
+        "original": "[[Target]]"
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "bounded-property-links",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": [
+      {
+        "displayText": "",
+        "key": "empty",
+        "link": "",
+        "original": "[[]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "items",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "single",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "surrounded",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target]], [[Other",
+        "key": "items",
+        "link": "Target]], [[Other",
+        "original": "[[Target]], [[Other]]"
+      },
+      {
+        "displayText": "Target]], [[Other",
+        "key": "multiple",
+        "link": "Target]], [[Other",
+        "original": "[[Target]], [[Other]]"
+      },
+      {
+        "displayText": "alias",
+        "key": "items",
+        "link": "Other",
+        "original": "[[Other|alias]]"
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "property-links",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": [
+      {
+        "displayText": "",
+        "key": "empty",
+        "link": "",
+        "original": "[[]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "items",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "single",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target",
+        "key": "surrounded",
+        "link": "Target",
+        "original": "[[Target]]"
+      },
+      {
+        "displayText": "Target]], [[Other",
+        "key": "items",
+        "link": "Target]], [[Other",
+        "original": "[[Target]], [[Other]]"
+      },
+      {
+        "displayText": "Target]], [[Other",
+        "key": "multiple",
+        "link": "Target]], [[Other",
+        "original": "[[Target]], [[Other]]"
+      },
+      {
+        "displayText": "alias",
+        "key": "items",
+        "link": "Other",
+        "original": "[[Other|alias]]"
+      }
+    ],
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "resolved-targets",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": {
+      "Target.md": 3,
+      "Other.md": 1,
+      "Properties.md": 1
+    },
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "backlinks",
+    "scopes": [
+      "Target.md"
+    ],
+    "headless": {
+      "Comments.md": 1,
+      "ObjectProperties.md": 2,
+      "Other.md": 1,
+      "Properties.md": 3
+    },
+    "rationale": "Known pre-parity link observation on exp before the native metadata corrections."
+  },
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/root-only.base#Rows",
+      "Bases/path-ne-nfc.base#Rows",
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfc.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-eq-nfc.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/standalone-ne-nfc.base#Rows",
+      "Bases/unicode-folder.base#Rows",
+      "Bases/unicode-nbsp-path.base#Rows",
+      "Bases/unicode-space-path.base#Rows",
+      "Bases/path-case.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/folder-boundary.base#Rows",
+      "Bases/ext-bare.base#Rows",
+      "Bases/ext-dot.base#Rows",
+      "Bases/ext-case.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "These persisted views require Desktop on exp."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-row-selector",
+    "scopes": [
+      null
+    ],
+    "reason": "row-selector-absent",
+    "rationale": "Persisted Bases require Desktop and this build has no governed selector adapter."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-frontmatter",
+    "scopes": [
+      null
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "Persisted Bases require Desktop and this build has no governed selector adapter."
+  }
+]

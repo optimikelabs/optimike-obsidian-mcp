@@ -107,7 +107,9 @@ module.exports = class NativeOracle extends Plugin {
         unresolved: metadata.unresolvedLinks[file.path],
       }];
     }));
+    const rename = specification.rename && await this.renameProbe(specification.rename);
     await this.write({
+      ...(rename && { rename }),
       schemaVersion: 2,
       status: "captured",
       obsidianVersion: apiVersion,
@@ -117,6 +119,22 @@ module.exports = class NativeOracle extends Plugin {
       notes,
       bases,
     });
+  }
+
+  async renameProbe({ from, to, dependent }) {
+    const { vault, fileManager } = this.app;
+    const source = vault.getFileByPath(from);
+    const note = vault.getFileByPath(dependent);
+    if (!source || !note || vault.getFileByPath(to) || vault.getConfig("alwaysUpdateLinks") !== true) {
+      throw Object.assign(new Error("Unexpected rename fixture"), { captureReason: "rename-fixture-invalid" });
+    }
+    const before = await vault.read(note);
+    await fileManager.renameFile(source, to);
+    await this.waitForMetadata();
+    if (vault.getFileByPath(from) || !vault.getFileByPath(to)) {
+      throw Object.assign(new Error("Desktop did not rename the target"), { captureReason: "rename-not-observed" });
+    }
+    return { from, to, dependent, before, after: await vault.read(note) };
   }
 
   async readBase(path) {

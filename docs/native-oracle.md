@@ -70,3 +70,9 @@ The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.
 On the main baseline, the cache preserves both disk names and serves the composed file's text and properties for the NFC path. It serializes the bare date as a timestamp. The local Bases query follows its legacy Markdown scan contract. The headless link index and strict row selector are absent from that build.
 
 The headless metadata fixes in [#258](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/258) address the link and date differences. Replay can compare a build from that branch or a selector build against the same capture.
+
+## Integration replay and rename probe
+
+The replay workflow accepts two exact exception profiles for the original fixture. The exp profile records each persisted Bases refusal by view, marks Bases row properties unavailable and pins the pre-correction link outputs. An unexpected or stale entry fails the selected profile.
+
+Run the synthetic rename capture with the usual Linux launcher arguments and the additional flag `--rename-probe`. `fixtures/rename-links-1.15.1.json` records the metadata before rename and the source note before and after `FileManager.renameFile` with automatic link updates. Desktop updates the links in comments, inline HTML, a YAML list and a nested YAML object. It also reformats the frontmatter.

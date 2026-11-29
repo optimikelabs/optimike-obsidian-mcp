@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { bases, corpusDigest, corpusId, files, pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
+import { renameProbe } from "./rename-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -33,7 +34,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive) {
+async function provision(work, archive, { bases, corpusId, files, rename }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -43,7 +44,8 @@ async function provision(work, archive) {
   });
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename });
+  if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
     await mkdir(dirname(target), { recursive: true });
@@ -70,9 +72,10 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    out: { type: "string" }, "rename-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
+  const corpus = values["rename-probe"] ? renameProbe : { bases, corpusId, corpusDigest, files };
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
   const localRoot = await realpath(root);
@@ -100,23 +103,23 @@ async function main() {
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await provision(work, values.deb && resolve(values.deb));
+    await provision(work, values.deb && resolve(values.deb), corpus);
     const child = spawn("/usr/bin/bwrap", args, { env: clean, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
     if (capture.status === "capture-failed") {
       throw new Error("Desktop capture failed: " + capture.reason);
     }
-    if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpusId) {
+    if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpus.corpusId) {
       throw new Error("Desktop capture missing or observed an unexpected version");
     }
-    capture.corpusDigest = corpusDigest;
+    capture.corpusDigest = corpus.corpusDigest;
     capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {
       env: clean, encoding: "utf8",
     }).trim();
     capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
-    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${bases.length} Bases views on Obsidian ${pinnedVersion}.`);
+    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${corpus.bases.length} Bases views on Obsidian ${pinnedVersion}.`);
   } finally {
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
