@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
+import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions, verifyReplayProfile } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
@@ -14,6 +15,24 @@ function compareNote(path, note) {
     { inventory: [path], notes: { [path]: note }, hasLinks: !!note.links, hasSelector: true },
   );
 }
+
+test("a normalized path collision is recorded as an explicit read refusal", () => {
+  const path = "Caf\u00e9/Item.md";
+  const reason = "path_normalization_collision";
+  const report = compareNote(path, { status: "refused", reason });
+  assert.deepEqual(report.mismatches, []);
+  assert.deepEqual(report.refusals, [{ surface: "note-content", scope: path, reason }]);
+});
+
+test("Desktop matches a narrow no-break space as an ordinary space and preserves figure and ideographic spaces", () => {
+  const spaces = JSON.parse(readFileSync(new URL("./fixtures/path-spaces-1.15.1.json", import.meta.url), "utf8"));
+  validateCapture(spaces, pathSpacesProbe);
+  assert.deepEqual(spaces.bases.map(view => view.paths), [
+    [], ["Spaces/202FA B.md"],
+    ["Spaces/2007A\u2007B.md"], [],
+    ["Spaces/3000A\u3000B.md"], [],
+  ]);
+});
 
 test("even with the right path, the other disk spelling fails content and property comparison", () => {
   const path = "Caf\u00e9/Item.md";
@@ -176,7 +195,7 @@ test("unavailable Bases row properties allow only the recorded refusal reason", 
 });
 
 test("the main replay rejects an exact exp report and names the missing row", async () => {
-  const profile = JSON.parse(readFileSync(new URL("./fixtures/allowed-exceptions-exp.json", import.meta.url), "utf8"));
+  const profile = JSON.parse(readFileSync(new URL("./fixtures/allowed-exceptions-identity.json", import.meta.url), "utf8"));
   const report = { mismatches: [], refusals: [], unavailable: [] };
   for (const { kind, surface, scopes, reason, headless } of profile) {
     for (const scope of scopes) {

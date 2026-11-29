@@ -11,6 +11,12 @@ import type {
 
 export const FILESYSTEM_OPERON_PROJECTION = "operon.filesystem.mutation";
 
+// Retain the exact child rows still referenced by the sealed batch.
+export const BASE_BATCH_CHILD_OWNER = `SELECT 1 FROM obsidian_note_replace_plans AS parent
+      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')
+        AND EXISTS (SELECT 1 FROM json_each(parent.payload_json, '$.projection.proof.rows') AS sealed
+          WHERE json_extract(sealed.value, '$.operationId') = obsidian_note_replace_plans.operation_id)`;
+
 export const HEADLESS_RETENTION_STATES = `(status IN ('committed', 'conflict', 'rejected', 'failed', 'expired') OR (
   status = 'outcome_unknown'
   AND json_type(payload_json, '$.filesystem.divergentObservation') IS NOT NULL
@@ -93,6 +99,7 @@ export type ObsidianNoteReplacePlan = {
     publicationConfirmed?: true;
     localStage?: true;
     localStageMode?: "exchange" | "legacy";
+    stagedDiskPath?: string;
     backupVerified?: true;
     witnessesCleaned?: true;
     exchangeRollback?: { identity: string; sha256: string; bytesBase64: string };
@@ -921,9 +928,9 @@ export class ObsidianNoteReplaceJournal {
   }
 
   recordFilesystemStage(operationId: string, attemptId: string, stagedIdentity: string, stagedSha256: string,
-    stagedContent?: string, localStageMode?: "exchange" | "legacy"): void {
+    stagedContent?: string, localStageMode?: "exchange" | "legacy", stagedDiskPath?: string): void {
     this.updateFilesystemAttempt(operationId, attemptId, { stagedIdentity, stagedSha256, stagedContent,
-      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode }) });
+      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode, stagedDiskPath }) });
   }
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {
@@ -1344,13 +1351,16 @@ export class ObsidianNoteReplaceJournal {
     const expired = this.plannedRetentionMs === 0 ? { changes: 0 } : this.db.prepare(`UPDATE obsidian_note_replace_plans
       SET status = 'expired', updated_at = ?,
           payload_json = json_set(payload_json, '$.status', 'expired', '$.updatedAt', ?, '$.nextContent', '')
-      WHERE status = 'planned' AND created_at < ?`).run(expiredAt, expiredAt, new Date(now - this.plannedRetentionMs).toISOString());
+      WHERE status = 'planned' AND created_at < ?
+        AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER} AND parent.status IN ('applying', 'outcome_unknown'))`)
+      .run(expiredAt, expiredAt, new Date(now - this.plannedRetentionMs).toISOString());
     this.db.prepare(`DELETE FROM obsidian_note_replace_runtime_leases
       WHERE expires_at IS NOT NULL AND expires_at <= ?`).run(expiredAt);
     const result = this.db
       .prepare(
         `DELETE FROM obsidian_note_replace_plans
          WHERE status IN ('committed', 'conflict', 'rejected', 'failed', 'expired')
+           AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER})
            AND json_type(payload_json, '$.filesystem') IS NULL
            AND updated_at < ?`,
       )
@@ -1375,7 +1385,7 @@ export class ObsidianNoteReplaceJournal {
   private purgeFilesystemPlans(cutoff: string): boolean {
     if (!this.filesystemWitnessesAbsent) return false;
     const rows = this.db.prepare(`SELECT operation_id, payload_json FROM obsidian_note_replace_plans
-      WHERE updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
+      WHERE NOT EXISTS (${BASE_BATCH_CHILD_OWNER}) AND updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
       AND ${HEADLESS_RETENTION_STATES}`)
       .all(cutoff) as Array<{ operation_id: string; payload_json: string }>;
     const remove = this.db.prepare("DELETE FROM obsidian_note_replace_plans WHERE operation_id = ? AND payload_json = ?");

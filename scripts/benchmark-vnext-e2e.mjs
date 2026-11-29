@@ -141,6 +141,10 @@ const live = {
 };
 const cache = {
   isReady: () => true,
+  getPathNormalizationCollision: () => undefined,
+  getDiskPath: () => undefined,
+  isFilesystemBacked: () => false,
+  getPathNormalizationCollisions: () => [],
   findMatchingPath: (p) => (files.has(clean(p)) ? clean(p) : undefined),
   getEntriesByPrefix(prefix) {
     const p = clean(prefix);

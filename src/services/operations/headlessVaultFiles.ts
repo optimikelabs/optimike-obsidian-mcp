@@ -7,8 +7,10 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
+import { normalizeVaultPathIdentity, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-export const foldedPath = (value: string) => value.normalize("NFC").toLowerCase();
+export const foldedPath = (value: string) => normalizeVaultPathIdentity(value).toLowerCase();
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
 export function filesystemConflict(message: string, reasonCode = "headless_plan_stale"): never {
@@ -62,7 +64,7 @@ export function readVaultAppSettings(root: string) {
 export function vaultBinding(root: string) {
   const canonical = realpathSync(root);
   const { dev, ino } = lstatSync(canonical, { bigint: true });
-  return { canonical, fingerprint: sha256(JSON.stringify([foldedPath(canonical), String(dev), String(ino)])) };
+  return { canonical, fingerprint: sha256(JSON.stringify([canonical.normalize("NFC").toLowerCase(), String(dev), String(ino)])) };
 }
 
 function hashFile(fd: number): string {
@@ -156,27 +158,7 @@ export function startProbeCleanup(root: string): Promise<void> {
 }
 
 export class HeadlessVaultFiles {
-  private directories = new Map<string, { signature: string; entries: Map<string, string[]> }>();
   constructor(readonly root: string) {}
-
-  private siblings(directory: string, name: string): string[] {
-    const stat = lstatSync(directory, { bigint: true });
-    if (!stat.isDirectory() || stat.isSymbolicLink()) filesystemConflict("The parent directory changed.");
-    const signature = [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join(":");
-    let cached = this.directories.get(directory);
-    if (cached?.signature !== signature) {
-      const entries = new Map<string, string[]>();
-      for (const entry of readdirSync(directory)) {
-        const key = foldedPath(entry);
-        const group = entries.get(key) ?? [];
-        group.push(entry);
-        entries.set(key, group);
-      }
-      cached = { signature, entries };
-      this.directories.set(directory, cached);
-    }
-    return cached.entries.get(foldedPath(name)) ?? [];
-  }
 
   probeHardLinks(source: string, destination: string, allowMissingParents: boolean): void {
     const original = this.locate(source);
@@ -256,25 +238,24 @@ export class HeadlessVaultFiles {
     } catch (error) { if (!missing(error)) throw error; }
   }
 
-  // Check every component and its exact spelling, including Windows junctions.
-  // Reject folded siblings rather than relying on OS-specific case behavior.
-  locate(relative: string, allowMissingParents = false): string {
+  // Use the shared path identity on every live directory listing.
+  locate(relative: string, allowMissingParents = false, moveDestination = false): string {
     const parts = safeRelativePath(relative, true).split("/");
     let current = this.root;
     for (const [index, name] of parts.entries()) {
-      let variants: string[];
-      try { variants = this.siblings(current, name); }
-      catch (error) {
-        if (allowMissingParents && missing(error)) return path.join(current, ...parts.slice(index));
-        throw error;
-      }
-      current = path.join(current, name);
-      if (!variants.length) {
-        if (index === parts.length - 1 || allowMissingParents) return path.join(current, ...parts.slice(index + 1));
+      const names = readdirSync(current);
+      const physical = uniqueVaultDiskName(names, name);
+      if (physical === undefined) {
+        // A case-only alias is still not a safe move destination.
+        if (names.some(entry => foldedPath(entry) === foldedPath(name))) {
+          filesystemConflict("Use the exact case of the existing vault path.",
+            moveDestination && index === parts.length - 1 ? "headless_destination_exists" : "headless_note_path_spelling");
+        }
+        if (index === parts.length - 1 || allowMissingParents) return path.join(current, ...parts.slice(index));
         throw new McpError(BaseErrorCode.NOT_FOUND, "The parent folder must already exist.",
           { reasonCode: "headless_parent_missing" });
       }
-      if (variants.length !== 1 || variants[0] !== name) filesystemConflict("The vault path has a case or Unicode collision.");
+      current = path.join(current, physical);
       const stat = lstatSync(current);
       if (stat.isSymbolicLink() || (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile())) {
         filesystemConflict("The vault path is not a regular file in ordinary directories.");

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { isBaseRowsPatchPlanInput } from "./tools/baseRowsPatchTools/index.js";
 import {
   currentInstructionRules,
   evaluateReader,
@@ -74,6 +75,8 @@ export interface VaultInstructionsRuntime {
   resolveOperonFileTaskFolder?: () => Promise<string | undefined>;
   /** Headless: refresh the cached copy of an instruction file before a read. */
   refreshCachedInstructionFile?: (vaultPath: string) => Promise<void>;
+  /** Refuse a known disk collision before asking the caller to read rules. */
+  assertWritablePathIdentity?: (vaultPath: string) => Promise<void>;
   probeOptions?: Omit<InstructionProbeOptions, "limiter">;
   /** Process-wide probe budget; one is created per runtime when absent. */
   probeLimiter?: InstructionProbeLimiter;
@@ -151,6 +154,10 @@ function planTargets(
   runtime: VaultInstructionsRuntime,
 ): TargetSpec {
   switch (family) {
+    case "bases_rows_patch":
+      if (!isBaseRowsPatchPlanInput(p)) return { kind: "read" }; // The handler rejects invalid input before planning.
+      return Array.isArray(p.rows) ? explicit(p.rows.flatMap((item: Params) => file(item?.path)), p.rows.length)
+        : explicit(file(p.path), 1);
     case "obsidian_note_move":
       return explicit([...file(p.sourcePath), ...file(p.destinationPath)], 2);
     case "asset_import":
@@ -824,6 +831,9 @@ async function gateWrite(
     unresolvedHint = resolution.hint;
   } else {
     targets = resolution.targets;
+    for (const target of targets) {
+      if (target.path) await runtime.assertWritablePathIdentity?.(target.path);
+    }
   }
 
   // Enforce: a plan that cannot be sealed could never be applied.

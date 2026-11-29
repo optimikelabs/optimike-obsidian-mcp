@@ -5,6 +5,7 @@ import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../frontmatterPatchCompiler.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
+import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 
 const property = z.string().max(128)
@@ -68,12 +69,12 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
     ]) {
       const directory = folder?.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
       if (directory && (posix.normalize(directory) !== directory || directory.split("/").includes(".."))) unavailable();
-      if (directory) templateFolders.push(directory);
+      if (directory) templateFolders.push(normalizeVaultPathIdentity(directory));
     }
     const rules = fdm.filterRules.split(/\r?\n/u).map(line => line.trim())
       .filter(line => line && !line.startsWith("#")).map(line => {
         const negated = line.startsWith("!");
-        const pattern = (negated ? line.slice(1) : line).trim();
+        const pattern = normalizeVaultPathIdentity((negated ? line.slice(1) : line).trim());
         if (!pattern) return undefined;
         const matches = /[*?[{]/u.test(pattern) ? picomatch(pattern) :
           (path: string) => path === pattern || path.startsWith(pattern.endsWith("/") ? pattern : pattern + "/");
@@ -82,7 +83,8 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
     return {
       digest: operationDigest({ fdm, templateFolders, timezone: processTimezone }),
       keys, fdm,
-      managed(path: string) {
+      managed(relativePath: string) {
+        const path = normalizeVaultPathIdentity(relativePath);
         if (posix.basename(path).toLowerCase() === "canvas.md") return false;
         if (templateFolders.some(folder => path.startsWith(folder + "/"))) return false;
         let excluded = false;

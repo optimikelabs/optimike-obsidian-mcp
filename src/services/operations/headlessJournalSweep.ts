@@ -3,16 +3,16 @@ import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, r
 import path from "node:path";
 import sqlite, { type DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
 import {
   exchangeProbeName, filesystemJournalPath, filesystemLockDirectory, filesystemPathLock, filesystemProbeLock,
   PathLocks, vaultIdentity,
 } from "./filesystemNoteBackend.js";
-import { HEADLESS_RETENTION_STATES, NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
-import { headlessWitnesses } from "./headlessJournalWitnesses.js";
+import { BASE_BATCH_CHILD_OWNER, HEADLESS_RETENTION_STATES, NOTE_REPLACE_TERMINAL_RETENTION_MS, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+import { headlessWitnessNotePath, headlessWitnesses } from "./headlessJournalWitnesses.js";
 
 const terminalRows = `${HEADLESS_RETENTION_STATES}
+  AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER})
   AND updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
   AND json_extract(payload_json, '$.bindingFingerprint') = ?`;
 const probeMinAgeMs = 24 * 60 * 60 * 1000;
@@ -83,7 +83,7 @@ function terminalCandidate(target: SweepTarget, row: Row): Candidate | undefined
   const proof = plan.filesystem;
   if (proof.localStage && proof.divergentObservation !== undefined && !proof.witnessesCleaned) return;
   let relative: string, artifacts: readonly Pick<Artifact, "area" | "name">[];
-  try { relative = nativeNotePath(plan.path); artifacts = headlessWitnesses(relative, id); } catch { return; }
+  try { relative = headlessWitnessNotePath(plan); artifacts = headlessWitnesses(relative, id); } catch { return; }
   const parent = path.dirname(relative);
   const noteDir = path.join(target.root, parent);
   const removedDir = target.journal + ".removed";

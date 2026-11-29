@@ -313,6 +313,18 @@ async function testSweep() {
     const settled = make("Settled.md", "settled-divergence", before, false, historical);
     const pending = make("Still recoverable.md", "outcome_unknown", before, false, historical);
     for (const row of [expired, settled, pending]) rmSync(row.witness);
+    const logical = "Caf\u00e9 Folder/Note.md";
+    const physical = "Cafe\u0301 Folder/Note.md";
+    mkdirSync(path.join(vault, path.dirname(physical)));
+    const aliasPlan = historical.create({ path: logical, idempotencyKey: logical, requestDigest: digest,
+      beforeSha256: digest, afterSha256: digest, nextContent: "Stage", bindingFingerprint: binding,
+      filesystem: { policyDigest: digest, beforeContent: before } });
+    const aliasApplying = historical.transition(aliasPlan.operationId, ["planned"], "applying");
+    historical.recordFilesystemStage(aliasPlan.operationId, aliasApplying.executionOwner.attemptId,
+      "fixture-staged", digest, before, "exchange", physical);
+    historical.commitAfterVerifiedProof(aliasPlan.operationId, ["applying"]);
+    const aliasWitness = path.join(vault, path.dirname(physical), `.mcp-write-${aliasPlan.operationId}.tmp`);
+    writeFileSync(aliasWitness, before);
     historical.close();
     const retention = new ObsidianNoteReplaceJournal(retentionPath, {
       filesystemWitnessesAbsent: plan => headlessWitnessesAbsent(vault, retentionPath, plan),
@@ -323,7 +335,11 @@ async function testSweep() {
       assert.equal(retention.get(keptWitness.id)?.status, "committed");
       assert.equal(readFileSync(keptWitness.witness, "utf8"), before);
       assert.equal(retention.get(pending.id)?.status, "outcome_unknown");
+      assert.equal(retention.get(aliasPlan.operationId)?.status, "committed", "Keep a witness at the recorded physical spelling");
     } finally { retention.close(); }
+    const aliasPreview = await sweepHeadlessJournal(vault, retentionPath);
+    assert.ok(aliasPreview.entries.some(entry => entry.id === aliasPlan.operationId && entry.files.length === 1),
+      "List the staged physical witness in the sweep");
     console.log("PASS: headless journal sweep previews, preserves recoverable and locked work, and resumes safely after a crash");
   } finally {
     if (holder?.connected) {

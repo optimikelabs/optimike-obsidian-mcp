@@ -43,7 +43,7 @@ export const TOOL_SEARCH_HINTS: Readonly<Record<string, string>> = {
   bases_list: "show database views",
   bases_query: "show, filter, sort view rows",
   bases_create_plan: "new database table view",
-  bases_rows_patch_plan: "change property value, one entry, view",
+  bases_rows_patch_plan: "change property value, view, sixteen-item headless batch",
   bases_formula_patch_plan: "add, change, delete computed column",
   bases_config_patch_plan: "edit: add, change views, filters, sorting, columns",
 

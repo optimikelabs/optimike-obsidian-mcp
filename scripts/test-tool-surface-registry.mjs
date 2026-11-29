@@ -111,7 +111,7 @@ assert.deepEqual([...governedFamilies.keys()].sort(), [
 for (const [family, entries] of governedFamilies) {
   assert.deepEqual(
     entries.map((entry) => entry.lifecycleRole).sort(),
-    ["note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family)
+    ["note-create", "base-create", "canvas-create", "asset-import"].includes(family)
       ? ["apply", "plan", "status"]
       : expectedLifecycleRoles,
     `${family} must expose its complete declared lifecycle`,
@@ -121,6 +121,14 @@ for (const [family, entries] of governedFamilies) {
     1,
     `${family} lifecycle must stay in one group`,
   );
+  if (family === "base-rows") {
+    for (const entry of entries) {
+      assert.deepEqual([...entry.registrationModes].sort(), entry.lifecycleRole === "recover"
+        ? ["headless-filesystem", "headless-guarded"]
+        : ["headless-filesystem", "headless-guarded", "hybrid-live", "live"]);
+    }
+    continue;
+  }
   const headlessFileOperation = family === "note-move" || family === "note-delete";
   if (headlessFileOperation) {
     for (const entry of entries) {

@@ -761,8 +761,14 @@ async function integration() {
       ["recreated-before-link", 0, "outcome_unknown", interference],
       ["edit-displaced-after-link", 0, "outcome_unknown", published],
     ]) {
-      await writeFile(path.join(vault, interrupted), initial);
-      const planned = await call(first, "note_replace_plan", { path: interrupted, nextContent: published, idempotencyKey: mode });
+      const diskPath = mode === "crash-before-status" ? "Archive/Cafe\u0301.md" : interrupted;
+      const requestedPath = diskPath.normalize("NFC");
+      await writeFile(path.join(vault, diskPath), initial);
+      const aliases = async () => (await readdir(archive))
+        .filter(name => name.normalize("NFC") === path.basename(requestedPath));
+      const beforeNames = await aliases();
+      assert.equal(beforeNames.length, 1);
+      const planned = await call(first, "note_replace_plan", { path: requestedPath, nextContent: published, idempotencyKey: mode });
       await inject(mode, planned.planRef, mode, exit);
       if (mode === "crash-after-displacement") {
         await assert.rejects(read(interrupted), { code: "ENOENT" });
@@ -771,14 +777,15 @@ async function integration() {
         assert.equal((await call(restarted, "note_replace_status", { planRef: planned.planRef })).outcome, "conflict");
       }
       if (mode === "crash-before-status") {
-        await assert.rejects(read(interrupted), { code: "ENOENT" });
+        await assert.rejects(read(diskPath), { code: "ENOENT" });
         assert.equal((await call(second, "note_replace_status", { planRef: planned.planRef })).outcome, "conflict");
-        assert.equal(await read(interrupted), initial, "First status restores the displaced note");
+        assert.equal(await read(diskPath), initial, "First status restores the displaced note at its original spelling");
+        assert.deepEqual(await aliases(), beforeNames, "Recovery preserves the one physical directory entry");
       }
       const recovered = await call(second, "note_replace_recover", { planRef: planned.planRef, idempotencyKey: mode });
       assert.equal(recovered.outcome, outcome, mode);
       assert.equal(recovered.recoveryAllowed, false, mode);
-      assert.equal(await read(interrupted), bytes, mode);
+      assert.equal(await read(diskPath), bytes, mode);
       assert.equal(await witnessCount(), 0, mode);
     }
 

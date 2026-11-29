@@ -1,0 +1,76 @@
+[
+  {
+    "kind": "refusal",
+    "surface": "note-content",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "reason": "path_normalization_collision",
+    "rationale": "Headless refuses to choose between two disk entries with the same vault identity."
+  },
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/root-only.base#Rows",
+      "Bases/path-ne-nfc.base#Rows",
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfc.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-eq-nfc.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/standalone-ne-nfc.base#Rows",
+      "Bases/unicode-folder.base#Rows",
+      "Bases/unicode-nbsp-path.base#Rows",
+      "Bases/unicode-space-path.base#Rows",
+      "Bases/path-case.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/folder-boundary.base#Rows",
+      "Bases/ext-bare.base#Rows",
+      "Bases/ext-dot.base#Rows",
+      "Bases/ext-case.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "The local query does not evaluate the persisted view."
+  },
+  {
+    "kind": "refusal",
+    "surface": "base-row-selector",
+    "scopes": [
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
+    ],
+    "reason": "base_row_selection_requires_desktop",
+    "rationale": "The write selector refuses an unsupported view or literal."
+  },
+  {
+    "kind": "refusal",
+    "surface": "base-row-selector",
+    "scopes": [
+      "Bases/ext-bare.base#Rows"
+    ],
+    "reason": "path_normalization_collision",
+    "rationale": "The selected rows would include an ambiguous disk path."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-frontmatter",
+    "scopes": [
+      null
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "The refused local queries expose no row properties."
+  }
+]

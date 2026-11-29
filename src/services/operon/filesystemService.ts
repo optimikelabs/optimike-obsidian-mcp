@@ -184,7 +184,9 @@ export class FilesystemOperonService {
     const start = this.provenance();
     const metadataGeneration = this.cache.getMetadataGeneration();
     for (const entry of this.cache.getEntriesByPrefix()) {
-      const path = entry.path.replace(/^\//u, "");
+      if (entry.normalizationCollision) continue;
+      // Keep Operon's source locator spelling. Writes still use the shared identity guard.
+      const path = (entry.diskPath ?? entry.path).replace(/^\//u, "");
       if (path.split("/").some(segment => segment.startsWith(".")) || paths.some(excluded => excluded && matchesPath(path, excluded))) continue;
       let parsed = previous.get(path);
       if (parsed?.hash !== entry.hash || parsed.mtime !== entry.mtime || parsed.ctime !== entry.ctime) {

@@ -1,5 +1,7 @@
 import { z } from "zod/v3";
+import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX, canRevertBaseRow } from "../headlessBaseRowsPatch.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { FILESYSTEM_REVERT_PLAN_PREFIX as PREFIX, HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest, type OperationReceipt, type OperationOutcome } from "./contract.js";
 import { FILESYSTEM_AUTHORITY, type FilesystemNoteBackend } from "./filesystemNoteBackend.js";
@@ -7,6 +9,7 @@ import { ObsidianNoteReplaceConcurrencyError, displacedFilesystemEdit, replacedC
 
 const KIND = "obsidian.operation.revert";
 const SOURCES = new Map([
+  [BASE_ROW_CHILD_PREFIX, BASE_ROW_CHILD_KIND],
   ["obsidian-note-replace:v1:", undefined],
   ["obsidian-note-create:v1:", "obsidian.note.create"],
   ["obsidian-text-patch:v1:", "obsidian.text.patch"],
@@ -43,10 +46,11 @@ export class FilesystemRevert {
     const prefix = [...SOURCES.keys()].find(prefix => input.operationRef.startsWith(prefix));
     if (!prefix) refuse("A headless note operation reference is required.");
     const source = this.journal.get(operationId(input.operationRef, prefix));
-    if (!source?.filesystem || source.path !== input.path ||
+    if (!source?.filesystem || normalizeVaultPathIdentity(source.path) !== normalizeVaultPathIdentity(input.path) ||
         source.projection?.kind !== SOURCES.get(prefix)) refuse("The headless operation does not match the target.");
+    if (prefix === BASE_ROW_CHILD_PREFIX && !canRevertBaseRow(source)) refuse("The Base row has no recoverable revert evidence.");
     const key = "optimike:projection:v1:revert:" + operationDigest(input.idempotencyKey);
-    const identity = operationDigest({ path: input.path, sourceOperationId: source.operationId });
+    const identity = operationDigest({ path: source.path, sourceOperationId: source.operationId });
     const replay = this.journal.getByIdempotencyKey(key);
     if (replay) {
       if (replay.idempotencyIdentity !== identity) refuse("The idempotency key belongs to a different revert.");
@@ -71,7 +75,10 @@ export class FilesystemRevert {
     if (!restoreAbsence && before === undefined) refuse("The operation has no retained before image.");
     const restoresAfterDivergence = divergent !== undefined || undoConcurrentRestore;
     this.authorize("plan", source.path, restoreAbsence || restoresAfterDivergence, before?.length);
-    const sealed = await this.backend.sealRevert(source.path, restoreAbsence ? undefined : before, afterSha256, restoreDisplaced);
+    const baseRowKeys = prefix === BASE_ROW_CHILD_PREFIX && !restoreDisplaced
+      ? z.array(z.string().min(1)).min(1).max(64).parse(source.projection?.proof.changedKeys)
+      : undefined;
+    const sealed = await this.backend.sealRevert(source.path, restoreAbsence ? undefined : before, afterSha256, restoreDisplaced, baseRowKeys);
     if (sealed.bindingFingerprint !== source.bindingFingerprint) refuse("The vault differs from the original operation.");
     if (sealed.policyDigest !== source.filesystem.policyDigest) refuse("The protected date policy differs from the original operation.");
     const replacesConcurrentEdit = undoConcurrentRestore || (displaced && replacedConcurrentEdit(source))
@@ -134,11 +141,15 @@ export class FilesystemRevert {
     } catch (error) {
       if (isHeadlessVaultLockBusy(error)) throw error;
       try {
-        this.journal.transition(row.operationId, ["applying"],
-          error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict"
+        const collision = isVaultPathCollision(error);
+        const latest = this.require(ref);
+        row = this.journal.transition(row.operationId, ["applying"],
+          collision && latest.filesystem?.stagedIdentity ? "outcome_unknown"
+            : error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict"
             : error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN ? "rejected" : "outcome_unknown",
-          "headless_revert_effect_unverified", attempt);
+          collision ? PATH_NORMALIZATION_COLLISION : "headless_revert_effect_unverified", attempt);
       } catch (race) { if (!(race instanceof ObsidianNoteReplaceConcurrencyError)) throw race; }
+      if (isVaultPathCollision(error)) return this.receipt(this.require(ref));
     }
     return this.status(ref);
   }
@@ -163,7 +174,7 @@ export class FilesystemRevert {
       applyAllowed: phase === "planned",
       recoveryAllowed: row.status === "applying" || (row.status === "outcome_unknown" && !row.filesystem?.stagedIdentity),
       postflight: { status: committed ? "verified" : phase === "planned" ? "not_started" : "unverified",
-        ...(row.failure === "headless_atomic_exchange_unavailable" ? { reason: row.failure } : {}),
+        ...(row.failure === "headless_atomic_exchange_unavailable" || row.failure === PATH_NORMALIZATION_COLLISION ? { reason: row.failure } : {}),
         ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
         ...(displacedFilesystemEdit(row) ? { reason: "headless_displaced_edit" as const } : {}),
         ...(committed ? { source: "filesystem-reread" as const } : {}) },

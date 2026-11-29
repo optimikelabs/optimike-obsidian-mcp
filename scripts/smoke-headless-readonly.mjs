@@ -713,9 +713,9 @@ async function main() {
     assertTextIncludes(read, "Headless runtime smoke note", "read note");
 
     if (modeArg === 'headless-readonly') {
-      const call = async (name, args) => {
+      const call = async (name, args, fails = false) => {
         const result = await withTimeout(client.callTool({ name, arguments: args }), name);
-        assert.equal(Boolean(result.isError), false, result.content[0].text);
+        assert.equal(Boolean(result.isError), fails, result.content[0].text);
         return JSON.parse(result.content[0].text);
       };
       const listed = await call('obsidian_list_notes', {
@@ -742,14 +742,21 @@ async function main() {
       assert.equal(Object.hasOwn(ordinary, 'diskPath'), false);
       const rootEntries = JSON.parse(list.content[0].text).entries;
       assert.equal(Object.hasOwn(rootEntries.find(entry => entry.path === 'Root.md'), 'diskPath'), false);
+      const [canonicalCollision] = collidingNotes;
+      const identities = rootEntries.filter(entry => collidingNotes.includes(entry.path));
+      assert.deepEqual(identities.map(entry => entry.path), [canonicalCollision]);
+      assert.equal(Object.hasOwn(identities[0], 'diskPath'), false);
+      const disks = collidingNotes.map(diskPath => '/' + diskPath).sort();
+      const collision = {
+        code: 'path_normalization_collision', path: '/' + canonicalCollision, diskPaths: disks,
+      };
+      assert.ok(JSON.parse(list.content[0].text).pathNormalizationCollisions
+        .some(entry => entry.path === collision.path));
       for (const diskPath of collidingNotes) {
-        const entry = rootEntries.find(entry => entry.path === diskPath);
-        assert.ok(entry, `expected an exact spelling for colliding note ${diskPath}`);
-        assert.equal(Object.hasOwn(entry, 'diskPath'), false);
-        const exact = await call('obsidian_read_note', { filePath: entry.path, format: 'json' });
-        assert.equal(exact.content.path, diskPath);
-        assert.equal(exact.content.content, '# ' + diskPath);
-        assert.equal(Object.hasOwn(exact, 'diskPath'), false);
+        const exact = await call('obsidian_read_note', { filePath: diskPath, format: 'json' }, true);
+        assert.equal(exact.error.code, 'CONFLICT');
+        assert.equal(exact.error.details.reasonCode, collision.code);
+        assert.deepEqual(exact.error.details.normalizationCollision, collision);
       }
     }
 

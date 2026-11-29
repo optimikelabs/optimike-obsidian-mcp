@@ -11,6 +11,7 @@ import type {
   AtomicWriteStatusResponse,
 } from "../obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
 import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refusalCodes.js";
 import {
@@ -637,6 +638,7 @@ function receipt(
     postflight: {
       ...(plan.filesystem && plan.status === "committed" ? { source: "filesystem-reread" as const } : {}),
       ...(plan.filesystem && plan.failure === "headless_atomic_exchange_unavailable" ? { reason: plan.failure } : {}),
+      ...(plan.filesystem && plan.failure === PATH_NORMALIZATION_COLLISION ? { reason: plan.failure } : {}),
       ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED ? { reason: plan.failure } : {}),
       ...(displacedFilesystemEdit(plan) ? { reason: "headless_displaced_edit" as const } : {}),
       ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
@@ -1220,6 +1222,12 @@ export class ObsidianNoteReplaceOperationAdapter
       );
     } catch (error) {
       if (this.options.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (this.options.filesystem && isVaultPathCollision(error)) {
+        const current = this.journal.get(plan.operationId) ?? plan;
+        return this.transitionOrReload(current, ["applying"],
+          current.filesystem?.stagedIdentity ? "outcome_unknown" : "conflict",
+          PATH_NORMALIZATION_COLLISION, executionAttemptId);
+      }
       if (error instanceof Error && preDispatchErrors.delete(error)) {
         casDispatched = false;
       }

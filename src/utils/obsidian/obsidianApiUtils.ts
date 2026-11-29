@@ -4,6 +4,8 @@
  * Internal utilities for the Obsidian REST API service.
  */
 
+import { normalizeVaultPathIdentity } from "../../services/vaultPathIdentity.js";
+
 export function normalizeVaultSlashes(filePath: string): string {
   return filePath.replace(/[\\/]+/gu, "/").replace(/^\/|\/$/gu, "");
 }
@@ -13,9 +15,7 @@ export function normalizeVaultSlashes(filePath: string): string {
  * interpreting dot segments or validating a new write target.
  */
 export function toVaultPath(filePath: string): string {
-  return normalizeVaultSlashes(filePath)
-    .replace(/[\u00a0\u202f]/gu, " ")
-    .normalize("NFC");
+  return normalizeVaultPathIdentity(normalizeVaultSlashes(filePath));
 }
 
 /**

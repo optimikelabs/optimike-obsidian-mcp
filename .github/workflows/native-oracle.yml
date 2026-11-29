@@ -26,3 +26,8 @@ jobs:
         env:
           ORACLE_PROFILE: ${{ (github.base_ref || github.ref_name) == 'main' && 'main' || 'exp' }}
         run: node scripts/native-oracle/replay.mjs --profile "$ORACLE_PROFILE"
+      - name: Replay the Desktop path spaces capture
+        run: >-
+          node scripts/native-oracle/replay.mjs --path-spaces-probe
+          --capture scripts/native-oracle/fixtures/path-spaces-1.15.1.json
+          --expect scripts/native-oracle/fixtures/path-spaces-1.15.1.sha256

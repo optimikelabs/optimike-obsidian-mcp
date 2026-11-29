@@ -37,7 +37,7 @@ Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’il
 
 `--capture FICHIER` relit une nouvelle capture du même corpus. `--dist /chemin/du/checkout/dist` désigne un autre build. `--scratch DOSSIER` change le parent du dossier temporaire. Un module ES de confiance fourni via `--selector` exporte `select({ basePath, view, yaml, markdownPaths })` et renvoie `{ status: "selected", paths }` ou `{ status: "refused", reason, feature? }`. Le comparateur utilise automatiquement le compilateur de #256 lorsqu’il est présent dans le build. Le sélecteur reçoit le YAML de la vue table et les candidats synthétiques.
 
-La CI utilise `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. La [liste d’exceptions](../scripts/native-oracle/fixtures/allowed-exceptions.json) exige les résultats headless connus et les motifs précis des surfaces indisponibles. Un nouvel écart, un résultat connu qui change ou une vue Desktop indisponible hors liste fait échouer le replay. Régénérer la capture lors d’un changement de corpus ou de version Desktop. Le build de main ne fournit ni index de liens ni extracteur par sections. Son replay CI ne juge donc aucun lien. Des tests unitaires du comparateur couvrent aussi les régressions sur les alias et les positions.
+La CI vérifie la [liste d’exceptions de l’identité des chemins](../scripts/native-oracle/fixtures/allowed-exceptions-identity.json) et l’empreinte du rejeu des espaces dans les chemins. Un nouvel écart, un résultat connu qui change ou une vue Desktop indisponible hors liste fait échouer le replay. Régénérer la capture lors d’un changement de corpus ou de version Desktop. Le build de main ne fournit ni index de liens ni extracteur par sections. Son replay CI ne juge donc aucun lien. Des tests unitaires du comparateur couvrent aussi les régressions sur les alias et les positions.
 
 ## Observations vérifiées et inférences
 
@@ -55,6 +55,18 @@ La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.1
 | `Comments.md` | MetadataCache inclut les liens du commentaire en ligne fermé, du bloc fermé et du bloc non fermé, ainsi que le tag de commentaire. Cette mesure porte sur les métadonnées. |
 | `ObjectProperties.md`, `InlineHtml.md` | Les liens des propriétés imbriquées portent la clé complète, indices de liste compris. Desktop indexe les wikilinks dans les balises en ligne et ignore le bloc et le commentaire HTML de ce cas. |
 
+La [capture des espaces dans les chemins](../scripts/native-oracle/fixtures/path-spaces-1.15.1.json)
+compare pour chaque note la graphie du disque et un littéral avec espace
+ordinaire. Sur WSL ext4, Obsidian Desktop 1.15.1 affiche U+202F comme une
+espace ordinaire et ne sélectionne la note qu’avec ce littéral. Il conserve
+U+2007 et U+3000 et ne sélectionne les notes qu’avec leur graphie sur disque.
+Utiliser `--path-spaces-probe` pour la capture et le rejeu.
+
+Le rejeu enregistre une lecture ambiguë comme un refus explicite
+`path_normalization_collision`. Il projette les résultats du sélecteur sur
+l’identité commune du coffre, puis compare cet ensemble aux chemins observés
+dans Desktop.
+
 **Restent inférés ou hors corpus** les cas généraux de liens YAML et de rendu des commentaires, les autres versions et systèmes de fichiers Desktop, et la normalisation Operon de datetimeStart/End. Operon ne fait pas partie de l’API de base de Desktop et le coffre synthétique ne le charge pas.
 
 Sur le main de référence, le cache conserve les deux chemins disque et sert le texte et les propriétés du fichier composé pour le chemin NFC. Il sérialise la date seule en horodatage. La requête Bases locale suit son contrat de scan Markdown. L’index de liens headless et le sélecteur strict sont absents de ce build.
@@ -63,7 +75,7 @@ Les correctifs de métadonnées headless de [#258](https://github.com/optimikela
 
 ## Replay d’intégration et sonde de renommage
 
-Le workflow sélectionne le profil d’exceptions exact de la branche cible. Les PR qui ciblent main et les exécutions sur main utilisent le profil main. Utilisez `--profile main` ou `--profile exp` pour le rejeu local. Le profil exp consigne chaque refus de vue Bases persistée et signale l’indisponibilité des propriétés des lignes. Il épingle les sorties de liens précédant les corrections. Une entrée inattendue ou devenue obsolète fait échouer le profil.
+Le workflow sélectionne un profil d’exceptions exact d’après la branche cible. Utilisez `--profile main` ou `--profile exp` pour le rejeu local. Le profil exp consigne les collisions de chemins en lecture et les refus de requête et de sélection de lignes par vue Bases. Une exception inattendue ou devenue obsolète fait échouer le rejeu. Le workflow vérifie aussi l’empreinte de la capture des espaces dans les chemins.
 
 Pour recapturer le renommage synthétique, ajoutez `--rename-probe` aux arguments habituels du lanceur Linux. `fixtures/rename-links-1.15.1.json` enregistre les métadonnées avant le renommage ainsi que la note avant et après `FileManager.renameFile`, avec la mise à jour automatique. Desktop réécrit les liens dans les commentaires, le HTML en ligne, une liste et un objet YAML. Il reformate aussi le frontmatter.
 

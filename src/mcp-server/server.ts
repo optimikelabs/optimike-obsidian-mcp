@@ -57,6 +57,7 @@ import {
   type VaultFileReadResult,
   type VaultTagLocation,
 } from "../services/vaultFileService.js";
+import { PATH_NORMALIZATION_COLLISION } from "../services/vaultPathIdentity.js";
 import { assertWriteAllowed } from "../services/writePolicy.js";
 import { ExternalRootsService } from "../services/externalRootsService.js";
 import { NOTE_NAME_RULES_DESCRIPTION, NOTE_NAME_RULES_VERSION, checkNoteName } from "../services/noteNameRules.js";
@@ -452,7 +453,7 @@ function registerHeadlessFilesystemTools(
         // Same name rule as the real move, so a dry run does not promise a refused name.
         await vaultFileService.assertNewFileName(
           params.targetPath,
-          vaultFileService.resolveVaultPath(params.targetPath, context),
+          await vaultFileService.resolveUniqueVaultPath(params.targetPath, context),
         );
         return {
           content: [
@@ -582,7 +583,7 @@ function registerHeadlessFilesystemTools(
             if (params.operation !== "batch_delete") {
               await vaultFileService.assertNewFileName(
                 targetPath!,
-                vaultFileService.resolveVaultPath(targetPath!, context),
+                await vaultFileService.resolveUniqueVaultPath(targetPath!, context),
               );
             }
             results.push({
@@ -1242,7 +1243,7 @@ async function createMcpServerInstance(
     );
     await registerObsidianReadNoteTool(
       server,
-      obsidianService,
+      isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem ? undefined : obsidianService,
       vaultCacheService,
     );
     if (obsidianService || (vaultCacheService && (isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem))) {

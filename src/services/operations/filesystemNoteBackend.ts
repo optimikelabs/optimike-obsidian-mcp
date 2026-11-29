@@ -1,19 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, mkdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
-import { load } from "js-yaml";
+import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
-import { nativeNotePath } from "../nativeNoteMoveContract.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
+import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
+import { compileFrontmatterPatch, type FrontmatterJsonValue } from "../frontmatterPatchCompiler.js";
 import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
@@ -72,7 +75,7 @@ export function vaultIdentity(root: string) {
 }
 
 export function filesystemPathLock(relative: string) {
-  return relative.normalize("NFC").toLowerCase();
+  return normalizeVaultPathIdentity(relative).toLowerCase();
 }
 
 export function filesystemProbeLock(root: string, directory: string) {
@@ -116,25 +119,48 @@ export function filesystemJournalPath(vaultRoot: string, candidate: string, fall
  * released on process death, without deleting a lock file or expiring a live
  * owner. Shards bound the on-disk footprint; collisions only serialize writes. */
 export class PathLocks {
+  private readonly held = new AsyncLocalStorage<ReadonlySet<string>>();
+
   constructor(private readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
 
-  private lockPath(key: string) {
-    return path.join(this.directory, hash(key).slice(0, 2) + ".sqlite");
+  private shard(key: string) {
+    return hash(key).slice(0, 2);
+  }
+
+  private lockPath(shard: string) {
+    return path.join(this.directory, shard + ".sqlite");
+  }
+
+  async runBatch<T>(keys: string[], write: () => Promise<T>): Promise<T> {
+    const shards = [...new Set(keys.map(key => this.shard(key)))].sort();
+    const held = new Set(shards);
+    const acquire = (index: number): Promise<T> => index === shards.length
+      ? this.held.run(held, async () => {
+          try { return await write(); } finally { held.clear(); }
+        })
+      : this.acquire(shards[index]!, () => acquire(index + 1), 15_000);
+    return acquire(0);
   }
 
   async tryRun<T>(key: string, write: () => Promise<T>): Promise<T> {
     if (path.relative(this.directory, realpathSync.native(this.directory))) throw new Error("The headless lock directory changed.");
     try {
-      const entry = lstatSync(this.lockPath(key));
+      const entry = lstatSync(this.lockPath(this.shard(key)));
       if (!entry.isFile() || entry.nlink !== 1) throw new Error("The headless lock is not an ordinary file.");
     } catch (error) { if (!absent(error)) throw error; }
     return this.run(key, write, 0);
   }
 
   async run<T>(key: string, write: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const db = new DatabaseSync(this.lockPath(key));
+    const shard = this.shard(key);
+    if (this.held.getStore()?.has(shard)) return write();
+    return this.acquire(shard, write, waitMs);
+  }
+
+  private async acquire<T>(shard: string, write: () => Promise<T>, waitMs: number): Promise<T> {
+    const db = new DatabaseSync(this.lockPath(shard));
     try {
       const deadline = Date.now() + waitMs;
       for (;;) {
@@ -182,13 +208,24 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return binding === this.bindingFingerprint;
   }
 
+  private relativeDiskPath(absolute: string) {
+    return path.relative(this.root, absolute).split(path.sep).join("/");
+  }
+
   private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false) {
     this.assertVault();
-    const parts = relative.split("/");
+    const resolved = await this.writer.resolveUniqueVaultPath(relative, this.context);
+    const diskPath = this.relativeDiskPath(resolved);
+    // Keep case-sensitive governed paths, but accept a unique spelling in an
+    // NFC identity so callers can use the path returned by headless reads.
+    if (exactSpelling && normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(relative)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact case.",
+        { reasonCode: "headless_note_path_spelling" });
+    }
+    const parts = diskPath.split("/");
     let target = this.root;
     for (const [index, segment] of parts.entries()) {
-      const parent = target;
-      target = path.join(parent, segment);
+      target = path.join(target, segment);
       const last = index === parts.length - 1;
       let entry;
       try { entry = await lstat(target); } catch (error) {
@@ -198,12 +235,6 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       if (entry.isSymbolicLink() || (last ? !entry.isFile() || (!allowShared && entry.nlink !== 1) : !entry.isDirectory())) {
         throw new McpError(BaseErrorCode.FORBIDDEN, "Governed filesystem paths require ordinary files and directories.");
       }
-      // On Windows, realpath can return an alias or another spelling of an
-      // ancestor. The directory entry itself determines the date-rule path.
-      if (exactSpelling && !(await readdir(parent)).includes(segment)) {
-        throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact spelling.",
-          { reasonCode: "headless_note_path_spelling" });
-      }
     }
     return target;
   }
@@ -212,8 +243,27 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     try { nativeNotePath(relative); } catch {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.");
     }
-    this.writer.resolveVaultPath(relative, this.context);
     return this.physical(relative, allowAbsent, true, allowShared);
+  }
+
+  private async requireDiskTarget(diskPath: string, allowShared = true) {
+    const target = await this.target(diskPath, true, allowShared);
+    if (this.relativeDiskPath(target) !== diskPath) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The physical vault path changed before publication.",
+        { reasonCode: "headless_note_path_spelling" });
+    }
+    return target;
+  }
+
+  private stageTarget(plan: ObsidianNoteReplacePlan) {
+    // During fallback recovery the target can be absent. The stage retains
+    // the physical spelling so an NFC request cannot restore to a new name.
+    const diskPath = plan.filesystem?.stagedDiskPath;
+    if (!diskPath) return this.target(plan.path, true, true);
+    if (normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(plan.path)) {
+      throw conflict("The staged file does not match the sealed vault path.");
+    }
+    return this.requireDiskTarget(diskPath);
   }
 
   private async policy() {
@@ -310,6 +360,40 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private pathLock(relative: string) {
     return filesystemPathLock(relative);
+  }
+
+  withBatchLocks<T>(paths: string[], work: () => Promise<T>) {
+    return this.locks.runBatch(paths.map(relative => this.pathLock(relative)), work);
+  }
+
+  async readBase(relative: string) {
+    nativeVaultFilePath(relative, ".base");
+    const location = await this.physical(relative, false, true);
+    const { bytes, size, sha256 } = await this.rawSnapshot(location);
+    if (size > 256 * 1024) throw conflict("The Base is too large to seal its selection.");
+    return { yaml: new TextDecoder("utf-8", { fatal: true }).decode(bytes), sha256,
+      bindingFingerprint: this.bindingFingerprint };
+  }
+
+  async assertExistingNotePath(relative: string) {
+    try {
+      await this.target(relative, false, false);
+    } catch (error) {
+      if (absent(error)) throw new McpError(BaseErrorCode.NOT_FOUND, "The Base row note no longer exists.",
+        { reasonCode: "base_row_path_missing" });
+      throw error;
+    }
+  }
+
+  async matchesBatchBefore(plan: ObsidianNoteReplacePlan) {
+    try {
+      const observed = await this.rawSnapshot(await this.target(plan.path, false, false));
+      return plan.bindingFingerprint === this.bindingFingerprint &&
+        observed.sha256 === plan.beforeSha256 && (await this.policy()).digest === plan.filesystem?.policyDigest;
+    } catch (error) {
+      if (absent(error)) return false;
+      throw error;
+    }
   }
 
   private async withWriteLock<T>(plan: ObsidianNoteReplacePlan, write: () => Promise<T>): Promise<T> {
@@ -452,7 +536,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private async cleanupDivergence(plan: ObsidianNoteReplacePlan) {
     const proof = plan.filesystem!;
-    const target = await this.target(plan.path, true, true);
+    const target = await this.stageTarget(plan);
     const { temp, displacedPath, stage, displaced } = await this.readWitnesses(target, plan);
     if (stage && (identity(stage.stat) !== proof.stagedIdentity ||
         (stage.sha256 !== proof.stagedSha256 && stage.sha256 !== proof.displacedObservation?.sha256))) return;
@@ -465,7 +549,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private async reconcileLocalStage(plan: ObsidianNoteReplacePlan) {
     const proof = plan.filesystem!;
-    const target = await this.target(plan.path, true, true);
+    const target = await this.stageTarget(plan);
     const witnesses = await this.readWitnesses(target, plan);
     const { temp, displacedPath, stage } = witnesses;
     if (proof.exchangeRollback) return this.reconcileExchangeRollback(plan, target, temp);
@@ -515,6 +599,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (displaced) {
       if (proof.localStageMode === "exchange") return recordDivergence();
       if (!observed) {
+        await this.stageTarget(plan);
         try { await link(displacedPath, target); } catch (error) { if (!occupied(error)) throw error; }
         observed = await this.observe(target);
       }
@@ -547,6 +632,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       // Check the bytes, then recheck the two inode identities immediately
       // before the syscall. Postflight still has to account for the last race.
       if (ownStage(await this.observe(target))) {
+        await this.stageTarget(plan);
         try {
           const atTemp = lstatSync(temp, { bigint: true });
           const atTarget = lstatSync(target, { bigint: true });
@@ -582,7 +668,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return false;
   }
 
-  async sealRevert(relative: string, source: string | undefined, expectedHash: string, restoreDisplaced: boolean) {
+  async sealRevert(relative: string, source: string | undefined, expectedHash: string, restoreDisplaced: boolean,
+    baseRowKeys?: string[]) {
     const current = await this.snapshot(relative).catch(error => {
       if (absent(error)) throw new McpError(BaseErrorCode.CONFLICT, "The note no longer exists.", {
         reasonCode: "headless_revert_target_missing",
@@ -600,7 +687,21 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
     }
     let content = source ?? "";
-    if (source !== undefined && !restoreDisplaced) {
+    if (source !== undefined && baseRowKeys) {
+      // Invert only the row patch. Managed dates remain in the current note
+      // and the normal policy decides whether to advance them.
+      const before = (load(frontmatterEnvelope(source)?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {}) as Record<string, FrontmatterJsonValue>;
+      const managed = new Set(policy.keys.map(normalizeDateKey));
+      if (baseRowKeys.some(key => managed.has(normalizeDateKey(key)))) throw conflict("A managed property cannot be reverted directly.");
+      const values = new Map(Object.entries(before).map(([key, value]) => [key.trim().toLowerCase(), { key, value }]));
+      content = compileFrontmatterPatch(current.content, baseRowKeys.map(key => {
+        const original = values.get(key.trim().toLowerCase());
+        return original ? { op: "set", ...original } : { op: "delete", key };
+      })).nextContent;
+      content = sealFilesystemDates(policy, relative, content, this.now(),
+        { content: current.content, birthtimeMs: Number(current.stat.birthtimeMs) });
+    }
+    if (source !== undefined && !restoreDisplaced && !baseRowKeys) {
       const original = frontmatter(source);
       const dates = frontmatter(current.content);
       // A prior write may have initialized creation. Keep that date when
@@ -676,6 +777,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       this.journal.recordFilesystemStage(plan.operationId, plan.executionOwner!.attemptId, identity(observed.stat), plan.afterSha256);
       await renameWithPrecondition(target, this.removedPath(plan), async () => {
+        await this.requireDiskTarget(this.relativeDiskPath(target), false);
         const latest = await this.snapshot(plan.path);
         if (latest.sha256 !== plan.beforeSha256 || identity(latest.stat) !== identity(observed.stat)) {
           throw conflict("The note changed just before the revert.");
@@ -696,6 +798,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     const relative = plan.path;
     return this.withWriteLock(plan, async () => {
       const target = await this.target(relative, true);
+      const diskPath = this.relativeDiskPath(target);
       if (!plan.filesystem || plan.bindingFingerprint !== this.bindingFingerprint ||
           hash(plan.nextContent) !== plan.afterSha256) throw conflict("The headless filesystem seal is invalid.");
       const displacedSource = plan.filesystem.displacedSourceOperationId;
@@ -709,7 +812,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       const sha256 = hash(content);
       if (sha256 === expectedHash) throw conflict("The sealed write would leave the note unchanged.");
       const before = await this.observe(target);
-      if (before?.sha256 !== expectedHash) throw conflict("The note changed since planning.");
+      if (before?.sha256 !== expectedHash) {
+        if (expectedHash === undefined) {
+          throw new McpError(BaseErrorCode.CONFLICT, "The create target already exists.",
+            { reasonCode: "headless_create_target_exists" });
+        }
+        throw conflict("The note changed since planning.");
+      }
       if (!before) await this.writer.assertNewFileName(relative, target);
       const exchange = before ? this.getExchange() : undefined;
       const allowLegacy = config.headlessAllowTransientAbsence && plan.projection?.kind !== FILESYSTEM_OPERON_PROJECTION;
@@ -730,14 +839,15 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         await syncDirectory(path.dirname(target));
         if ((await this.policy()).digest !== policy.digest) throw conflict("The date policy changed after planning.");
         this.journal.recordFilesystemStage(plan.operationId, attempt, identity(staged), sha256, content,
-          exchange ? "exchange" : "legacy");
+          exchange ? "exchange" : "legacy", diskPath);
         journaled = true;
       } finally {
         await file.close();
         if (!journaled) await rm(temp, { force: true });
       }
       const recheck = async () => {
-        if ((await this.diskSnapshot(relative).catch(error => { if (absent(error)) return undefined; throw error; }))?.sha256 !== expectedHash) {
+        await this.requireDiskTarget(diskPath, false);
+        if ((await this.observe(target))?.sha256 !== expectedHash) {
           throw conflict("The note changed before publication.");
         }
       };
@@ -753,13 +863,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
             await rm(temp, { force: true });
             this.journal.settleUnpublishedFilesystem(plan.operationId,
               error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed",
-              unavailable ? ATOMIC_EXCHANGE_UNAVAILABLE : undefined);
+              unavailable ? ATOMIC_EXCHANGE_UNAVAILABLE : isVaultPathCollision(error) ? PATH_NORMALIZATION_COLLISION : undefined);
             throw error;
           }
           // A failed exchange leaves both names intact. Switch the journaled
           // witness layout before using the explicitly permitted fallback.
           const stage = await this.rawSnapshot(temp);
-          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy");
+          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy", diskPath);
         }
       }
       if (before && !exchanged) {
@@ -768,7 +878,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         } catch (error) {
           await rm(temp, { force: true });
           this.journal.settleUnpublishedFilesystem(plan.operationId,
-            error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed");
+            error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed",
+            isVaultPathCollision(error) ? PATH_NORMALIZATION_COLLISION : undefined);
           throw error;
         }
         if ((await this.rawSnapshot(backup)).sha256 !== expectedHash) {
@@ -777,6 +888,14 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         }
       }
       if (!exchanged) {
+        try { await this.requireDiskTarget(diskPath); } catch (error) {
+          // With a create there is no displaced note or possible publication yet.
+          if (!before && isVaultPathCollision(error)) {
+            await rm(temp, { force: true });
+            this.journal.settleUnpublishedFilesystem(plan.operationId, "conflict", PATH_NORMALIZATION_COLLISION);
+          }
+          throw error;
+        }
         try { await link(temp, target); } catch (error) {
           if (!occupied(error)) throw error;
           await this.verifyPublication(plan);
@@ -809,7 +928,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       return { contractVersion: 1, path: relative, bindingFingerprint: this.bindingFingerprint,
         absent: true, enabled: true, policy: emptyCreatePolicy, policyDigest: createPolicyDigest(emptyCreatePolicy) };
     }
-    throw conflict("The create target already exists.");
+    throw new McpError(BaseErrorCode.CONFLICT, "The create target already exists.",
+      { reasonCode: "headless_create_target_exists" });
   }
 
   async sealCreate(relative: string, content: string) {
@@ -830,13 +950,16 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   async create(request: NoteCreateApply, plan?: ObsidianNoteReplacePlan) {
     if (!plan || request.operationId !== plan.operationId) throw conflict("A sealed headless create is required.");
     let outcome = "created";
+    let reason = "created";
     try { await this.publish(plan); } catch (error) {
+      if (isVaultPathCollision(error)) throw error;
       if (!(error instanceof McpError) || error.code !== BaseErrorCode.CONFLICT) throw error;
       outcome = "conflict";
+      reason = error.details?.reasonCode === "headless_create_target_exists" ? error.details.reasonCode : outcome;
     }
     return { contractVersion: 1, operationId: request.operationId, path: request.path,
       bindingFingerprint: request.bindingFingerprint, policyDigest: request.policyDigest,
-      contentSha256: request.contentSha256, outcome, reason: outcome };
+      contentSha256: request.contentSha256, outcome, reason };
   }
 
   async inspect(relative: string) {

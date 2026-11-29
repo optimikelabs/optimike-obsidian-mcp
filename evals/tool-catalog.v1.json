@@ -6,12 +6,12 @@
     "vault-cache",
     "asset-policy"
   ],
-  "toolCount": 118,
+  "toolCount": 119,
   "classificationCounts": {
     "canonical-unique": 50,
     "alias-redundant": 0,
     "compatibility-historical": 1,
-    "governed-operation": 51,
+    "governed-operation": 52,
     "diagnostic": 11,
     "administration": 5
   },
@@ -345,6 +345,10 @@
       "bases_get_schema",
       "bases_list",
       "bases_query",
+      "bases_rows_patch_apply",
+      "bases_rows_patch_plan",
+      "bases_rows_patch_recover",
+      "bases_rows_patch_status",
       "external_handoff",
       "external_list",
       "external_move_apply",
@@ -412,6 +416,10 @@
       "bases_get_schema",
       "bases_list",
       "bases_query",
+      "bases_rows_patch_apply",
+      "bases_rows_patch_plan",
+      "bases_rows_patch_recover",
+      "bases_rows_patch_status",
       "bases_upsert_config",
       "external_handoff",
       "external_list",
@@ -797,6 +805,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "obsidian_frontmatter_patch_apply",
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
@@ -823,6 +835,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "obsidian_frontmatter_patch_apply",
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
@@ -1365,6 +1381,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "external_handoff",
           "external_list",
           "external_move_apply",
@@ -1432,6 +1452,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "bases_upsert_config",
           "external_handoff",
           "external_list",
@@ -1839,6 +1863,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "external_handoff",
           "external_list",
           "external_move_apply",
@@ -1906,6 +1934,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "bases_rows_patch_apply",
+          "bases_rows_patch_plan",
+          "bases_rows_patch_recover",
+          "bases_rows_patch_status",
           "external_handoff",
           "external_list",
           "external_move_apply",
@@ -2776,7 +2808,9 @@
       "annotationClass": "governed-mutation",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-guarded",
+        "headless-filesystem"
       ],
       "profiles": [
         "authoring",
@@ -2786,15 +2820,21 @@
       "profileModes": {
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ]
       },
       "lifecycleRole": "apply"
@@ -2809,7 +2849,9 @@
       "annotationClass": "governed-plan",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-guarded",
+        "headless-filesystem"
       ],
       "profiles": [
         "authoring",
@@ -2819,18 +2861,57 @@
       "profileModes": {
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ]
       },
       "lifecycleRole": "plan"
+    },
+    {
+      "name": "bases_rows_patch_recover",
+      "canonicalName": "bases_rows_patch_recover",
+      "classification": "governed-operation",
+      "group": "bases.governed",
+      "family": "base-rows",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-mutation",
+      "registrationModes": [
+        "headless-guarded",
+        "headless-filesystem"
+      ],
+      "profiles": [
+        "authoring",
+        "full",
+        "operational"
+      ],
+      "profileModes": {
+        "authoring": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "full": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "operational": [
+          "headless-guarded",
+          "headless-filesystem"
+        ]
+      },
+      "lifecycleRole": "recover"
     },
     {
       "name": "bases_rows_patch_status",
@@ -2842,7 +2923,9 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-guarded",
+        "headless-filesystem"
       ],
       "profiles": [
         "authoring",
@@ -2852,15 +2935,21 @@
       "profileModes": {
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-guarded",
+          "headless-filesystem"
         ]
       },
       "lifecycleRole": "status"

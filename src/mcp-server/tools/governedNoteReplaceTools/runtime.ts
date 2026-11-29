@@ -64,6 +64,7 @@ import {
 import { RestAtomicWriteBackend } from "../../../services/operations/restAtomicWriteBackend.js";
 import { defaultFilesystemJournal, FilesystemNoteBackend, filesystemJournalPath, vaultIdentity } from "../../../services/operations/filesystemNoteBackend.js";
 import { FilesystemRevert } from "../../../services/operations/filesystemRevert.js";
+import { HeadlessBaseRowsPatch } from "../../../services/headlessBaseRowsPatch.js";
 import { headlessWitnessesAbsent } from "../../../services/operations/headlessJournalWitnesses.js";
 import {
   AdministrativeClosureService,
@@ -830,6 +831,7 @@ export class GovernedNoteReplaceRuntime {
   ownsFilesystemBinding(binding: string) { return this.backend.filesystem?.ownsBinding(binding) === true; }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly filesystemRevert: FilesystemRevert | undefined;
+  readonly headlessBaseRows: HeadlessBaseRowsPatch | undefined;
   readonly baseCreate: VaultFileCreateOperationAdapter | undefined;
   readonly canvasCreate: VaultFileCreateOperationAdapter | undefined;
   readonly assetImport: AssetImportOperationAdapter | undefined;
@@ -855,6 +857,7 @@ export class GovernedNoteReplaceRuntime {
     fileCreateBackends: readonly VaultFileCreateBackend[] = [],
   ) {
     this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal) : undefined;
+    this.headlessBaseRows = backend.filesystem ? new HeadlessBaseRowsPatch(this, backend.filesystem, journal) : undefined;
     this.filesystemRevert = backend.filesystem && config.obsidianRuntimeMode === "headless-filesystem" ?
       new FilesystemRevert(backend.filesystem, journal) : undefined;
     const fileCreate = (kind: "base" | "canvas") => {

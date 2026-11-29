@@ -33,6 +33,34 @@ Use the same `OBSIDIAN_LINK_*` settings for processes sharing a cache database, 
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Move/delete, minimal Bases writes, format validation and minimal Canvas helpers have bounded filesystem contracts.
 
+## Unicode path identity
+
+Filesystem inventory, note reads, global search, Tasks and local Bases rows
+use vault-relative identities in NFC. Obsidian Desktop 1.15.1 on WSL ext4
+displays U+00A0 and U+202F as ordinary spaces and preserves U+2007 and U+3000. The oracle
+verified that the composed and decomposed spellings of the same path appear
+once under the composed identity. A single decomposed path from Sync is read
+at its original disk spelling and displayed in NFC.
+
+When multiple disk spellings share an identity, reads show one canonical
+path and report the competing spellings with `path_normalization_collision`.
+A direct read returns `CONFLICT` with the canonical path and competing spellings in
+`error.details.normalizationCollision`. When the ready filesystem cache misses a note, the server
+checks the exact path on disk before returning `NOT_FOUND`. If present, it returns the note and
+refreshes that entry. Search, Tasks, and
+filtered local Bases queries leave ambiguous content out of their results
+and report the collision. An unfiltered local Bases query can show the
+identity with empty properties. A collision on an ancestor directory also
+makes its descendants ambiguous.
+
+The Desktop content choice was observed only on ext4 and may vary by
+filesystem. Headless withholds the content of every competing entry.
+Governed filesystem writes, including move, delete, recover and revert, recheck the target and every ancestor and refuse
+with `path_normalization_collision` until the disk entries are disambiguated.
+The same check runs for governed plan, publication, recovery and revert
+with vault instructions disabled. A unique decomposed file can be edited
+through its NFC path and keeps its original disk spelling.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.
@@ -294,12 +322,8 @@ The snapshot is not a full backup strategy, but it gives a fast local rollback p
 
 Only after the `headless-guarded` step, switch a copied or dedicated vault to `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.
 
-1. Use the governed move and trash tools below. The compatibility tools require `expectedHash` or `expectedMtime`.
-2. For Bases, the filesystem tools create and configure `.base` YAML files. Edit row properties with governed frontmatter patches. `bases_upsert_rows` requires live mode.
-   `bases_query.filter` accepts property tables such as `{"status":"open"}`,
-   and `and`, `or`, and `not` groups with nested tables or simple expressions.
-   An unsupported node or a bare string returns `VALIDATION_ERROR`.
-   [See the filter syntax](obsidian_mcp_tools_spec.md#bases).
+1. For move/delete, require `expectedHash` or `expectedMtime`.
+2. For Bases, the filesystem tools create and configure `.base` YAML files. Use [governed Base row patches](base-row-patch-m5.md#writable-headless-modes) to edit several existing notes selected by an eligible table. `bases_upsert_rows` remains a live-only compatibility tool.
 3. For Canvas, limit the contract to JSON Canvas structure: create, add text node, connect nodes, validate.
 4. Validate with `npm run smoke:headless-filesystem`.
 
@@ -409,10 +433,31 @@ operation's after hash. Existing notes restore the retained content with
 date policy applied. Undoing a creation restores path absence and requires
 `MCP_WRITE_MODE=full` and journal storage on the same filesystem as the vault.
 
+### Base queries and edits
+
+`bases_get_schema` reads Base metadata and formula definitions. Its local
+projection exposes mapping-valued filters. In headless, `bases_query` with
+`property_only: true` scans cached Markdown
+properties with optional caller filters using equality, alternatives, and
+`eq/ne/in/contains/gt/gte/lt/lte`, plus caller sort and pagination. The cached
+file fields are path, name, creation and modification times, and size.
+This reader does not evaluate Base filters, view filters, formulas, calculated
+columns or UI view rules and reports `evaluate: false`.
+
+The row patch selector instead checks the on-disk Base and view filters.
+It accepts table views without a row limit, folder membership, literal
+`file.path`/`file.basename`/`file.ext` comparisons and Boolean filter trees.
+Other expressions refuse explicitly. A nonbreaking space in a disk path
+displays as an ordinary space. Competing spellings return
+`path_normalization_collision` during plan, apply, recover and revert.
+Apply preflights all 1–16 paths, then journals and CAS-writes each note. Status
+reports each row and recover resumes the same batch after rechecking pending
+hashes. These writes use the date policy and require a writable mode.
+
 ### Governed move and trash
 
 In `headless-filesystem` with the filesystem cache and `MCP_WRITE_MODE=full`, call
-`obsidian_note_move_plan` with exact source and destination paths and an idempotency key.
+`obsidian_note_move_plan` with vault-relative source and destination paths and an idempotency key.
 The plan inspects indexed Markdown links and attachment embeds. It preserves
 the syntax and labels of existing links, including YAML scalars, and adjusts
 resolved links in a moved note when they would otherwise lose their target.

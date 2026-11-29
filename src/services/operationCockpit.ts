@@ -146,9 +146,11 @@ function compareRows(left: PendingOperationRow, right: PendingOperationRow) {
 function nextAction(
   status: PendingOperationRow["status"],
   kind: PendingOperationRow["operationKind"],
+  filesystem: boolean,
 ): OperationCockpitItem["nextAction"] {
   if (status === "planned") return "apply";
   if (status === "applying") return "status";
+  if (kind === "obsidian.base.rows.patch" && filesystem) return "recover";
   return ["obsidian.note.move", "obsidian.note.delete", "obsidian.note.create", "obsidian.base.create", "obsidian.canvas.create",
     "obsidian.base.rows.patch", "obsidian.asset.import"].includes(kind) ? "status" : "recover";
 }
@@ -191,7 +193,7 @@ function publicItem(
     admittedAt: value.createdAt,
     updatedAt: value.updatedAt,
     ageSeconds,
-    nextAction: nextAction(value.status, value.operationKind),
+    nextAction: nextAction(value.status, value.operationKind, filesystem),
     closeAllowed: !filesystem && value.status === "outcome_unknown" && CLOSABLE_KINDS.has(value.operationKind),
   };
 }
