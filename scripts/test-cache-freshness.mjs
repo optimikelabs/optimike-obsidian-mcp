@@ -478,8 +478,8 @@ test("an exact headless note read is complete before the cached provenance becom
     assert.equal(startupCache.isReady(), false);
     assert.equal(startupCache.getCachedFileCount(), 0);
     const refusals = Promise.all([
-      assert.rejects(readNote("Private/Excluded.md"), { code: "SERVICE_UNAVAILABLE" }),
-      assert.rejects(readNote("Linked/Target.md"), { code: "SERVICE_UNAVAILABLE" }),
+      assert.rejects(readNote("Private/Excluded.md"), { code: "NOT_FOUND" }),
+      assert.rejects(readNote("Linked/Target.md"), { code: "NOT_FOUND" }),
     ]);
     release.resolve();
     await refusals;

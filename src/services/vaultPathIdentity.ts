@@ -1,4 +1,4 @@
-import { lstat, readdir, realpath } from "node:fs/promises";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { assertNewNotePath } from "./noteNameMcp.js";
@@ -126,7 +126,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   let current = path.resolve(root);
   for (let index = 0; index < parts.length; index++) {
     const name = parts[index];
-    const entries = await readdir(current, { withFileTypes: true });
+    const entries = await fs.readdir(current, { withFileTypes: true });
     const names = entries.map(entry => entry.name);
     let match = uniqueVaultDiskName(names, name);
 
@@ -135,10 +135,10 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
       // its actual spelling before checking collisions or walking descendants.
       const candidate = path.join(current, name);
       try {
-        if ((await lstat(candidate)).isSymbolicLink()) {
+        if ((await fs.lstat(candidate)).isSymbolicLink()) {
           throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
         }
-        match = uniqueVaultDiskName(names, path.basename(await realpath(candidate)));
+        match = uniqueVaultDiskName(names, path.basename(await fs.realpath(candidate)));
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
           return path.join(current, ...parts.slice(index));
