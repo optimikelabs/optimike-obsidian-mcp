@@ -373,8 +373,14 @@ par défaut, d’après l’identité du coffre quel que soit le mode headless, 
 dans le répertoire d’état local si le cache est dans le coffre. Le verrou par
 coffre est dans l’état local indépendamment du chemin du journal. Les processus
 qui coopèrent partagent cet état. `MCP_HEADLESS_GOVERNED_JOURNAL_PATH` accepte
-un chemin absolu hors du coffre. Le journal conserve les versions antérieures
-et les divergences traitées pendant 30 jours. Protégez-le comme les données du coffre.
+un chemin absolu hors du coffre. Protégez le journal comme les données du coffre.
+Après 30 jours, le journal purge automatiquement les entrées clôturées et les
+divergences résolues dont les fichiers témoins ont disparu. Si des fichiers
+sont encore présents, le journal conserve le contenu d’origine jusqu’à ce
+qu’un nettoyage manuel puisse les retirer. La purge automatique et le nettoyage
+manuel conservent les entrées d’une ancienne identité du coffre et les omettent
+de l’aperçu. Après un déplacement ou un renommage, le serveur ne peut pas
+vérifier leurs témoins dans le coffre courant.
 Si le verrou du chemin reste occupé pendant 15 secondes, apply renvoie le motif
 réessayable `headless_vault_lock_busy`. Le statut indique `failed` et la tentative
 n’a effectué aucune écriture. Une fois le verrou libéré, utilisez un nouveau
@@ -403,8 +409,7 @@ Après une interruption, appelez status avec la référence d’origine. Il peut
 clore une écriture jamais publiée ou nettoyer le lien temporaire après une
 création. Une interruption pendant l’échange natif laisse un fichier complet
 à la cible. Le démarrage réconcilie aussi son fichier temporaire journalisé avant
-de servir les outils et retire les fichiers de sonde vides dont le nom correspond
-exactement au motif, à la racine et dans les dossiers visibles. Avec l’ancienne séquence activée, le démarrage et le premier statut
+de servir les outils. Avec l’ancienne séquence activée, le démarrage et le premier statut
 rétablissent un original absent depuis sa sauvegarde par un lien exclusif et
 signalent un conflit. Une écriture déjà
 préparée ne se rejoue pas. Pour annuler une écriture terminée, planifiez un
@@ -476,6 +481,42 @@ précise la distinction avec le déplacement de documents externes.
 
 `operational` privilégie ces outils. Le profil `full` conserve également les
 anciens outils directs dont le contrôle hash/mtime porte sur un seul fichier.
+
+### Maintenance locale du journal
+
+Lancez ces commandes depuis le dossier d’installation avec la même configuration
+du coffre, du mode headless, du journal et de l’état local que le serveur.
+
+```sh
+node dist/headless-journal-maintenance.js --dry-run
+node dist/headless-journal-maintenance.js --apply <planDigest>
+```
+
+Relisez l’aperçu avant de transmettre son empreinte. Il n’écrit aucune entrée
+dans le journal ni dans le WAL. Si un processus écrit dans le journal ou s’est
+arrêté brutalement, SQLite peut toucher à l’index `-shm`, qui ne stocke aucune
+entrée. Les premières versions de Node 22 dépourvues de prise en charge des
+URI SQLite peuvent aussi créer des fichiers auxiliaires vides pour un journal
+fermé. Le nettoyage s’exécute sur demande. Il supprime les entrées clôturées et les
+divergences résolues de plus de 30 jours ainsi que leurs
+fichiers temporaires aux noms exacts quand le journal conserve les mêmes octets.
+Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
+`.mcp-write-<UUID d’opération>.bak` et les sondes vides
+`.mcp-exchange-<UUID de sonde>-a.tmp` ou `-b.tmp` de plus de 24 heures.
+En dehors du coffre, la commande utilise le journal configuré et son dossier
+`.removed`. Elle préserve les liens symboliques, les sondes récentes, les
+fichiers sans preuve d’appartenance, les opérations planifiées, en cours ou
+en attente de reprise et les entrées dont le verrou est occupé. Pour une opération
+non validée, le fichier `.bak` et son entrée sont conservés tant que la note
+courante ne correspond pas à l’empreinte avant ou après l’opération. Sous Windows,
+les conflits de partage et les refus d’accès ont un motif commun. Sous Linux,
+un refus d’accès sur une entrée est signalé par `file_access_denied`.
+La commande ignore ces entrées et poursuit. Au démarrage, le serveur nettoie les
+sondes vides abandonnées quand il peut prendre le même verrou de sonde.
+
+Après une interruption ou si la liste a changé, relancez le dry-run. Le
+journal conserve son entrée jusqu’à la suppression de tous ses fichiers
+temporaires dont il détient une copie vérifiée.
 
 ## Décision go/no-go serveur
 

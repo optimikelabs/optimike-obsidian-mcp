@@ -52,6 +52,7 @@ jobs:
       - run: npm run build
       - run: node scripts/test-headless-governed-notes.mjs
       - run: node scripts/test-operon-headless-writes.mjs
+      - run: node scripts/test-headless-journal-sweep.mjs
 
   runtime:
     needs: changes

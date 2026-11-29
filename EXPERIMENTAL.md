@@ -40,6 +40,7 @@ This branch leaves `main` and the individual pull requests unaffected.
 | [#252](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/252) | `8f99c3c4316d1102055446ae32c014cb500f55e8` | Bounded link retries per content hash and link index revision v16 |
 | [#253](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/253) | `5da5ddcde931dda28e7cac4e88b8545c09943ce6` | Restore settlement receipts and tasks proxy diagnostics for older backends |
 | [#254](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/254) | `f83eee1e2c43ce906f56005cc0c3050ddc5c59ba` | Terminal unstaged Operon recovery conflict when settings or runtime state change |
+| [#255](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/255) | `5fe6bceb58c7d10a019983706b3691fe4f7b38a7` | Local headless journal sweep and witness-aware automatic retention |
 
 Run the read-only profile first. Test filesystem writes on a separate,
 disposable copy using synthetic notes. Write serialization is process-local.
@@ -241,6 +242,18 @@ keeps the headless Operon write and recovery routing introduced by #250.
 Unstaged Operon recovery settles a terminal conflict when settings or runtime
 state no longer match the sealed plan. An unavailable atomic exchange leaves
 the recovery pending. The merge retains #253's independent restore settlement.
+
+### Integration resolution for #243, #250, #254 and #255
+
+Runtime and native CI keep the move, trash and Operon tests alongside
+the journal sweep. Both guides keep the existing move and trash contract
+and add local maintenance.
+
+The filesystem backend keeps Operon's mandatory atomic exchange and uses
+the sweep's shared probe lock and nonblocking orphan-probe cleanup.
+The journal retains Operon recovery metadata and proposal trace retention.
+Automatic filesystem pruning uses #255's vault binding and witness checks.
+The sweep and automatic retention protect recoverable displaced edits.
 
 ## Add another change
 
