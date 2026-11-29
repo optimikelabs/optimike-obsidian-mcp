@@ -1,6 +1,6 @@
 import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision, PATH_NORMALIZATION_COLLISION, type VaultPathCollision } from "./vaultPathIdentity.js";
 import path from "node:path";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
 import { config } from "./../config/index.js";
 import { compileHeadlessBaseView, requiresObsidianBaseQuery } from "./headlessBaseView.js";
@@ -84,8 +84,7 @@ export class LocalBasesService {
 
   constructor(private readonly vaultCacheService: VaultCacheService) {}
 
-  private async listParsedBases(): Promise<ParsedBase[]> {
-    await ensureCacheReady(this.vaultCacheService);
+  private async scanVault() {
     const diskPaths: string[] = [];
     const collidingPaths: string[] = [];
     const walk = async (directory: string): Promise<void> => {
@@ -105,22 +104,24 @@ export class LocalBasesService {
           await walk(absolutePath);
           continue;
         }
-        if (!entry.isFile() || !entry.name.endsWith(".base")) continue;
+        if (!entry.isFile()) continue;
         diskPaths.push(relativePathForPolicy);
       }
       collidingPaths.push(...findSiblingPathCollisions(visiblePaths));
     };
 
-    if (!config.obsidianVaultPath) {
-      return [];
-    }
-    await walk(config.obsidianVaultPath);
+    if (config.obsidianVaultPath) await walk(config.obsidianVaultPath);
+    return indexVaultPathIdentities(diskPaths, collidingPaths);
+  }
 
-    const inventory = indexVaultPathIdentities(diskPaths, collidingPaths);
+  private async listParsedBases(inventory?: Awaited<ReturnType<LocalBasesService["scanVault"]>>): Promise<ParsedBase[]> {
+    await ensureCacheReady(this.vaultCacheService);
+    const vault = inventory ?? await this.scanVault();
     const definitions: ParsedBase[] = [];
-    for (const [canonical, diskPath] of inventory.paths) {
-      const collision = inventory.collisionFor(canonical);
-      const yaml = !collision && diskPath ? await readFile(path.join(config.obsidianVaultPath, diskPath), "utf8") : "";
+    for (const [canonical, diskPath] of vault.paths) {
+      if (!canonical.endsWith(".base")) continue;
+      const collision = vault.collisionFor(canonical);
+      const yaml = !collision && diskPath ? await readFile(path.join(config.obsidianVaultPath!, diskPath), "utf8") : "";
       let parsed: unknown;
       try {
         parsed = load(yaml);
@@ -137,9 +138,10 @@ export class LocalBasesService {
   private async getParsedBase(
     baseId: string,
     context: RequestContext,
+    inventory?: Awaited<ReturnType<LocalBasesService["scanVault"]>>,
   ): Promise<ParsedBase> {
     const normalized = normalizeBaseId(baseId);
-    const bases = await this.listParsedBases();
+    const bases = await this.listParsedBases(inventory);
     const base = bases.find(
       (candidate) =>
         candidate.id === normalized ||
@@ -238,42 +240,61 @@ export class LocalBasesService {
     if (request.sort?.length) return requiresObsidianBaseQuery("request_sort");
     if (request.evaluate === false) return requiresObsidianBaseQuery("evaluate_false");
 
-    const base = await this.getParsedBase(baseId, context);
+    const inventory = await this.scanVault();
+    const base = await this.getParsedBase(baseId, context, inventory);
     const view = compileHeadlessBaseView(base.yaml, request.view);
-    const entries = this.vaultCacheService.getEntriesByPrefix()
-      .filter(entry => entry.path.toLowerCase().endsWith(".md"));
-    const resolver = MarkdownLinkResolver.fromPaths(entries.map(entry => entry.path));
+    const resolver = MarkdownLinkResolver.fromPaths(
+      [...inventory.paths.keys()].map(path => "/" + path));
     const rows: Array<{ row: BaseQueryResponse["rows"][number]; sortKeys: unknown[] }> = [];
-    for (const entry of entries) {
-      const relative = entry.path.replace(/^\//u, "");
-      const name = path.posix.basename(relative, path.posix.extname(relative));
+    for (const [relative, diskPath] of inventory.paths) {
+      const name = path.posix.basename(relative, relative.toLowerCase().endsWith(".md") ? path.posix.extname(relative) : "");
+      const filePath = "/" + relative;
       const resolveLink = (link: string) => {
-        const target = resolver.resolve(entry.path, link);
+        const target = resolver.resolve(filePath, link);
         if (target?.ambiguous) return requiresObsidianBaseQuery("ambiguous_link_target");
+        if (target && inventory.collisionFor(target.path.slice(1))) return refuseVaultPathCollision();
         return target?.path ?? link;
       };
-      if (entry.normalizationCollision) {
+      if (inventory.collisionFor(relative) || !diskPath) {
         const unavailable = () => refuseVaultPathCollision();
         if (view.matches({ path: relative, note: unavailable, mtime: unavailable, resolveLink })) {
           refuseVaultPathCollision();
         }
         continue;
       }
-      const cached = await this.vaultCacheService.getEntry(entry.path);
-      if (!cached) continue;
-      const { frontmatter } = readMarkdownFrontmatter(cached.content);
+      let mtime: number;
+      let frontmatter: Record<string, unknown> = {};
+      if (relative.toLowerCase().endsWith(".md")) {
+        const cached = await this.vaultCacheService.getEntry(filePath);
+        if (!cached) return requiresObsidianBaseQuery("file_inventory");
+        ({ frontmatter } = readMarkdownFrontmatter(cached.content));
+        mtime = cached.mtime;
+      } else {
+        const stat = await lstat(path.join(config.obsidianVaultPath!, diskPath));
+        if (!stat.isFile()) return requiresObsidianBaseQuery("file_inventory");
+        mtime = Math.round(stat.mtimeMs);
+      }
+      const keys = new Map<string, string | null>();
+      for (const key of Object.keys(frontmatter)) {
+        const folded = key.toLowerCase();
+        keys.set(folded, keys.has(folded) ? null : key);
+      }
       const input = {
         path: relative,
-        mtime: () => entry.mtime,
-        note: (key: string) => Object.hasOwn(frontmatter, key) ? frontmatter[key] : null,
+        mtime: () => mtime,
+        note: (key: string) => {
+          const found = keys.get(key.toLowerCase());
+          if (found === null) return requiresObsidianBaseQuery("ambiguous_property");
+          return found === undefined ? null : frontmatter[found];
+        },
         resolveLink,
       };
       if (!view.matches(input)) continue;
       rows.push({
         sortKeys: view.sortKeys(input),
         row: {
-          file: { path: entry.path, name },
-          props: { ...frontmatter, "file.path": entry.path, "file.name": name, "file.mtime": entry.mtime },
+          file: { path: filePath, name },
+          props: { ...frontmatter, "file.path": filePath, "file.name": name, "file.mtime": mtime },
           computed: view.computed(input),
           values: view.values(input),
         },
@@ -291,7 +312,7 @@ export class LocalBasesService {
       total: rows.length,
       page,
       rows: rows.slice(start, start + limit).map(({ row }) => row),
-      limitations: ["Only cached Markdown notes participate in the headless Base view."],
+      limitations: ["Views use the files visible under the headless vault exclusion policy."],
     };
   }
 

@@ -390,7 +390,7 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
   through `obsidian_frontmatter_patch_plan/apply`.
 
 Without REST, set `view` to evaluate a [supported table](headless-server-profile.md#base-queries-and-edits)
-over cached Markdown. It combines the saved Base and view filters and applies
+over visible vault files. It combines the saved Base and view filters and applies
 the saved formulas and sort. Unsupported named views return
 `base_query_requires_obsidian` with the unsupported `feature`.
 

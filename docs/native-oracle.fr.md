@@ -33,7 +33,7 @@ npm run build
 node scripts/native-oracle/replay.mjs --out ~/tmp/oracle-diff.json
 ```
 
-Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’ils existent dans le build, l’index de liens filesystem et le sélecteur gouverné des lignes Bases. Il conserve les graphies NFC et NFD. Le JSON distingue les écarts, les refus et les surfaces indisponibles. La comparaison des lignes se limite au Markdown, comme le cache local et le sélecteur gouverné. La capture brute conserve toutes les lignes Desktop. Le replay compare le SHA-256 du texte servi et le frontmatter pour chaque chemin Markdown commun. Les liens sont comparés par occurrence, clé de propriété, position, résolution et compteur de backlinks. Le replay vérifie toutes les positions des références répétées quand leur nombre coïncide. Le replay utilise le fuseau America/Los_Angeles et compare la lecture par clé, le JSON de note du cache et les propriétés des lignes Bases locales lorsque ces surfaces sont disponibles. Il compare aussi les liens et leurs positions dans l’extracteur par sections.
+Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’ils existent dans le build, l’index de liens filesystem et le sélecteur gouverné des lignes Bases. Il conserve les graphies NFC et NFD. Le JSON distingue les écarts, les refus et les surfaces indisponibles. La comparaison des requêtes sur une vue nommée inclut tous les fichiers renvoyés par Desktop. Le comparateur du sélecteur d’écriture gouverné se limite au Markdown. Le replay compare le SHA-256 du texte servi et le frontmatter pour chaque chemin Markdown commun. Les liens sont comparés par occurrence, clé de propriété, position, résolution et compteur de backlinks. Le replay vérifie toutes les positions des références répétées quand leur nombre coïncide. Le replay utilise le fuseau America/Los_Angeles et compare la lecture par clé, le JSON de note du cache et les propriétés des lignes Bases locales lorsque ces surfaces sont disponibles. Il compare aussi les liens et leurs positions dans l’extracteur par sections.
 
 `--capture FICHIER` relit une nouvelle capture du même corpus. `--dist /chemin/du/checkout/dist` désigne un autre build. `--scratch DOSSIER` change le parent du dossier temporaire. Un module ES de confiance fourni via `--selector` exporte `select({ basePath, view, yaml, markdownPaths })` et renvoie `{ status: "selected", paths }` ou `{ status: "refused", reason, feature? }`. Le comparateur utilise automatiquement le compilateur de #256 lorsqu’il est présent dans le build. Le sélecteur reçoit le YAML de la vue table et les candidats synthétiques.
 
@@ -56,6 +56,19 @@ node scripts/native-oracle/replay.mjs --base-expressions-probe \
   --capture ~/tmp/bases-oracle.json \
   --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
 ```
+
+## Corpus de relecture
+
+Les captures natives du relecteur couvrent 28 vues en UTC et en Europe/Paris.
+Elles exercent les croisements de types, les données absentes, les erreurs de
+formule, les liens, l’égalité selon le jour local et les fichiers non
+Markdown. Le rejeu utilise le fuseau de la capture. Les colonnes `ListValue`
+sont comparées élément par élément. Les colonnes objet reprennent les clés
+et les valeurs textuelles de `ObjectValue.toString()` dans Desktop.
+
+Relancez la capture avec `--review-bases` ou `--review-bases2` et
+`--timezone UTC` ou `--timezone Europe/Paris`. Rejouez avec le même corpus
+et l’option `--capture`.
 
 ## Observations vérifiées et inférences
 

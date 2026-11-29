@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 
 type RecordValue = Record<string, unknown>;
@@ -12,6 +13,12 @@ type Row = {
 type Expression = (row: Row) => unknown;
 type SortableRow = { row: { file: { path: string; name: string } }; sortKeys: unknown[] };
 type Token = { text: string; kind: "string" | "number" | "name" | "operator" };
+class BaseDate extends Date {
+  constructor(timestamp: number, readonly dayOnly = false) {
+    super(timestamp);
+  }
+}
+
 class LinkValue {
   constructor(readonly path: string, readonly fragment: string, readonly raw: string, readonly label?: string) {}
 
@@ -78,8 +85,8 @@ function fileValue(row: Row, key: string): unknown {
   const ext = path.posix.extname(row.path);
   switch (key) {
     case "path": return row.path;
-    case "folder": return path.posix.dirname(row.path) === "." ? "" : path.posix.dirname(row.path);
-    case "name":
+    case "folder": return path.posix.dirname(row.path) === "." ? "/" : path.posix.dirname(row.path);
+    case "name": return ext.toLowerCase() === ".md" ? path.posix.basename(row.path, ext) : path.posix.basename(row.path);
     case "basename": return path.posix.basename(row.path, ext);
     case "ext": return ext.slice(1).toLowerCase();
     case "mtime": return new Date(row.mtime());
@@ -119,24 +126,61 @@ function scalar(value: unknown): value is string | number | boolean {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 }
 
-function equal(left: unknown, right: unknown): boolean {
-  if (isLinkValue(left) && isLinkValue(right)) return left.path === right.path && left.fragment === right.fragment;
-  if (isLinkValue(left) && typeof right === "string") return left.raw === right;
-  if (typeof left === "string" && isLinkValue(right)) return left === right.raw;
-  if (left instanceof Date && right instanceof Date) return +left === +right;
+function dateOrder(a: Date, b: Date): number {
+  const dayOnly = (value: Date) => value instanceof BaseDate && value.dayOnly;
+  if (!dayOnly(a) && !dayOnly(b)) return +a - +b;
+  const day = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  return day(a) - day(b);
+}
+
+function equal(left: unknown, right: unknown, row?: Row): boolean {
+  if (isLinkValue(left) && isLinkValue(right)) return left.path === right.path;
+  if (isLinkValue(left) && typeof right === "string") {
+    if (row && /^\[\[[\s\S]*\]\]$/u.test(right)) return left.path === linkValue(row, right).path;
+    return left.raw === right;
+  }
+  if (typeof left === "string" && isLinkValue(right)) return equal(right, left, row);
+  if (left instanceof Date || right instanceof Date) {
+    const a = dateValue(left);
+    const b = dateValue(right);
+    return a !== null && b !== null && dateOrder(a, b) === 0;
+  }
+  if (isRecord(left) && isRecord(right) || Array.isArray(left) && Array.isArray(right)) {
+    return requiresObsidianBaseQuery("structured_comparison");
+  }
   if (scalar(left) && scalar(right) && typeof left !== typeof right) return Number(left) === Number(right);
   return left === right;
 }
 
-function relation(operator: string, left: unknown, right: unknown): unknown {
+function valueText(value: unknown, depth = 0): string {
+  if (depth >= 16) return requiresObsidianBaseQuery("property_complexity");
+  if (isLinkValue(value)) return value.toString();
+  if (value instanceof Date) return requiresObsidianBaseQuery("date_text_conversion");
+  if (Array.isArray(value)) return value.map(item => valueText(item, depth + 1)).join(", ");
+  if (isRecord(value)) return JSON.stringify(Object.fromEntries(Object.entries(value)
+    .map(([key, item]) => [key, valueText(item, depth + 1)])));
+  return String(value);
+}
+
+function relation(operator: string, left: unknown, right: unknown, row: Row): unknown {
   if (isFormulaError(left)) return left;
   if (isFormulaError(right)) return right;
-  if (operator === "==" || operator === "!=") return equal(left, right) === (operator === "==");
-  if (left == null || right == null) return false;
-  if (left instanceof Date && right instanceof Date) return operator === ">" ? left > right : left >= right;
-  if (typeof left === "string" && typeof right === "string") return operator === ">" ? left > right : left >= right;
-  if (scalar(left) && scalar(right)) return operator === ">" ? Number(left) > Number(right) : Number(left) >= Number(right);
-  return false;
+  if (operator === "==" || operator === "!=") return equal(left, right, row) === (operator === "==");
+  if (left == null || right == null) return null;
+  if (left instanceof Date || right instanceof Date) {
+    const a = dateValue(left);
+    const b = dateValue(right);
+    if (!a || !b) return false;
+    return operator === ">" ? +a > +b : +a >= +b;
+  }
+  if (typeof left === "number" || typeof right === "number") {
+    const a = typeof left === "number" ? left : Number(scalar(left) ? left : valueText(left));
+    const b = typeof right === "number" ? right : Number(scalar(right) ? right : valueText(right));
+    return operator === ">" ? a > b : a >= b;
+  }
+  const a = valueText(left);
+  const b = valueText(right);
+  return operator === ">" ? a > b : a >= b;
 }
 
 function typed(value: unknown): string {
@@ -152,26 +196,51 @@ function numberValue(value: unknown): number | null | FormulaError {
   if (typeof value === "number") return value;
   if (typeof value === "boolean") return Number(value);
   if (typeof value === "string") {
-    const number = Number(value);
+    if (/^[-+]?0[bo]/iu.test(value.trim())) return requiresObsidianBaseQuery("number");
+    const number = /^[-+]?0x/iu.test(value.trim()) ? Number.parseFloat(value) : Number(value);
     if (value.trim() && Number.isFinite(number)) return number;
+    if (Number.isFinite(Number.parseFloat(value))) return requiresObsidianBaseQuery("number");
   }
-  return new FormulaError('Unable to parse "' + String(value) + '" as a number.');
+  if (Array.isArray(value) || isRecord(value) && !isLinkValue(value) && !(value instanceof Date)) {
+    return new FormulaError('Unable to convert "' + (Array.isArray(value) ? "List" : "Object") + '" to a number.');
+  }
+  return new FormulaError('Unable to parse "' + valueText(value) + '" as a number.');
 }
 
 function dateValue(value: unknown): Date | null {
   if (value instanceof Date) return value;
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/u.test(value)) return null;
   const date = new Date(value.length === 10 ? value + "T00:00:00" : value);
-  return Number.isFinite(+date) ? date : null;
+  return Number.isFinite(+date) ? new BaseDate(+date, value.length === 10) : null;
 }
 
-function applyMethod(name: string, value: unknown, argument: unknown): unknown {
+function typeLabel(value: unknown): string {
+  const type = typed(value);
+  return type[0]!.toUpperCase() + type.slice(1);
+}
+
+function applyMethod(name: string, value: unknown, argument: unknown, row: Row): unknown {
   if (isFormulaError(value)) return value;
   if (isFormulaError(argument)) return argument;
   if (name === "isType") return typed(value) === argument || isLinkValue(value) && argument === "string";
-  if (name === "startsWith") return typeof value === "string" && typeof argument === "string" && value.startsWith(argument);
-  if (Array.isArray(value)) return value.some(item => equal(item, argument));
-  return typeof value === "string" && typeof argument === "string" && value.includes(argument);
+  if (value == null) return null;
+  if (name === "contains" && Array.isArray(value)) return value.some(item => equal(item, argument, row));
+  const text = isLinkValue(value) ? value.toString() : value;
+  if (typeof text !== "string") return new FormulaError('Cannot find function "' + name + '" on type ' + typeLabel(value));
+  if (typeof argument !== "string") {
+    return new FormulaError('Type error in "' + name + '", parameter "' + (name === "contains" ? "value" : "query") +
+      '". Expected String, given ' + typeLabel(argument) + '.');
+  }
+  return name === "startsWith" ? text.startsWith(argument) : text.toLowerCase().includes(argument.toLowerCase());
+}
+
+function logical(operator: "and" | "or", expressions: Expression[], row: Row): unknown {
+  for (const expression of expressions) {
+    const value = expression(row);
+    if (isFormulaError(value)) return value;
+    if (truth(value) === (operator === "or")) return operator === "or";
+  }
+  return operator === "and";
 }
 
 function precedence(op?: string): number {
@@ -226,9 +295,10 @@ class Parser {
       const operator = this.take().text;
       const right = this.binary(precedence(operator) + 1);
       const previous = left;
-      if (operator === "&&") left = row => truth(previous(row)) && truth(right(row));
-      else if (operator === "||") left = row => truth(previous(row)) || truth(right(row));
-      else left = row => relation(operator, previous(row), right(row));
+      if (operator === "&&" || operator === "||") {
+        const operands = [previous, right];
+        left = row => logical(operator === "&&" ? "and" : "or", operands, row);
+      } else left = row => relation(operator, previous(row), right(row), row);
     }
     return left;
   }
@@ -246,7 +316,7 @@ class Parser {
       return row => {
         const value = inner(row);
         if (typeof value === "number") return -value;
-        return value == null || isFormulaError(value) ? value : new FormulaError("Unable to negate " + String(value));
+        return value == null || isFormulaError(value) ? value : new FormulaError("Unable to negate " + valueText(value));
       };
     }
     let expression = this.atom();
@@ -255,7 +325,7 @@ class Parser {
       if (!["isType", "startsWith", "contains"].includes(method)) return requiresObsidianBaseQuery(method);
       const [argument] = this.arguments(method, 1);
       const receiver = expression;
-      expression = row => applyMethod(method, receiver(row), argument!(row));
+      expression = row => applyMethod(method, receiver(row), argument!(row), row);
     }
     return expression;
   }
@@ -294,8 +364,11 @@ class Parser {
       if (key === "inFolder") {
         const [folder] = this.arguments("file.inFolder", 1);
         return row => {
-          const name = folder!(row);
-          return typeof name === "string" && (name === "" || row.path.startsWith(name.replace(/\/$/u, "") + "/"));
+          const value = folder!(row);
+          if (isFormulaError(value) || value == null) return value;
+          if (typeof value !== "string") return requiresObsidianBaseQuery("file.inFolder");
+          const name = normalizeVaultPathIdentity(value.replace(/^\/+|\/+$/gu, ""));
+          return name === "" || row.path.startsWith(name + "/");
         };
       }
       if (!files.has(key)) return requiresObsidianBaseQuery("file." + key);
@@ -305,7 +378,11 @@ class Parser {
     if (!["if", "number", "date", "link"].includes(word)) return requiresObsidianBaseQuery(word);
     if (word === "if") {
       const args = this.arguments(word, 2, 3);
-      return row => truth(args[0]!(row)) ? args[1]!(row) : args[2]?.(row) ?? null;
+      return row => {
+        const condition = args[0]!(row);
+        if (isFormulaError(condition)) return condition;
+        return truth(condition) ? args[1]!(row) : args[2]?.(row) ?? null;
+      };
     }
     const args = this.arguments(word, 1, word === "link" ? 2 : 1);
     const argument = args[0]!;
@@ -315,7 +392,8 @@ class Parser {
       const value = argument(row);
       const display = args[1]?.(row);
       if (args.length === 2 && typeof display !== "string") return null;
-      if (isLinkValue(value)) return linkValue(row, value.toString(), display as string | undefined);
+      if (isFormulaError(value)) return value;
+      if (isLinkValue(value)) return linkValue(row, value.raw, display as string | undefined);
       return typeof value === "string" ? linkValue(row, value, display as string | undefined) : null;
     };
   }
@@ -338,9 +416,11 @@ function compileFilter(value: unknown, expression: (source: string) => Expressio
       const parts = value[operator];
       if (Array.isArray(parts) && parts.length > 0 && (operator !== "not" || parts.length === 1)) {
         const compiled = parts.map(part => compileFilter(part, expression, budget, depth + 1));
-        if (operator === "not") return row => !truth(compiled[0]!(row));
-        if (operator === "and") return row => compiled.every(predicate => truth(predicate(row)));
-        return row => compiled.some(predicate => truth(predicate(row)));
+        if (operator === "not") return row => {
+          const value = compiled[0]!(row);
+          return isFormulaError(value) ? value : !truth(value);
+        };
+        return row => logical(operator === "and" ? "and" : "or", compiled, row);
       }
     }
   }
@@ -367,11 +447,11 @@ function parseBase(yaml: string): RecordValue {
 }
 
 function compareSort(a: unknown, b: unknown): number {
-  if (equal(a, b)) return 0;
+  if (a instanceof Date && b instanceof Date) return +a - +b;
   if (isFormulaError(a) || isFormulaError(b)) return Number(isFormulaError(a)) - Number(isFormulaError(b));
+  if (equal(a, b)) return 0;
   if (typeof a === "boolean" || typeof b === "boolean") return Number(Boolean(a)) - Number(Boolean(b));
   if (a == null || b == null) return Number(a != null) - Number(b != null);
-  if (a instanceof Date && b instanceof Date) return +a - +b;
   if (typeof a === "number" && typeof b === "number") return a - b;
   return collator.compare(String(a), String(b));
 }
@@ -443,6 +523,7 @@ export function compileHeadlessBaseView(yaml: string, viewName: string) {
     if (value instanceof Date) return { date: value.toISOString() };
     if (isLinkValue(value)) return value.toString();
     if (Array.isArray(value)) return value.map(serialize);
+    if (isRecord(value) && !isFormulaError(value)) return JSON.parse(valueText(value)) as unknown;
     return value;
   }
   return {
@@ -461,7 +542,10 @@ export function compileHeadlessBaseView(yaml: string, viewName: string) {
     }),
     compare: (left: SortableRow, right: SortableRow) => {
       for (const [index, { direction }] of ordering.entries()) {
-        const diff = compareSort(left.sortKeys[index], right.sortKeys[index]);
+        const a = left.sortKeys[index];
+        const b = right.sortKeys[index];
+        if (sortTypes.get(index) !== "boolean" && (a == null) !== (b == null)) return Number(a == null) - Number(b == null);
+        const diff = compareSort(a, b);
         if (diff) return direction * diff;
       }
       if (ordering.length === 0) return compareBaseRowNames(left.row.file, right.row.file);

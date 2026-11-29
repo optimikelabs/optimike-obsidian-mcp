@@ -45,7 +45,7 @@ npm run build
 node scripts/native-oracle/replay.mjs --out ~/tmp/oracle-diff.json
 ```
 
-The runner stages the build and runs the real cache reader, local Bases query and, when built, filesystem link index and governed Bases row selector in a temporary package with a synthetic vault. It preserves path spelling, including NFC and NFD. Report JSON separates mismatches, refusals and unavailable surfaces. Bases comparisons restrict membership to Markdown because the local cache and governed selector operate on Markdown. The raw fixture preserves the complete Desktop membership. Replay compares the hash of the served text and the frontmatter for each shared Markdown path. Link comparison includes occurrences, property keys, body positions, resolution and backlink counts. It checks all positions for repeated references when occurrence counts agree. Replay uses America/Los_Angeles and compares single-key frontmatter, cached note JSON, and local Bases row properties where available. On builds with a section extractor, it also checks the extracted links and positions.
+The runner stages the build and runs the real cache reader, local Bases query and, when built, filesystem link index and governed Bases row selector in a temporary package with a synthetic vault. It preserves path spelling, including NFC and NFD. Report JSON separates mismatches, refusals and unavailable surfaces. Named Base query comparisons include every file returned by Desktop. The governed write selector comparison is scoped to Markdown. Replay compares the hash of the served text and the frontmatter for each shared Markdown path. Link comparison includes occurrences, property keys, body positions, resolution and backlink counts. It checks all positions for repeated references when occurrence counts agree. Replay uses America/Los_Angeles and compares single-key frontmatter, cached note JSON, and local Bases row properties where available. On builds with a section extractor, it also checks the extracted links and positions.
 
 Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path/to/checkout/dist` for another built checkout, and `--scratch DIRECTORY` to set the temporary parent. An optional trusted ES module passed via `--selector` exports `select({ basePath, view, yaml, markdownPaths })` and returns `{ status: "selected", paths }` or `{ status: "refused", reason, feature? }`. It receives the original table YAML and synthetic candidates. The runner automatically uses PR #256's `compileHeadlessBaseSelection(yaml, view)` when built into that checkout. The selector receives no Desktop results.
 
@@ -68,6 +68,19 @@ node scripts/native-oracle/replay.mjs --base-expressions-probe \
   --capture ~/tmp/bases-oracle.json \
   --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
 ```
+
+## Review corpora
+
+The native review captures cover 28 views in both UTC and Europe/Paris.
+They exercise crossing types, missing values, formula errors, links, local
+calendar-day equality and non-Markdown membership. The replay uses the
+capture’s timezone. `ListValue` columns are compared element by element.
+Object columns use the key and string values returned by Desktop’s
+`ObjectValue.toString()`.
+
+Recapture with `--review-bases` or `--review-bases2` and
+`--timezone UTC` or `--timezone Europe/Paris`. Pass the same corpus flag
+and `--capture` to the replay.
 
 ## Verified observations and remaining inference
 

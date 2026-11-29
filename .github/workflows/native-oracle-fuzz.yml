@@ -27,4 +27,4 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node --test scripts/native-oracle/fuzz/fuzz.test.mjs
-      - run: node scripts/native-oracle/fuzz/campaign.mjs --replay --check --dist dist --seed 1729 --seed 2718 --seed 31415
+      - run: node scripts/native-oracle/fuzz/campaign.mjs --replay --check --dist dist --seed 1729 --seed 2718 --seed 31415 --seed 17321

@@ -1,0 +1,394 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "cv264-probe-v2",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Att/a.md",
+    "Att/c.canvas",
+    "Att/data.json",
+    "Att/doc.txt",
+    "Bases/attachments-sorted.base",
+    "Bases/attachments.base",
+    "Bases/bare-ids.base",
+    "Bases/bool-desc.base",
+    "Bases/date-granularity.base",
+    "Bool/A-Null.md",
+    "Bool/B-Missing.md",
+    "Bool/M-True.md",
+    "Bool/Z-False.md",
+    "Dt/t1.md",
+    "Dt/t2.md",
+    "Dt/t3.md",
+    "Id/i1.md",
+    "Probe.md",
+    "Ready.md"
+  ],
+  "notes": {
+    "Att/a.md": {
+      "contentSha256": "f71c4acb8357e1233203bfee113773f788b5231a6fbd98d2e9533c93c1e6ae07",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/A-Null.md": {
+      "contentSha256": "09e2219e552196578651f6984ea8e3debcf1da4ff4be2e6d93a6a5f72644a746",
+      "frontmatter": {
+        "b": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/B-Missing.md": {
+      "contentSha256": "f4b0f8144e5d21f24e3be2e4ab48935a0ae2bdf211284272f8a7035da1e4714b",
+      "frontmatter": {
+        "x": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/M-True.md": {
+      "contentSha256": "6439fcef9fd13c4b3af3b6ba35f4e5ee1ed3e9641bc6bf12f2c211baaa74a282",
+      "frontmatter": {
+        "b": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/Z-False.md": {
+      "contentSha256": "6e8fe27471ed51b34a06d1150ac31f808693fba40b3fef43710c09f6bf8b85a0",
+      "frontmatter": {
+        "b": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/t1.md": {
+      "contentSha256": "9fe2b3c884afee15ad88b35e0a92159fe3e1ee3d3fd3135bf62817f4a70b15ae",
+      "frontmatter": {
+        "d": "2026-02-03T23:30:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/t2.md": {
+      "contentSha256": "c8dfd32c0013a52829d0b9ec02c7f5e969b831b53effc567ff23e78895373416",
+      "frontmatter": {
+        "d": "2026-02-04T00:30:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/t3.md": {
+      "contentSha256": "a6ca7ea0335ef62006e12b3fd7df120d4568bb6c75f1d47a6dc6cb5b64dbfd1a",
+      "frontmatter": {
+        "d": "2026-02-03T09:00:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Id/i1.md": {
+      "contentSha256": "fd084f39630a4ed929505d259ba1d50f1cf204b2f2784b7499b02f8b002f5308",
+      "frontmatter": {
+        "file": "x",
+        "formula": "y",
+        "note": "z"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/attachments.base",
+      "view": "Rows",
+      "columns": [
+        "file.name",
+        "file.ext"
+      ],
+      "status": "observed",
+      "paths": [
+        "Att/a.md",
+        "Att/c.canvas",
+        "Att/data.json",
+        "Att/doc.txt"
+      ],
+      "rows": [
+        {
+          "path": "Att/a.md",
+          "values": {
+            "file.name": "a",
+            "file.ext": "md"
+          }
+        },
+        {
+          "path": "Att/c.canvas",
+          "values": {
+            "file.name": "c.canvas",
+            "file.ext": "canvas"
+          }
+        },
+        {
+          "path": "Att/data.json",
+          "values": {
+            "file.name": "data.json",
+            "file.ext": "json"
+          }
+        },
+        {
+          "path": "Att/doc.txt",
+          "values": {
+            "file.name": "doc.txt",
+            "file.ext": "txt"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/attachments-sorted.base",
+      "view": "Rows",
+      "columns": [
+        "file.name"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Att/a.md",
+        "Att/c.canvas",
+        "Att/data.json",
+        "Att/doc.txt"
+      ],
+      "rows": [
+        {
+          "path": "Att/doc.txt",
+          "values": {
+            "file.name": "doc.txt"
+          }
+        },
+        {
+          "path": "Att/data.json",
+          "values": {
+            "file.name": "data.json"
+          }
+        },
+        {
+          "path": "Att/c.canvas",
+          "values": {
+            "file.name": "c.canvas"
+          }
+        },
+        {
+          "path": "Att/a.md",
+          "values": {
+            "file.name": "a"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/bool-desc.base",
+      "view": "Rows",
+      "columns": [
+        "note.b"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Bool/A-Null.md",
+        "Bool/B-Missing.md",
+        "Bool/M-True.md",
+        "Bool/Z-False.md"
+      ],
+      "rows": [
+        {
+          "path": "Bool/M-True.md",
+          "values": {
+            "note.b": true
+          }
+        },
+        {
+          "path": "Bool/A-Null.md",
+          "values": {
+            "note.b": null
+          }
+        },
+        {
+          "path": "Bool/B-Missing.md",
+          "values": {
+            "note.b": null
+          }
+        },
+        {
+          "path": "Bool/Z-False.md",
+          "values": {
+            "note.b": false
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/date-granularity.base",
+      "view": "Rows",
+      "columns": [
+        "note.d",
+        "formula.eqDay",
+        "formula.eqHour",
+        "formula.gtHour",
+        "formula.neDay"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Dt/t1.md",
+        "Dt/t2.md",
+        "Dt/t3.md"
+      ],
+      "rows": [
+        {
+          "path": "Dt/t3.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T09:00:00.000Z"
+            },
+            "formula.eqDay": true,
+            "formula.eqHour": false,
+            "formula.gtHour": false,
+            "formula.neDay": false
+          }
+        },
+        {
+          "path": "Dt/t1.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T23:30:00.000Z"
+            },
+            "formula.eqDay": true,
+            "formula.eqHour": false,
+            "formula.gtHour": true,
+            "formula.neDay": false
+          }
+        },
+        {
+          "path": "Dt/t2.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-04T00:30:00.000Z"
+            },
+            "formula.eqDay": false,
+            "formula.eqHour": false,
+            "formula.gtHour": true,
+            "formula.neDay": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/bare-ids.base",
+      "view": "Rows",
+      "columns": [
+        "formula.f",
+        "formula.fn"
+      ],
+      "status": "observed",
+      "paths": [
+        "Id/i1.md"
+      ],
+      "rows": [
+        {
+          "path": "Id/i1.md",
+          "values": {
+            "formula.f": false,
+            "formula.fn": true
+          }
+        }
+      ]
+    }
+  ],
+  "timeZone": "UTC",
+  "corpusDigest": "22872a9a6eef8e2af12fbc3e060c384554e0e761c21bbd469fae2080af590a45",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

@@ -36,3 +36,17 @@ jobs:
           node scripts/native-oracle/replay.mjs --base-expressions-probe
           --capture scripts/native-oracle/fixtures/base-expressions-1.15.1.json
           --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
+      - name: Replay review corpora in UTC and Europe/Paris
+        run: |
+          for suite in review-bases review-bases2; do
+            for zone in '' '.paris'; do
+              node scripts/native-oracle/replay.mjs --"$suite" \
+                --capture "scripts/native-oracle/fixtures/$suite-1.15.1$zone.json" \
+                --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-review-bases.json || exit
+            done
+          done
+      - name: Replay the table expressions in Europe/Paris
+        run: >-
+          node scripts/native-oracle/replay.mjs --base-expressions-probe
+          --capture scripts/native-oracle/fixtures/base-expressions-1.15.1.paris.json
+          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json

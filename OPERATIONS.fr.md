@@ -238,7 +238,7 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 
   - disponible en modes headless pour `bases_list`, `bases_get_schema` et `bases_query`
   - sans REST d’Obsidian, indiquez une `view` de type table prise en charge
-    pour appliquer ses filtres, formules et tris aux notes Markdown en cache.
+    pour appliquer ses filtres, formules et tris aux fichiers visibles du coffre.
     Pour les expressions et règles non prises en charge, `base_query_requires_obsidian`
     indique la `feature` en cause. Voir le [contrat des vues headless](docs/headless-server-profile.fr.md#lecture-et-édition-des-bases)
   - `property_only: true` parcourt les propriétés Markdown en cache

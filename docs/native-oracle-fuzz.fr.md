@@ -34,9 +34,11 @@ Le réducteur recapture dans Desktop et rejoue chaque candidat. Il supprime des 
 node scripts/native-oracle/fuzz/mutate.mjs \
   --dist /chemin/du/runtime/dist \
   --selector-dist /chemin/du/selecteur/dist \
-  --seed 1729 --seed 2718 --seed 31415 --out ~/tmp/mutations-oracle.json
+  --seed 1729 --seed 2718 --seed 31415 --seed 17321 --out ~/tmp/mutations-oracle.json
 ```
 
 Le banc applique une modification ciblée à la fois sur des copies jetables du code compilé. Un mutant est tué quand le replay ajoute ou modifie un écart, un refus ou un résultat de couverture par rapport aux builds d’origine. Un mutant qui supprime seulement un écart est signalé à part. Les modifications invalides, les points de mutation introuvables et les erreurs d’exécution sont hors score. Le score concerne les mutations et les graines jouées.
 
-La CI compile la branche et rejoue les captures natives versionnées des graines 1729, 2718 et 31415. Elle vérifie les rapports complets et l’identité du corpus généré avec la capture. Elle ne démarre pas Desktop. Une nouvelle surface headless ou une amélioration de parité change la référence. Examiner les différences avant de l’actualiser. Les empreintes des rapports correspondent à un coffre Linux sensible à la casse. Sur un volume Windows insensible à la casse, les dossiers synthétiques Group et group se confondent et le rapport d’inventaire a une autre empreinte.
+Pour éprouver l’évaluateur de vues nommées, relancez la commande avec `--area bases --seed 17321` et indiquez sa compilation avec `--dist`. Les mutations couvrent la propagation des valeurs, les comparaisons, l’inventaire et les valeurs affichées.
+
+La CI compile la branche et rejoue les captures natives versionnées des graines 1729, 2718, 31415 et 17321. Elle vérifie les rapports complets et l’identité du corpus généré avec la capture. Elle ne démarre pas Desktop. Une nouvelle surface headless ou une amélioration de parité change la référence. Examiner les différences avant de l’actualiser. Les empreintes des rapports correspondent à un coffre Linux sensible à la casse. Sur un volume Windows insensible à la casse, les dossiers synthétiques Group et group se confondent et le rapport d’inventaire a une autre empreinte.

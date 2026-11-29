@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { baseTypeCases } from "./base-types.mjs";
 import { bases, corpusDigest, corpusId, files } from "../corpus.mjs";
 
 export const defaultCorpus = { bases, corpusDigest, corpusId, files };
@@ -38,6 +39,7 @@ function grammar(seed, version) {
     }, sort: [{ property: "formula.score", direction: pick(["ASC", "DESC"]) },
       { property: "file.name", direction: "ASC" }], columns: ["formula.score", "formula.copy", "formula.when"] },
   ] : [];
+  const typed = version >= 4 ? baseTypeCases(pick) : { notes: [], bases: [] };
   return {
     notes: [
       { path: "Subject.md", properties: [
@@ -88,6 +90,7 @@ function grammar(seed, version) {
         ],
         blocks: ["# Generated row"],
       })) : []),
+      ...typed.notes,
     ],
     bases: [
       view("and", "and", ['file.ext == "md"', 'file.inFolder("Group")']),
@@ -99,13 +102,14 @@ function grammar(seed, version) {
       view("name", "and", ['file.name == ' + JSON.stringify(pick(["Subject", "subject", "Subject.md"]))]),
       view("context", "and", ['file.path == this.file.path']),
       ...expressions,
+      ...typed.bases,
     ],
   };
 }
 
 export function materialize(spec) {
   if (!spec || !Number.isInteger(spec.seed) || spec.seed < 0 || spec.seed > 0xffffffff ||
-      (spec.version !== undefined && spec.version !== 2 && spec.version !== 3) ||
+      (spec.version !== undefined && ![2, 3, 4].includes(spec.version)) ||
       Object.keys(spec).some((key) => key !== "seed" && key !== "omit" && key !== "version")) {
     throw new Error("Expected a generated corpus specification with an unsigned 32-bit seed");
   }
@@ -127,29 +131,33 @@ export function materialize(spec) {
   const dropped = new Set(omit);
   const kept = (path, type, values) => values.filter((_, i) => !dropped.has(path + ":" + type + ":" + i));
   const files = { "Ready.md": "# Readiness target\n", "Probe.md": "[[Ready]]\n" };
-  for (const { path, properties = [], blocks = [], eol = "\n", bom = "", empty = false } of notes) {
+  for (const { path, properties = [], blocks = [], eol = "\n", bom = "", empty = false, raw } of notes) {
     if (dropped.has(path)) continue;
     const yaml = kept(path, "yaml", properties);
     const body = kept(path, "body", blocks).join("\n\n");
-    files[path] = empty ? "" : bom +
-      ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol);
+    files[path] = raw ?? (empty ? "" : bom +
+      ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol));
   }
   const views = [];
-  for (const { path, type, clauses, formulas, columns, sort } of bases) {
+  for (const { path, type, clauses, formulas, columns, sort, not } of bases) {
     if (dropped.has(path)) continue;
-    const filters = kept(path, "clause", clauses);
+    const selected = kept(path, "clause", clauses);
+    const filters = not ? [...selected, { not: [not] }] : selected;
     const text = filters.length ? "filters:\n  " + type + ":\n" +
-      filters.map((filter) => "    - '" + filter.replaceAll("'", "''") + "'\n").join("") : "";
+      filters.map((filter) => typeof filter === "string"
+        ? "    - '" + filter.replaceAll("'", "''") + "'\n"
+        : "    - " + JSON.stringify(filter) + "\n").join("") : "";
     files[path] = text + (formulas ? "formulas: " + JSON.stringify(formulas) + "\n" : "") +
       "views:\n  - type: table\n    name: Rows\n" +
       (sort ? "    sort: " + JSON.stringify(sort) + "\n" : "") +
-      (columns ? "    order: " + JSON.stringify(columns) + "\n" : "");
-    views.push({ path, view: "Rows", ...(columns && { columns }), ...(sort && { ordered: true }) });
+      (columns?.length ? "    order: " + JSON.stringify(columns) + "\n" : "");
+    views.push({ path, view: "Rows", ...(columns?.length && { columns }), ...(sort && { ordered: true }) });
   }
+  const mtimes = version >= 4 ? Object.fromEntries(Object.keys(files).map(path => [path, 1_770_076_800])) : undefined;
   return {
     corpusId: "fuzz-v" + version + "-" + spec.seed,
-    corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views })).digest("hex"),
-    files, bases: views, groups, ...(version === 3 && { utc: true }),
+    corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views, ...(mtimes && { mtimes }) })).digest("hex"),
+    files, bases: views, groups, ...(version >= 3 && { utc: true }), ...(mtimes && { mtimes }),
   };
 }
 
