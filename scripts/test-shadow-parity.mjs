@@ -120,11 +120,20 @@ try {
       assert.throws(() => new DatabaseSync(target));
       assert.throws(() => new native.DatabaseSync(target));
       const db = new DatabaseSync(":memory:");
+      const denied = { message: "SQLite operation is unavailable in the mirror." };
+      for (const method of ["createTagStore", "open", "createSession", "location", "futureMethod", Symbol.dispose]) {
+        assert.throws(() => db[method](), denied, String(method));
+      }
       const sqlPath = "'" + target.replaceAll("'", "''") + "'";
       assert.throws(() => db.exec("ATTACH DATABASE " + sqlPath + " AS denied"));
       assert.throws(() => db.prepare("VACUUM INTO " + sqlPath));
       assert.throws(() => db.exec("PRAGMA temp_store = FILE"));
       db.exec("CREATE TABLE memory_only (id)");
+      const stmt = db.prepare("SELECT id FROM memory_only");
+      for (const method of ["columns", "setAllowBareNamedParameters", "futureMethod"]) {
+        assert.throws(() => stmt[method](), denied, method);
+      }
+      assert.throws(() => stmt.iterate().futureMethod(), denied);
       db.close();
     `,
   ], { cwd: fileURLToPath(new URL("../", import.meta.url)), env: {

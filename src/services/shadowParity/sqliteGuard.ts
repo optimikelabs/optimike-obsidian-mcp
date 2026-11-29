@@ -9,7 +9,6 @@ if (!process.permission || process.permission.has("fs.write") ||
 }
 
 const NativeDatabase = sqlite.DatabaseSync;
-const execute = NativeDatabase.prototype.exec;
 const denied = () => { throw new Error("SQLite operation is unavailable in the mirror."); };
 const pragmas = new Set([
   "BUSY_TIMEOUT", "SYNCHRONOUS", "JOURNAL_MODE", "JOURNAL_SIZE_LIMIT",
@@ -27,30 +26,48 @@ function guardSql(sql: string) {
   }
 }
 
-for (const method of ["exec", "prepare"] as const) {
-  const implementation = NativeDatabase.prototype[method];
-  Object.defineProperty(NativeDatabase.prototype, method, {
-    value(this: InstanceType<typeof NativeDatabase>, sql: string) {
-      guardSql(sql);
-      return Reflect.apply(implementation, this, [sql]);
+// Keep native objects behind the allowlist, including statements and cursors.
+function allowMethods<T extends object>(methods: T): T {
+  return new Proxy(Object.freeze(Object.setPrototypeOf(methods, null)), {
+    get(target, property) {
+      return Object.hasOwn(target, property) ? Reflect.get(target, property) : denied;
     },
   });
 }
-for (const method of ["enableLoadExtension", "loadExtension"]) {
-  if (method in NativeDatabase.prototype) {
-    Object.defineProperty(NativeDatabase.prototype, method, { value: denied });
+
+class DatabaseSync {
+  constructor(location: string, options?: import("node:sqlite").DatabaseSyncOptions) {
+    const settings = { ...options };
+    if (location !== ":memory:" || settings.allowExtension || settings.open === false) return denied();
+    const db = new NativeDatabase(":memory:", settings);
+    db.exec("PRAGMA temp_store = MEMORY");
+    return allowMethods({
+      close: db.close.bind(db),
+      exec(sql: string) {
+        guardSql(sql);
+        db.exec(sql);
+      },
+      prepare(sql: string) {
+        guardSql(sql);
+        const statement = db.prepare(sql);
+        return allowMethods({
+          all: statement.all.bind(statement),
+          get: statement.get.bind(statement),
+          run: statement.run.bind(statement),
+          iterate(...args: import("node:sqlite").SQLInputValue[]) {
+            const cursor = statement.iterate(...args);
+            return allowMethods({
+              next: cursor.next.bind(cursor),
+              return: cursor.return?.bind(cursor),
+              [Symbol.iterator]() { return this; },
+            });
+          },
+        });
+      },
+    });
   }
 }
-const Database = new Proxy(NativeDatabase, {
-  construct(target, [location, options]) {
-    if (location !== ":memory:" || options?.allowExtension || options?.open === false) return denied();
-    const db = new target(":memory:", options ?? {});
-    execute.call(db, "PRAGMA temp_store = MEMORY");
-    return db;
-  },
-});
-Object.defineProperty(NativeDatabase.prototype, "constructor", { value: Database });
-Object.defineProperty(sqlite, "DatabaseSync", { value: Database });
+Object.defineProperty(sqlite, "DatabaseSync", { value: DatabaseSync });
 Object.defineProperty(sqlite, "backup", { value: denied });
 syncBuiltinESMExports();
 Object.defineProperty(globalThis, Symbol.for("optimike.shadow.sqlite-guard"), { value: true });

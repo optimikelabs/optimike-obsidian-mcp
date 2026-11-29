@@ -291,6 +291,8 @@ conserve en clair. Les lignes d’accord ont une liste de chemins vide.
 La synthèse distingue les outils comparés, jamais comparables et jamais
 échantillonnés. Elle compte aussi les reprises de verrous après la mort
 de leur propriétaire ou l’expiration d’un verrou sans propriétaire.
+Pour partager le journal, transmettez uniquement `shadow.jsonl`. Gardez
+son dossier privé, car il contient aussi la clé `fingerprint.key`.
 
 ## Validation
 

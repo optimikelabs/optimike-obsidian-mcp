@@ -287,6 +287,8 @@ and hashes up to four vault-relative paths per discrepancy by default.
 in plain text. Agreement records carry an empty path list. The report
 distinguishes compared, never comparable and unsampled tools. It also counts
 journal locks recovered after a dead owner or stale ownerless lock.
+When sharing the journal, share only `shadow.jsonl`. Keep the containing
+directory private because it also holds the `fingerprint.key` file.
 
 ## Validation
 
