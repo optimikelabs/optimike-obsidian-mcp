@@ -713,9 +713,9 @@ async function main() {
     assertTextIncludes(read, "Headless runtime smoke note", "read note");
 
     if (modeArg === 'headless-readonly') {
-      const call = async (name, args) => {
+      const call = async (name, args, fails = false) => {
         const result = await withTimeout(client.callTool({ name, arguments: args }), name);
-        assert.equal(Boolean(result.isError), false, result.content[0].text);
+        assert.equal(Boolean(result.isError), fails, result.content[0].text);
         return JSON.parse(result.content[0].text);
       };
       const listed = await call('obsidian_list_notes', {
@@ -753,11 +753,10 @@ async function main() {
       assert.ok(JSON.parse(list.content[0].text).pathNormalizationCollisions
         .some(entry => entry.path === collision.path));
       for (const diskPath of collidingNotes) {
-        const exact = await call('obsidian_read_note', { filePath: diskPath, format: 'json' });
-        assert.equal(exact.content, null);
-        assert.equal(exact.path, collision.path);
-        assert.deepEqual(exact.normalizationCollision, collision);
-        assert.equal(Object.hasOwn(exact, 'diskPath'), false);
+        const exact = await call('obsidian_read_note', { filePath: diskPath, format: 'json' }, true);
+        assert.equal(exact.error.code, 'CONFLICT');
+        assert.equal(exact.error.details.reasonCode, collision.code);
+        assert.deepEqual(exact.error.details.normalizationCollision, collision);
       }
     }
 

@@ -665,14 +665,52 @@ export class VaultCacheService {
     context: RequestContext,
   ): Promise<CacheRow | undefined> {
     try {
-      const absolute = await resolveUniqueVaultDiskPath(root, normalized.slice(1));
-      const filePath = vaultRelativePathFromAbsolute(absolute, root);
-      if (isVaultPathExcluded(filePath, this.vaultExclusionMatcher)) return undefined;
-      return await this.readCacheRow(filePath, "filesystem", context);
+      return await this.readVisibleFilesystemRow(root, normalized, context);
     } catch {
       // The indexed path owns fallback matching and the public refusal.
       return undefined;
     }
+  }
+
+  private async readVisibleFilesystemRow(root: string, normalized: string, context: RequestContext) {
+    const absolute = await resolveUniqueVaultDiskPath(root, normalized.slice(1));
+    const filePath = vaultRelativePathFromAbsolute(absolute, root);
+    if (isVaultPathExcluded(filePath, this.vaultExclusionMatcher)) return undefined;
+    return await this.readCacheRow(filePath, "filesystem", context);
+  }
+
+  /** A ready inventory can lag behind disk. Verify an exact miss before reporting absence. */
+  public async readFilesystemNoteOnMiss(filePath: string, context: RequestContext): Promise<DirectFilesystemRead | undefined> {
+    if (!this.filesystemInventory) return undefined;
+    const root = getVaultRoot();
+    const normalized = normalizedCacheFilePath(filePath);
+    if (!normalized || isVaultPathExcluded(normalized, this.vaultExclusionMatcher)) return undefined;
+    const unavailable = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+      "The filesystem could not verify the note.", { retryable: true });
+    if (!root || this.closing || this.closed || this.queuedCacheWrites >= 1024) throw unavailable();
+    return this.serializeCacheWrite(async () => {
+      try {
+        // A missing vault is unavailable, even though lookup would also see ENOENT.
+        await fs.access(root);
+        try {
+          const row = await this.readVisibleFilesystemRow(root, normalized, context);
+          if (!row) return undefined;
+          this.upsertRow(row);
+          return { ...row, observedAt: new Date().toISOString() };
+        } catch (error) {
+          if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) return undefined;
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (code === "ENOENT" || code === "ENOTDIR") {
+            await fs.access(root);
+            return undefined;
+          }
+          throw error;
+        }
+      } catch (error) {
+        if (error instanceof McpError) throw error;
+        throw unavailable();
+      }
+    });
   }
 
   public async getEntry(filePath: string): Promise<CacheEntry | undefined> {

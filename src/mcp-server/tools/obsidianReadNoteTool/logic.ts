@@ -1,4 +1,4 @@
-import type { VaultPathCollision } from "../../../services/vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, refuseVaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { z } from "zod/v3";
 import {
@@ -115,13 +115,11 @@ export interface ObsidianReadNoteResponse {
    * If format='markdown', this is a string.
    * If format='json', this is a NoteJson object (which also contains the content string and stats).
    */
-  content: string | (NoteJson & FrontmatterReadSignal) | null;
-  path?: string;
+  content: string | (NoteJson & FrontmatterReadSignal);
   /**
    * Optional formatted file statistics.
    * Included if format='json', or if format='markdown' and includeStat=true.
    */
-  normalizationCollision?: VaultPathCollision;
   stats?: FormattedStat; // Renamed from stat
   readPath?: "direct-filesystem";
   observedAt?: string;
@@ -213,7 +211,7 @@ export const processObsidianReadNote = async (
   ): Promise<ObsidianReadNoteResponse | null> => {
     if (!vaultCacheService) return null;
 
-    const direct = vaultCacheService.isReady()
+    let direct = vaultCacheService.isReady()
       ? undefined
       : await vaultCacheService.readExactFilesystemNote(requestedPath, context);
     if (!direct && !vaultCacheService.isReady()) {
@@ -224,26 +222,26 @@ export const processObsidianReadNote = async (
       return null;
     }
 
-    const matchedPath =
-      direct?.path ?? vaultCacheService.findMatchingPath(requestedPath);
-    if (!matchedPath) {
-      return null;
+    const cachedPath = vaultCacheService.findMatchingPath(requestedPath);
+    const collision = vaultCacheService.getPathNormalizationCollision(cachedPath ?? requestedPath);
+    if (collision) refuseVaultPathCollision(collision);
+    const cachedEntry = cachedPath && !direct ? await vaultCacheService.getEntry(cachedPath) : undefined;
+    if (!direct && !cachedEntry) {
+      direct = await vaultCacheService.readFilesystemNoteOnMiss(requestedPath, context);
     }
 
-    const collision = vaultCacheService.getPathNormalizationCollision(matchedPath);
-    if (collision) return { content: null, path: matchedPath, normalizationCollision: collision };
-    const cacheEntry = direct ?? (await vaultCacheService.getEntry(matchedPath));
-    if (!cacheEntry) {
-      return null;
-    }
+    const cacheEntry = direct ?? cachedEntry;
+    const matchedPath = direct?.path ?? cachedPath;
+    if (!cacheEntry || !matchedPath) return null;
 
     effectiveFilePath = matchedPath;
     const diskPath = (direct?.path ?? vaultCacheService.getDiskPath(matchedPath) ?? matchedPath).replace(/^\//u, "");
-    const normalizedPath = toVaultPath(diskPath);
+    const normalizedPath = vaultCacheService.isFilesystemBacked() || direct
+      ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
     const useAlias = normalizedPath !== diskPath && (vaultCacheService.isFilesystemBacked() ||
       vaultCacheService.findMatchingPath(normalizedPath) === matchedPath);
     const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry);
-    const pathDetails = useAlias && vaultCacheService.isFilesystemBacked() ? { diskPath } : {};
+    const pathDetails = useAlias && (vaultCacheService.isFilesystemBacked() || direct) ? { diskPath } : {};
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",
@@ -274,7 +272,7 @@ export const processObsidianReadNote = async (
     const readContext = { ...context, operation: "readFileAsJson" };
     try {
       if (!obsidianService) {
-        const cached = await readFromLocalSource(originalFilePath);
+        const cached = await readFromLocalSource(requestedFilePath);
         if (cached) {
           return cached;
         }
@@ -310,10 +308,11 @@ export const processObsidianReadNote = async (
       );
     } catch (error) {
       if (
+        obsidianService &&
         error instanceof McpError &&
         error.code === BaseErrorCode.SERVICE_UNAVAILABLE
       ) {
-        const cached = await readFromLocalSource(originalFilePath);
+        const cached = await readFromLocalSource(requestedFilePath);
         if (cached) {
           return cached;
         }

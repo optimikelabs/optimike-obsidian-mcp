@@ -36,14 +36,18 @@ Use the same `OBSIDIAN_LINK_*` settings for processes sharing a cache database, 
 ## Unicode path identity
 
 Filesystem inventory, note reads, global search, Tasks and local Bases rows
-use vault-relative identities in NFC, with nonbreaking spaces displayed as ordinary spaces. The Obsidian Desktop 1.15.1 oracle on ext4
+use vault-relative identities in NFC. Obsidian Desktop 1.15.1 on WSL ext4
+displays U+00A0 and U+202F as ordinary spaces and preserves U+2007 and U+3000. The oracle
 verified that the composed and decomposed spellings of the same path appear
 once under the composed identity. A single decomposed path from Sync is read
 at its original disk spelling and displayed in NFC.
 
 When multiple disk spellings share an identity, reads show one canonical
 path and report the competing spellings with `path_normalization_collision`.
-A direct read returns the canonical path and null content. A missing note returns `NOT_FOUND` when the local cache is ready. Search, Tasks, and
+A direct read returns `CONFLICT` with the canonical path and competing spellings in
+`error.details.normalizationCollision`. When the ready filesystem cache misses a note, the server
+checks the exact path on disk before returning `NOT_FOUND`. If present, it returns the note and
+refreshes that entry. Search, Tasks, and
 filtered local Bases queries leave ambiguous content out of their results
 and report the collision. An unfiltered local Bases query can show the
 identity with empty properties. A collision on an ancestor directory also

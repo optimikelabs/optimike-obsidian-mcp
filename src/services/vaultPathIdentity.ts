@@ -6,9 +6,9 @@ import { assertNewNotePath } from "./noteNameMcp.js";
 export const PATH_NORMALIZATION_COLLISION = "path_normalization_collision";
 export const FILESYSTEM_COLLIDING_PATHS_KEY = "filesystem_colliding_paths";
 
-export function refuseVaultPathCollision(): never {
+export function refuseVaultPathCollision(collision?: VaultPathCollision): never {
   throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this normalized vault path.",
-    { reasonCode: PATH_NORMALIZATION_COLLISION });
+    { reasonCode: PATH_NORMALIZATION_COLLISION, ...(collision && { normalizationCollision: collision }) });
 }
 
 export function isVaultPathCollision(error: unknown): boolean {
@@ -26,7 +26,7 @@ export function parseFilesystemCollidingPaths(value: unknown): string[] | undefi
   return undefined;
 }
 
-/** Identity for decoded paths. Case stays distinct and no-break spaces display as ordinary spaces. */
+/** Desktop 1.15.1 projects U+00A0 and U+202F to spaces, preserving case, U+2007 and U+3000. */
 export function normalizeVaultPathIdentity(value: string): string {
   return value.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
 }
@@ -43,15 +43,17 @@ function prefixes(value: string): string[] {
 }
 
 /** Find the unique disk spelling in one directory. Shared by async and sync writers. */
-export function uniqueVaultDiskName(names: Iterable<string>, requested: string): string | undefined {
+export function uniqueVaultDiskName(names: Iterable<string>, requested: string, parent?: string): string | undefined {
   const identity = normalizeVaultPathIdentity(requested);
-  let match: string | undefined;
-  for (const name of names) {
-    if (normalizeVaultPathIdentity(name) !== identity) continue;
-    if (match !== undefined && match !== name) refuseVaultPathCollision();
-    match = name;
+  const matches = [...new Set([...names].filter(name => normalizeVaultPathIdentity(name) === identity))];
+  if (matches.length > 1) {
+    refuseVaultPathCollision(parent === undefined ? undefined : {
+      code: PATH_NORMALIZATION_COLLISION,
+      path: normalizeVaultPathIdentity(parent + "/" + requested),
+      diskPaths: matches.map(name => parent + "/" + name).sort(),
+    });
   }
-  return match;
+  return matches[0];
 }
 
 /** Collect the physical spellings that share a name within one directory. */
@@ -128,7 +130,9 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
     const name = parts[index];
     const entries = await fs.readdir(current, { withFileTypes: true });
     const names = entries.map(entry => entry.name);
-    let match = uniqueVaultDiskName(names, name);
+    const parent = path.relative(root, current).split(path.sep).join("/");
+    const relativeParent = parent ? "/" + parent : "";
+    let match = uniqueVaultDiskName(names, name, relativeParent);
 
     if (match === undefined) {
       // A case-insensitive filesystem can still open this component. Resolve
@@ -138,7 +142,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
         if ((await fs.lstat(candidate)).isSymbolicLink()) {
           throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
         }
-        match = uniqueVaultDiskName(names, path.basename(await fs.realpath(candidate)));
+        match = uniqueVaultDiskName(names, path.basename(await fs.realpath(candidate)), relativeParent);
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
           return path.join(current, ...parts.slice(index));

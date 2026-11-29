@@ -564,8 +564,15 @@ function buildFileTreeFromCache(
         ? Math.max(segments.length - 1, 0)
         : Math.min(params.recursionDepth + 1, Math.max(segments.length - 1, 0));
 
+    const identityParts = entry.path.slice(1).split("/");
+    const diskParts = "diskPath" in entry ? entry.diskPath?.slice(1).split("/") : undefined;
     for (let index = 0; index < maxDirectoryDepth; index++) {
       const directoryNode = getOrCreateDirectory(currentLevel, segments[index]);
+      const depth = identityParts.length - segments.length + index + 1;
+      if (diskParts && diskParts.length === identityParts.length) {
+        const diskDirectory = diskParts.slice(0, depth).join("/");
+        if (diskDirectory !== identityParts.slice(0, depth).join("/")) directoryNode.diskPath = diskDirectory;
+      }
       currentLevel = directoryNode.children;
     }
 
