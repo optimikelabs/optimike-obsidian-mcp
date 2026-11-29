@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
+import { renameProbe } from "./rename-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -34,7 +35,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files }) {
+async function provision(work, archive, { bases, corpusId, files, rename }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -44,7 +45,8 @@ async function provision(work, archive, { bases, corpusId, files }) {
   });
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename });
+  if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
     await mkdir(dirname(target), { recursive: true });
@@ -71,10 +73,11 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, input: { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const corpus = await loadCorpus(values.input);
+  if (values["rename-probe"] && values.input) throw new Error("Choose --rename-probe or --input");
+  const corpus = values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
   const localRoot = await realpath(root);

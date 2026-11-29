@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
+import { renameProbe } from "./rename-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
@@ -151,4 +152,25 @@ test("the accented rows retain the content of a filename containing NBSP", () =>
   assert.deepEqual(nbspLiteral.paths, []);
   assert.equal(spaceLiteral.status, "observed");
   assert.deepEqual(spaceLiteral.paths, [displayed]);
+});
+
+
+test("the rename capture belongs to the fixed synthetic probe", () => {
+  const probe = JSON.parse(readFileSync(new URL("./fixtures/rename-links-1.15.1.json", import.meta.url), "utf8"));
+  const { from, to, dependent, before } = probe.rename;
+  assert.deepEqual({ from, to, dependent }, renameProbe.rename);
+  assert.equal(probe.corpusDigest, renameProbe.corpusDigest);
+  assert.equal(before, renameProbe.files[dependent]);
+  assert.equal(probe.obsidianVersion, capture.obsidianVersion);
+  assert.ok(probe.rename.after.includes("[[Renamed#A#B]]"));
+});
+
+test("unavailable Bases row properties allow only the recorded refusal reason", () => {
+  const expected = { kind: "unavailable", surface: "base-frontmatter", scopes: [null],
+    reason: "base_query_requires_obsidian", rationale: "This runtime requires Desktop for persisted Bases." };
+  const report = compare({ ...capture, files: [], notes: {}, bases: [] }, {
+    inventory: [], notes: {}, hasLinks: true, hasSelector: true, basePropertiesUnavailable: true,
+  });
+  verifyExceptions(report, [expected]);
+  assert.throws(() => verifyExceptions(report, []), /base_query_requires_obsidian/u);
 });

@@ -218,8 +218,12 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       }
       queries.push({ query, selection });
     }
+    const basePropertiesUnavailable = queries.length > 0 &&
+      queries.every(({ query }) => query.reason === "base_query_requires_obsidian");
     await writeFile(join(work, "headless.json"), JSON.stringify({
-      inventory, notes, queries, baseProperties, hasLinks, hasSelector: !!select,
+      inventory, notes, queries,
+      ...(basePropertiesUnavailable ? { basePropertiesUnavailable } : queries.length ? { baseProperties } : {}),
+      hasLinks, hasSelector: !!select,
       hasBounded: !!bounded, hasFrontmatterTool: !!getFrontmatter,
     }));
   } finally {
@@ -270,6 +274,9 @@ export function compare(native, headless) {
   if (headless.hasFrontmatterTool === false) unavailable.push({ surface: "frontmatter-key", reason: "headless-key-reader-absent" });
   if (!headless.hasSelector) unavailable.push({ surface: "base-row-selector", reason: "row-selector-absent" });
 
+  if (headless.basePropertiesUnavailable) {
+    unavailable.push({ surface: "base-frontmatter", reason: "base_query_requires_obsidian" });
+  }
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
   for (const [path, note] of Object.entries(native.notes)) {
     const current = headless.notes[path];
@@ -362,7 +369,7 @@ async function replay() {
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
-    "allow-exceptions": { type: "string" },
+    "allow-exceptions": { type: "string", multiple: true },
   } });
   const { report, digest } = await runReplay(values);
   const text = JSON.stringify(report, null, 2) + "\n";
@@ -370,7 +377,19 @@ async function replay() {
   else process.stdout.write(text);
   console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
   if (values["allow-exceptions"]) {
-    verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
+    const failures = [];
+    for (const profile of values["allow-exceptions"]) {
+      const exceptions = JSON.parse(await readFile(profile, "utf8"));
+      try {
+        verifyExceptions(report, exceptions);
+        break;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === values["allow-exceptions"].length) {
+      throw new AggregateError(failures, "No exact oracle exception profile matched");
+    }
   }
   if (values.expect) {
     const expected = (await readFile(values.expect, "utf8")).trim();
