@@ -37,6 +37,8 @@ node scripts/native-oracle/capture.mjs --xvfb-root "$display_root/root" --out ~/
 
 ## Replay
 
+The [generated campaign](native-oracle-fuzz.md) creates new cases from seeds and minimizes the differences it finds.
+
 ```bash
 npm ci
 npm run build

@@ -25,6 +25,8 @@ La [procédure Xvfb sans installation système](native-oracle.md#capture) extrai
 
 ## Relecture
 
+La [campagne générée](native-oracle-fuzz.fr.md) crée de nouveaux cas à partir de graines et réduit les écarts détectés.
+
 ```bash
 npm ci
 npm run build
