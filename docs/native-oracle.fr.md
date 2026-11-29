@@ -35,7 +35,7 @@ Le comparateur exécute le lecteur du cache, la requête Bases locale et, s’il
 
 `--capture FICHIER` relit une nouvelle capture du même corpus. `--dist /chemin/du/checkout/dist` désigne un autre build. `--scratch DOSSIER` change le parent du dossier temporaire. Un module ES de confiance fourni via `--selector` exporte `select({ basePath, view, yaml, markdownPaths })` et renvoie `{ status: "selected", paths }` ou `{ status: "refused", reason, feature? }`. Le comparateur utilise automatiquement le compilateur de #256 lorsqu’il est présent dans le build. Le sélecteur reçoit le YAML de la vue table et les candidats synthétiques.
 
-La CI vérifie l’empreinte du rapport dans [main-replay.sha256](../scripts/native-oracle/fixtures/main-replay.sha256). Si un changement headless modifie le rapport, examiner le JSON face à la capture Desktop avant d’actualiser l’empreinte. Régénérer la capture lors d’un changement de corpus ou de version Desktop.
+La CI exécute le replay avec `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. Elle échoue pour tout écart, refus ou surface indisponible hors de cette [liste d’exceptions](../scripts/native-oracle/fixtures/allowed-exceptions.json), ainsi que pour toute exception devenue obsolète. Régénérer la capture lors d’un changement de corpus ou de version Desktop.
 
 ## Observations vérifiées et inférences
 
@@ -54,6 +54,6 @@ La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.1
 
 Sur le main de référence, le cache conserve les deux chemins disque et sérialise la date seule en horodatage. La requête Bases locale suit son contrat de scan Markdown. L’index de liens headless et le sélecteur strict sont absents de ce build. Rejouer un build qui les contient permet de comparer leur comportement réel.
 
-Sur le replay de #252, Desktop relève trois liens de commentaire supplémentaires. L’index headless accepte du texte autour du lien YAML et ajoute un backlink à la cible. Ses liens de liste portent la clé racine, tandis que Desktop inclut l’indice.
+Le replay headless vérifie les liens des commentaires, les clés de liste et l’exclusion des liens entourés de texte. Il compare les positions, les résolutions et les backlinks, et rejoue aussi l’extraction par sections. La date seule du cas `Properties.md` est vérifiée dans le JSON de note, les lectures de propriété par clé et les lignes Bases locales avec le fuseau `America/Los_Angeles`. Les exceptions actuelles couvrent l’identité des chemins NFC/NFD, les requêtes Bases locales qui ignorent les filtres persistés et le sélecteur gouverné encore absent de ce build.
 
 Sur le replay du sélecteur de #256, cinq sélections Markdown coïncident. Le cas de l’extension sans point inclut le chemin disque NFD supplémentaire. Le sélecteur refuse les deux négations en présence du doublon NFC/NFD, les deux cas de `file.name` et les trois cas d’ancre ou de fusion. Le rapport distingue ces refus des ensembles de lignes différents.

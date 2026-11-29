@@ -22,4 +22,4 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Replay the committed Desktop capture
-        run: node scripts/native-oracle/replay.mjs --expect scripts/native-oracle/fixtures/main-replay.sha256
+        run: node scripts/native-oracle/replay.mjs --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json

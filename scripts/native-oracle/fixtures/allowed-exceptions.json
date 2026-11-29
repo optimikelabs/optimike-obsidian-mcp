@@ -1,0 +1,41 @@
+[
+  {
+    "kind": "mismatch",
+    "surface": "markdown-inventory",
+    "scopes": [
+      "vault"
+    ],
+    "rationale": "The cache keeps the NFC and NFD paths distinct. Desktop 1.15.1 merges these spellings in the vault inventory."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/root-only.base#Rows",
+      "Bases/path-ne-nfc.base#Rows",
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfc.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/path-case.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/folder-boundary.base#Rows",
+      "Bases/ext-bare.base#Rows",
+      "Bases/ext-dot.base#Rows",
+      "Bases/ext-case.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
+    ],
+    "rationale": "The legacy local query scans cached Markdown without applying persisted Base or view filters."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-row-selector",
+    "scopes": [
+      null
+    ],
+    "reason": "row-selector-absent",
+    "rationale": "The governed row selector is developed on a separate branch."
+  }
+]

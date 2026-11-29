@@ -7,6 +7,7 @@ import {test, after} from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {serve} from '@hono/node-server';
 import {Hono} from 'hono';
+import {files as oracleFiles} from './native-oracle/corpus.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'optimike-cache-consumers-'));
 process.env.OBSIDIAN_RUNTIME_MODE='headless-readonly';process.env.OBSIDIAN_VAULT=root;
 process.env.MCP_LOG_DIR=path.join(root,'logs');
@@ -45,37 +46,22 @@ test('inline literals and an unmatched dollar pair do not hide later sections',(
    {complete:true,references:extractMarkdownLinkReferences(markdown)});
  }
 });
-test('a long unclosed comment hides its entire tail and preserves earlier positions',()=>{
- for (const opaque of [
-  '[[Visible]]\r\n%%\r\n\r\n'+'[[Hidden]] inside a comment\r\n\r\n'.repeat(17_518),
-  'x'.repeat(250*1024)+' [[Visible]]\n%%\n'+'[[Hidden]] inside a comment\n'.repeat(500),
- ]) {
-  const result=extractBoundedLinkSource(opaque);
-  assert.equal(result.complete,true);
-  assert.equal(result.references.length,1);
-  assert.deepEqual(result.references,extractMarkdownLinkReferences(opaque));
-  assert.deepEqual(result.references.map(ref=>ref.linkPath),['Visible']);
- }
-});
-test('an unmatched inline comment marker does not consume the next block comment',()=>{
- const source='text %% [[SameLine]]\r\n\r\n[[NextLine]]\r\n\r\n%%\r\n[[Hidden]]\r\n%%\r\n\r\n[[After]]' +
-  '\r\n\r\nParagraph [[Tail]].'.repeat(65);
- const entire=extractMarkdownLinkReferences(source);
- assert.deepEqual(entire.slice(0,4).map(ref=>ref.linkPath),['SameLine','NextLine','After','Tail']);
- assert.equal(entire.some(ref=>ref.linkPath==='Hidden'),false);
- assert.deepEqual(extractBoundedLinkSource(source,{...defaultLinkExtraction,sectionBytes:128}),
-  {complete:true,references:entire});
+test('multi-section notes retain all the links Desktop captures inside comments',()=>{
+ const fixture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/obsidian-1.15.1.json',import.meta.url),'utf8'));
+ const paths=fixture.notes['Comments.md'].links.map(ref=>ref.link);
+ const note=oracleFiles['Comments.md']+'\n';
+ const copies=1200;
+ const source=note.repeat(copies);
+ assert.ok(Buffer.byteLength(source)>256*1024);
+ const bounded=extractBoundedLinkSource(source,{...defaultLinkExtraction,maxReferences:copies*paths.length});
+ assert.equal(bounded.complete,true);
+ assert.deepEqual(bounded.references.map(ref=>ref.linkText),Array.from({length:copies},()=>paths).flat());
+ assert.deepEqual(bounded.references,extractMarkdownLinkReferences(source));
 });
 test('a complete wikilink has priority over a trailing Markdown destination',()=>{
  const source='[[1]](https://example.invalid) [[Other]](Wrong.md) ![[image.png]](Other.png) [plain](Plain.md)';
  assert.deepEqual(extractMarkdownLinkReferences(source).map(({linkPath,kind,original})=>[linkPath,kind,original]),[
   ['1','link','[[1]]'],['Other','link','[[Other]]'],['image.png','embed','![[image.png]]'],['Plain.md','link','[plain](Plain.md)'],
- ]);
-});
-test('frontmatter extracts one property link per scalar and one per YAML list entry',()=>{
- const yaml='---\ntext: "[[A]], [[B]]"\nitems: ["[[C]]", "[[D|label]]"]\n---\n';
- assert.deepEqual(extractMarkdownLinkReferences(yaml).map(({linkPath,frontmatterKey,displayText})=>[linkPath,frontmatterKey,displayText]),[
-  ['A]], [[B','text',undefined],['C','items',undefined],['D','items','label'],
  ]);
 });
 test('embeds in Markdown properties do not appear in the link index',()=>{
@@ -84,21 +70,9 @@ test('embeds in Markdown properties do not appear in the link index',()=>{
   ['frontmatter','Note'],['embed','Body.jpg'],
  ]);
 });
-test('HTML comment delimiters in a bounded note do not hide subsequent links',()=>{
- const tail='\n\nParagraph [[Tail]] text.'.repeat(400);
- for (const prefix of ['<div>\n%%\n</div>\n\n[[Visible]]','<details>\n%%\n</details>\n\n[[Visible]]',
-  'a <span>%%</span> [[Visible]]']) {
-  const markdown=prefix+tail;
-  assert.deepEqual(extractBoundedLinkSource(markdown,{...defaultLinkExtraction,sectionBytes:1024}),
-   {complete:true,references:extractMarkdownLinkReferences(markdown)});
- }
-});
 test('the smoke reports the note path and context for non-JSON link responses',async()=>{
  await assert.rejects(readHeadlessNoteLinks({callTool:async()=>({content:[{text:'invalid'}]})},'Probe.md'),
   /obsidian_note_links returned non-JSON for Probe\.md \(last status: no response\)/);
-});
-test('comment delimiters in code leave adjacent links visible',()=>{
- assert.deepEqual(linkTexts('Use `%%` to open [[A]]\n\nClose it with `%%`. Also [[B]].\n\n```\na %% b\n```\n[[Visible]]\n%% [[Hidden]] %% [[After]]'),['A','B','Visible','After']);
 });
 test('math and HTML hide links while adjacent Markdown remains visible',()=>{
  assert.deepEqual(linkTexts('$[[InlineMath]]$ <span>[[InlineHtml]] [x](Hidden.md)</span> [[Visible]]\n\n$$\n[[BlockMath]]\n$$\n\n<div>\n[[BlockHtml]]\n</div>'),['Visible']);
@@ -132,13 +106,6 @@ test('a rejected alias spanning code or HTML does not consume the next wikilink'
 });
 test('a double bracket opens a new wikilink inside an unfinished alias',()=>{
  assert.deepEqual(linkTexts('[[A|b [[C]]'),['C']);
-});
-test('wikilink targets and aliases skip comments and retain their original source span',()=>{
- const source='[[A %% x %% B#Heading|a[b] %% hide %% c]]';
- const [link]=extractMarkdownLinkReferences(source);
- assert.deepEqual([link.linkPath,link.subpath,link.displayText,link.original],['A  B','#Heading','a[b]  c',source]);
- assert.equal(link.position.end.offset,source.length);
- assert.deepEqual(linkTexts('[[A %% x %% B]] [[%% only a comment %%]]'),['A  B']);
 });
 test('the wikilink shortcut agrees with the Markdown tree on a fixed and generated corpus',()=>{
  const corpus=[
@@ -177,10 +144,6 @@ test('the wikilink shortcut agrees with the Markdown tree on a fixed and generat
 test('unpaired inline HTML is scoped to its paragraph',()=>{
  assert.deepEqual(linkTexts('a <span>x\n\n[[P2]]\n\n</span> [[V]]'),['P2','V']);
 });
-test('comment fences cannot shield later comments, including an open comment at EOF',()=>{
- assert.deepEqual(linkTexts('%%\n```js\nx\n%%\n[[Visible]]\n%% [[Hidden]] %%\n%% [[EOF]]'),['Visible']);
-});
-
 test('filesystem links preserve observations and reconcile edits, destination ambiguity, and restart', async () => {
  const vault=fs.mkdtempSync(path.join(root,'links-'));
  const previous={obsidianVaultPath:config.obsidianVaultPath,obsidianCacheSource:config.obsidianCacheSource,
@@ -196,7 +159,7 @@ test('filesystem links preserve observations and reconcile edits, destination am
  const source=[
   '\uFEFF---','related: ["[[People/Ada|Ada]]"]','---',
   '[[ada#Life|Lovelace]] ![[../B/Shared]] [encoded](../Space%20Name.md#Shown%20Here)',
-  '[[#Local]] [[Shared]] [[Gone#a]] [[Gone#b]] [[Gone]] `[[Code]]` %% [[Comment]] %%',
+  '[[#Local]] [[Shared]] [[Gone#a]] [[Gone#b]] [[Gone]] `[[Code]]`',
   '[[./Shared]] [[A/Shared]] [reference][note]',
   '![](img.png) ![](missing.png) [short](Another) [[Private/Target]] [[README]]',
   '', '[note]: ../Space%20Name.md',
@@ -258,7 +221,7 @@ test('filesystem links preserve observations and reconcile edits, destination am
   assert.equal(result.provenance.sourceMetadata,'filesystem');
   assert.deepEqual(result.outgoing.map(({kind,linkText,resolution,displayText,frontmatterKey})=>
    [kind,linkText,resolution.targetPath ?? null,displayText ?? null,frontmatterKey ?? null]),[
-   ['frontmatter','People/Ada','Notes/People/Ada.md','Ada','related'],
+   ['frontmatter','People/Ada','Notes/People/Ada.md','Ada','related.0'],
    ['link','ada#Life','Notes/People/Ada.md','Lovelace',null],
    ['embed','../B/Shared','B/Shared.md',null,null],
    ['link','../Space Name.md#Shown Here','Space Name.md','encoded',null],

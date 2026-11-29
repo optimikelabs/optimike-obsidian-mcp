@@ -39,14 +39,9 @@ async function noteLinks(cache, path) {
   throw new Error("Synthetic link index did not become available");
 }
 
-function projectLinks(result) {
-  const resolved = {};
+function projectReferences(references) {
   const body = [], properties = [];
-  for (const link of result.outgoing) {
-    if (link.resolution.status === "resolved") {
-      const target = link.resolution.targetPath;
-      resolved[target] = (resolved[target] ?? 0) + 1;
-    }
+  for (const link of references) {
     const observation = { original: link.original, link: link.linkText };
     if (link.kind === "frontmatter") {
       properties.push({ ...observation, key: link.frontmatterKey });
@@ -54,8 +49,19 @@ function projectLinks(result) {
       body.push({ ...observation, kind: link.kind, position: link.position });
     }
   }
+  return { body, properties };
+}
+
+function projectLinks(result) {
+  const resolved = {};
+  for (const link of result.outgoing) {
+    if (link.resolution.status === "resolved") {
+      const target = link.resolution.targetPath;
+      resolved[target] = (resolved[target] ?? 0) + 1;
+    }
+  }
   return {
-    body, properties, resolved,
+    ...projectReferences(result.outgoing), resolved,
     unresolved: Object.fromEntries(result.unresolved.map((item) => [item.linkText, item.count])),
     backlinks: Object.fromEntries(result.backlinks.map((item) => [item.sourcePath, item.count])),
     ...(result.indexCoverage && { indexCoverage: result.indexCoverage }),
@@ -87,26 +93,62 @@ async function collect(dist, work, adapterFile) {
   }
 
   const cache = new VaultCacheService();
+  const frontmatterToolPath = join(dist, "mcp-server/tools/obsidianGetFrontmatterTool/registration.js");
+  let getFrontmatter;
+  if (typeof cache.readFilesystemNoteContent === "function" && await moduleExists(frontmatterToolPath)) {
+    const { registerObsidianGetFrontmatterTool } = await import(pathToFileURL(frontmatterToolPath).href);
+    registerObsidianGetFrontmatterTool({
+      registerTool(name, _config, handler) {
+        assert.equal(name, "obsidian_get_frontmatter");
+        getFrontmatter = handler;
+      },
+    }, undefined, cache);
+  }
   try {
     await cache.buildVaultCache();
     if (!cache.isReady()) throw new Error("Synthetic cache was not ready");
     const inventory = sorted(cache.getEntriesByPrefix().map((item) => relative(item.path)).filter(markdown));
     const hasLinks = typeof cache.readFilesystemNoteLinks === "function";
     const notes = {};
+    const boundedPath = join(dist, "services/obsidianRestAPI/vaultCache/boundedLinkReferences.js");
+    const bounded = await moduleExists(boundedPath) && await import(pathToFileURL(boundedPath).href);
     for (const path of diskNotes) {
       if (!inventory.includes(path)) continue;
       const { content } = await processObsidianReadNote({ filePath: path, format: "json", includeStat: false }, context, undefined, cache);
       notes[path] = { frontmatter: content.frontmatter, tags: sorted(new Set(content.tags ?? [])) };
+      if (getFrontmatter) {
+        const properties = [];
+        for (const key of Object.keys(content.frontmatter)) {
+          const response = await getFrontmatter({ filePath: path, key });
+          const { success, value } = JSON.parse(response.content[0].text);
+          assert.ok(success);
+          properties.push([key, value]);
+        }
+        notes[path].frontmatterKeys = Object.fromEntries(properties);
+      }
       if (hasLinks) notes[path].links = projectLinks(await noteLinks(cache, path));
+      if (bounded) {
+        const { complete, references } = bounded.extractBoundedLinkSource(files[path], {
+          ...bounded.defaultLinkExtraction, sectionBytes: 72,
+        });
+        assert.ok(complete, "Synthetic note cannot be fully extracted in sections");
+        notes[path].bounded = projectReferences(references);
+      }
     }
 
     const baseService = new LocalBasesService(cache);
     const queries = [];
+    const baseProperties = {};
     for (const { path, view } of bases) {
       let query;
       try {
         const result = await baseService.queryBase(path, { view, limit: 500 }, context);
         query = { status: "selected", paths: sorted(result.rows.map((row) => relative(row.file.path))) };
+        for (const row of result.rows) {
+          baseProperties[relative(row.file.path)] = Object.fromEntries(
+            Object.entries(row.props).filter(([key]) => !key.startsWith("file.")),
+          );
+        }
       } catch (error) {
         if (typeof error.code !== "string") throw error;
         query = { status: "refused", reason: error.details?.reasonCode ?? error.code };
@@ -127,7 +169,10 @@ async function collect(dist, work, adapterFile) {
       }
       queries.push({ query, selection });
     }
-    await writeFile(join(work, "headless.json"), JSON.stringify({ inventory, notes, queries, hasLinks, hasSelector: !!select }));
+    await writeFile(join(work, "headless.json"), JSON.stringify({
+      inventory, notes, queries, baseProperties, hasLinks, hasBounded: !!bounded,
+      hasFrontmatterTool: !!getFrontmatter, hasSelector: !!select,
+    }));
   } finally {
     await cache.close();
   }
@@ -163,6 +208,8 @@ function compare(native, headless) {
     mismatches.push({ severity, surface, scope, native: expected, headless: actual });
   };
   if (!headless.hasLinks) unavailable.push({ surface: "link-index", reason: "headless-link-index-absent" });
+  if (!headless.hasBounded) unavailable.push({ surface: "bounded-links", reason: "bounded-extractor-absent" });
+  if (!headless.hasFrontmatterTool) unavailable.push({ surface: "frontmatter-key", reason: "headless-key-reader-absent" });
   if (!headless.hasSelector) unavailable.push({ surface: "base-row-selector", reason: "row-selector-absent" });
 
   inspect("markdown-inventory", "vault", "high", sorted(native.files.filter(markdown)), headless.inventory);
@@ -170,14 +217,23 @@ function compare(native, headless) {
     const current = headless.notes[path];
     if (!current) continue; // Already reported in the inventory.
     inspect("frontmatter", path, "medium", note.frontmatter, current.frontmatter);
+    if (headless.hasFrontmatterTool) inspect("frontmatter-key", path, "medium", note.frontmatter, current.frontmatterKeys);
+    inspect("base-frontmatter", path, "medium", note.frontmatter, headless.baseProperties[path]);
     inspect("tags", path, "medium", note.tags, current.tags);
-    if (!current.links) continue;
     const links = [
       ...note.links.map((link) => ({ ...link, kind: "link" })),
       ...note.embeds.map((link) => ({ ...link, kind: "embed" })),
     ];
     const semantic = ({ kind, link, original }) => ({ kind, link, original });
-    inspect("body-links", path, "medium", observations(links.map(semantic)), observations(current.links.body.map(semantic)));
+    const expectedBody = observations(links.map(semantic));
+    const expectedProperties = observations(note.frontmatterLinks.map(({ key, link, original }) => ({ key, link, original })));
+    if (current.bounded) {
+      inspect("bounded-body-links", path, "medium",
+        observations(links.map((link) => ({ ...semantic(link), position: link.position }))), observations(current.bounded.body));
+      inspect("bounded-property-links", path, "medium", expectedProperties, observations(current.bounded.properties));
+    }
+    if (!current.links) continue;
+    inspect("body-links", path, "medium", expectedBody, observations(current.links.body.map(semantic)));
     // Compare offsets for matching references. Membership differences are reported above.
     const currentPositions = new Map(current.links.body.map((link) => [canonical(semantic(link)), link.position]));
     const nativePositions = new Map(links.map((link) => [canonical(semantic(link)), link.position]));
@@ -185,9 +241,7 @@ function compare(native, headless) {
       if (currentPositions.has(key)) inspect("link-position", path, "medium",
         { reference: JSON.parse(key), position }, { reference: JSON.parse(key), position: currentPositions.get(key) });
     }
-    inspect("property-links", path, "medium",
-      observations(note.frontmatterLinks.map(({ key, link, original }) => ({ key, link, original }))),
-      observations(current.links.properties));
+    inspect("property-links", path, "medium", expectedProperties, observations(current.links.properties));
     inspect("resolved-targets", path, "medium", note.resolved, current.links.resolved);
     inspect("unresolved-targets", path, "medium", note.unresolved, current.links.unresolved);
     const backlinks = Object.fromEntries(Object.entries(native.notes)
@@ -220,6 +274,26 @@ function compare(native, headless) {
   return report;
 }
 
+function verifyExceptions(report, exceptions) {
+  const observed = [
+    ...report.mismatches.map(({ surface, scope }) => ["mismatch", surface, scope, null]),
+    ...report.refusals.map(({ surface, scope, reason }) => ["refusal", surface, scope, reason]),
+    ...report.unavailable.map(({ surface, scope, reason }) => ["unavailable", surface, scope ?? null, reason]),
+  ].map((entry) => JSON.stringify(entry)).sort();
+  const allowed = exceptions.flatMap(({ kind, surface, scopes, reason, rationale }) => {
+    assert.ok(rationale, "Every oracle exception needs a rationale");
+    return scopes.map((scope) => JSON.stringify([kind, surface, scope, reason ?? null]));
+  }).sort();
+  const unexpected = observed.filter((entry) => !allowed.includes(entry));
+  const stale = allowed.filter((entry) => !observed.includes(entry));
+  if (unexpected.length || stale.length) {
+    throw new Error([
+      ...unexpected.map((entry) => "Unexpected oracle result: " + entry),
+      ...stale.map((entry) => "Remove stale oracle exception: " + entry),
+    ].join("\n"));
+  }
+}
+
 async function replay() {
   const { values } = parseArgs({ options: {
     capture: { type: "string", default: join(repo, "scripts", "native-oracle", "fixtures", "obsidian-1.15.1.json") },
@@ -228,6 +302,7 @@ async function replay() {
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
+    "allow-exceptions": { type: "string" },
   } });
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native);
@@ -255,7 +330,7 @@ async function replay() {
         TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"), MCP_LOG_LEVEL: "error",
         OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
         OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
-        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "UTC",
+        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "America/Los_Angeles",
       },
     });
     if (child.status !== 0) {
@@ -269,6 +344,9 @@ async function replay() {
     else process.stdout.write(text);
     const digest = createHash("sha256").update(canonical(report)).digest("hex");
     console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
+    if (values["allow-exceptions"]) {
+      verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
+    }
     if (values.expect) {
       const expected = (await readFile(values.expect, "utf8")).trim();
       assert.equal(digest, expected, "Headless replay changed. Review the structured report against the native fixture.");

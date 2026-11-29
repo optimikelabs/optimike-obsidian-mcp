@@ -6,6 +6,7 @@ import {
   ObsidianRestApiService,
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
+import { readMarkdownFrontmatter } from "../../../services/readMarkdownFrontmatter.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
@@ -477,7 +478,7 @@ function buildNoteJsonFromCache(
     size: number;
   },
 ): NoteJson {
-  const { frontmatter, body } = extractFrontmatter(entry.content);
+  const { frontmatter, body } = readMarkdownFrontmatter(entry.content);
   return {
     content: entry.content,
     frontmatter,

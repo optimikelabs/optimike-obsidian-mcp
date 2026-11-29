@@ -33,7 +33,6 @@ const markdownOptions = {
 
 type Span = { start: number; end: number };
 type LocatedReference = Span & { reference: MarkdownLinkReference };
-type MaskedBody = { source: string; comments: Span[] };
 
 // Markdown links, autolinks and opaque Markdown constructs may take
 // precedence over wikilinks. Plain text with only wikilinks needs no AST.
@@ -90,12 +89,11 @@ function* walk(root: Nodes): IterableIterator<{ node: Nodes; parent: Nodes }> {
   }
 }
 
-function opaqueSpans(root: Nodes, source: string, htmlOnly = false): Span[] {
+function opaqueSpans(root: Nodes, source: string): Span[] {
   const spans: Span[] = [];
   const destinations: Span[] = [];
   const tagsByParent = new WeakMap<Nodes, Map<string, number[]>>();
   for (const { node, parent } of walk(root)) {
-    if (htmlOnly && node.type !== "html") continue;
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
@@ -126,7 +124,7 @@ function opaqueSpans(root: Nodes, source: string, htmlOnly = false): Span[] {
     }
   }
   const codeOrHtml = spanFilter(spans.sort((a, b) => a.start - b.start));
-  if (htmlOnly || !source.includes("$")) return spans;
+  if (!source.includes("$")) return spans;
   for (const { start, end } of wikiLinks(source, spanFilter(spans))) {
     destinations.push({ start, end });
   }
@@ -159,87 +157,12 @@ function opaqueSpans(root: Nodes, source: string, htmlOnly = false): Span[] {
   return spans.concat(formulas).sort((a, b) => a.start - b.start);
 }
 
-export function markdownHtmlSpans(source: string): Span[] {
-  return opaqueSpans(parseMarkdown(source), source, true);
-}
-
 /** Call with increasing start offsets. */
 function spanFilter(spans: readonly Span[]) {
   let cursor = 0;
-  return (start: number, end: number, ignoreBefore = 0) => {
-    while (cursor < spans.length && (spans[cursor].end <= start || spans[cursor].start < ignoreBefore)) cursor++;
+  return (start: number, end: number) => {
+    while (cursor < spans.length && spans[cursor].end <= start) cursor++;
     return cursor < spans.length && spans[cursor].start < end;
-  };
-}
-
-export function beginsBlockComment(linePrefix: string): boolean {
-  return /^[ \t]*(?:(?:>|[-+*]|\d{1,9}[.)])[ \t]+)*$/u.test(linePrefix);
-}
-
-function maskComments(body: string, opaque: readonly Span[]): MaskedBody {
-  const blocksOpener = spanFilter(opaque);
-  const chunks: string[] = [];
-  const comments: Span[] = [];
-  const lineBreaks = body.matchAll(/\r\n?|\n/gu);
-  let nextBreak = lineBreaks.next();
-  let lineStart = 0;
-  let open: number | undefined;
-  let block = false;
-  let consumed = 0;
-  for (const { index } of body.matchAll(/(?<!\\)%%/gu)) {
-    while (!nextBreak.done && nextBreak.value.index < index) {
-      lineStart = nextBreak.value.index + nextBreak.value[0].length;
-      nextBreak = lineBreaks.next();
-    }
-    // Reading view and MetadataCache pair inline markers only on one line.
-    if (open !== undefined && !block && open < lineStart) open = undefined;
-    if (open === undefined) {
-      if (!blocksOpener(index, index + 2, consumed)) {
-        open = index;
-        block = beginsBlockComment(body.slice(lineStart, index));
-      }
-      continue;
-    }
-    const end = index + 2;
-    const lines = body.slice(open, end).split(/(\r\n?|\n)/u);
-    const visibleSuffix = /[^\S\r\n]*[^\s]/uy;
-    visibleSuffix.lastIndex = end;
-    const hasTrailingText = visibleSuffix.test(body);
-    if (hasTrailingText) {
-      // Visible text on the closing line must not become indented code.
-      lines[lines.length - 1] = "x" + " ".repeat(lines[lines.length - 1].length - 1);
-    }
-    for (let i = 0; i < lines.length - (hasTrailingText ? 1 : 0); i += 2) {
-      lines[i] = " ".repeat(lines[i].length);
-    }
-    chunks.push(body.slice(consumed, open), lines.join(""));
-    comments.push({ start: open, end });
-    open = undefined;
-    consumed = end;
-  }
-  if (open !== undefined && block) {
-    chunks.push(body.slice(consumed, open), body.slice(open).replace(/[^\r\n]/g, " "));
-    comments.push({ start: open, end: body.length });
-    return { source: chunks.join(""), comments };
-  }
-  return { source: consumed ? chunks.join("") + body.slice(consumed) : body, comments };
-}
-
-/** Slice sequential link fields from the original body, excluding comments. */
-function uncommentedSlice(body: string, comments: readonly Span[]) {
-  let cursor = 0;
-  return ({ start, end }: Span): string => {
-    while (cursor < comments.length && comments[cursor].end <= start) cursor++;
-    let result = "";
-    let offset = start;
-    while (cursor < comments.length && comments[cursor].start < end) {
-      const comment = comments[cursor];
-      if (comment.start > offset) result += body.slice(offset, comment.start);
-      offset = comment.end;
-      if (offset >= end) break;
-      cursor++;
-    }
-    return result + (offset < end ? body.slice(offset, end) : "");
   };
 }
 
@@ -275,23 +198,8 @@ function displayLabel(node: Nodes): string {
 }
 
 function collectMarkdownLinks(body: string) {
-  // Only inspect the unmasked tree if a comment delimiter might be inside
-  // code, an HTML element or math. In plain Markdown we can mask before parsing.
-  const needsOpaqueSpans = /[`<$\t]| {4}|~~~/u;
-  const hasComments = body.includes("%%");
-  const inspectBeforeMask = hasComments && needsOpaqueSpans.test(body);
-  let { source, comments } = hasComments && !inspectBeforeMask
-    ? maskComments(body, [])
-    : { source: body, comments: [] as Span[] };
-  let root = parseMarkdown(source);
-  let blocked = needsOpaqueSpans.test(source) ? opaqueSpans(root, source) : [];
-  if (inspectBeforeMask) {
-    ({ source, comments } = maskComments(body, blocked));
-    if (source !== body) {
-      root = parseMarkdown(source);
-      blocked = opaqueSpans(root, source);
-    }
-  }
+  const root = parseMarkdown(body);
+  const blocked = /[`<$\t]| {4}|~~~/u.test(body) ? opaqueSpans(root, body) : [];
   const isOpaque = spanFilter(blocked.slice());
   const located: LocatedReference[] = [];
   const definitions = new Map<string, Definition>();
@@ -302,8 +210,8 @@ function collectMarkdownLinks(body: string) {
     if (start !== undefined && end !== undefined) {
       if (node.type === "link" || node.type === "image") {
         if (isOpaque(start, start + 1)) continue;
-        if (source.startsWith("[[", start) || source.startsWith("![[", start)) {
-          const raw = source.slice(start, end);
+        if (body.startsWith("[[", start) || body.startsWith("![[", start)) {
+          const raw = body.slice(start, end);
           const wiki = wikiLinks(raw).next().value;
           if (wiki?.start === 0 && raw[wiki.end] === "(") {
             // Obsidian consumes the wikilink before CommonMark can use it as a label.
@@ -338,7 +246,7 @@ function collectMarkdownLinks(body: string) {
       definition.url, body.slice(start, end), displayLabel(node), true);
     if (reference) located.push({ start, end, reference });
   }
-  return { source, comments, blocked, located };
+  return { blocked, located };
 }
 
 export function extractMarkdownLinkReferences(
@@ -350,38 +258,38 @@ export function extractMarkdownLinkReferences(
     : { body: content, frontmatter: {} };
   const references: MarkdownLinkReference[] = [];
   for (const [key, value] of Object.entries(frontmatter)) {
-    const pending = [value];
+    const pending = [{ item: value, property: key }];
     const seen = new WeakSet<object>();
     while (pending.length) {
-      const item = pending.pop();
+      const { item, property } = pending.pop()!;
       if (typeof item === "string") {
-        // MetadataCache treats each text value as a single property link.
-        const start = item.indexOf("[[");
-        const end = item.lastIndexOf("]]");
-        if (start < 0 || end < start + 2 || item[start - 1] === "!" || item[start - 1] === "\\") continue;
-        const original = item.slice(start, end + 2);
-        const label = item.slice(start + 2, end);
+        // Desktop indexes the whole property value when it is enclosed by [[ and ]].
+        if (item.length < 4 || !item.startsWith("[[") || !item.endsWith("]]")) continue;
+        const label = item.slice(2, -2);
         const pipe = label.indexOf("|");
         const reference = makeReference("frontmatter", pipe < 0 ? label : label.slice(0, pipe),
-          original, pipe < 0 ? undefined : label.slice(pipe + 1));
-        if (reference) references.push({ ...reference, frontmatterKey: key });
+          item, pipe < 0 ? undefined : label.slice(pipe + 1));
+        if (reference) references.push({ ...reference, frontmatterKey: property });
       } else if (item && typeof item === "object" && !seen.has(item)) {
         seen.add(item);
         const values = Object.values(item);
-        for (let i = values.length - 1; i >= 0; i--) pending.push(values[i]);
+        for (let i = values.length - 1; i >= 0; i--) {
+          pending.push({ item: values[i], property: Array.isArray(item) ? property + "." + i : property });
+        }
       }
     }
   }
 
   if (!body.includes("[")) return references;
-  const { source, comments, blocked, located } = !wikiOnly && (forceMarkdownTree || needsMarkdownTree.test(body))
+  // MetadataCache includes links inside %% comments, so parse the original body.
+  const { blocked, located } = !wikiOnly && (forceMarkdownTree || needsMarkdownTree.test(body))
     ? collectMarkdownLinks(body)
-    : { ...(body.includes("%%") ? maskComments(body, []) : { source: body, comments: [] }), blocked: [], located: [] };
+    : { blocked: [], located: [] };
 
   const isBlocked = spanFilter(blocked.sort((a, b) => a.start - b.start));
-  const slice = uncommentedSlice(body, comments);
-  for (const { start, end, embed, target, alias } of wikiLinks(source, isBlocked)) {
-    const reference = makeReference(embed ? "embed" : "link", slice(target), body.slice(start, end), alias && slice(alias));
+  for (const { start, end, embed, target, alias } of wikiLinks(body, isBlocked)) {
+    const reference = makeReference(embed ? "embed" : "link",
+      body.slice(target.start, target.end), body.slice(start, end), alias && body.slice(alias.start, alias.end));
     if (reference) {
       located.push({ start, end, reference });
       if (wikiOnly && located.length >= maxReferences) break;

@@ -47,7 +47,7 @@ The runner stages the build and runs the real cache reader, local Bases query an
 
 Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path/to/checkout/dist` for another built checkout, and `--scratch DIRECTORY` to set the temporary parent. An optional trusted ES module passed via `--selector` exports `select({ basePath, view, yaml, markdownPaths })` and returns `{ status: "selected", paths }` or `{ status: "refused", reason, feature? }`. It receives the original table YAML and synthetic candidates. The runner automatically uses PR #256's `compileHeadlessBaseSelection(yaml, view)` when built into that checkout. The selector receives no Desktop results.
 
-CI checks the replay digest in [main-replay.sha256](../scripts/native-oracle/fixtures/main-replay.sha256). When a headless change alters the report, inspect the JSON against the same Desktop capture before updating the digest. Refresh the capture only when the corpus or Desktop version changes.
+CI runs the replay with `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. It fails on mismatches, refusals, or unavailable surfaces outside the [exception list](../scripts/native-oracle/fixtures/allowed-exceptions.json), and on stale exceptions. Refresh the capture when the corpus or Desktop version changes.
 
 ## Verified observations and remaining inference
 
@@ -66,6 +66,6 @@ The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.
 
 On the main baseline, the cache preserves both disk names and serializes the bare date as a timestamp. The local Bases query follows its legacy Markdown scan contract. The headless link index and strict row selector are absent from that build. Replay a branch containing them to compare their actual behavior.
 
-On the #252 replay, Desktop reports three more comment links. The headless property index accepts surrounding prose and contributes one extra backlink to the target. Its list links use the root property key, while Desktop includes the item index.
+Headless replay checks comment links, indexed list keys, and the exclusion of links surrounded by prose. It compares positions, resolutions, and backlinks and also replays extraction in sections. It verifies the `Properties.md` date in note JSON, single-key property reads, and local Bases rows in the `America/Los_Angeles` time zone. The current exceptions cover NFC/NFD path identity, local Bases queries that skip persisted filters, and the governed selector absent from this build.
 
 On the #256 selector replay, five Markdown selections match. The bare-extension case includes the extra NFD disk path. The selector refuses both negation operators with the NFC/NFD collision present, both `file.name` cases, and all three anchor or merge cases. These refusals are reported separately from different row sets.
