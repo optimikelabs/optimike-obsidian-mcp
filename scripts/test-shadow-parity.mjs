@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, watch, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -64,9 +64,10 @@ async function vaultFingerprint(vaultRoot) {
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const absolute = path.join(directory, entry.name);
-      const info = await stat(absolute);
-      rows.push([path.relative(vaultRoot, absolute), info.mtimeMs,
-        entry.isDirectory() ? null : createHash("sha256").update(await readFile(absolute)).digest("hex")]);
+      const info = await lstat(absolute);
+      const content = entry.isSymbolicLink() ? await readlink(absolute)
+        : entry.isDirectory() ? null : createHash("sha256").update(await readFile(absolute)).digest("hex");
+      rows.push([path.relative(vaultRoot, absolute), info.mtimeMs, content]);
       if (entry.isDirectory()) await visit(absolute);
     }
   }
@@ -128,20 +129,28 @@ try {
   const permission = process.allowedNodeEnvironmentFlags.has("--permission")
     ? "--permission" : "--experimental-permission";
   const project = fileURLToPath(new URL("../", import.meta.url));
-  const workerFlags = [permission, "--allow-fs-read=" + project, "--allow-fs-read=" + replica];
+  const probeVault = path.join(root, "probe-vault");
+  const linkTarget = path.join(root, "outside-probe-vault");
+  await mkdir(path.join(probeVault, ".obsidian", "nested"), { recursive: true });
+  await mkdir(linkTarget);
+  await symlink(linkTarget, path.join(probeVault, "linked"), process.platform === "win32" ? "junction" : "dir");
+  const probeBefore = await vaultFingerprint(probeVault);
+  const workerFlags = [permission, "--allow-fs-read=" + project, "--allow-fs-read=" + probeVault];
   const workerEnv = {
-    SystemRoot: process.env.SystemRoot ?? "", OBSIDIAN_VAULT: replica, MCP_SHADOW_INTERNAL_WORKER: "1",
+    SystemRoot: process.env.SystemRoot ?? "", OBSIDIAN_VAULT: probeVault, MCP_SHADOW_INTERNAL_WORKER: "1",
   };
   await promisify(execFile)(process.execPath, [
     ...workerFlags, "--import",
     new URL("../dist/services/shadowParity/sqliteGuard.js", import.meta.url).href,
     fileURLToPath(new URL("./test-support/shadow-sqlite-probe.mjs", import.meta.url)),
-  ], { cwd: replica, env: { ...workerEnv, MCP_SHADOW_INTERNAL_FIXTURE: "1" } });
+  ], { cwd: probeVault, env: { ...workerEnv, MCP_SHADOW_INTERNAL_FIXTURE: "1" } });
   if (hasNativeAuthorizer) {
     await promisify(execFile)(process.execPath, [
       ...workerFlags, fileURLToPath(new URL("./test-support/shadow-sqlite-native.mjs", import.meta.url)),
-    ], { cwd: replica, env: workerEnv });
+    ], { cwd: probeVault, env: workerEnv });
   }
+  assert.deepEqual(await vaultFingerprint(probeVault), probeBefore);
+  assert.deepEqual(await readdir(linkTarget), []);
   await verifyVaults();
   await mkdir(shadowDataPath(), { recursive: true });
   await new Promise((resolve, reject) => rest.listen(0, "127.0.0.1", resolve).once("error", reject));

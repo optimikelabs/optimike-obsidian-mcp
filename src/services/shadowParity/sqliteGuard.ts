@@ -90,7 +90,7 @@ class DatabaseSync {
     try {
       apply(exec, db, ["PRAGMA temp_store = MEMORY"]);
       if (enableDefensive) apply(enableDefensive, db, [true]);
-      if (db.limits) db.limits.attach = 0;
+      if (hasOwn(db, "limits") && db.limits) db.limits.attach = 0;
       if (setAuthorizer) {
         if (SQLITE_ATTACH === undefined || SQLITE_DETACH === undefined || SQLITE_PRAGMA === undefined ||
             SQLITE_DENY === undefined || SQLITE_OK === undefined) return denied();
