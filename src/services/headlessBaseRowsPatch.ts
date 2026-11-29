@@ -3,7 +3,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { config } from "../config/index.js";
 import { BASE_ROWS_KIND, BASE_ROWS_PREFIX } from "./baseRowsPatchRuntime.js";
 import { compileHeadlessBaseSelection } from "./headlessBaseRowFilter.js";
-import { assertBaseRowNfcIdentity, baseRowNfcCollisions } from "./baseRowPathIdentity.js";
+import { indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision } from "./vaultPathIdentity.js";
 import { canonicalizeFrontmatterPatchOperations, compileFrontmatterPatch, type FrontmatterPatchOperation } from "./frontmatterPatchCompiler.js";
 import { nativeNotePath } from "./nativeNoteMoveContract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
@@ -82,11 +82,13 @@ export class HeadlessBaseRowsPatch {
 
   async plan(input: HeadlessBaseRowsInput) {
     const paths = new Set<string>();
-    const collisions = baseRowNfcCollisions(input.rows.map(row => row.path));
-    const rows = input.rows.map(row => {
-      const path = nativeNotePath(row.path);
-      assertBaseRowNfcIdentity(path, collisions);
-      const identity = path.normalize("NFC").toLowerCase();
+    // Cached reads can prefix their vault-relative paths with a single slash.
+    const targets = input.rows.map(row => ({ ...row, path: nativeNotePath(row.path.replace(/^\//u, "")) }));
+    const index = indexVaultPathIdentities(targets.map(row => row.path));
+    const rows = targets.map(row => {
+      const path = normalizeVaultPathIdentity(row.path);
+      if (index.collisionFor(path)) refuseVaultPathCollision();
+      const identity = path.toLowerCase();
       if (paths.has(identity)) throw conflict("base_rows_duplicate_path");
       paths.add(identity);
       const operations = canonicalizeFrontmatterPatchOperations(row.operations.map(operation => ({
@@ -104,7 +106,7 @@ export class HeadlessBaseRowsPatch {
     }
     const base = await this.backend.readBase(input.baseId);
     const selected = compileHeadlessBaseSelection(base.yaml, input.view);
-    for (const row of rows) await this.backend.assertBaseRowPathIdentity(row.path);
+    for (const row of rows) await this.backend.assertExistingNotePath(row.path);
     if (rows.map(row => selected(row.path)).includes(false)) throw conflict("base_row_not_selected");
     const compiledRows = [];
     for (const row of rows) {

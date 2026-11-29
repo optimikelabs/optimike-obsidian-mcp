@@ -54,7 +54,8 @@ export type OperationReceipt = {
   restoredByPlanRef?: string;
   postflight: {
     source?: "filesystem-reread";
-    reason?: "modified_time_settlement" | "headless_atomic_exchange_unavailable" | "headless_displaced_edit" | typeof HEADLESS_VAULT_LOCK_BUSY;
+    reason?: "modified_time_settlement" | "headless_atomic_exchange_unavailable" | "headless_displaced_edit"
+      | "path_normalization_collision" | typeof HEADLESS_VAULT_LOCK_BUSY;
     retryable?: true;
     checkAfter?: string;
     status:

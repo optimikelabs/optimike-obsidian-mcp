@@ -17,6 +17,33 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Le déplacement, la suppression, les écritures Bases, la validation de format et les outils Canvas minimaux suivent des contrats filesystem bornés.
 
+## Identité Unicode des chemins
+
+L’inventaire du disque, la lecture des notes, la recherche globale, Tasks et
+les lignes des Bases locales utilisent des chemins relatifs en NFC. L’oracle
+Obsidian Desktop 1.15.1 sur ext4 a vérifié que deux graphies, composée et
+décomposée, du même chemin apparaissent une seule fois sous la forme composée.
+Un chemin décomposé unique reçu via Sync est lu avec sa graphie sur disque
+et affiché en NFC.
+
+Quand plusieurs graphies partagent la même identité, les lectures affichent
+un seul chemin canonique et signalent les graphies concurrentes avec
+`path_normalization_collision`. La lecture directe renvoie le chemin NFC
+avec un contenu nul. La recherche, Tasks et les requêtes Bases locales
+filtrées écartent le contenu ambigu et signalent la collision. Une requête
+Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
+Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.
+
+Le choix du contenu par Desktop a été observé uniquement sur ext4 et peut
+varier selon le système de fichiers. Le mode headless ne renvoie le contenu
+d’aucune des entrées concurrentes. Les écritures sur disque vérifient de
+nouveau la cible et tous ses ancêtres, puis refusent avec
+`path_normalization_collision` tant que les entrées sont ambiguës.
+Ce contrôle s’applique au plan, à la publication, à la reprise et au retour
+arrière, même si les instructions du coffre sont désactivées. Un fichier
+décomposé unique peut être édité via son chemin NFC et conserve sa graphie
+sur disque.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.
@@ -222,13 +249,17 @@ et `not` à un seul opérande. Les formules, propriétés frontmatter dans les
 filtres, listes, dates, liens, tags et références contextuelles exigent Desktop
 et renvoient `base_row_selection_requires_desktop`.
 Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
-Sous `not` ou `!=`, un chemin ou un littéral qui change après normalisation
-NFC est également refusé. Un nom de Base, de note ou de dossier qui possède une
-autre graphie équivalente en NFC renvoie `path_normalization_collision`.
+Le sélecteur évalue l’identité NFC des chemins et refuse tout littéral
+non NFC, y compris dans `==`, `!=` et `not`. Un chemin de ligne accepte
+le slash initial renvoyé par le cache pour désigner la racine du coffre.
+Un nom de Base, de note ou de dossier qui possède une autre graphie équivalente en NFC renvoie
+`path_normalization_collision`, y compris si elle apparaît avant un retour arrière.
 L’oracle Obsidian 1.15.1 sur WSL ext4 confirme le résultat des cas capturés
 pour `!=` et `not` avec un littéral NFC, la casse, `Projets` face à `Projets2`,
-les formes de `file.ext` et les fusions `<<` ignorées par Desktop. Les autres
-combinaisons restent à vérifier. [Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
+les formes de `file.ext` et les fusions `<<` ignorées par Desktop.
+Le comportement de l’égalité sur une note décomposée unique reste inféré.
+Les vues acceptées avec des lignes non ASCII restent à vérifier sur Desktop.
+[Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
 
 Apply vérifie tous les hashes sous verrou avant la première écriture.
 Chaque note est publiée et journalisée séparément. Après interruption,

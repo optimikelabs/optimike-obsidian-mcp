@@ -46,12 +46,15 @@ expressions support `file.inFolder("Folder")` with vault-relative folder names
 and double-quoted string comparisons with `==` or `!=` on `file.path`,
 `file.basename` (without extension) and `file.ext` (without the dot).
 `file.name` filters require Desktop. The selector also refuses unknown Base or
-view keys, YAML merge keys, anchors and aliases. Non-NFC paths and literals
-are refused under `not` or `!=`, including nested expressions.
-The selector rejects a matched path with another NFC-equivalent spelling in
-the candidate set. Planning and apply preflight check both the Base and the
-target note paths on disk, including their ancestor directory names. Ambiguous
-paths return `path_normalization_collision`.
+view keys, YAML merge keys, anchors and aliases. It evaluates paths by their
+NFC identity and refuses non-NFC literals, including under equality,
+inequality and nested negation. An NFC path from a headless read can address
+a uniquely named file with a decomposed disk spelling. Row targets accept
+the single leading vault-root slash returned by cached reads.
+The shared filesystem resolver checks the Base, the target notes and their
+ancestors before publication. A path with multiple NFC-equivalent spellings
+returns `path_normalization_collision`. This check also covers recovery
+and revert, including a twin that appears after a row was committed.
 Filter trees support `and`, `or` and a single-operand `not`. Sort order and
 column definitions do not determine membership in an unlimited table.
 Frontmatter expressions, collections, links, tags, dates, contextual references,
@@ -98,10 +101,13 @@ recorded these additional Desktop behaviors on WSL ext4:
   applies a filter. Headless refuses all three constructs. `file.name` is
   also refused headless, including the captured basename and case examples.
 
-Replaying the 15 captured views through `selectHeadlessBaseRows` gives five
-exact matches and ten explicit refusals, with no extra or missing rows in the
-matched views. Other filter combinations, Desktop versions and filesystem
-behaviors remain unverified by this oracle.
+Replaying the 15 captured views through `selectHeadlessBaseRows` gives seven
+exact matches and eight explicit refusals, with no extra or missing rows in
+the matched views. None of those accepted views contains non-ASCII rows.
+For a lone decomposed file, the rule that an NFC equality literal selects
+the note is inferred from the observed NFC identity. Equality against an
+NFD literal on that file, and accepted views with non-ASCII rows, still
+need a Desktop capture. The local tests cover these headless decisions.
 Headless tests also cover multi-note CAS,
 recovery after a process interruption, protected dates and YAML values.
 `node scripts/probe-headless-base-filters.mjs` reports aggregate coverage for

@@ -5,6 +5,7 @@ import { validateObsidianMarkdown } from "../obsidianFormatService.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
+import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
 import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
@@ -171,6 +172,14 @@ export class NoteCreateOperationAdapter {
       }
     } catch (error) {
       if (row.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (row.filesystem && isVaultPathCollision(error)) {
+        const current = this.require(ref);
+        try {
+          row = this.journal.transition(row.operationId, ["applying"],
+            current.filesystem?.stagedIdentity ? "outcome_unknown" : "conflict", PATH_NORMALIZATION_COLLISION, attempt);
+        } catch (race) { if (!(race instanceof ObsidianNoteReplaceConcurrencyError)) throw race; row = this.require(ref); }
+        return this.receipt(row);
+      }
       try { row = this.journal.transition(row.operationId, ["applying"], dispatched ? "outcome_unknown" : "rejected", "create_dispatch_unverified", attempt); }
       catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; }
     }
@@ -246,6 +255,7 @@ export class NoteCreateOperationAdapter {
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       ...(row.filesystem && postflight === "verified" ? { postflightSource: "filesystem-reread" } : {}),
       ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true } : {}),
+      ...(row.failure === PATH_NORMALIZATION_COLLISION ? { reasonCode: row.failure } : {}),
       automaticDateFields: row.projection?.proof.filesystemDateFields ??
         plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],

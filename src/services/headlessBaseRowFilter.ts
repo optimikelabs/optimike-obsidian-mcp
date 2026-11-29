@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
-import { assertBaseRowNfcIdentity, baseRowNfcCollisions } from "./baseRowPathIdentity.js";
+import { indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision } from "./vaultPathIdentity.js";
 
 type Predicate = (notePath: string) => boolean;
 
@@ -18,7 +18,9 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const everyRow: Predicate = () => true;
 const rootKeys = new Set(["filters", "formulas", "properties", "summaries", "views"]);
 const viewKeys = new Set(["type", "name", "filters", "order", "sort", "columnSize", "groupBy", "summaries", "limit"]);
-const isNfc = (value: string) => value === value.normalize("NFC");
+const checkLiteral = (value: string) => {
+  if (value !== normalizeVaultPathIdentity(value)) requiresDesktop("non_nfc_path_literal");
+};
 
 function unsupportedExpression(expression: string): never {
   if (/\bfile\.name\b/u.test(expression)) requiresDesktop("file_name_semantics");
@@ -32,13 +34,8 @@ function unsupportedExpression(expression: string): never {
   requiresDesktop("filter_expression");
 }
 
-function compile(value: unknown, budget: { nodes: number; requiresNfc: boolean }, depth = 0, underNot = false): Predicate {
+function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicate {
   if (++budget.nodes > 128 || depth > 12) return requiresDesktop("filter_complexity");
-  const checkLiteral = (value: string, negated: boolean) => {
-    if (!negated) return;
-    budget.requiresNfc = true;
-    if (!isNfc(value)) requiresDesktop("negated_path_normalization");
-  };
   if (typeof value === "string" && value.length <= 1024) {
     const expression = value.trim();
     const folder = inFolder.exec(expression);
@@ -47,14 +44,14 @@ function compile(value: unknown, budget: { nodes: number; requiresNfc: boolean }
       if (!directory || directory.split("/").some(part => !part || part.startsWith(".") || /[:\\]/u.test(part))) {
         return requiresDesktop("folder_argument");
       }
-      checkLiteral(directory, underNot);
+      checkLiteral(directory);
       return note => note.startsWith(directory + "/");
     }
     const comparison = compare.exec(expression);
     if (comparison) {
       const [, field, operator, literal] = comparison;
       const expected = JSON.parse(literal!) as string;
-      checkLiteral(expected, underNot || operator === "!=");
+      checkLiteral(expected);
       return note => {
         const extension = path.posix.extname(note);
         const actual = field === "path" ? note : field === "basename" ? path.posix.basename(note, extension) : extension.slice(1);
@@ -74,7 +71,7 @@ function compile(value: unknown, budget: { nodes: number; requiresNfc: boolean }
     return requiresDesktop("filter_shape");
   }
   // Compile every branch before evaluating any selected row.
-  const predicates = parts.map(part => compile(part, budget, depth + 1, underNot || operator === "not"));
+  const predicates = parts.map(part => compile(part, budget, depth + 1));
   if (operator === "not") return note => !predicates[0]!(note);
   if (operator === "and") return note => predicates.every(predicate => predicate(note));
   return note => predicates.some(predicate => predicate(note));
@@ -106,19 +103,22 @@ export function compileHeadlessBaseSelection(yaml: string, viewName: string): Pr
   const view = matching[0] as Record<string, unknown>;
   if (view.type !== "table") return requiresDesktop("view_type");
   if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
-  const budget = { nodes: 0, requiresNfc: false };
+  const budget = { nodes: 0 };
   const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget) : everyRow;
   const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow;
-  return note => {
-    if (budget.requiresNfc && !isNfc(note)) return requiresDesktop("negated_path_normalization");
+  return diskPath => {
+    const note = normalizeVaultPathIdentity(diskPath);
     return rootFilter(note) && viewFilter(note);
   };
 }
 
 /** Evaluate the view against the supplied corpus without picking an ambiguous row. */
 export function selectHeadlessBaseRows(yaml: string, viewName: string, candidatePaths: readonly string[]): string[] {
-  const matches = candidatePaths.filter(compileHeadlessBaseSelection(yaml, viewName));
-  const collisions = baseRowNfcCollisions(candidatePaths);
-  for (const path of matches) assertBaseRowNfcIdentity(path, collisions);
+  const selected = compileHeadlessBaseSelection(yaml, viewName);
+  const index = indexVaultPathIdentities(candidatePaths);
+  const matches = [...index.paths.keys()].filter(selected);
+  for (const path of matches) {
+    if (index.collisionFor(path)) refuseVaultPathCollision();
+  }
   return matches;
 }

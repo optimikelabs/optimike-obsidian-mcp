@@ -74,6 +74,8 @@ export interface VaultInstructionsRuntime {
   resolveOperonFileTaskFolder?: () => Promise<string | undefined>;
   /** Headless: refresh the cached copy of an instruction file before a read. */
   refreshCachedInstructionFile?: (vaultPath: string) => Promise<void>;
+  /** Refuse a known disk collision before asking the caller to read rules. */
+  assertWritablePathIdentity?: (vaultPath: string) => Promise<void>;
   probeOptions?: Omit<InstructionProbeOptions, "limiter">;
   /** Process-wide probe budget; one is created per runtime when absent. */
   probeLimiter?: InstructionProbeLimiter;
@@ -820,6 +822,9 @@ async function gateWrite(
     unresolvedHint = resolution.hint;
   } else {
     targets = resolution.targets;
+    for (const target of targets) {
+      if (target.path) await runtime.assertWritablePathIdentity?.(target.path);
+    }
   }
 
   // Enforce: a plan that cannot be sealed could never be applied.

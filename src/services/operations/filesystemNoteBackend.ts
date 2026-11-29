@@ -12,7 +12,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
-import { assertBaseRowNfcIdentity, baseRowNfcCollisions } from "../baseRowPathIdentity.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
@@ -173,13 +173,24 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (vaultIdentity(this.root) !== this.bindingFingerprint) throw conflict("The headless vault identity changed.");
   }
 
-  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false, baseRowIdentity = false) {
+  private relativeDiskPath(absolute: string) {
+    return path.relative(this.root, absolute).split(path.sep).join("/");
+  }
+
+  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false) {
     this.assertVault();
-    const parts = relative.split("/");
+    const resolved = await this.writer.resolveUniqueVaultPath(relative, this.context);
+    const diskPath = this.relativeDiskPath(resolved);
+    // Keep case-sensitive governed paths, but accept a unique spelling in an
+    // NFC identity so callers can use the path returned by headless reads.
+    if (exactSpelling && normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(relative)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact case.",
+        { reasonCode: "headless_note_path_spelling" });
+    }
+    const parts = diskPath.split("/");
     let target = this.root;
     for (const [index, segment] of parts.entries()) {
-      const parent = target;
-      target = path.join(parent, segment);
+      target = path.join(target, segment);
       const last = index === parts.length - 1;
       let entry;
       try { entry = await lstat(target); } catch (error) {
@@ -189,16 +200,6 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       if (entry.isSymbolicLink() || (last ? !entry.isFile() || (!allowShared && entry.nlink !== 1) : !entry.isDirectory())) {
         throw new McpError(BaseErrorCode.FORBIDDEN, "Governed filesystem paths require ordinary files and directories.");
       }
-      // On Windows, realpath can return an alias or another spelling of an
-      // ancestor. The directory entry itself determines the date-rule path.
-      if (exactSpelling) {
-        const entries = await readdir(parent);
-        if (baseRowIdentity) assertBaseRowNfcIdentity(segment, baseRowNfcCollisions(entries));
-        if (!entries.includes(segment)) {
-          throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use the existing vault path with its exact spelling.",
-            { reasonCode: "headless_note_path_spelling" });
-        }
-      }
     }
     return target;
   }
@@ -207,8 +208,27 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     try { nativeNotePath(relative); } catch {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.");
     }
-    this.writer.resolveVaultPath(relative, this.context);
     return this.physical(relative, allowAbsent, true, allowShared);
+  }
+
+  private async requireDiskTarget(diskPath: string, allowShared = true) {
+    const target = await this.target(diskPath, true, allowShared);
+    if (this.relativeDiskPath(target) !== diskPath) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The physical vault path changed before publication.",
+        { reasonCode: "headless_note_path_spelling" });
+    }
+    return target;
+  }
+
+  private stageTarget(plan: ObsidianNoteReplacePlan) {
+    // During fallback recovery the target can be absent. The stage retains
+    // the physical spelling so an NFC request cannot restore to a new name.
+    const diskPath = plan.filesystem?.stagedDiskPath;
+    if (!diskPath) return this.target(plan.path, true, true);
+    if (normalizeVaultPathIdentity(diskPath) !== normalizeVaultPathIdentity(plan.path)) {
+      throw conflict("The staged file does not match the sealed vault path.");
+    }
+    return this.requireDiskTarget(diskPath);
   }
 
   private async policy() {
@@ -303,7 +323,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   private pathLock(relative: string) {
-    return relative.normalize("NFC").toLowerCase();
+    return normalizeVaultPathIdentity(relative).toLowerCase();
   }
 
   withBatchLocks<T>(paths: string[], work: () => Promise<T>) {
@@ -312,23 +332,25 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   async readBase(relative: string) {
     nativeVaultFilePath(relative, ".base");
-    this.writer.resolveVaultPath(relative, this.context);
-    const location = await this.physical(relative, false, true, false, true);
+    const location = await this.physical(relative, false, true);
     const { bytes, size, sha256 } = await this.rawSnapshot(location);
     if (size > 256 * 1024) throw conflict("The Base is too large to seal its selection.");
     return { yaml: new TextDecoder("utf-8", { fatal: true }).decode(bytes), sha256,
       bindingFingerprint: this.bindingFingerprint };
   }
 
-  async assertBaseRowPathIdentity(relative: string) {
-    nativeNotePath(relative);
-    this.writer.resolveVaultPath(relative, this.context);
-    await this.physical(relative, false, true, false, true);
+  async assertExistingNotePath(relative: string) {
+    try {
+      await this.target(relative);
+    } catch (error) {
+      if (absent(error)) throw new McpError(BaseErrorCode.NOT_FOUND, "The Base row note no longer exists.",
+        { reasonCode: "base_row_path_missing" });
+      throw error;
+    }
   }
 
   async matchesBatchBefore(plan: ObsidianNoteReplacePlan) {
     try {
-      await this.assertBaseRowPathIdentity(plan.path);
       const observed = await this.snapshot(plan.path);
       return plan.bindingFingerprint === this.bindingFingerprint &&
         observed.sha256 === plan.beforeSha256 && (await this.policy()).digest === plan.filesystem?.policyDigest;
@@ -480,7 +502,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private async cleanupDivergence(plan: ObsidianNoteReplacePlan) {
     const proof = plan.filesystem!;
-    const target = await this.target(plan.path, true, true);
+    const target = await this.stageTarget(plan);
     const { temp, displacedPath, stage, displaced } = await this.readWitnesses(target, plan);
     if (stage && (identity(stage.stat) !== proof.stagedIdentity ||
         (stage.sha256 !== proof.stagedSha256 && stage.sha256 !== proof.displacedObservation?.sha256))) return;
@@ -493,7 +515,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private async reconcileLocalStage(plan: ObsidianNoteReplacePlan) {
     const proof = plan.filesystem!;
-    const target = await this.target(plan.path, true, true);
+    const target = await this.stageTarget(plan);
     const witnesses = await this.readWitnesses(target, plan);
     const { temp, displacedPath, stage } = witnesses;
     if (proof.exchangeRollback) return this.reconcileExchangeRollback(plan, target, temp);
@@ -543,6 +565,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (displaced) {
       if (proof.localStageMode === "exchange") return recordDivergence();
       if (!observed) {
+        await this.stageTarget(plan);
         try { await link(displacedPath, target); } catch (error) { if (!occupied(error)) throw error; }
         observed = await this.observe(target);
       }
@@ -575,6 +598,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       // Check the bytes, then recheck the two inode identities immediately
       // before the syscall. Postflight still has to account for the last race.
       if (ownStage(await this.observe(target))) {
+        await this.stageTarget(plan);
         try {
           const atTemp = lstatSync(temp, { bigint: true });
           const atTarget = lstatSync(target, { bigint: true });
@@ -719,6 +743,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       this.journal.recordFilesystemStage(plan.operationId, plan.executionOwner!.attemptId, identity(observed.stat), plan.afterSha256);
       await renameWithPrecondition(target, this.removedPath(plan), async () => {
+        await this.requireDiskTarget(this.relativeDiskPath(target), false);
         const latest = await this.snapshot(plan.path);
         if (latest.sha256 !== plan.beforeSha256 || identity(latest.stat) !== identity(observed.stat)) {
           throw conflict("The note changed just before the revert.");
@@ -739,6 +764,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     const relative = plan.path;
     return this.withWriteLock(plan, async () => {
       const target = await this.target(relative, true);
+      const diskPath = this.relativeDiskPath(target);
       if (!plan.filesystem || plan.bindingFingerprint !== this.bindingFingerprint ||
           hash(plan.nextContent) !== plan.afterSha256) throw conflict("The headless filesystem seal is invalid.");
       const displacedSource = plan.filesystem.displacedSourceOperationId;
@@ -772,14 +798,15 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         await syncDirectory(path.dirname(target));
         if ((await this.policy()).digest !== policy.digest) throw conflict("The date policy changed after planning.");
         this.journal.recordFilesystemStage(plan.operationId, attempt, identity(staged), sha256, content,
-          exchange ? "exchange" : "legacy");
+          exchange ? "exchange" : "legacy", diskPath);
         journaled = true;
       } finally {
         await file.close();
         if (!journaled) await rm(temp, { force: true });
       }
       const recheck = async () => {
-        if ((await this.diskSnapshot(relative).catch(error => { if (absent(error)) return undefined; throw error; }))?.sha256 !== expectedHash) {
+        await this.requireDiskTarget(diskPath, false);
+        if ((await this.observe(target))?.sha256 !== expectedHash) {
           throw conflict("The note changed before publication.");
         }
       };
@@ -795,13 +822,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
             await rm(temp, { force: true });
             this.journal.settleUnpublishedFilesystem(plan.operationId,
               error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed",
-              unavailable ? ATOMIC_EXCHANGE_UNAVAILABLE : undefined);
+              unavailable ? ATOMIC_EXCHANGE_UNAVAILABLE : isVaultPathCollision(error) ? PATH_NORMALIZATION_COLLISION : undefined);
             throw error;
           }
           // A failed exchange leaves both names intact. Switch the journaled
           // witness layout before using the explicitly permitted fallback.
           const stage = await this.rawSnapshot(temp);
-          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy");
+          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy", diskPath);
         }
       }
       if (before && !exchanged) {
@@ -810,7 +837,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         } catch (error) {
           await rm(temp, { force: true });
           this.journal.settleUnpublishedFilesystem(plan.operationId,
-            error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed");
+            error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "failed",
+            isVaultPathCollision(error) ? PATH_NORMALIZATION_COLLISION : undefined);
           throw error;
         }
         if ((await this.rawSnapshot(backup)).sha256 !== expectedHash) {
@@ -819,6 +847,14 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         }
       }
       if (!exchanged) {
+        try { await this.requireDiskTarget(diskPath); } catch (error) {
+          // With a create there is no displaced note or possible publication yet.
+          if (!before && isVaultPathCollision(error)) {
+            await rm(temp, { force: true });
+            this.journal.settleUnpublishedFilesystem(plan.operationId, "conflict", PATH_NORMALIZATION_COLLISION);
+          }
+          throw error;
+        }
         try { await link(temp, target); } catch (error) {
           if (!occupied(error)) throw error;
           await this.verifyPublication(plan);
@@ -873,6 +909,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (!plan || request.operationId !== plan.operationId) throw conflict("A sealed headless create is required.");
     let outcome = "created";
     try { await this.publish(plan); } catch (error) {
+      if (isVaultPathCollision(error)) throw error;
       if (!(error instanceof McpError) || error.code !== BaseErrorCode.CONFLICT) throw error;
       outcome = "conflict";
     }

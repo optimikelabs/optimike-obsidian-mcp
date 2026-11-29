@@ -1,3 +1,4 @@
+import { findSiblingPathCollisions, indexVaultPathIdentities, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION, type VaultPathCollision } from "./vaultPathIdentity.js";
 import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
@@ -21,6 +22,7 @@ import {
 
 type ParsedBase = {
   id: string;
+  normalizationCollision?: VaultPathCollision;
   path: string;
   name: string;
   config: Record<string, unknown>;
@@ -28,6 +30,7 @@ type ParsedBase = {
 
 type LocalBaseRow = {
   file: {
+    normalizationCollision?: VaultPathCollision;
     path: string;
     name: string;
   };
@@ -47,7 +50,7 @@ async function ensureCacheReady(
 }
 
 function normalizeBaseId(baseId: string): string {
-  return baseId.replace(/\\/gu, "/").replace(/^\/+/u, "");
+  return normalizeVaultPathIdentity(baseId.replace(/\\/gu, "/").replace(/^\/+/u, ""));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,36 +146,31 @@ export class LocalBasesService {
 
   private async listParsedBases(): Promise<ParsedBase[]> {
     await ensureCacheReady(this.vaultCacheService);
-    const parsedBases: ParsedBase[] = [];
+    const diskPaths: string[] = [];
+    const collidingPaths: string[] = [];
     const walk = async (directory: string): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true });
+      const visiblePaths: string[] = [];
       for (const entry of entries) {
         const absolutePath = path.join(directory, entry.name);
         const relativePathForPolicy = normalizeVaultRelativePath(
           path.relative(config.obsidianVaultPath!, absolutePath),
         );
         if (
-          isVaultPathExcluded(relativePathForPolicy, this.vaultExclusionMatcher)
+          isVaultPathExcluded(relativePathForPolicy, this.vaultExclusionMatcher) ||
+          isVaultPathExcluded(normalizeVaultPathIdentity(relativePathForPolicy), this.vaultExclusionMatcher)
         ) {
           continue;
         }
+        visiblePaths.push(relativePathForPolicy);
         if (entry.isDirectory()) {
           await walk(absolutePath);
           continue;
         }
         if (!entry.isFile() || !entry.name.endsWith(".base")) continue;
-        const relativePath = path
-          .relative(config.obsidianVaultPath!, absolutePath)
-          .replace(/\\/gu, "/");
-        const content = await readFile(absolutePath, "utf8");
-        const parsed = load(content);
-        parsedBases.push({
-          id: relativePath,
-          path: relativePath,
-          name: path.basename(relativePath, ".base"),
-          config: isRecord(parsed) ? parsed : {},
-        });
+        diskPaths.push(relativePathForPolicy);
       }
+      collidingPaths.push(...findSiblingPathCollisions(visiblePaths));
     };
 
     if (!config.obsidianVaultPath) {
@@ -180,7 +178,15 @@ export class LocalBasesService {
     }
     await walk(config.obsidianVaultPath);
 
-    return parsedBases.sort((a, b) => a.path.localeCompare(b.path));
+    const inventory = indexVaultPathIdentities(diskPaths, collidingPaths);
+    const definitions: ParsedBase[] = [];
+    for (const [canonical, diskPath] of inventory.paths) {
+      const collision = inventory.collisionFor(canonical);
+      const parsed = !collision && diskPath ? load(await readFile(path.join(config.obsidianVaultPath, diskPath), "utf8")) : {};
+      definitions.push({ id: canonical, path: canonical, name: path.posix.basename(canonical, ".base"),
+        ...(collision ? { normalizationCollision: collision } : {}), config: isRecord(parsed) ? parsed : {} });
+    }
+    return definitions.sort((a, b) => a.path.localeCompare(b.path));
   }
 
   private async getParsedBase(
@@ -202,6 +208,10 @@ export class LocalBasesService {
         context,
       );
     }
+    if (base.normalizationCollision) {
+      throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this NFC Base path.",
+        { ...context, reasonCode: PATH_NORMALIZATION_COLLISION });
+    }
     return base;
   }
 
@@ -210,6 +220,7 @@ export class LocalBasesService {
       id: base.id,
       name: base.name,
       path: base.path,
+      ...(base.normalizationCollision ? { normalizationCollision: base.normalizationCollision } : {}),
     }));
     return {
       source: "local-fallback",
@@ -254,6 +265,7 @@ export class LocalBasesService {
       source: "local-fallback",
       id: base.id,
       path: base.path,
+      ...(base.normalizationCollision ? { normalizationCollision: base.normalizationCollision } : {}),
       name: base.name,
       properties,
       formulas: formulasConfig,
@@ -280,15 +292,28 @@ export class LocalBasesService {
     Omit<BaseQueryResponse, "source" | "rows"> & {
       source: "local-fallback";
       rows: LocalBaseRow[];
+      pathNormalizationCollisions?: VaultPathCollision[];
+      pathNormalizationCollisionCount?: number;
       limitations: string[];
     }
   > {
     await this.getParsedBase(baseId, context);
     await ensureCacheReady(this.vaultCacheService);
     const rows: LocalBaseRow[] = [];
+    const collisions = new Map<string, VaultPathCollision>();
 
     for (const entry of this.vaultCacheService.getEntriesByPrefix()) {
       if (!entry.path.endsWith(".md")) continue;
+      if (entry.normalizationCollision) {
+        const collision = entry.normalizationCollision;
+        collisions.set(collision.path, collision);
+        if (!request.filter) rows.push({
+          file: { path: entry.path, name: path.posix.basename(entry.path, ".md"),
+            normalizationCollision: entry.normalizationCollision },
+          props: {},
+        });
+        continue;
+      }
       const cacheEntry = await this.vaultCacheService.getEntry(entry.path);
       if (!cacheEntry) continue;
       const frontmatter = extractFrontmatter(cacheEntry.content);
@@ -335,6 +360,10 @@ export class LocalBasesService {
       total: filtered.length,
       page,
       rows: paged,
+      ...(collisions.size ? {
+        pathNormalizationCollisions: [...collisions.values()].slice(0, 25),
+        pathNormalizationCollisionCount: collisions.size,
+      } : {}),
       limitations: [
         "Local fallback supports direct equality plus simple eq/ne/in/contains/gt/gte/lt/lte filters.",
         "Base-level filters, view filters, formulas, and calculated properties are not evaluated.",

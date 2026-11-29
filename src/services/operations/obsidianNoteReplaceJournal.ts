@@ -84,6 +84,7 @@ export type ObsidianNoteReplacePlan = {
     publicationConfirmed?: true;
     localStage?: true;
     localStageMode?: "exchange" | "legacy";
+    stagedDiskPath?: string;
     backupVerified?: true;
     witnessesCleaned?: true;
     exchangeRollback?: { identity: string; sha256: string; bytesBase64: string };
@@ -745,9 +746,9 @@ export class ObsidianNoteReplaceJournal {
   }
 
   recordFilesystemStage(operationId: string, attemptId: string, stagedIdentity: string, stagedSha256: string,
-    stagedContent?: string, localStageMode?: "exchange" | "legacy"): void {
+    stagedContent?: string, localStageMode?: "exchange" | "legacy", stagedDiskPath?: string): void {
     this.updateFilesystemAttempt(operationId, attemptId, { stagedIdentity, stagedSha256, stagedContent,
-      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode }) });
+      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode, stagedDiskPath }) });
   }
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {

@@ -64,9 +64,17 @@ async function integration(isolatedStateEnv) {
   const selector = filters => compileHeadlessBaseSelection(JSON.stringify({ filters, views: [table] }), "Main");
   const desktopRequired = error => error.details?.reasonCode === "base_row_selection_requires_desktop";
   const nfc = "Écrits", nfd = nfc.normalize("NFD");
-  assert.throws(() => selector({ not: [{ or: ['file.inFolder("Écrits")', 'file.ext == "md"'] }] })(`${nfd}/Sample.md`), desktopRequired);
-  assert.throws(() => selector(`file.path != "${nfd}/Sample.md"`), desktopRequired);
-  assert.throws(() => selector('file.basename != "Sample"')(`${nfd}/Sample.md`), desktopRequired);
+  const nonNfcLiteral = error => desktopRequired(error) && error.details.feature === "non_nfc_path_literal";
+  const nfdPath = nfd + "/Sample.md";
+  const nfcPath = nfc + "/Sample.md";
+  for (const operator of ["==", "!="]) {
+    assert.throws(() => selector("file.path " + operator + " " + JSON.stringify(nfdPath)), nonNfcLiteral);
+  }
+  assert.throws(() => selector({ not: [{ or: ["file.inFolder(" + JSON.stringify(nfd) + ")", 'file.ext == "md"'] }] }),
+    nonNfcLiteral);
+  assert.equal(selector("file.path == " + JSON.stringify(nfcPath))(nfdPath), true);
+  assert.equal(selector("file.path != " + JSON.stringify(nfcPath))(nfdPath), false);
+  assert.equal(selector({ not: [{ or: ['file.inFolder("Écrits")', 'file.ext == "md"'] }] })(nfdPath), false);
   assert.throws(() => selector('file.inFolder("Fi\txture")'), desktopRequired);
   const normalizationCollision = error => error.details?.reasonCode === "path_normalization_collision";
   const candidates = [`${nfc}/Sample.md`, `${nfd}/Sample.md`, "Distinct.md"];
@@ -139,27 +147,61 @@ async function integration(isolatedStateEnv) {
     await readRules(client, "Data/Links/B/AGENTS.md");
     const spelling = `Data/Links/A/${nfc}.md`;
     const alternate = `Data/Links/A/${nfd}.md`;
+    const identityClient = await start({ OBSIDIAN_RUNTIME_MODE: "headless-filesystem", MCP_VAULT_INSTRUCTIONS: "off" });
     await put(baseId, yaml('file.ext == "md"'));
     await put(spelling, bytes);
     const primary = [{ ...rows()[0], path: spelling }];
-    const beforeCollision = await plan(client, patch("before-collision", primary));
+    const beforeCollision = await plan(identityClient, patch("before-collision", primary));
     await put(alternate, bytes.replace("Body.", "Alternate body."));
     for (const input of [primary, [{ ...primary[0], path: alternate }], [...primary, { ...primary[0], path: alternate }]]) {
-      const rejected = await plan(client, patch("collision", input), true);
+      const rejected = await plan(identityClient, patch("collision", input), true);
       assert.equal(rejected.error.details.reasonCode, "path_normalization_collision");
     }
-    const rejectedApply = await apply(client, beforeCollision, "before-collision", true);
+    const rejectedApply = await apply(identityClient, beforeCollision, "before-collision", true);
     assert.equal(rejectedApply.error.details.reasonCode, "path_normalization_collision");
     assert.equal(await read(spelling), bytes);
     assert.equal(await read(alternate), bytes.replace("Body.", "Alternate body."));
     const ancestor = `${nfc}/Nested.md`, alternateAncestor = `${nfd}/Nested.md`;
     await put(ancestor, bytes);
     await put(alternateAncestor, bytes);
-    assert.equal((await plan(client, patch("ancestor-collision", [{ ...primary[0], path: ancestor }]), true))
+    assert.equal((await plan(identityClient, patch("ancestor-collision", [{ ...primary[0], path: ancestor }]), true))
       .error.details.reasonCode, "path_normalization_collision");
     for (const relative of [spelling, alternate, `${nfc}`, `${nfd}`]) {
       await rm(path.join(vault, relative), { recursive: !relative.endsWith(".md") });
     }
+
+    // A canonical path from a read selects and edits the sole NFD file.
+    // A literal written in NFD stays outside the supported filter language.
+    await put(alternate, bytes);
+    await put(baseId, yaml("file.path == " + JSON.stringify(alternate)));
+    assert.equal((await plan(identityClient, patch("nfd-literal", primary), true))
+      .error.details.reasonCode, "base_row_selection_requires_desktop");
+    await put(baseId, yaml("file.path == " + JSON.stringify(spelling)));
+    const alias = await plan(identityClient, patch("alias-row", [{ ...primary[0], path: "/" + spelling }]));
+    const appliedAlias = await apply(identityClient, alias, "alias-row");
+    assert.equal(appliedAlias.outcome, "committed");
+    assert.equal(appliedAlias.rows[0].path, spelling);
+    const written = await read(alternate);
+    assert.match(written, /priority: 2/u);
+    await assert.rejects(read(spelling), { code: "ENOENT" });
+    const revertArgs = { path: spelling, operationRef: appliedAlias.rows[0].revertOperationRef };
+    const aliasRevert = await call(identityClient, "obsidian_operation_revert_plan", { ...revertArgs, idempotencyKey: "alias-revert" });
+    await put(spelling, bytes);
+    const refusedRevert = await call(identityClient, "obsidian_operation_revert_plan", {
+      ...revertArgs, idempotencyKey: "colliding-revert",
+    }, true);
+    assert.equal(refusedRevert.error.details.reasonCode, "path_normalization_collision");
+    const lateRevert = await call(identityClient, "obsidian_operation_revert_apply", {
+      planRef: aliasRevert.planRef, idempotencyKey: "alias-revert",
+    });
+    assert.equal(lateRevert.outcome, "conflict");
+    assert.equal(lateRevert.postflight.reason, "path_normalization_collision");
+    assert.equal(await read(alternate), written);
+    assert.equal(await read(spelling), bytes);
+    await rm(path.join(vault, spelling));
+    await rm(path.join(vault, alternate));
+    await identityClient.close();
+    clients.delete(identityClient);
     await put(baseId, base);
     for (const input of [patch("zero", []), patch("oversize", Array(17).fill(rows()[0])), { ...patch("missing-view"), view: undefined }]) {
       const invalid = await plan(client, input, true);
@@ -191,7 +233,8 @@ async function integration(isolatedStateEnv) {
       await put(noncanonical, bytes);
       await put(baseId, JSON.stringify({ filters: { not: ['file.inFolder("Écrits")'] }, views: [table] }));
       const nfdPlan = await plan(client, patch("nfd-on-disk", [{ ...rows()[0], path: noncanonical }]), true);
-      assert.equal(nfdPlan.error.details.reasonCode, "base_row_selection_requires_desktop");
+      assert.equal(nfdPlan.error.details.reasonCode, "base_row_not_selected",
+        "An NFC folder under not excludes its unique decomposed spelling");
       assert.equal(await read(noncanonical), bytes);
     }
     await put(baseId, base);

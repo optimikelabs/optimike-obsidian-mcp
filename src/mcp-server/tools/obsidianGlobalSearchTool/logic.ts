@@ -1,3 +1,4 @@
+import type { VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import path from "node:path/posix";
 import { z } from "zod/v3";
 import {
@@ -136,6 +137,8 @@ export interface ObsidianGlobalSearchResponse {
   success: boolean;
   message: string;
   results: Array<GlobalSearchResult | CompactGlobalSearchResult>;
+  pathNormalizationCollisions?: VaultPathCollision[];
+  pathNormalizationCollisionCount?: number;
   totalFilesFound: number; // Total files matching query *before* pagination
   totalMatchesFound: number; // Total matches across all found files *before* pagination
   currentPage: number;
@@ -226,6 +229,7 @@ export const processObsidianGlobalSearch = async (
   let sinceDate: Date | null = null;
   let untilDate: Date | null = null;
   let strategyMessage = "";
+  let collisions: VaultPathCollision[] = [];
   let allFilteredResults: GlobalSearchResult[] = []; // Store all results matching filters before pagination
   let totalMatchesCount = 0; // Total matches across all files before limiting per file
 
@@ -436,11 +440,13 @@ export const processObsidianGlobalSearch = async (
         subOperation: "searchCacheFallback",
       };
       const entries = vaultCacheService.getEntriesByPrefix(searchPathPrefix);
+      collisions = vaultCacheService.getPathNormalizationCollisions(searchPathPrefix);
       allFilteredResults = []; // Reset results for cache search
       totalMatchesCount = 0;
       let processedCount = 0;
 
       for (const entry of entries) {
+        if (entry.normalizationCollision) continue;
         const mtime = entry.mtime;
 
         // Apply date filtering
@@ -557,6 +563,10 @@ export const processObsidianGlobalSearch = async (
     success: true, // Indicate overall tool success, even if fallback was used or results are empty
     message: finalMessage,
     results: responseResults,
+    ...(collisions.length ? {
+      pathNormalizationCollisions: collisions.slice(0, 25),
+      pathNormalizationCollisionCount: collisions.length,
+    } : {}),
     totalFilesFound: totalFilesFound,
     totalMatchesFound: totalMatchesCount,
     currentPage: currentPage,

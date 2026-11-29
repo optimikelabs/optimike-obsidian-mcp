@@ -1,3 +1,4 @@
+import type { VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { load } from "js-yaml";
 import { z } from "zod/v3";
@@ -107,11 +108,13 @@ export interface ObsidianReadNoteResponse {
    * If format='markdown', this is a string.
    * If format='json', this is a NoteJson object (which also contains the content string and stats).
    */
-  content: string | NoteJson;
+  content: string | NoteJson | null;
+  path?: string;
   /**
    * Optional formatted file statistics.
    * Included if format='json', or if format='markdown' and includeStat=true.
    */
+  normalizationCollision?: VaultPathCollision;
   stats?: FormattedStat; // Renamed from stat
 }
 
@@ -174,6 +177,8 @@ export const processObsidianReadNote = async (
       return null;
     }
 
+    const collision = vaultCacheService.getPathNormalizationCollision(matchedPath);
+    if (collision) return { content: null, path: matchedPath, normalizationCollision: collision };
     const cacheEntry = await vaultCacheService.getEntry(matchedPath);
     if (!cacheEntry) {
       return null;
@@ -192,16 +197,9 @@ export const processObsidianReadNote = async (
       fallbackMode: "shared-cache",
     });
 
-    if (requestedFormat === "json") {
-      return {
-        content: noteJson,
-        stats: formattedStat ?? undefined,
-      };
-    }
-
     return {
-      content: noteJson.content ?? "",
-      stats: includeStat ? formattedStat ?? undefined : undefined,
+      content: requestedFormat === "json" ? noteJson : noteJson.content ?? "",
+      stats: needsFormattedStat ? formattedStat ?? undefined : undefined,
     };
   };
 
