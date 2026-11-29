@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { files } from "./corpus.mjs";
+import { compare, validateCapture, verifyExceptions } from "./replay.mjs";
+
+const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
+
+function compareNote(path, note) {
+  return compare(
+    { ...capture, files: [path], notes: { [path]: capture.notes[path] }, bases: [] },
+    { inventory: [path], notes: { [path]: note }, hasLinks: !!note.links, hasSelector: true },
+  );
+}
+
+test("even with the right path, the other disk spelling fails content and property comparison", () => {
+  const path = "Caf\u00e9/Item.md";
+  const actual = {
+    contentSha256: createHash("sha256").update(files[path]).digest("hex"),
+    frontmatter: { oracle: true, spelling: "NFC" },
+    tags: [],
+  };
+  const drift = compareNote(path, actual);
+  assert.deepEqual(drift.mismatches.map(({ surface }) => surface), ["note-content", "frontmatter"]);
+  const allowed = drift.mismatches.map(({ surface, headless }) => ({
+    kind: "mismatch", surface, scopes: [path], headless, rationale: "Known composed-file response",
+  }));
+  const withLinksUnavailable = {
+    kind: "unavailable", surface: "link-index", scopes: [null],
+    reason: "headless-link-index-absent", rationale: "Link comparison is irrelevant in this test.",
+  };
+  verifyExceptions(drift, [...allowed, withLinksUnavailable]);
+  const newContent = createHash("sha256").update("Third content").digest("hex");
+  assert.throws(
+    () => verifyExceptions(compareNote(path, { ...actual, contentSha256: newContent }), [...allowed, withLinksUnavailable]),
+    /Unexpected oracle result: .*note-content/u,
+  );
+});
+
+test("the first position of two identical wikilinks is checked", () => {
+  const path = "Other.md";
+  const { links, ...note } = capture.notes[path];
+  const body = links.map(({ original, link, position }) => ({ kind: "link", original, link, position }));
+  const actual = {
+    ...note,
+    links: { body, properties: [], resolved: note.resolved, unresolved: note.unresolved, backlinks: {} },
+  };
+  assert.deepEqual(compareNote(path, actual).mismatches, []);
+  body[0].position = { ...body[0].position, start: { ...body[0].position.start, offset: 0 } };
+  assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["link-position"]);
+});
+
+test("applying the ignored root merge changes the Markdown row set", () => {
+  const view = capture.bases.find(({ path }) => path === "Bases/merge-root.base");
+  const paths = capture.files.filter((path) => path.startsWith("Projets/") && path.endsWith(".md"));
+  const target = { ...capture, files: [], notes: {}, bases: [view] };
+  const report = compare(target, {
+    inventory: [], notes: {}, hasLinks: true, hasSelector: true,
+    queries: [{ selection: { status: "selected", paths } }],
+  });
+  assert.throws(() => verifyExceptions(report, []), /base-row-selector.*Bases\/merge-root\.base#Rows/u);
+});
+
+test("a view unavailable on Desktop needs a scoped exception with the observed reason", () => {
+  const view = { path: "Bases/merge-root.base", view: "Rows", status: "unavailable", reason: "view-did-not-settle" };
+  const report = compare(
+    { ...capture, files: [], notes: {}, bases: [view] },
+    { inventory: [], notes: {}, hasLinks: true, hasSelector: true, queries: [] },
+  );
+  assert.throws(() => verifyExceptions(report, []), /native-bases.*view-did-not-settle/u);
+  verifyExceptions(report, [{
+    kind: "unavailable", surface: "native-bases", scopes: ["Bases/merge-root.base#Rows"],
+    reason: "view-did-not-settle", rationale: "A synthetic unavailable view tests the strict gate.",
+  }]);
+});
+
+test("capture validation rejects missing per-note resolution data", () => {
+  const incomplete = structuredClone(capture);
+  delete incomplete.notes["Other.md"].resolved;
+  assert.throws(() => validateCapture(incomplete), /missing link resolution data/u);
+});
+
+test("the native capture keeps a property named position", () => {
+  assert.equal(capture.notes["Properties.md"].frontmatter.position, "center");
+});

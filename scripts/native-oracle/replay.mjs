@@ -19,6 +19,35 @@ const context = { requestId: "native-oracle", operation: "nativeOracleReplay", t
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
 const observations = (values) => values.map(canonical).sort().map(JSON.parse);
+const semantic = ({ kind, link, original }) => ({ kind, link, original });
+const sha256 = (content) => createHash("sha256").update(content, "utf8").digest("hex");
+
+function groupPositions(links) {
+  const grouped = new Map();
+  for (const link of links) {
+    const key = canonical(semantic(link));
+    const positions = grouped.get(key) ?? [];
+    positions.push(link.position ?? null);
+    grouped.set(key, positions);
+  }
+  return grouped;
+}
+
+function comparePositions(nativeLinks, headlessLinks) {
+  const native = groupPositions(nativeLinks);
+  const headless = groupPositions(headlessLinks);
+  const expected = [], actual = [];
+  for (const [key, positions] of native) {
+    const current = headless.get(key);
+    // Membership differences are reported separately. Pair repeated links only
+    // when both sides have the same number of occurrences of that reference.
+    if (current?.length !== positions.length) continue;
+    const reference = JSON.parse(key);
+    expected.push({ reference, positions: observations(positions) });
+    actual.push({ reference, positions: observations(current) });
+  }
+  return [expected, actual];
+}
 
 async function moduleExists(path) {
   return access(path).then(() => true, (error) => {
@@ -96,7 +125,11 @@ async function collect(dist, work, adapterFile) {
     for (const path of diskNotes) {
       if (!inventory.includes(path)) continue;
       const { content } = await processObsidianReadNote({ filePath: path, format: "json", includeStat: false }, context, undefined, cache);
-      notes[path] = { frontmatter: content.frontmatter, tags: sorted(new Set(content.tags ?? [])) };
+      notes[path] = {
+        contentSha256: sha256(content.content),
+        frontmatter: content.frontmatter,
+        tags: sorted(new Set(content.tags ?? [])),
+      };
       if (hasLinks) notes[path].links = projectLinks(await noteLinks(cache, path));
     }
 
@@ -133,16 +166,23 @@ async function collect(dist, work, adapterFile) {
   }
 }
 
-function validateCapture(capture) {
+export function validateCapture(capture) {
   assert.equal(capture.status, "captured");
-  assert.equal(capture.schemaVersion, 1);
+  assert.equal(capture.schemaVersion, 2);
   assert.equal(capture.corpus, corpusId);
   assert.equal(capture.corpusDigest, corpusDigest);
   assert.equal(capture.obsidianVersion, pinnedVersion);
   assert.equal(capture.artifact?.sha256, pinnedDigest);
+  assert.match(capture.filesystem, /^[a-z0-9]+$/u);
   const knownPaths = new Set(Object.keys(files).flatMap((path) => [path, path.normalize("NFC")]));
   assert.ok(capture.files.every((path) => knownPaths.has(path)), "Capture has a path outside the synthetic corpus");
   assert.deepEqual(sorted(Object.keys(capture.notes)), sorted(capture.files.filter(markdown)));
+  for (const note of Object.values(capture.notes)) {
+    assert.match(note.contentSha256, /^[0-9a-f]{64}$/u);
+    for (const counts of [note.resolved, note.unresolved]) {
+      assert.ok(counts && typeof counts === "object" && !Array.isArray(counts), "Capture is missing link resolution data");
+    }
+  }
   assert.equal(capture.notes["Probe.md"].resolved["Ready.md"], 1, "Capture did not resolve its readiness probe");
   assert.deepEqual(capture.bases.map(({ path, view }) => ({ path, view })), bases);
   for (const base of capture.bases) {
@@ -155,7 +195,7 @@ function validateCapture(capture) {
   }
 }
 
-function compare(native, headless) {
+export function compare(native, headless) {
   const mismatches = [], refusals = [], unavailable = [];
   const report = { corpus: native.corpus, nativeVersion: native.obsidianVersion, mismatches, refusals, unavailable };
   const inspect = (surface, scope, severity, expected, actual) => {
@@ -169,6 +209,7 @@ function compare(native, headless) {
   for (const [path, note] of Object.entries(native.notes)) {
     const current = headless.notes[path];
     if (!current) continue; // Already reported in the inventory.
+    inspect("note-content", path, "high", note.contentSha256, current.contentSha256);
     inspect("frontmatter", path, "medium", note.frontmatter, current.frontmatter);
     inspect("tags", path, "medium", note.tags, current.tags);
     if (!current.links) continue;
@@ -176,15 +217,8 @@ function compare(native, headless) {
       ...note.links.map((link) => ({ ...link, kind: "link" })),
       ...note.embeds.map((link) => ({ ...link, kind: "embed" })),
     ];
-    const semantic = ({ kind, link, original }) => ({ kind, link, original });
     inspect("body-links", path, "medium", observations(links.map(semantic)), observations(current.links.body.map(semantic)));
-    // Compare offsets for matching references. Membership differences are reported above.
-    const currentPositions = new Map(current.links.body.map((link) => [canonical(semantic(link)), link.position]));
-    const nativePositions = new Map(links.map((link) => [canonical(semantic(link)), link.position]));
-    for (const [key, position] of nativePositions) {
-      if (currentPositions.has(key)) inspect("link-position", path, "medium",
-        { reference: JSON.parse(key), position }, { reference: JSON.parse(key), position: currentPositions.get(key) });
-    }
+    inspect("link-position", path, "medium", ...comparePositions(links, current.links.body));
     inspect("property-links", path, "medium",
       observations(note.frontmatterLinks.map(({ key, link, original }) => ({ key, link, original }))),
       observations(current.links.properties));
@@ -220,6 +254,31 @@ function compare(native, headless) {
   return report;
 }
 
+export function verifyExceptions(report, exceptions) {
+  const key = (kind, surface, scope, reason) => JSON.stringify([kind, surface, scope, reason]);
+  const observed = [
+    ...report.mismatches.map(({ surface, scope, headless }) => ({ id: key("mismatch", surface, scope, null), headless })),
+    ...report.refusals.map(({ surface, scope, reason }) => ({ id: key("refusal", surface, scope, reason) })),
+    ...report.unavailable.map(({ surface, scope, reason }) => ({ id: key("unavailable", surface, scope ?? null, reason) })),
+  ];
+  const allowed = exceptions.flatMap((entry) => {
+    const { kind, surface, scopes, reason, rationale } = entry;
+    assert.ok(rationale, "Every oracle exception needs a rationale");
+    assert.ok(kind !== "mismatch" || Object.hasOwn(entry, "headless"), "An allowed mismatch needs the known headless result");
+    return scopes.map((scope) => ({ ...entry, id: key(kind, surface, scope, reason ?? null) }));
+  });
+  const matches = (actual, expected) => actual.id === expected.id &&
+    (!Object.hasOwn(expected, "headless") || canonical(actual.headless) === canonical(expected.headless));
+  const unexpected = observed.filter((actual) => !allowed.some((expected) => matches(actual, expected)));
+  const stale = allowed.filter((expected) => !observed.some((actual) => matches(actual, expected)));
+  if (unexpected.length || stale.length) {
+    throw new Error([
+      ...unexpected.map(({ id }) => "Unexpected oracle result: " + id),
+      ...stale.map(({ id }) => "Oracle exception no longer matches: " + id),
+    ].join("\n"));
+  }
+}
+
 async function replay() {
   const { values } = parseArgs({ options: {
     capture: { type: "string", default: join(repo, "scripts", "native-oracle", "fixtures", "obsidian-1.15.1.json") },
@@ -228,6 +287,7 @@ async function replay() {
     scratch: { type: "string", default: tmpdir() },
     out: { type: "string" },
     expect: { type: "string" },
+    "allow-exceptions": { type: "string" },
   } });
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native);
@@ -269,6 +329,9 @@ async function replay() {
     else process.stdout.write(text);
     const digest = createHash("sha256").update(canonical(report)).digest("hex");
     console.error(`${report.mismatches.length} mismatches, ${report.refusals.length} refusals, ${report.unavailable.length} unavailable surfaces (${digest}).`);
+    if (values["allow-exceptions"]) {
+      verifyExceptions(report, JSON.parse(await readFile(values["allow-exceptions"], "utf8")));
+    }
     if (values.expect) {
       const expected = (await readFile(values.expect, "utf8")).trim();
       assert.equal(digest, expected, "Headless replay changed. Review the structured report against the native fixture.");
@@ -287,7 +350,7 @@ if (process.argv[2] === "--collect") {
     await writeFile(join(work, "error.json"), JSON.stringify(code));
     process.exitCode = 1;
   }
-} else {
+} else if (process.argv[1] && resolve(process.argv[1]) === script) {
   try {
     await replay();
   } catch (error) {

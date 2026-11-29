@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
-  "corpus": "paths-links-v1",
+  "corpus": "paths-links-v2",
   "basesApi": "Plugin.registerBasesView/BasesView.data.data",
   "files": [
     "Asset.txt",
@@ -34,8 +34,10 @@
   ],
   "notes": {
     "Café/Item.md": {
+      "contentSha256": "0ba980fd0ce1ae81108db73a877c1d15e1857d2343ee66e0aac7956d30ba833e",
       "frontmatter": {
-        "oracle": true
+        "oracle": true,
+        "spelling": "NFD"
       },
       "tags": [],
       "links": [],
@@ -45,6 +47,7 @@
       "unresolved": {}
     },
     "Comments.md": {
+      "contentSha256": "290ce4aeaf634c4a8168aa98894ddd1b8bd69a9c30adaff0af4e2f84fd5ba858",
       "frontmatter": {},
       "tags": [
         "comment-tag"
@@ -257,15 +260,54 @@
       }
     },
     "Other.md": {
+      "contentSha256": "f7ff536b71438895e218b4de4ab5bd2a76568cec9fdabdccada71f29350da23b",
       "frontmatter": {},
       "tags": [],
-      "links": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 0,
+              "offset": 9
+            },
+            "end": {
+              "line": 2,
+              "col": 9,
+              "offset": 18
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 4,
+              "col": 0,
+              "offset": 20
+            },
+            "end": {
+              "line": 4,
+              "col": 9,
+              "offset": 29
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
       "embeds": [],
       "frontmatterLinks": [],
-      "resolved": {},
+      "resolved": {
+        "Ready.md": 2
+      },
       "unresolved": {}
     },
     "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
       "frontmatter": {},
       "tags": [],
       "links": [
@@ -295,6 +337,7 @@
       "unresolved": {}
     },
     "Projets/Alpha.md": {
+      "contentSha256": "bceda5d7fd53c301a860acab459c76fb8f029f7fe6a28b0e569d5f1fd4636684",
       "frontmatter": {
         "oracle": true
       },
@@ -306,6 +349,7 @@
       "unresolved": {}
     },
     "Projets/Nested/Leaf.md": {
+      "contentSha256": "a2f34e5d10d638cb39cfa6c05ed39789b314f1f70e55608b99101483b8f5bcc6",
       "frontmatter": {
         "oracle": true
       },
@@ -317,6 +361,7 @@
       "unresolved": {}
     },
     "Projets2/alpha.md": {
+      "contentSha256": "bd6b07a394d65e35bcbb28b82a38dd2989573993d128e2dc43b583afe5766ae0",
       "frontmatter": {
         "oracle": true
       },
@@ -328,6 +373,7 @@
       "unresolved": {}
     },
     "Properties.md": {
+      "contentSha256": "1ad1b8eda772e8c8dcd1e1541bcb42219d39a8cf199e25c709061754a7836c2e",
       "frontmatter": {
         "single": "[[Target]]",
         "multiple": "[[Target]], [[Other]]",
@@ -344,7 +390,8 @@
           "nested/tag"
         ],
         "date": "2026-02-03",
-        "enabled": true
+        "enabled": true,
+        "position": "center"
       },
       "tags": [
         "body-tag",
@@ -401,6 +448,7 @@
       }
     },
     "Ready.md": {
+      "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -410,6 +458,7 @@
       "unresolved": {}
     },
     "Target.md": {
+      "contentSha256": "a400399bd5f0dd9da434e5d4be7d428d79c3c46c634503bcfa3f114931bb6cb5",
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -612,7 +661,8 @@
       ]
     }
   ],
-  "corpusDigest": "17e1543ef91701cfd6607e8ce9b6a56724948ca1847afb495699ce92273a5306",
+  "corpusDigest": "3ca7506175eef2136affb17560ad8b8c3be617b9e95648d5a89f777952467ce4",
+  "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",
     "package": "obsidian_1.15.1_amd64.deb",

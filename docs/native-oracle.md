@@ -6,7 +6,7 @@ The oracle records what a pinned Obsidian Desktop build returns for a synthetic 
 
 ## Capture
 
-Use Ubuntu 24.04 under WSL 2, x86-64, as an unprivileged user. Install Node.js 22, `bubblewrap`, `xvfb`, `x11-xkb-utils`, `curl`, `dpkg`, and the usual Obsidian Desktop shared libraries. Run from a checkout visible in WSL.
+Use Ubuntu 24.04 under WSL 2, x86-64, as an unprivileged user. Install Node.js 22, `bubblewrap`, `xvfb`, `x11-xkb-utils`, `curl`, `dpkg`, and the usual Obsidian Desktop shared libraries. The launcher uses findmnt from util-linux to record the filesystem. Run from a checkout visible in WSL.
 
 ```bash
 mkdir -p ~/tmp
@@ -31,9 +31,9 @@ node scripts/native-oracle/capture.mjs --xvfb-root "$display_root/root" --out ~/
 
 ### What the plugin reads
 
-- File inventory via `Vault.getFiles()`.
-- Frontmatter, tags, body links, embeds, property links and resolution counts via `MetadataCache` and `getAllTags`.
-- File paths returned by `BasesView.data.data` on `onDataUpdated`, through a custom view registered with [the public Bases view API](https://docs.obsidian.md/plugins/guides/bases-view). The corpus uses one named view per file. Capture substitutes the view type on disk to read that view through the native engine and leaves the filters and YAML byte-for-byte intact. A view that fails registration, cannot open or emits no rows callback is recorded as unavailable. A callback with zero rows is an observation.
+- File inventory via `Vault.getFiles()`. Each Markdown path records the SHA-256 of the content returned by `Vault.read()`. The capture also records the synthetic vault's filesystem.
+- Frontmatter, tags, body links, embeds, property links and resolution counts via `MetadataCache` and `getAllTags`. The pinned build must report a clean cache with zero indexing or link work, and each note must have both link resolution maps. Capture fails when those data are missing.
+- File paths returned by `BasesView.data.data` on `onDataUpdated`, through a custom view registered with [the public Bases view API](https://docs.obsidian.md/plugins/guides/bases-view). The corpus uses one named view per file. Capture substitutes the view type on disk to read that view through the native engine and leaves the filters and YAML byte-for-byte intact. The plugin saves the latest update after 250 ms without another callback. That update can contain zero rows. Registration or open failures, missing callbacks and views that keep updating are recorded as unavailable.
 
 ## Replay
 
@@ -43,29 +43,27 @@ npm run build
 node scripts/native-oracle/replay.mjs --out ~/tmp/oracle-diff.json
 ```
 
-The runner stages the build and runs the real cache reader, local Bases query and, when built, filesystem link index and governed Bases row selector in a temporary package with a synthetic vault. It preserves path spelling, including NFC and NFD. Report JSON separates mismatches, refusals and unavailable surfaces. Bases comparisons restrict membership to Markdown because the local cache and governed selector operate on Markdown. The raw fixture preserves the complete Desktop membership. Link comparison includes occurrences, property keys, common body positions, resolution and backlink counts.
+The runner stages the build and runs the real cache reader, local Bases query and, when built, filesystem link index and governed Bases row selector in a temporary package with a synthetic vault. It preserves path spelling, including NFC and NFD. Report JSON separates mismatches, refusals and unavailable surfaces. Bases comparisons restrict membership to Markdown because the local cache and governed selector operate on Markdown. The raw fixture preserves the complete Desktop membership. Replay compares the hash of the served text and the frontmatter for each shared Markdown path. Link comparison includes occurrences, property keys, body positions, resolution and backlink counts. It checks all positions for repeated references when occurrence counts agree.
 
 Use `--capture FILE` for a fresh observation from the same corpus, `--dist /path/to/checkout/dist` for another built checkout, and `--scratch DIRECTORY` to set the temporary parent. An optional trusted ES module passed via `--selector` exports `select({ basePath, view, yaml, markdownPaths })` and returns `{ status: "selected", paths }` or `{ status: "refused", reason, feature? }`. It receives the original table YAML and synthetic candidates. The runner automatically uses PR #256's `compileHeadlessBaseSelection(yaml, view)` when built into that checkout. The selector receives no Desktop results.
 
-CI checks the replay digest in [main-replay.sha256](../scripts/native-oracle/fixtures/main-replay.sha256). When a headless change alters the report, inspect the JSON against the same Desktop capture before updating the digest. Refresh the capture only when the corpus or Desktop version changes.
+CI runs replay with `--allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json`. The [exception list](../scripts/native-oracle/fixtures/allowed-exceptions.json) requires the known headless results and exact unavailability reasons. New drift, changed exception values and unavailable Desktop views outside that list fail the job. Refresh the capture when the corpus or Desktop version changes.
 
 ## Verified observations and remaining inference
 
-The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v1`, records these **verified Desktop observations** for this sample.
+The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v2`, records these **verified Desktop observations** for this sample.
 
 | Fixture case | Desktop observation |
 |---|---|
-| `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | The two canonically equivalent disk paths collapse to one NFC path in Desktop. The NFC literal excludes it under either negation. The NFD literal leaves it selected. |
+| `path-ne-nfc`, `path-ne-nfd`, `path-not-nfc`, `path-not-nfd` | The two canonically equivalent disk paths collapse to one NFC path in Desktop on WSL ext4. Its hash and `spelling: NFD` property identify the NFD file, whose heading is `# Decomposed`. The winner on other filesystems is unverified. The NFC literal excludes it under either negation. The NFD literal leaves it selected. |
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | Path and name equality are case-sensitive in these cases. `file.name` matches `Alpha` without the extension. `file.inFolder("Projets")` includes its descendants and excludes `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` matches Markdown. `.md` and `MD` select zero rows. |
-| `merge-root`, `merge-view`, `anchor-view` | The `<<` filters do not affect membership in these root and view examples. The direct alias supplies a filter and selects one row. |
-| `Properties.md` | A whole scalar containing two wikilinks yields one joined reference. A value with surrounding prose yields none. Native property-link keys include array indices. The empty property link resolves to itself, and the embed property yields no link. The bare date remains a date string. |
+| `merge-root`, `merge-view`, `anchor-view` | Adding `file.inFolder("Projets")` at the root through `<<` leaves all ten Markdown rows. Setting the same root filter directly selects two. The view merge filter is also ignored. The direct alias supplies a filter and selects one row. |
+| `Properties.md` | A whole scalar containing two wikilinks yields one joined reference. A value with surrounding prose yields none. Native property-link keys include array indices. The empty property link resolves to itself, and the embed property yields no link. The bare date remains a date string and the `position` property retains the value `center`. |
 | `Comments.md` | MetadataCache includes the links in the paired inline comment, the closed block comment and the unclosed block comment. It also records the comment's tag. This measures metadata, with no observation of Reading View. |
 
 **Still inferred or outside this corpus:** general YAML link recognition and comment rendering beyond the captured cases, other Desktop versions and filesystems, and Operon scheduling normalization for datetimeStart/End. Operon is not a core Desktop API and the synthetic vault does not load it.
 
-On the main baseline, the cache preserves both disk names and serializes the bare date as a timestamp. The local Bases query follows its legacy Markdown scan contract. The headless link index and strict row selector are absent from that build. Replay a branch containing them to compare their actual behavior.
+On the main baseline, the cache preserves both disk names and serves the composed file's text and properties for the NFC path. It serializes the bare date as a timestamp. The local Bases query follows its legacy Markdown scan contract. The headless link index and strict row selector are absent from that build.
 
-On the #252 replay, Desktop reports three more comment links. The headless property index accepts surrounding prose and contributes one extra backlink to the target. Its list links use the root property key, while Desktop includes the item index.
-
-On the #256 selector replay, five Markdown selections match. The bare-extension case includes the extra NFD disk path. The selector refuses both negation operators with the NFC/NFD collision present, both `file.name` cases, and all three anchor or merge cases. These refusals are reported separately from different row sets.
+The headless metadata fixes in [#258](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/258) address the link and date differences. Replay can compare a build from that branch or a selector build against the same capture.
