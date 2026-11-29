@@ -185,6 +185,7 @@ async function mapWithConcurrency<T, R>(
  */
 export class VaultCacheService {
   private readonly metadataCache = new Map<string, CacheIndexEntry>();
+  private readonly visibleAliases = new WeakMap<CacheIndexEntry, CacheIndexEntry & { diskPath: string }>();
   private metadataGeneration = 0;
   private readonly contentHotCache = new Map<string, CacheEntry>();
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
@@ -593,9 +594,23 @@ export class VaultCacheService {
     for (const [identity, diskPath] of projection.paths) {
       if (scope && !identity.startsWith(scope)) continue;
       const collision = projection.collisionFor(identity);
-      if (collision) entries.push({ path: identity, normalizationCollision: collision });
-      else if (diskPath) entries.push({ ...this.metadataCache.get(diskPath)!, path: identity,
-        ...(diskPath !== identity ? { diskPath } : {}) });
+      if (collision) {
+        entries.push({ path: identity, normalizationCollision: collision });
+        continue;
+      }
+      const physical = diskPath ? this.metadataCache.get(diskPath) : undefined;
+      if (!physical) continue;
+      if (physical.path === identity) {
+        entries.push(physical);
+        continue;
+      }
+      // Ranked-search shards use stable metadata objects to reuse unchanged rows.
+      let alias = this.visibleAliases.get(physical);
+      if (!alias) {
+        alias = { ...physical, path: identity, diskPath: physical.path };
+        this.visibleAliases.set(physical, alias);
+      }
+      entries.push(alias);
     }
     return entries;
   }
