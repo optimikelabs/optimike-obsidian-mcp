@@ -108,7 +108,8 @@ export function defaultVaultInstructionsRuntime(
       };
       return typeof result?.task?.path === "string" ? result.task.path : undefined;
     },
-    resolveOperonRecoveryPath: filesystemWriter ? ref => filesystemWriter.recoveryPath(ref) : undefined,
+    resolveOperonPeriodicPath: filesystemWriter ? params => filesystemWriter.periodicCreationPath(params) : undefined,
+    resolveOperonRecoveryPaths: filesystemWriter ? ref => filesystemWriter.recoveryPaths(ref) : undefined,
     resolveOperonFileTaskFolder: async () => {
       operon ??= new OperonService();
       return operon.configuredFileTaskFolder();

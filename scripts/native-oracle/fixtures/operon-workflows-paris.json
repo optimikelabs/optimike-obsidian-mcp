@@ -1,0 +1,434 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "operon-workflows-v1",
+  "bases": [],
+  "notes": {},
+  "operon": {
+    "version": "4.6.0",
+    "timeZone": "Europe/Paris",
+    "instant": "2026-03-29T03:05:06.000Z",
+    "pipelines": [
+      {
+        "id": "pl_project",
+        "name": "Project",
+        "statuses": [
+          {
+            "id": "st_project_brainstorming",
+            "label": "Brainstorming",
+            "color": "#239eaf",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_planned",
+            "label": "Planned",
+            "color": "#ff7b0f",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": true,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_in_progress",
+            "label": "InProgress",
+            "color": "#f31212",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": true,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_finished",
+            "label": "Finished",
+            "color": "#787878",
+            "isFinished": true,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_paused",
+            "label": "Paused",
+            "color": "#1a7ebc",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_dropped",
+            "label": "Dropped",
+            "color": "#1f1f1f",
+            "isFinished": false,
+            "isCancelled": true,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          }
+        ],
+        "description": "Use this pipeline for outcome-based work with a clear deliverable. Brainstorming is for shaping rough ideas, Planned is for committed work, InProgress is for active execution, Paused is for blocked or intentionally deferred work, Finished is for completed deliverables, and Dropped is for work that was intentionally abandoned."
+      }
+    ],
+    "priorities": [
+      {
+        "id": "pr_s",
+        "label": "S",
+        "color": "#e41a1b",
+        "description": "Highest-impact or urgent work. Use when delay creates meaningful cost, blocks a release, or affects users now."
+      },
+      {
+        "id": "pr_a",
+        "label": "A",
+        "color": "#ff7124",
+        "description": "Important committed work. Use when humans and agents should plan or execute it soon."
+      },
+      {
+        "id": "pr_b",
+        "label": "B",
+        "color": "#a1b752",
+        "description": "Valuable planned work. Use when it matters, but can follow S and A priorities."
+      },
+      {
+        "id": "pr_c",
+        "label": "C",
+        "color": "#3f84a8",
+        "description": "Normal operational work. Use for useful tasks without urgent timing or high leverage."
+      },
+      {
+        "id": "pr_d",
+        "label": "D",
+        "color": "#0e6175",
+        "description": "Low-priority maintenance or cleanup. Use when helpful, but easy to defer."
+      },
+      {
+        "id": "pr_e",
+        "label": "E",
+        "color": "#024959",
+        "description": "Backlog or someday work. Use when worth keeping, but not actively planned."
+      },
+      {
+        "id": "pr_f",
+        "label": "F",
+        "color": "#504e4e",
+        "description": "Lowest-priority or reference work. Use for parked, optional, or administrative tasks with no current pressure."
+      }
+    ],
+    "defaultPriority": "C",
+    "defaultPipelineName": "Project",
+    "cases": [
+      {
+        "name": "reschedule",
+        "before": "# reschedule\n\n- [ ] Fixture {{operonId:: flow000}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# reschedule\n\n- [ ] Fixture {{operonId:: flow000}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T03:30:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "clear-schedule",
+        "before": "# clear-schedule\n\n- [ ] Fixture {{operonId:: flow001}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# clear-schedule\n\n- [ ] Fixture {{operonId:: flow001}} {{status:: Project.Planned}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "complete-across-gap",
+        "before": "# complete-across-gap\n\n- [ ] Fixture {{operonId:: flow002}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork1}} {{repeatOccurrenceDate:: 2026-03-22}}\n",
+        "outcome": "committed",
+        "after": "# complete-across-gap\n\n- [ ] Fixture {{operonId:: 2f56802}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork1}} {{repeatOccurrenceDate:: 2026-03-29}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n- [x] Fixture {{operonId:: flow002}} {{status:: Project.Finished}} {{dateScheduled:: 2026-03-22}} {{dateCompleted:: 2026-03-29}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork1}} {{repeatOccurrenceDate:: 2026-03-22}} {{datetimeModified:: 2026-03-29T05:05:06}}\n",
+        "series": {
+          "before": null,
+          "after": {
+            "seriesId": "rswork1",
+            "sourceTaskId": "flow002",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-29T05:05:06",
+            "updatedAt": "2026-03-29T05:05:06",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          }
+        },
+        "registry": {
+          "before": null,
+          "after": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}"
+        }
+      },
+      {
+        "name": "complete-registered",
+        "before": "# complete-registered\n\n- [ ] Fixture {{operonId:: flow003}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork4}} {{repeatOccurrenceDate:: 2026-03-22}}\n",
+        "outcome": "committed",
+        "after": "# complete-registered\n\n- [ ] Fixture {{operonId:: 6c94303}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork4}} {{repeatOccurrenceDate:: 2026-03-29}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n- [x] Fixture {{operonId:: flow003}} {{status:: Project.Finished}} {{dateScheduled:: 2026-03-22}} {{dateCompleted:: 2026-03-29}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork4}} {{repeatOccurrenceDate:: 2026-03-22}} {{datetimeModified:: 2026-03-29T05:05:06}}\n",
+        "series": {
+          "before": {
+            "seriesId": "rswork4",
+            "sourceTaskId": "flow003",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-20T11:00:00",
+            "updatedAt": "2026-03-20T11:00:00",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          },
+          "after": {
+            "seriesId": "rswork4",
+            "sourceTaskId": "flow003",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-20T11:00:00",
+            "updatedAt": "2026-03-29T05:05:06",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          }
+        },
+        "registry": {
+          "before": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}",
+          "after": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}"
+        }
+      },
+      {
+        "name": "change-repeat",
+        "before": "# change-repeat\n\n- [ ] Fixture {{operonId:: flow004}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork2}} {{repeatOccurrenceDate:: 2026-03-22}}\n",
+        "outcome": "committed",
+        "after": "# change-repeat\n\n- [ ] Fixture {{operonId:: flow004}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=2}} {{repeatSeriesId:: rswork2}} {{repeatOccurrenceDate:: 2026-03-22}} {{datetimeModified:: 2026-03-29T05:05:06}}\n",
+        "series": {
+          "before": {
+            "seriesId": "rswork2",
+            "sourceTaskId": "flow004",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-20T11:00:00",
+            "updatedAt": "2026-03-20T11:00:00",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          },
+          "after": {
+            "seriesId": "rswork2",
+            "sourceTaskId": "flow004",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-20T11:00:00",
+            "updatedAt": "2026-03-20T11:00:00",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          }
+        },
+        "registry": {
+          "before": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork2\": {\n\t\t\t\"seriesId\": \"rswork2\",\n\t\t\t\"sourceTaskId\": \"flow004\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}",
+          "after": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork2\": {\n\t\t\t\"seriesId\": \"rswork2\",\n\t\t\t\"sourceTaskId\": \"flow004\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}"
+        }
+      },
+      {
+        "name": "skip-repeat",
+        "before": "# skip-repeat\n\n- [ ] Fixture {{operonId:: flow005}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork3}} {{repeatOccurrenceDate:: 2026-03-22}}\n",
+        "outcome": "committed",
+        "after": "# skip-repeat\n\n- [ ] Fixture {{operonId:: flow005}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}} {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork3}} {{repeatOccurrenceDate:: 2026-03-22}}\n",
+        "series": {
+          "before": null,
+          "after": {
+            "seriesId": "rswork3",
+            "sourceTaskId": "flow005",
+            "sourceFormat": "inline",
+            "baseTitle": null,
+            "lastMaterializedTitle": "Fixture",
+            "naming": {
+              "mode": "plain",
+              "template": "Fixture",
+              "weekTokenCase": null
+            },
+            "skipDates": [
+              "2026-03-29"
+            ],
+            "yamlPropertyValueRemovalConfigured": false,
+            "yamlPropertyValueRemovals": [],
+            "baseTemporalTemplate": {
+              "mode": "timed",
+              "dateShiftDays": 0,
+              "startDateShiftDays": 0,
+              "endDateShiftDays": 0,
+              "startTime": "01:30:00",
+              "endTime": "03:30:00",
+              "estimate": "7200"
+            },
+            "inlineCompletionMode": "keep-completed",
+            "createdAt": "2026-03-29T05:05:06",
+            "updatedAt": "2026-03-29T05:05:06",
+            "overrides": {
+              "single": {},
+              "following": []
+            }
+          }
+        },
+        "registry": {
+          "before": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork2\": {\n\t\t\t\"seriesId\": \"rswork2\",\n\t\t\t\"sourceTaskId\": \"flow004\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}",
+          "after": "{\n\t\"version\": 5,\n\t\"series\": {\n\t\t\"rswork1\": {\n\t\t\t\"seriesId\": \"rswork1\",\n\t\t\t\"sourceTaskId\": \"flow002\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork4\": {\n\t\t\t\"seriesId\": \"rswork4\",\n\t\t\t\"sourceTaskId\": \"flow003\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork2\": {\n\t\t\t\"seriesId\": \"rswork2\",\n\t\t\t\"sourceTaskId\": \"flow004\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"updatedAt\": \"2026-03-20T11:00:00\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t},\n\t\t\"rswork3\": {\n\t\t\t\"seriesId\": \"rswork3\",\n\t\t\t\"sourceTaskId\": \"flow005\",\n\t\t\t\"sourceFormat\": \"inline\",\n\t\t\t\"baseTitle\": null,\n\t\t\t\"lastMaterializedTitle\": \"Fixture\",\n\t\t\t\"naming\": {\n\t\t\t\t\"mode\": \"plain\",\n\t\t\t\t\"template\": \"Fixture\",\n\t\t\t\t\"weekTokenCase\": null\n\t\t\t},\n\t\t\t\"skipDates\": [\n\t\t\t\t\"2026-03-29\"\n\t\t\t],\n\t\t\t\"yamlPropertyValueRemovalConfigured\": false,\n\t\t\t\"yamlPropertyValueRemovals\": [],\n\t\t\t\"baseTemporalTemplate\": {\n\t\t\t\t\"mode\": \"timed\",\n\t\t\t\t\"dateShiftDays\": 0,\n\t\t\t\t\"startDateShiftDays\": 0,\n\t\t\t\t\"endDateShiftDays\": 0,\n\t\t\t\t\"startTime\": \"01:30:00\",\n\t\t\t\t\"endTime\": \"03:30:00\",\n\t\t\t\t\"estimate\": \"7200\"\n\t\t\t},\n\t\t\t\"inlineCompletionMode\": \"keep-completed\",\n\t\t\t\"createdAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"updatedAt\": \"2026-03-29T05:05:06\",\n\t\t\t\"overrides\": {\n\t\t\t\t\"single\": {},\n\t\t\t\t\"following\": []\n\t\t\t}\n\t\t}\n\t}\n}"
+        }
+      },
+      {
+        "name": "relocation-paragraph",
+        "before": "# relocation-paragraph\n\n- [ ] Fixture {{operonId:: flow006}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# relocation-paragraph\n\n\n",
+        "destination": "# Other note\n- [ ] Fixture {{operonId:: flow006}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\nParagraph.\n\n## Later\n"
+      },
+      {
+        "name": "relocation-empty",
+        "before": "# relocation-empty\n\n- [ ] Fixture {{operonId:: flow007}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "no-blank-line",
+        "after": "# relocation-empty\n\n- [ ] Fixture {{operonId:: flow007}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "destination": ""
+      },
+      {
+        "name": "relocation-no-slot",
+        "before": "# relocation-no-slot\n\n- [ ] Fixture {{operonId:: flow008}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "no-blank-line",
+        "after": "# relocation-no-slot\n\n- [ ] Fixture {{operonId:: flow008}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "destination": "Heading\nParagraph"
+      }
+    ],
+    "filters": [],
+    "periodic": [
+      {
+        "periodicKind": "daily",
+        "outcome": "committed",
+        "sources": [
+          {
+            "path": "2026-03-29.md",
+            "before": "# Daily fixture\n",
+            "after": "# Daily fixture\n\n## New Todo\n- [ ] Created slot {{operonId:: 1fp8gpe}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeStart:: 2026-03-29T23:30:00}} {{estimate:: 7200}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+          }
+        ]
+      },
+      {
+        "periodicKind": "weekly",
+        "outcome": "committed",
+        "sources": [
+          {
+            "path": "2026-03-23.md",
+            "before": "# Weekly fixture\n",
+            "after": "# Weekly fixture\n\n## [[2026-03-29]]\n- [ ] Created slot {{operonId:: hgyb9yy}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeStart:: 2026-03-29T23:30:00}} {{estimate:: 7200}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+          }
+        ]
+      }
+    ],
+    "artifactDigest": "6cad50fbad44e56c67f21f4fc0d22f945e89d7f6465ee229d4faa0ec87a55dcc"
+  },
+  "corpusDigest": "a51cdb87de062f6097f67088211f7489a12ec579d710dbf0b7268b0a8f469989",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

@@ -335,27 +335,29 @@ export async function registerOperonTools(
   server.registerTool(
     "operon_create_periodic_task",
     {
-      description:
-        "Create exactly one inline Operon task in the configured Daily or Weekly Note through Operon's sealed periodic-note workflow. Operon owns routing, templates, container identity and receipts; routeDate is optional and distinct from an initial fields.dateScheduled value. Later dateScheduled changes must use operon_update_periodic_scheduling. dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused. Apply requires the live Bridge, idempotency and the periodicCreate capability.",
+      description: writer
+        ? "Create a timed inline task in an existing empty Operon-managed ISO Daily or Weekly Note. Requires canonical routes and fields. The route date defaults to the date in datetimeStart. Templates, container tasks and new notes require Desktop."
+        : "Create exactly one inline Operon task in the configured Daily or Weekly Note through Operon's sealed periodic-note workflow. Operon owns routing, templates, container identity and receipts; routeDate is optional and distinct from an initial fields.dateScheduled value. Later dateScheduled changes must use operon_update_periodic_scheduling. dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused. Apply requires the live Bridge, idempotency and the periodicCreate capability.",
       inputSchema: mcpSchema(OperonCreatePeriodicTaskSchema.shape),
       annotations: MUTATION_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonCreatePeriodicTaskSchema>) =>
-      runMutation("operon_create_periodic_task", params, liveOnly("Periodic creation needs native Daily/Weekly routing and container verification.", () =>
-        service.createPeriodicTask(params),
+      runMutation("operon_create_periodic_task", params, availableMutation(() =>
+        mutations.createPeriodicTask(params),
       )),
   );
   server.registerTool(
     "operon_update_periodic_scheduling",
     {
-      description:
-        "Set or clear dateScheduled for one exact Operon task. The Bridge first uses Operon's ordinary typed update path and escalates to the sealed periodic-update workflow only when Operon proves Daily/Weekly parent realignment is required. Use this tool, not operon_update_task, for every dateScheduled change. expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
+      description: writer
+        ? "Set or clear dateScheduled on a standalone inline task with a complete local time slot. Setting the day moves both hours by calendar days. Clearing removes both datetimes. Parent routing requires Desktop."
+        : "Set or clear dateScheduled for one exact Operon task. The Bridge first uses Operon's ordinary typed update path and escalates to the sealed periodic-update workflow only when Operon proves Daily/Weekly parent realignment is required. Use this tool, not operon_update_task, for every dateScheduled change. expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
       inputSchema: mcpSchema(OperonUpdatePeriodicSchedulingSchema.shape),
       annotations: MUTATION_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonUpdatePeriodicSchedulingSchema>) =>
-      runMutation("operon_update_periodic_scheduling", params, liveOnly("Scheduled-date changes can realign Daily/Weekly parent notes and need the native workflow.", () =>
-        service.updatePeriodicScheduling(params),
+      runMutation("operon_update_periodic_scheduling", params, availableMutation(() =>
+        mutations.updatePeriodicScheduling(params),
       )),
   );
   server.registerTool(
@@ -435,14 +437,15 @@ export async function registerOperonTools(
   server.registerTool(
     "operon_relocate_task",
     {
-      description:
-        "Move one inline Operon task to another Markdown note while preserving operonId. expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused. Both Bridge and MCP mutation opt-ins must be enabled for apply.",
+      description: writer
+        ? "Move a standalone timed inline task into the first eligible blank line of another existing plain Markdown note. Apply requires full write mode and seals both note hashes. Recover interruptions with operon_recover_mutation."
+        : "Move one inline Operon task to another Markdown note while preserving operonId. expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused. Both Bridge and MCP mutation opt-ins must be enabled for apply.",
       inputSchema: mcpSchema(OperonRelocateTaskSchema.shape),
       annotations: MUTATION_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonRelocateTaskSchema>) =>
-      runMutation("operon_relocate_task", params, liveOnly("Relocation requires a native transaction over source and destination notes.", () =>
-        service.relocateTask(params),
+      runMutation("operon_relocate_task", params, availableMutation(() =>
+        mutations.relocateTask(params),
       )),
   );
   server.registerTool(
@@ -461,14 +464,15 @@ export async function registerOperonTools(
   server.registerTool(
     "operon_update_recurrence",
     {
-      description:
-        "Set or explicitly clear the recurrence rule for a repeating Operon task or a task that should repeat. Update the rule and its official temporal fields, except dateScheduled, for this-task or this-and-following. dateScheduled is reserved for operon_update_periodic_scheduling. This apply is reserved for full write policy; expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
+      description: writer
+        ? "Change only the interval of an existing registered weekly timed inline series in full write mode. Completing, skipping, clearing and changing time slots for recurring tasks require Desktop."
+        : "Set or explicitly clear the recurrence rule for a repeating Operon task or a task that should repeat. Update the rule and its official temporal fields, except dateScheduled, for this-task or this-and-following. dateScheduled is reserved for operon_update_periodic_scheduling. This apply is reserved for full write policy; expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
       inputSchema: mcpSchema(OperonUpdateRecurrenceSchema.shape),
       annotations: MUTATION_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonUpdateRecurrenceSchema>) =>
-      runMutation("operon_update_recurrence", params, liveOnly("Recurrence requires native series state and next-occurrence planning.", () =>
-        service.updateRecurrence(params),
+      runMutation("operon_update_recurrence", params, availableMutation(() =>
+        mutations.updateRecurrence(params),
       )),
   );
   server.registerTool(

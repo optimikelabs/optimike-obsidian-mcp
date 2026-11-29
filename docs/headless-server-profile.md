@@ -234,8 +234,8 @@ If another device edits the note after an interruption before staging, recovery
 records a terminal `CONFLICT` and preserves the edit.
 Before staging, a change to Operon settings or runtime state also closes recovery with `CONFLICT`, while an unavailable atomic exchange leaves it pending.
 
-The filesystem writer refuses repeating, tracked or related tasks and
-transitions that can unpin, move or archive a task or update project serials. File creation, automatic inline
+The filesystem writer refuses tracked or related tasks and transitions that
+can unpin, move or archive a task or update project serials. File creation, automatic inline
 routing, templates, rich fields and unmanaged properties require Desktop.
 Standalone tasks can store, display and update local start/end datetimes and
 positive estimates in whole seconds. Use ISO local datetimes from 1900 through 2099 without an offset. Pass
@@ -250,20 +250,32 @@ can sort by start or end and use equality, before/after and presence checks
 on their complete local datetime values. Timed writes require canonical
 scheduling fields and LF source lines.
 
-Compatibility profiles retain explicit Desktop-required refusals for adoption
-(Tasks metadata conversion), periodic creation and scheduling (Daily/Weekly
-routes), batch updates (multiple sources), pinning (plugin data), relationships
-(reciprocal edges and aggregates), recurrence (series state and next
-instances), relocation and conversion (multiple sources).
+Timed periodic creation accepts an existing root-level Operon-managed ISO
+daily or weekly note with a single title and without templates, containers or
+automatic day fields. Changing a standalone inline slot's scheduled day keeps
+both local clock times. Clearing the day clears both datetimes. Periodic
+parent realignment requires Desktop.
 
-Run `node scripts/test-operon-headless-writes.mjs` after the build to compare
-synthetic standalone writes against recorded Operon bytes. The original
-file-task fixtures used the upstream YAML stub. The scheduling oracle captures
-the Operon 4.6.0 native writer inside Obsidian 1.15.1 on WSL ext4 and replays both
-UTC and Europe/Paris in CI, including generated time slots. The oracle also
-records native next occurrences, daily and weekly note creation, and relocation.
-Those workflows still require Desktop because their native routing or
-transaction state exceeds the supported single-note mutation contract.
+Full write mode can change the interval of an already registered timed
+weekly series with one open inline occurrence and an unchanged registry.
+Completing a recurring occurrence creates or updates the native series entry
+for the next instance. Skipping uses Operon's native registry workflow.
+Both require Desktop.
+
+Cross-note relocation covers standalone timed inline tasks and uses the first
+eligible blank line in an existing plain LF note without frontmatter or code
+fences. Apply requires full write mode and unscoped recovery. It seals both
+hashes and locks both notes. An interruption after destination publication may
+leave two visible copies. Recovery removes the destination copy when the
+original task remains present and the destination hash matches. Recovery
+recognizes an already verified two-note commit. If an external edit prevents
+either determination, the operation remains pending and preserves the edits.
+
+The offline workflow replay uses synthetic captures of Operon 4.6.0 in
+Obsidian 1.15.1 on WSL ext4 in UTC and Europe/Paris. It compares exact bytes
+and interrupts relocation after destination publication. The earlier file-task
+fixtures used the upstream YAML stub.
+
 Like Operon, headless refuses a BOM before file-task frontmatter
 with `malformed-frontmatter`. Headless preserves inline BOM and original line
 endings. Desktop can rewrite edited lines or frontmatter with LF.

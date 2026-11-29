@@ -1031,11 +1031,12 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
         !input.operonMutationsEnabled ? "enable_mcp_operon_mutations" : !atomic.writeEnabled ? "enable_write_policy" : "none";
       const ready = available && format && atomic?.headlessReplacement === "exchange";
       const allowed = ready && input.operonMutationsEnabled && atomic?.writeEnabled === true;
-      const supported = new Set(["create", "update", "transition", "recovery"]);
+      const supported = new Set(["create", "update", "transition", "periodic-create", "periodic-update", "relocate", "recurrence", "recovery"]);
       const visibleTools = new Set(input.visibleToolNames);
       const operations = write.operations?.map(operation => {
         if (!supported.has(operation.id) || !visibleTools.has(operation.tool)) return operation;
-        const recoveryBlocked = operation.id === "recovery" && (input.writeMode !== "full" || input.operonAllowedPathPrefixesConfigured);
+        const recoveryBlocked = operation.id === "recurrence" && input.writeMode !== "full" ||
+          (operation.id === "recovery" || operation.id === "relocate") && (input.writeMode !== "full" || input.operonAllowedPathPrefixesConfigured);
         return { ...operation, available: ready, authorized: allowed && !recoveryBlocked,
           reasonCode: recoveryBlocked ? "write_policy_blocked" as const : writeReason,
           nextAction: recoveryBlocked ? "enable_write_policy" as const : writeAction };

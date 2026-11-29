@@ -66,7 +66,8 @@ export interface VaultInstructionsRuntime {
   seals: () => VaultInstructionsSealJournal | undefined;
   assetFolder?: string;
   resolveOperonTaskPath?: (operonId: string) => Promise<string | undefined>;
-  resolveOperonRecoveryPath?: (recoveryRef: string) => string;
+  resolveOperonPeriodicPath?: (input: unknown) => string;
+  resolveOperonRecoveryPaths?: (recoveryRef: string) => string[];
   /**
    * Read-only preflight: the folder Operon routes new file tasks to (`""`
    * when none is configured). Throws when it cannot be read.
@@ -174,8 +175,11 @@ function directTargets(
 ): TargetSpec | undefined {
   switch (name) {
     case "operon_recover_mutation": {
-      if (!runtime.resolveOperonRecoveryPath) return undefined;
-      try { return explicit(file(runtime.resolveOperonRecoveryPath(p.recoveryRef)), 1); }
+      if (!runtime.resolveOperonRecoveryPaths) return undefined;
+      try {
+        const paths = runtime.resolveOperonRecoveryPaths(p.recoveryRef);
+        return explicit(paths.flatMap(path => file(path)), paths.length);
+      }
       catch { return { kind: "unresolved", hint: "Use a known filesystem Operon recovery reference." }; }
     }
     case "obsidian_update_note":
@@ -235,6 +239,10 @@ function directTargets(
     case "operon_adopt_task":
       return explicit(file(p.adoption?.targetPath), 1);
     case "operon_create_periodic_task":
+      if (runtime.resolveOperonPeriodicPath) {
+        try { return explicit(file(runtime.resolveOperonPeriodicPath(p)), 1); }
+        catch { return { kind: "unresolved", hint: "Provide a canonical timed periodic route." }; }
+      }
       return {
         kind: "unresolved",
         hint: "Operon does not expose the periodic note path before creating the task, so its instructions cannot be checked; ask the vault owner to lower MCP_VAULT_INSTRUCTIONS for this client to create periodic tasks.",
@@ -1182,7 +1190,7 @@ export function installVaultInstructionsGate(
   if (!runtime || installed.has(server)) return;
   const register = server.registerTool.bind(server) as Registrar;
   server.registerTool = ((name: string, configuration: unknown, callback: Callback) => {
-    const role = vaultInstructionsToolRole(name, Boolean(runtime.resolveOperonRecoveryPath));
+    const role = vaultInstructionsToolRole(name, Boolean(runtime.resolveOperonRecoveryPaths));
     if (!role || typeof callback !== "function") {
       return register(name, configuration, callback);
     }

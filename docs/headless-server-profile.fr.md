@@ -232,10 +232,9 @@ Une modification concurrente déclenche `CONFLICT`. Les reçus indiquent
 exécutent Obsidian. Operon utilise l’heure locale du processus Desktop. La date de modification de la note suit la
 politique de dates des écritures gouvernées.
 
-Le mode sur disque refuse les tâches récurrentes, suivies par un minuteur ou
-reliées à d’autres tâches, ainsi que les transitions susceptibles de déclencher
-un déplacement, un archivage, un désépinglage ou une mise à jour de la
-numérotation des projets. La création de tâches-fichiers, le routage
+Le mode sur disque refuse les tâches suivies par un minuteur ou reliées à
+d’autres tâches et les transitions qui déclencheraient un déplacement, un
+archivage, un désépinglage ou une mise à jour des numéros de projet. La création de tâches-fichiers, le routage
 automatique, les modèles, les champs complexes et les propriétés non gérées
 exigent Desktop. Une tâche autonome peut stocker, afficher et modifier ses
 dates-heures locales de début et de fin, ainsi que son estimation en secondes
@@ -251,21 +250,35 @@ modifiez son début. Les filtres enregistrés peuvent trier par début ou fin et
 tester l’égalité, la présence ou l’ordre des dates-heures complètes. Les
 écritures horaires exigent des champs canoniques et des lignes en LF.
 
-Les profils de compatibilité signalent aussi cette exigence
-pour l’adoption (conversion des métadonnées Tasks), les notes quotidiennes ou
-hebdomadaires (routage et réalignement), les mises à jour par lot (plusieurs
-sources), les épingles (état du plugin), les relations (liens réciproques et
-agrégats), la récurrence (séries et occurrences suivantes), les déplacements et
-les conversions (plusieurs sources).
+La création périodique horaire accepte une note quotidienne ou hebdomadaire
+existante, gérée par Operon, à la racine. Le format est ISO, la note ne
+contient qu’un titre et la configuration exclut modèles, conteneurs et champs
+de jour automatiques. Le déplacement d’un créneau autonome vers un autre jour
+conserve les heures de l’horloge locale. Effacer la date planifiée efface aussi
+le début et la fin. Le réalignement d’un parent périodique exige Desktop.
 
-Après le build, `node scripts/test-operon-headless-writes.mjs` compare les
-écritures synthétiques aux octets enregistrés d’Operon. Les références
-initiales des tâches-fichiers utilisaient le substitut YAML amont. L’oracle
-horaire capture le moteur natif d’Operon 4.6.0 dans Obsidian 1.15.1 sous WSL
-ext4. La CI rejoue les créneaux fixes et générés en UTC et Europe/Paris.
-L’oracle capture aussi la prochaine occurrence, la création dans une note
-quotidienne ou hebdomadaire et le déplacement natif. Ces opérations exigent encore Desktop
-pour leur routage ou leur transaction au-delà de l’écriture sur une note.
+En mode d’écriture complet, la règle d’une série hebdomadaire horaire déjà
+inscrite peut changer d’intervalle si elle n’a qu’une occurrence inline
+ouverte et que son registre reste inchangé. Compléter une série crée ou
+modifie l’entrée du registre pour l’occurrence suivante. Le saut met à jour
+ce registre par le parcours natif d’Operon. Ces deux parcours exigent Desktop.
+
+Le déplacement entre notes accepte une tâche horaire inline autonome et la
+première ligne vide éligible d’une note Markdown existante sans frontmatter
+ni bloc de code. Il exige le mode complet et une reprise sans liste de
+préfixes. Il scelle les deux empreintes et verrouille les deux notes. Une
+interruption après avoir copié la tâche à destination peut laisser deux
+copies visibles. La reprise retire la copie si la tâche d’origine est
+toujours présente et que la destination n’a pas changé. Si les deux
+écritures sont déjà vérifiées, elle confirme le déplacement. Une divergence
+qui empêche de vérifier ces états laisse l’opération en attente et préserve
+les modifications externes.
+
+Le banc rejoue hors ligne les captures d’Operon 4.6.0 et Obsidian 1.15.1
+obtenues sous WSL ext4 en UTC et Europe/Paris. Il compare les octets et
+interrompt un déplacement après la première publication. Les captures de
+tâches-fichiers des premiers tests utilisaient le substitut YAML amont.
+
 Comme Operon, le mode
 headless refuse un BOM avant le frontmatter d’une tâche-fichier avec
 `malformed-frontmatter`. Il conserve le BOM inline et les fins de ligne

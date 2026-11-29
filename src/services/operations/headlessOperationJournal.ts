@@ -82,6 +82,11 @@ class HeadlessJournalTransaction<T> {
     };
   }
 
+  pending(limit: number): HeadlessRow<T>[] {
+    return this.db.prepare("SELECT id FROM headless_file_operations WHERE binding = ? AND phase = 'applying' ORDER BY created_at, id LIMIT ?")
+      .all(this.binding, limit).map(row => this.read(row.id as string)!);
+  }
+
   insert(row: HeadlessRow<T>): HeadlessRow<T> {
     this.db.prepare("INSERT INTO headless_file_operations VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(row.id, this.binding, row.key, row.phase, JSON.stringify(row.payload), row.createdAt, row.updatedAt);

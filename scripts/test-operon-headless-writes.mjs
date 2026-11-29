@@ -7,15 +7,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { compileToolProfileNames } from "../dist/mcp-server/toolProfiles.js";
-import { OperonFilesystemMutationResultSchema, OperonFilesystemPendingRecoveriesSchema } from "../dist/services/operon/contract.js";
+import { OperonFilesystemMutationResultSchema, OperonFilesystemPendingRecoveriesSchema, OperonUpdateRecurrenceSchema } from "../dist/services/operon/contract.js";
 import native from "./fixtures/operon-4.6.0-native-write-bytes.json" with { type: "json" };
-import { operonScheduleProbe, operonBundleDigest } from "./native-oracle/operon-scheduling.mjs";
+import { operonScheduleProbe, operonWorkflowProbe, operonBundleDigest } from "./native-oracle/operon-scheduling.mjs";
 import { pinnedDigest } from "./native-oracle/corpus.mjs";
 
 const fixturePath = process.argv[2];
 const scheduleCapture = fixturePath ? JSON.parse(await readFile(fixturePath, "utf8")) : undefined;
 const seed = process.argv[3] === undefined ? undefined : Number(process.argv[3]);
-const scheduleCorpus = scheduleCapture && operonScheduleProbe(scheduleCapture.operon.timeZone, seed);
+const workflowReplay = scheduleCapture?.corpus === "operon-workflows-v1";
+const scheduleCorpus = scheduleCapture && (workflowReplay ? operonWorkflowProbe : operonScheduleProbe)(scheduleCapture.operon.timeZone, seed);
 
 const root = await mkdtemp(path.join(os.tmpdir(), "operon-write-fixture-"));
 const vault = path.join(root, "vault");
@@ -114,6 +115,19 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
       record.apply(this, args);
       process.exit(91);
     };`;
+  if (options.relocationFault) bootstrap += `
+    import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
+    import { appendFile } from 'node:fs/promises';
+    const apply = GovernedNoteReplaceRuntime.prototype.apply;
+    GovernedNoteReplaceRuntime.prototype.apply = async function (ref, ...args) {
+      const result = await apply.call(this, ref, ...args);
+      if (result.outcome === 'committed' && this.inspect(ref).projection?.proof.relocationPart === 'destination') {
+        const changed = ${JSON.stringify(options.relocationFault.phonePath ?? null)};
+        if (changed) await appendFile(changed, 'Phone edit.\\n');
+        else process.exit(92);
+      }
+      return result;
+    };`;
   if (options.atomicUnavailable) bootstrap += `
     import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
     const filesystemStatus = GovernedNoteReplaceRuntime.prototype.filesystemStatus;
@@ -186,13 +200,26 @@ if (scheduleCapture) {
   const dateConfig = JSON.parse(setup.get(".obsidian/plugins/frontmatter-date-manager/data.json"));
   setup.clear();
   for (const [relative, content] of Object.entries(scheduleCorpus.files)) setup.set(relative, content);
+  if (workflowReplay && seed === undefined) {
+    const template = scheduleCorpus.files["relocation-paragraph.md"];
+    for (const prefix of ["Crash", "Edited"]) {
+      setup.set(prefix + " source.md", template.replace("flow006", prefix === "Crash" ? "crash99" : "phone99"));
+      setup.set(prefix + " target.md", "# Destination\n\n\n");
+    }
+  }
   setup.set(".obsidian/community-plugins.json", JSON.stringify(["frontmatter-date-manager", "operon"]));
   setup.set(".obsidian/plugins/frontmatter-date-manager/data.json", JSON.stringify({
-    ...dateConfig, filterRules: Object.keys(scheduleCorpus.files).join("\n"),
+    ...dateConfig, filterRules: [...setup.keys()].filter(key => key.endsWith(".md")).join("\n"),
   }));
   setup.set(".obsidian/plugins/operon/manifest.json", JSON.stringify({ version: "4.6.0" }));
   setup.set(".obsidian/plugins/operon/data.json", JSON.stringify({
     schemaVersion: 3, taxonomy: { pipelines: { defaultPipelineName, pipelines }, priorities: { priorities, defaultPriority } },
+    ...(workflowReplay ? { ui: { taskCreationProfile: {
+      manageDailyNotesWithOperon: true, dailyNoteFormat: "YYYY-MM-DD", dailyNoteFolder: "", dailyNoteTemplate: "",
+      createDailyNotesAsOperonTask: false, inlineTaskHeading: "New Todo", inlineTaskDailyNoteAddStartDate: false,
+      inlineTaskDailyNoteAddScheduledDate: false, manageWeeklyNotesWithOperon: true, weeklyNoteFormat: "YYYY-MM-DD",
+      weeklyNoteFolder: "", weeklyNoteTemplate: "", createWeeklyNotesAsOperonTask: false,
+    } } } : {}),
     views: { filters: { filterIds: filters.map(row => row.id),
       itemsById: Object.fromEntries(filters.map(row => [row.id, { name: row.id, matchLogic: "all", ...row }])) } },
   }));
@@ -216,6 +243,7 @@ async function replaySchedule() {
   assert.equal(scheduleCapture.operon.artifactDigest, operonBundleDigest);
   assert.equal(scheduleCapture.filesystem, "ext4");
   assert.equal(scheduleCapture.corpusDigest, scheduleCorpus.corpusDigest);
+  if (workflowReplay) return replayWorkflows();
   const client = await start("headless-filesystem", "full");
   const nativeRows = new Map();
   const unsupported = new Set();
@@ -232,8 +260,6 @@ async function replaySchedule() {
       assert.ok(captured.destination.includes(row.operonId));
       unsupported.add(row.operonId);
       for (const id of captured.destination.matchAll(/\{\{operonId:: (\w+)\}\}/gu)) unsupported.add(id[1]);
-      const refusal = await rejects(client, "operon_relocate_task", payload(row, "native-" + scenario.name, { targetPath: "Move.md" }), "SERVICE_UNAVAILABLE");
-      assert.equal(refusal.reason, "operon_filesystem_live_required");
       await bytes(scenario.path, captured.before);
       await bytes("Move.md", scheduleCorpus.files["Move.md"]);
       continue;
@@ -333,12 +359,117 @@ async function replaySchedule() {
   console.log("Operon native time-slot replay passed for " + zone + (seed === undefined ? "" : ", seed " + seed) + ".");
 }
 
+async function replayWorkflows() {
+  const client = await start("headless-filesystem", "full");
+  const capture = scheduleCapture.operon;
+  assert.equal(capture.cases.length, scheduleCorpus.operon.cases.length);
+  for (const [index, scenario] of scheduleCorpus.operon.cases.entries()) {
+    const native = capture.cases[index];
+    assert.equal(native.name, scenario.name);
+    await bytes(scenario.path, native.before);
+    const row = await task(client, scenario.id);
+    const key = "workflow-" + scenario.name;
+    if (scenario.operation === "relocate-inline") {
+      const request = payload(row, key, { targetPath: scenario.destination });
+      if (native.outcome === "no-blank-line") {
+        const refusal = await rejects(client, "operon_relocate_task", request, "SERVICE_UNAVAILABLE");
+        assert.equal(refusal.reason, "operon_relocation_no_blank_line");
+      } else {
+        assert.equal(native.outcome, "committed", JSON.stringify(native));
+        const preview = await call(client, "operon_relocate_task", { ...request, dryRun: true, idempotencyKey: "preview-" + key });
+        assert.equal(preview.status, "planned");
+        await bytes(scenario.path, native.before);
+        await bytes(scenario.destination, scheduleCorpus.files[scenario.destination]);
+        assert.equal((await call(client, "operon_relocate_task", request)).status, "applied");
+        assert.equal((await call(client, "operon_relocate_task", request)).status, "already-applied");
+        assert.equal((await task(client, scenario.id)).path, scenario.destination);
+      }
+      await bytes(scenario.path, native.after);
+      await bytes(scenario.destination, native.destination);
+    } else if (scenario.operation === "update") {
+      assert.equal(native.outcome, "committed");
+      const request = payload(row, key, { patch: { fields: scenario.fields } });
+      assert.equal((await call(client, "operon_update_periodic_scheduling", request)).status, "applied");
+      await bytes(scenario.path, native.after);
+    } else if (scenario.operation === "transition") {
+      assert.equal(native.outcome, "committed");
+      assert.match(native.after, /datetimeStart:: 2026-03-29T01:30:00/);
+      assert.match(native.after, /datetimeEnd:: 2026-03-29T03:30:00/);
+      const refusal = await rejects(client, "operon_transition_task", payload(row, key, { intent: "complete" }), "SERVICE_UNAVAILABLE");
+      assert.equal(refusal.reason, "operon_filesystem_live_required");
+      await bytes(scenario.path, native.before);
+    } else if (scenario.operation === "update-recurrence") {
+      assert.equal(native.outcome, "committed", JSON.stringify(native));
+      assert.equal(native.registry.before, native.registry.after);
+      const registryPath = ".obsidian/plugins/operon/state/repeat-series.json";
+      await mkdir(path.dirname(path.join(vault, registryPath)), { recursive: true });
+      await writeFile(path.join(vault, registryPath), native.registry.before);
+      const request = payload(row, key, { scope: "this-and-following", changes: scenario.fields });
+      assert.equal((await call(client, "operon_update_recurrence", request)).status, "applied");
+      await bytes(scenario.path, native.after);
+      await bytes(registryPath, native.registry.before);
+    } else {
+      assert.equal(native.outcome, "committed", JSON.stringify(native));
+      assert.notEqual(native.registry.before, native.registry.after);
+      assert.equal(OperonUpdateRecurrenceSchema.safeParse(payload(row, key, {
+        scope: "this-and-following", changes: { skipDates: scenario.skips },
+      })).success, false, "Skip dates are a native UI operation outside the Developer API mutation schema.");
+      await bytes(scenario.path, native.before);
+    }
+  }
+  if (seed === undefined) {
+    const statusId = capture.pipelines[0].statuses.find(row => row.label === "Planned").id;
+    for (const record of capture.periodic) {
+      const { periodicKind } = record;
+      assert.equal(record.outcome, "committed", JSON.stringify(record));
+      const [native] = record.sources;
+      const result = await call(client, "operon_create_periodic_task", { dryRun: false, idempotencyKey: "workflow-create-" + periodicKind,
+        periodic: { periodicKind, statusId, description: "Created slot",
+          fields: { datetimeStart: "2026-03-29T23:30:00", estimate: "7200" } } });
+      assert.equal(result.status, "applied");
+      await bytes(native.path, native.after.replace(/\{\{operonId:: [a-z0-9]{7}\}\}/u, "{{operonId:: " + result.after.operonId + "}}"));
+    }
+
+    const sourcePath = "Crash source.md";
+    const destinationPath = "Crash target.md";
+    const crash = await start("headless-filesystem", "full", { relocationFault: {} });
+    const request = payload(await task(crash, "crash99"), "workflow-crash-relocation", { targetPath: destinationPath });
+    await assert.rejects(call(crash, "operon_relocate_task", request), /closed/u);
+    assert.match((await read(destinationPath)).toString(), /operonId:: crash99/u);
+    await bytes(sourcePath, setup.get(sourcePath));
+    const resumed = await start("headless-filesystem", "full");
+    const pending = (await call(resumed, "operon_list_pending_recoveries")).recoveries;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].mutationKind, "operon_relocate_task");
+    const input = { recoveryRef: pending[0].recoveryRef, idempotencyKey: "workflow-recover-crash", recovery: { kind: "developer-api" } };
+    const rollback = await rejects(resumed, "operon_recover_mutation", input, "CONFLICT");
+    assert.equal(rollback.reason, "operon_relocation_rolled_back");
+    const replayedRollback = await rejects(resumed, "operon_recover_mutation", input, "CONFLICT");
+    assert.equal(replayedRollback.reason, "operon_relocation_rolled_back");
+    await bytes(sourcePath, setup.get(sourcePath));
+    await bytes(destinationPath, setup.get(destinationPath));
+    assert.equal((await task(resumed, "crash99")).path, sourcePath);
+    assert.deepEqual((await call(resumed, "operon_list_pending_recoveries")).recoveries, []);
+
+    const editedSource = "Edited source.md";
+    const editedTarget = "Edited target.md";
+    const editing = await start("headless-filesystem", "full", { relocationFault: { phonePath: path.join(vault, editedSource) } });
+    const edited = payload(await task(editing, "phone99"), "workflow-phone-cas", { targetPath: editedTarget });
+    const conflict = await rejects(editing, "operon_relocate_task", edited, "CONFLICT");
+    assert.equal(conflict.reason, "operon_relocation_rolled_back");
+    await bytes(editedSource, setup.get(editedSource) + "Phone edit.\n");
+    await bytes(editedTarget, setup.get(editedTarget));
+  }
+  console.log("Operon timed workflow replay passed for " + zone + (seed === undefined ? "" : ", seed " + seed) + ".");
+}
+
 async function runMutationRegression() {
   const first = await start();
   const names = await profile(first, "tasks", "headless-filesystem");
   for (const name of ["operon_create_task", "operon_update_task", "operon_transition_task", "operon_resolve_task",
-    "operon_list_pending_recoveries", "operon_recover_mutation"]) assert.ok(names.includes(name), name);
-  for (const name of ["operon_update_tasks", "operon_set_relationships", "operon_update_recurrence", "operon_update_periodic_scheduling"]) {
+    "operon_list_pending_recoveries", "operon_recover_mutation",
+    "operon_create_periodic_task", "operon_update_periodic_scheduling", "operon_relocate_task", "operon_update_recurrence"]) assert.ok(names.includes(name), name);
+  for (const name of ["operon_update_tasks", "operon_set_relationships"]) {
     assert.ok(!names.includes(name), name);
   }
   const readonly = await start("headless-readonly");
@@ -350,7 +481,7 @@ async function runMutationRegression() {
   const capabilities = (await call(first, "obsidian_runtime_status")).capabilityManifest.capabilities;
   const writer = capabilities.find(row => row.id === "operon-write");
   assert.equal(writer.authorized, process.platform !== "win32");
-  assert.equal(writer.operations.find(row => row.id === "recurrence").available, false);
+  assert.equal(writer.operations.find(row => row.id === "recurrence").available, process.platform !== "win32");
   if (process.platform === "win32") {
     const error = await rejects(first, "operon_transition_task", payload(initial, "windows-refusal", { intent: "complete" }), "SERVICE_UNAVAILABLE");
     assert.equal(error.reason, "headless_atomic_exchange_unavailable");
