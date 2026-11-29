@@ -58,7 +58,7 @@ const edits = [
   ["bases", "asc-sort-nulls-first", baseValues, "return Number(a == null) - Number(b == null);", "return direction * (Number(b == null) - Number(a == null));"],
   ["bases", "drop-attachments", baseService, "for (const [relative, diskPath] of inventory.paths) {",
     'for (const [relative, diskPath] of inventory.paths) { if (!relative.toLowerCase().endsWith(".md")) continue;'],
-  ["bases", "case-sensitive-property", baseService, "keys.get(key.toLowerCase())", "keys.get(key)"],
+  ["bases", "case-sensitive-property", baseService, "const folded = key.toLowerCase();", "const folded = key;"],
   ["bases", "raw-folder-argument", baseValues, /const name = normalizeVaultPathIdentity\(value\.replace\([^\n]+\)\);/u,
     'const name = value.replace(/\\/$/u, "");'],
   ["bases", "flatten-list-columns", baseValues, "return value.map(serialize);", 'return { nativeValue: value.join(", ") };'],
