@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/native-oracle/**'
       - 'scripts/test-operon-headless-writes.mjs'
+      - 'scripts/test-operon-scheduling-review.mjs'
       - 'src/**'
       - 'package-lock.json'
       - '.github/workflows/native-oracle-fuzz.yml'
@@ -35,3 +36,9 @@ jobs:
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-paris.json
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-1729.json 1729
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-2718.json 2718
+      - name: Replay the native Operon scheduling review
+        run: |
+          node scripts/test-operon-scheduling-review.mjs scripts/native-oracle/fixtures/operon-scheduling-review-utc.json
+          node scripts/test-operon-scheduling-review.mjs scripts/native-oracle/fixtures/operon-scheduling-review-europe-paris.json
+          node scripts/test-operon-scheduling-review.mjs --extras --zone=UTC
+          node scripts/test-operon-scheduling-review.mjs --extras --zone=Europe/Paris

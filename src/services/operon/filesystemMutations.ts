@@ -17,7 +17,7 @@ import { formatOperonLocalTime, parseOperonMarkdown, type FilesystemConfiguratio
 import { editTaskSource, renderInlineTask, supportsFilesystemMutationFormat, unsupportedFilesystemMutation, type SimpleTaskEdit } from "./filesystemMutationFormat.js";
 import { hasFilesystemSchedule, isScheduledDateTime, isScheduledEstimate, scheduleUpdate, scheduledStatus } from "./filesystemScheduling.js";
 import type { FilesystemOperonService } from "./filesystemService.js";
-import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED, OPERON_REFUSAL_MESSAGES } from "./refusalCodes.js";
+import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED, OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES } from "./refusalCodes.js";
 
 const NOTE_REF = "obsidian-note-replace:v1:";
 const RECOVERY_REF = "operon-filesystem:v1:";
@@ -33,8 +33,12 @@ function conflict(message: string, reasonCode = "revision_conflict"): never {
   throw new McpError(BaseErrorCode.CONFLICT, message, { reasonCode });
 }
 
-function invalid(message: string): never {
-  throw new McpError(BaseErrorCode.VALIDATION_ERROR, message);
+function invalid(message: string, reasonCode?: string): never {
+  throw new McpError(BaseErrorCode.VALIDATION_ERROR, message, reasonCode ? { reasonCode } : undefined);
+}
+
+function invalidSchedule(reasonCode: "operon_filesystem_invalid_datetime" | "operon_filesystem_invalid_estimate"): never {
+  return invalid(OPERON_REFUSAL_MESSAGES[reasonCode], reasonCode);
 }
 
 function authorizePath(path: string) {
@@ -64,6 +68,11 @@ function exactTask(view: Snapshot, operonId: string, expectedRevision: string) {
 }
 
 function ensureStandalone(view: Snapshot, task: OperonTask) {
+  if (view.unsupportedSchedules.has(task)) {
+    throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+      OPERON_REFUSAL_MESSAGES[OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED],
+      { reasonCode: OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED });
+  }
   if (task.recurrence?.repeating || task.recurrence?.seriesId || task.recurrence?.occurrenceDate ||
       task.fields.activeTracker || view.activeTrackers.has(task.operonId) || task.parentTask || task.blocking.length || task.blockedBy.length ||
       task.fields.related ||
@@ -105,12 +114,12 @@ function scalarFields(input: Record<string, unknown> | undefined, configuration:
     } else if (key === "estimate" || key === "datetimeStart" || key === "datetimeEnd") {
       if (key === "estimate") {
         if (value !== null && (typeof value !== "string" || !isScheduledEstimate(value))) {
-          invalid("Use a positive whole number of seconds (up to 365 days) for an Operon estimate.");
+          invalidSchedule("operon_filesystem_invalid_estimate");
         }
         fields.estimate = value === null ? null : String(value);
       } else {
         if (value !== null && (typeof value !== "string" || !isScheduledDateTime(value))) {
-          invalid("Use a valid local datetime from 1900 through 2099, without a UTC offset.");
+          invalidSchedule("operon_filesystem_invalid_datetime");
         }
         fields[key] = value === null ? null : String(value).length === 16 ? value + ":00" : String(value);
       }
@@ -368,8 +377,11 @@ export class FilesystemOperonMutations {
       const view = await this.reader.mutationSnapshot();
       if (!this.matchesMutationBinding(sealed.projection!.proof, view)) return OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
       const beforeTask = OperonTaskSchema.safeParse(sealed.projection!.proof.before);
-      if (beforeTask.success) ensureStandalone(view, exactTask(view, beforeTask.data.operonId, beforeTask.data.revision));
-      else if (view.snapshot.tasks.some(task => task.operonId === sealed.projection!.proof.operonId)) conflict("The new task identity is already in use.");
+      if (beforeTask.success) {
+        const task = exactTask(view, beforeTask.data.operonId, beforeTask.data.revision);
+        if (view.unsupportedSchedules.has(task)) return OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED;
+        ensureStandalone(view, task);
+      } else if (view.snapshot.tasks.some(task => task.operonId === sealed.projection!.proof.operonId)) conflict("The new task identity is already in use.");
     });
     return this.result(receipt, params, false);
   }
@@ -390,8 +402,9 @@ export class FilesystemOperonMutations {
         fieldValues: {}, ...(replayed ? { replayed: true } : {}) };
     }
     if (receipt.outcome === "conflict") {
-      if (receipt.postflight.reason === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED) {
-        conflict(OPERON_REFUSAL_MESSAGES[OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED], OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED);
+      const reason = receipt.postflight.reason;
+      if (reason === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED || reason === OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED) {
+        conflict(OPERON_REFUSAL_MESSAGES[reason], reason);
       }
       conflict("The note changed before the sealed Operon write could commit.");
     }

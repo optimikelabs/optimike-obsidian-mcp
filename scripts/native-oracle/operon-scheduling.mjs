@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { reviewCases, reviewCreates } from "./review-cases.mjs";
 
 export const operonBundleDigest = "6cad50fbad44e56c67f21f4fc0d22f945e89d7f6465ee229d4faa0ec87a55dcc";
 
@@ -46,7 +47,7 @@ export function operonScheduleProbe(timeZone, seed) {
     { name: "relocate", stored: slot, operation: "relocate-inline" },
     { name: "move-time", stored: slot, fields: { datetimeStart: "2026-03-30T00:00:00" } },
     { name: "repeat-complete", stored: slot + " {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rstest1}} {{repeatOccurrenceDate:: 2026-03-29}}", operation: "transition", status: "Finished" },
-  ] : generatedCases(seed);
+  ] : seed === 265 ? reviewCases() : generatedCases(seed);
   const files = {
     "Move.md": "# Destination\n\n\n",
     "2026-03-29.md": "# Daily fixture\n",
@@ -63,8 +64,10 @@ export function operonScheduleProbe(timeZone, seed) {
       .map(([, key, value]) => key + ": " + value + "\n").join("");
     files[scenario.path] = scenario.source === "file"
       ? "---\noperonId: " + scenario.id + "\nstatus: " + status + "\n" + yamlSlot + "---\n\n# " + name + "\n"
-      : "# " + name + "\n\n- [" + (scenario.beforeCheckbox ?? " ") + "] Fixture {{operonId:: " + scenario.id + "}} {{status:: " + status + "}}" + (scenario.stored ?? "") + "\n";
+      : "# " + name + "\n\n- [" + (scenario.beforeCheckbox ?? " ") + "] " + (scenario.text ?? "Fixture") + " {{operonId:: " + scenario.id + "}} {{status:: " + status + "}}" + (scenario.stored ?? "") + "\n";
   }
+  for (const scenario of cases) if (scenario.crlf) files[scenario.path] = files[scenario.path].replaceAll("\n", "\r\n");
+  if (seed === 265) for (const create of reviewCreates) files["Create-" + create.id + ".md"] = "# Creation fixture\n";
   const filters = [
     { id: "start-asc", conditions: [], sorts: [{ field: "datetimeStart", order: "asc" }] },
     { id: "end-desc", conditions: [], sorts: [{ field: "datetimeEnd", order: "desc" }] },
@@ -75,7 +78,7 @@ export function operonScheduleProbe(timeZone, seed) {
     ].map(([operator, value], index) => ({ id: "condition-" + index,
       sorts: [], conditions: [{ field: "datetimeStart", fieldType: "datetime", operator, value }] })),
   ];
-  const operon = { timeZone, instant, cases, filters };
+  const operon = { timeZone, instant, cases, filters, ...(seed === 265 ? { creates: reviewCreates } : {}) };
   return {
     bases: [], corpusId: "operon-schedule-v1", files, operon,
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, operon })).digest("hex"),

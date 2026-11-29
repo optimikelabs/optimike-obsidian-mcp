@@ -9,7 +9,15 @@
  */
 export const OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED = "operon_filesystem_recovery_binding_changed";
 
+export const OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED = "operon_filesystem_stored_schedule_unsupported";
+
 export const OPERON_REFUSAL_MESSAGES = {
+  [OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]:
+    "A stored Operon time or estimate uses an unsupported format. Inspect or normalize it in Obsidian Desktop.",
+  operon_filesystem_invalid_datetime:
+    "Use a real local datetime from 1900 through 2099 in YYYY-MM-DDTHH:mm or YYYY-MM-DDTHH:mm:ss format, without an offset.",
+  operon_filesystem_invalid_estimate:
+    "Use a positive whole number of seconds (up to 365 days) for an Operon estimate.",
   [OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED]:
     "Operon settings or runtime state changed since the plan was sealed.",
   idempotency_key_reused:

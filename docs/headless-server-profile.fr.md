@@ -249,7 +249,16 @@ dans une note exacte stocke les champs fournis sans déduire le jour planifié
 ni l’heure de fin, comme le parcours natif. Pour décaler un créneau autonome,
 modifiez son début. Les filtres enregistrés peuvent trier par début ou fin et
 tester l’égalité, la présence ou l’ordre des dates-heures complètes. Les
-écritures horaires exigent des champs canoniques et des lignes en LF.
+heures de début et de fin stockées acceptent `YYYY-MM-DDTHH:mm` ou
+`YYYY-MM-DDTHH:mm:ss`, avec une date réelle entre 1900 et 2099 et une
+heure sur deux chiffres de `00:00:00` à `23:59:59`. Les nouvelles
+écritures incluent les secondes. Réglez le fuseau du processus (`TZ`) et
+`OPTIMIKE_VAULT_TIMEZONE` sur le même fuseau IANA qu’Obsidian. Les
+écritures horaires exigent des lignes en LF. Si un début, une fin ou une
+estimation stockés ont une valeur hors format, le mode headless refuse la
+mutation sans écrire. Les filtres et tris horaires refusent aussi la
+requête si le champ concerné est hors format sur une tâche dans le
+périmètre (`operon_filesystem_stored_schedule_unsupported`).
 
 Les profils de compatibilité signalent aussi cette exigence
 pour l’adoption (conversion des métadonnées Tasks), les notes quotidiennes ou

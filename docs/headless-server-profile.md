@@ -247,8 +247,15 @@ daylight-saving changes. Exact-path inline creation stores the requested
 schedule fields without deriving the scheduled day or end, as the native
 creation route does. Move a standalone slot by editing its start. Saved filters
 can sort by start or end and use equality, before/after and presence checks
-on their complete local datetime values. Timed writes require canonical
-scheduling fields and LF source lines.
+on their complete local datetime values. Stored start and end fields accept
+`YYYY-MM-DDTHH:mm` or `YYYY-MM-DDTHH:mm:ss` with a real calendar date in
+1900–2099 and a two-digit 24-hour clock from `00:00:00` to `23:59:59`.
+New writes use seconds. Set the process time zone (`TZ`) and
+`OPTIMIKE_VAULT_TIMEZONE` to the same IANA zone as Obsidian. Timed writes
+require LF. If a stored start, end or estimate has an unsupported value,
+headless refuses the mutation without writing. Saved filters and sorts
+that use start or end also refuse if the referenced field is noncanonical
+on a task in scope (`operon_filesystem_stored_schedule_unsupported`).
 
 Compatibility profiles retain explicit Desktop-required refusals for adoption
 (Tasks metadata conversion), periodic creation and scheduling (Daily/Weekly

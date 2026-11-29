@@ -10,7 +10,7 @@ async function bounded(action, label) {
   }
 }
 
-module.exports = async function probe(oracle, { timeZone, instant, cases, filters }) {
+module.exports = async function probe(oracle, { timeZone, instant, cases, filters, creates }) {
   const { app } = oracle;
   await app.plugins.enablePlugin("operon");
   const plugin = app.plugins.getPlugin("operon");
@@ -36,7 +36,7 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
       : operation === "relocate-inline"
         ? { operation, destination: { locator: { representation: "inline", filePath: "Move.md", lineNumber: 2 }, mustBeBlank: true } }
         : { operation, changes: Object.entries(fields).map(([field, value]) => {
-          const valueType = field === "estimate" ? "number" : Array.isArray(value) ? "list"
+          const valueType = field === "dateDue" || field === "dateStarted" ? "date" : field === "estimate" ? "number" : Array.isArray(value) ? "list"
             : field.startsWith("datetime") ? "datetime" : "text";
           return value === null ? { operation: "clear", field, valueType } : { field, valueType, value };
         }) };
@@ -124,6 +124,26 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
         Object.assign(record, result("probe-error", error.message));
       }
       capture.periodic.push(record);
+    }
+  }
+
+  capture.creates = [];
+  for (const create of creates ?? []) {
+    const filePath = "Create-" + create.id + ".md";
+    try {
+      const { ports } = plugin.agentRuntimeMutationGateway;
+      const one = { itemRef: "create", description: create.description ?? "Created slot", tags: [],
+        ...(create.status ? { statusId: statuses.find(row => row.label === create.status).id } : {}), fields: create.fields };
+      const spec = { operation: "create", items: [{ ...one, target: { representation: "inline", mode: "exact-path", filePath } }] };
+      const prepared = await ports.prepareCreation("create", spec, new Map([["create", "crea" + String(capture.creates.length).padStart(3, "0")]]),
+        instant, new Set(["create"]), new Map(), {});
+      if (!prepared.ok) { capture.creates.push({ id: create.id, outcome: prepared.code ?? "prepare-failed", reason: prepared.reason }); continue; }
+      const transaction = await ports.prepareCreationTransaction(prepared, instant);
+      if (!transaction.ok) { capture.creates.push({ id: create.id, outcome: transaction.code ?? "transaction-failed", reason: transaction.reason }); continue; }
+      const receipt = await ports.commitCreationTransaction(prepared, instant, transaction, async () => {});
+      capture.creates.push({ id: create.id, outcome: receipt.status, after: await app.vault.adapter.read(filePath) });
+    } catch (error) {
+      capture.creates.push({ id: create.id, outcome: "probe-error", reason: error.message });
     }
   }
 

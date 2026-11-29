@@ -48,13 +48,13 @@ function folderPath(path: string): string {
   return index < 0 ? "" : normalized.slice(0, index).toLowerCase();
 }
 
-function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: string, depth = 0): Predicate {
+function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: string, dateTimeFields: Set<string>, depth = 0): Predicate {
   const node = object(input);
   if (depth > 32) throw new Error("filter depth");
   if (Array.isArray(node.children)) {
     const name = node.logic;
     if (name !== "all" && name !== "any" && name !== "none") throw new Error("group logic");
-    const children = node.children.map(child => compileNode(child, pinned, today, depth + 1));
+    const children = node.children.map(child => compileNode(child, pinned, today, dateTimeFields, depth + 1));
     return task => logic[name](children, task);
   }
   const { field, fieldType, operator, value } = node;
@@ -63,6 +63,7 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   }
   if (typeof field !== "string" || typeof operator !== "string") throw new Error("filter condition");
   if (field.startsWith("file.property:") || field.startsWith("__")) throw new Error("unsupported property projection");
+  if (timeSlotFields.has(field)) dateTimeFields.add(field);
   const target = typeof value === "string" ? value : "";
   if (fieldType === "folders" && operator === "isInFolderTree") {
     const folder = target.replace(/\\/gu, "/").trim().replace(/^\/+|\/+$/gu, "").toLowerCase();
@@ -140,11 +141,15 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   throw new Error("unsupported condition");
 }
 
+function sortSpecs(definition: Record<string, unknown>) {
+  return Array.isArray(definition.sorts) ? definition.sorts :
+    definition.sortBy ? [{ field: definition.sortBy, order: definition.sortOrder }] : [];
+}
+
 export function compileSavedFilterOrder(
   definition: Record<string, unknown>, configuration: Pick<FilesystemConfiguration, "workflow" | "priorities">,
 ) {
-  const specs = Array.isArray(definition.sorts) ? definition.sorts :
-    definition.sortBy ? [{ field: definition.sortBy, order: definition.sortOrder }] : [];
+  const specs = sortSpecs(definition);
   const normalizePriority = (value: string) => value.trim().toLowerCase();
   const priorityRanks = new Map(configuration.priorities.items.flatMap(({ id, label }, index) =>
     (id ? [id, label] : [label]).map(key => [normalizePriority(key), index] as const)));
@@ -207,8 +212,13 @@ export function compileSavedFilter(
   configuration: FilesystemConfiguration, now: Date, timeZone?: string,
 ) {
   if (definition.groupBy || definition.subgroupBy) throw new Error("grouped filter");
+  const dateTimeFields = new Set<string>();
+  for (const spec of sortSpecs(definition)) {
+    const { field } = object(spec);
+    if (typeof field === "string" && timeSlotFields.has(field)) dateTimeFields.add(field);
+  }
   const predicate = compileNode(definition.rootGroup ?? {
     logic: definition.matchLogic, children: definition.conditions,
-  }, pinned, localDate(now, timeZone));
-  return { predicate, compare: compileSavedFilterOrder(definition, configuration) };
+  }, pinned, localDate(now, timeZone), dateTimeFields);
+  return { predicate, compare: compileSavedFilterOrder(definition, configuration), dateTimeFields };
 }
