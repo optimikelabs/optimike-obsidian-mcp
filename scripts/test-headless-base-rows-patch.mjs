@@ -10,6 +10,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { load, JSON_SCHEMA } from "js-yaml";
 import { compileHeadlessBaseSelection, selectHeadlessBaseRows } from "../dist/services/headlessBaseRowFilter.js";
 import inferredSelection from "./fixtures/base-row-inferred-selection.json" with { type: "json" };
+import reducedSelections from "./fixtures/base-row-selector-reduced.json" with { type: "json" };
 
 const [command, ref, key] = process.argv.slice(2);
 if (command === "crash" || command === "diverge") {
@@ -88,6 +89,19 @@ async function integration(isolatedStateEnv) {
   assert.throws(() => selector("file.path == " + JSON.stringify(noBreak)), unsafeDisplay);
   assert.throws(() => selectHeadlessBaseRows(yaml("file.path == " + JSON.stringify(spaced)), "Main", [noBreak]), unsafeDisplay);
   assert.deepEqual(selectHeadlessBaseRows(yaml('file.inFolder("Other")'), "Main", [noBreak, "Other/Item.md"]), ["Other/Item.md"]);
+  // These are reduced synthetic captures from the two differential fuzz seeds.
+  for (const { id, seed, yaml, view, candidates, expected, refusal } of reducedSelections.cases) {
+    const selectRows = () => selectHeadlessBaseRows(yaml, view, candidates).sort();
+    const label = "Reduced selector case " + seed + "/" + id;
+    if (refusal) {
+      assert.throws(selectRows, { details: refusal }, label);
+    } else {
+      assert.deepEqual(selectRows(), expected, label);
+    }
+  }
+  const negative = yaml({ not: ['file.inFolder("Elsewhere")'] });
+  assert.deepEqual(selectHeadlessBaseRows(negative, "Main", [nfdPath, ".Hidden.md", "Public/.cache/Non\u00a0breaking.md"]),
+    [nfcPath], "Negation cannot admit hidden files or ancestors, and visible results use the shared NFC identity");
 
   const bytes = "\uFEFF---\r\ncréation: 2001-01-01T00:00:00\r\nmodification: 2001-01-01T00:00:00\r\nunknown: { color: blue }\r\npriority: 1\r\noriginalEmpty:\r\n---\r\nBody.\r\n";
   const before = "2001-01-01T00:00:00";

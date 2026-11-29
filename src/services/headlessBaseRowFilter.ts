@@ -121,6 +121,8 @@ export function compileHeadlessBaseSelection(yaml: string, viewName: string): Pr
   const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow;
   const matches = (note: string) => rootFilter(note) && viewFilter(note);
   return diskPath => {
+    // Exclude hidden notes and ancestors before evaluating even a negated filter.
+    if (diskPath.split("/").some(component => component.startsWith("."))) return false;
     const note = normalizeVaultPathIdentity(diskPath);
     const selected = matches(note);
     if (note.includes(nonBreakingSpace) && (selected || matches(note.replaceAll(nonBreakingSpace, " ")))) {

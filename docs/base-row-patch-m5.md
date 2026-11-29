@@ -41,7 +41,8 @@ seals the Base fingerprint, all before hashes and the resulting note plans in
 the private headless journal.
 
 The selector supports table views without a row limit, including a view with no
-filters. It combines Base-level and view-level filters with AND. Filter
+filters. It excludes dot-prefixed files and folders before evaluating any
+filter. It combines Base-level and view-level filters with AND. Filter
 expressions support `file.inFolder("Folder")` with vault-relative folder names
 and double-quoted string comparisons with `==` or `!=` on `file.path`,
 `file.basename` (without extension) and `file.ext` (without the dot).

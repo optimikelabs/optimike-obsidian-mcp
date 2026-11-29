@@ -252,6 +252,8 @@ Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
 Le sélecteur évalue l’identité NFC des chemins et refuse tout littéral
 non NFC, y compris dans `==`, `!=` et `not`. Un chemin de ligne accepte
 le slash initial renvoyé par le cache pour désigner la racine du coffre.
+Les fichiers et dossiers dont le nom commence par un point sont exclus
+avant l’évaluation des filtres.
 Une vue susceptible de sélectionner un chemin contenant une espace
 insécable exige Desktop. Une cible écrite avec une espace ordinaire est
 aussi refusée si une entrée voisine avec une espace insécable peut

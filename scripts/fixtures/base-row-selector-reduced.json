@@ -1,0 +1,138 @@
+{
+  "obsidianVersion": "1.15.1",
+  "cases": [
+    {
+      "id": "88749203d204",
+      "seed": 1729,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        ".hidden/Secret 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Probe.md",
+        "Ready.md"
+      ]
+    },
+    {
+      "id": "b8831d171d3c",
+      "seed": 1729,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "refusal": {
+        "reasonCode": "base_row_selection_requires_desktop",
+        "feature": "non_breaking_space_path"
+      }
+    },
+    {
+      "id": "d6f8df4d7615",
+      "seed": 1729,
+      "yaml": "filters:\n  and:\n    - 'file.path != \"Group/Sub/Non breaking 6c1.md\"'\nviews:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        ".hidden/Secret 6c1.md",
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "refusal": {
+        "reasonCode": "base_row_selection_requires_desktop",
+        "feature": "non_breaking_space_path"
+      }
+    },
+    {
+      "id": "f6b770901cc8",
+      "seed": 1729,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        ".hidden/Secret 6c1.md",
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Group/Sub/Non breaking 6c1.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "refusal": {
+        "reasonCode": "base_row_selection_requires_desktop",
+        "feature": "non_breaking_space_path"
+      }
+    },
+    {
+      "id": "1604388b41ee",
+      "seed": 2718,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        "Group/Sub/Non breaking a9e.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Group/Sub/Non breaking a9e.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "refusal": {
+        "reasonCode": "base_row_selection_requires_desktop",
+        "feature": "non_breaking_space_path"
+      }
+    },
+    {
+      "id": "4d726abff6d2",
+      "seed": 2718,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        ".hidden/Secret a9e.md",
+        "Group/Sub/Non breaking a9e.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Group/Sub/Non breaking a9e.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "refusal": {
+        "reasonCode": "base_row_selection_requires_desktop",
+        "feature": "non_breaking_space_path"
+      }
+    },
+    {
+      "id": "6f19f0ddc991",
+      "seed": 2718,
+      "yaml": "views:\n  - type: table\n    name: Rows\n",
+      "view": "Rows",
+      "candidates": [
+        ".hidden/Secret a9e.md",
+        "Probe.md",
+        "Ready.md"
+      ],
+      "expected": [
+        "Probe.md",
+        "Ready.md"
+      ]
+    }
+  ]
+}
