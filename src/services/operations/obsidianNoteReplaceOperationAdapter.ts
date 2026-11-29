@@ -13,7 +13,7 @@ import type {
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
-import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refusalCodes.js";
+import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED, OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED } from "../operon/refusalCodes.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   HEADLESS_VAULT_LOCK_BUSY,
@@ -41,7 +41,7 @@ import {
 } from "./modifiedTimeSettlement.js";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
-export type ValidateNoteReplay = () => Promise<typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED | undefined>;
+export type ValidateNoteReplay = () => Promise<typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED | typeof OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED | undefined>;
 const DatePluginIdSchema = z.enum([
   "update-time-on-edit",
   "frontmatter-date-manager",
@@ -639,7 +639,7 @@ function receipt(
       ...(plan.filesystem && plan.status === "committed" ? { source: "filesystem-reread" as const } : {}),
       ...(plan.filesystem && plan.failure === "headless_atomic_exchange_unavailable" ? { reason: plan.failure } : {}),
       ...(plan.filesystem && plan.failure === PATH_NORMALIZATION_COLLISION ? { reason: plan.failure } : {}),
-      ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED ? { reason: plan.failure } : {}),
+      ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && (plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED || plan.failure === OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED) ? { reason: plan.failure } : {}),
       ...(displacedFilesystemEdit(plan) ? { reason: "headless_displaced_edit" as const } : {}),
       ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
       ...(settlementCheckAt !== undefined

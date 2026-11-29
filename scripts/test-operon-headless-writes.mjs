@@ -202,6 +202,17 @@ if (scheduleCapture) {
   for (const [relative, content] of Object.entries(scheduleCorpus.files)) setup.set(relative, content);
   if (workflowReplay && seed === undefined) {
     const template = scheduleCorpus.files["relocation-paragraph.md"];
+    for (const [name, id, field] of [
+      ["Malformed relocation.md", "badrel1", "datetimeEnd"],
+      ["Malformed periodic.md", "badper1", "datetimeStart"],
+      ["Malformed recurrence.md", "badrec1", "datetimeEnd"],
+    ]) {
+      const source = name === "Malformed recurrence.md" ? scheduleCorpus.files["change-repeat.md"] : template;
+      setup.set(name, source.replace(/operonId:: [a-z0-9]{7}/u, "operonId:: " + id)
+        .replace(/repeatSeriesId:: [a-z0-9]+/u, "repeatSeriesId:: badseries")
+        .replace(new RegExp(field + ":: [^}]+", "u"), field + ":: 2026-03-29T09:00:60"));
+    }
+    setup.set("Malformed target.md", "# Destination\n\n\n");
     for (const prefix of ["Crash", "Edited"]) {
       setup.set(prefix + " source.md", template.replace("flow006", prefix === "Crash" ? "crash99" : "phone99"));
       setup.set(prefix + " target.md", "# Destination\n\n\n");
@@ -418,7 +429,32 @@ async function replayWorkflows() {
     }
   }
   if (seed === undefined) {
+    const registryPath = ".obsidian/plugins/operon/state/repeat-series.json";
+    const beforeRegistry = await read(registryPath);
+    for (const [id, name, operation, input] of [
+      ["badrel1", "Malformed relocation.md", "operon_relocate_task", { targetPath: "Malformed target.md" }],
+      ["badper1", "Malformed periodic.md", "operon_update_periodic_scheduling", { patch: { fields: { dateScheduled: null } } }],
+      ["badrec1", "Malformed recurrence.md", "operon_update_recurrence", {
+        scope: "this-and-following", changes: { repeat: "mode=schedule|freq=week|interval=2" },
+      }],
+    ]) {
+      const row = await task(client, id);
+      for (const dryRun of [true, false]) {
+        const refusal = await rejects(client, operation, payload(row, "malformed-" + id + "-" + dryRun, { ...input, dryRun }), "SERVICE_UNAVAILABLE");
+        assert.equal(refusal.reason, "operon_filesystem_stored_schedule_unsupported");
+        await bytes(name, setup.get(name));
+        await bytes("Malformed target.md", setup.get("Malformed target.md"));
+        assert.deepEqual(await read(registryPath), beforeRegistry);
+      }
+    }
+
     const statusId = capture.pipelines[0].statuses.find(row => row.label === "Planned").id;
+    const [{ path: dailyPath }] = capture.periodic.find(record => record.periodicKind === "daily").sources;
+    const invalidCreate = await rejects(client, "operon_create_periodic_task", { dryRun: false, idempotencyKey: "invalid-periodic-create",
+      periodic: { periodicKind: "daily", statusId, description: "Invalid time", fields: { datetimeStart: "2026-03-29T24:00:00" } } },
+    "VALIDATION_ERROR");
+    assert.equal(invalidCreate.reason, "operon_filesystem_invalid_datetime");
+    await bytes(dailyPath, setup.get(dailyPath));
     for (const record of capture.periodic) {
       const { periodicKind } = record;
       assert.equal(record.outcome, "committed", JSON.stringify(record));

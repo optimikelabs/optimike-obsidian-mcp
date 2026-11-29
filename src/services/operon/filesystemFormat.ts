@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { parse } from "yaml";
 import type { z } from "zod/v3";
+import { isScheduledDateTime, schedulingDateTimeFields, unsupportedStoredScheduleValue, type ScheduleValueField } from "./filesystemScheduleValues.js";
 import {
   OperonSemanticConfigurationSchema, resolveOperonPriorityStableId,
   type OperonTask, type OperonFieldValue,
@@ -155,6 +156,7 @@ export function splitOperonList(value: unknown): string[] {
 type StoredTask = {
   id: string; description: string; line: number | null;
   fields: Record<string, OperonFieldValue>; tags: string[];
+  unsupportedScheduleFields: ReadonlySet<ScheduleValueField>;
   checkbox?: OperonTask["checkbox"]; properties?: RecordValue;
 };
 
@@ -176,9 +178,11 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const mappings = new Map(configuration.keys.map(k => [k.visiblePropertyName, k]));
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
+  const unsupportedScheduleFields = new Set<ScheduleValueField>();
   for (const [key, value] of entries) {
     const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
     if (storedCounters.has(canonical) || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
+    if (unsupportedStoredScheduleValue(canonical, value)) unsupportedScheduleFields.add(canonical);
     const isList = types.get(canonical) === "list" || listKeys.includes(canonical);
     const parsed = isList
       ? inline && typeof value === "string"
@@ -191,7 +195,7 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
       fields[canonical] = parsed;
     }
   }
-  return fields;
+  return { fields, unsupportedScheduleFields };
 }
 
 const fieldToken = /\{\{([^{}]+?)::[ \t]*((?:\\[\s\S]|\{\{[^{}]*\}\}|[^}\\]|\}(?!\})|\\(?=\}\}))*?)\}\}/gu;
@@ -212,14 +216,14 @@ export function parseOperonMarkdown(content: string, path: string, configuration
       bodyStart = end + 1;
       try {
         const raw = object(parse(lines.slice(1, end).join("\n"), { maxAliasCount: 0 }));
-        const fields = readFields(Object.entries(raw), configuration);
+        const { fields, unsupportedScheduleFields } = readFields(Object.entries(raw), configuration);
         const id = scalar(raw.operonId) ?? scalar(fields.operonId);
         if (id && validId.test(id)) {
           const known = new Set([...managed, "tags", "cssclasses", "position",
             ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
           const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
           tasks.push({
-            id, line: null, fields, tags: splitOperonList(raw.tags),
+            id, line: null, fields, unsupportedScheduleFields, tags: splitOperonList(raw.tags),
             description: posix.basename(path).replace(/\.md$/iu, ""),
             properties: Object.keys(properties).length ? properties : undefined,
           });
@@ -288,7 +292,7 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     }
     const checkbox = match[1] === " " ? "open" : match[1] === "-" ? "cancelled" : "done";
     const tokens = [...match[2].matchAll(fieldToken)];
-    const fields = readFields(tokens.map(m => [m[1].trim(), m[2].trim()]), configuration, true);
+    const { fields, unsupportedScheduleFields } = readFields(tokens.map(m => [m[1].trim(), m[2].trim()]), configuration, true);
     const id = scalar(fields.operonId);
     if (!id || !validId.test(id)) continue;
     const tags = tokens.filter(token => token[1].trim() === "tags").flatMap(token => splitInlineList(token[2]));
@@ -296,7 +300,7 @@ export function parseOperonMarkdown(content: string, path: string, configuration
       tags.push(tag);
       return prefix;
     }).trim();
-    tasks.push({ id, checkbox, description, line: i + 1, fields, tags });
+    tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
   }
   return { tasks, invalidFrontmatter };
 }
@@ -333,11 +337,9 @@ export function projectFilesystemTask(
       }
     }
   }
-  for (const name of ["datetimeStart", "datetimeEnd"]) {
+  for (const name of schedulingDateTimeFields) {
     const value = scalar(fields[name]);
-    if (!value || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/u.test(value) || !Number.isFinite(Date.parse(value + "Z"))) {
-      delete fields[name];
-    }
+    if (!value || !isScheduledDateTime(value)) delete fields[name];
   }
   const field = (name: string) => scalar(fields[name]);
   const status = field("status");

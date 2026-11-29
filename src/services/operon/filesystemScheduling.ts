@@ -3,20 +3,9 @@ import { formatOperonLocalTime, type FilesystemConfiguration } from "./filesyste
 import { unsupportedFilesystemMutation } from "./filesystemMutationFormat.js";
 
 type Patch = Record<string, string | null>;
-const keys = ["datetimeStart", "datetimeEnd", "estimate"] as const;
+import { isScheduledDateTime, isScheduledEstimate, scheduleValueFields as keys, wallTime } from "./filesystemScheduleValues.js";
+export { isScheduledDateTime, isScheduledEstimate } from "./filesystemScheduleValues.js";
 const millisecondsPerDay = 86_400_000;
-
-function wallTime(value: string): number {
-  if (!/^(?:19|20)\d{2}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/u.test(value)) return NaN;
-  const canonical = value.length === 16 ? value + ":00" : value;
-  const time = new Date(canonical + "Z");
-  return Number.isFinite(time.getTime()) && time.toISOString().slice(0, 19) === canonical ? time.getTime() : NaN;
-}
-
-export const isScheduledDateTime = (value: string) => Number.isFinite(wallTime(value));
-
-export const isScheduledEstimate = (value: string) =>
-  /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 31_536_000;
 
 export function hasFilesystemSchedule(fields: Record<string, unknown> | undefined, task?: OperonTask) {
   return Boolean(task?.fields.datetimeStart || task?.fields.datetimeEnd ||
