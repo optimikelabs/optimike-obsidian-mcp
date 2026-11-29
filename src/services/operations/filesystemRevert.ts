@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX } from "../headlessBaseRowsPatch.js";
+import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX, canRevertBaseRow } from "../headlessBaseRowsPatch.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { FILESYSTEM_REVERT_PLAN_PREFIX as PREFIX, HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest, type OperationReceipt, type OperationOutcome } from "./contract.js";
@@ -47,7 +47,7 @@ export class FilesystemRevert {
     const source = this.journal.get(operationId(input.operationRef, prefix));
     if (!source?.filesystem || source.path !== input.path ||
         source.projection?.kind !== SOURCES.get(prefix)) refuse("The headless operation does not match the target.");
-    if (prefix === BASE_ROW_CHILD_PREFIX && source.status !== "committed") refuse("Only a committed Base row is eligible for revert.");
+    if (prefix === BASE_ROW_CHILD_PREFIX && !canRevertBaseRow(source)) refuse("The Base row has no recoverable revert evidence.");
     const key = "optimike:projection:v1:revert:" + operationDigest(input.idempotencyKey);
     const identity = operationDigest({ path: input.path, sourceOperationId: source.operationId });
     const replay = this.journal.getByIdempotencyKey(key);
@@ -74,7 +74,7 @@ export class FilesystemRevert {
     if (!restoreAbsence && before === undefined) refuse("The operation has no retained before image.");
     const restoresAfterDivergence = divergent !== undefined || undoConcurrentRestore;
     this.authorize("plan", source.path, restoreAbsence || restoresAfterDivergence, before?.length);
-    const baseRowKeys = prefix === BASE_ROW_CHILD_PREFIX
+    const baseRowKeys = prefix === BASE_ROW_CHILD_PREFIX && !restoreDisplaced
       ? z.array(z.string().min(1)).min(1).max(64).parse(source.projection?.proof.changedKeys)
       : undefined;
     const sealed = await this.backend.sealRevert(source.path, restoreAbsence ? undefined : before, afterSha256, restoreDisplaced, baseRowKeys);

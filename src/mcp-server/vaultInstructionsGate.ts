@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { isBaseRowsPatchPlanInput } from "./tools/baseRowsPatchTools/index.js";
 import {
   currentInstructionRules,
   evaluateReader,
@@ -151,6 +152,7 @@ function planTargets(
 ): TargetSpec {
   switch (family) {
     case "bases_rows_patch":
+      if (!isBaseRowsPatchPlanInput(p)) return { kind: "read" }; // The handler rejects invalid input before planning.
       return Array.isArray(p.rows) ? explicit(p.rows.flatMap((item: Params) => file(item?.path)), p.rows.length)
         : explicit(file(p.path), 1);
     case "obsidian_note_move":

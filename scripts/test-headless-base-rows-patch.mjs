@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -8,19 +9,39 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { load, JSON_SCHEMA } from "js-yaml";
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
-import nativeCapture from "./fixtures/base-row-native-selection.json" with { type: "json" };
+import inferredSelection from "./fixtures/base-row-inferred-selection.json" with { type: "json" };
 
 const [command, ref, key] = process.argv.slice(2);
-if (command === "crash") {
+if (command === "crash" || command === "diverge") {
   const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
   const runtime = createGovernedNoteReplaceRuntime(undefined);
   const apply = runtime.apply.bind(runtime);
+  let writes = 0;
   runtime.apply = async (...args) => {
+    if (command === "diverge" && writes++ === 1) {
+      const id = runtime.inspect(args[0]).operationId;
+      const journal = runtime.journal;
+      const row = journal.get(id);
+      const applying = journal.transition(id, ["planned"], "applying");
+      const target = path.join(process.env.OBSIDIAN_VAULT, row.path);
+      const original = await readFile(target, "utf8");
+      const displaced = original.replace("Body.", "Displaced concurrent body.");
+      const visible = original.replace("Body.", "Visible concurrent body.");
+      const proof = content => ({ sha256: createHash("sha256").update(content).digest("hex"), bytesBase64: Buffer.from(content).toString("base64") });
+      journal.recordFilesystemStage(id, applying.executionOwner.attemptId, "synthetic-identity", row.afterSha256, row.nextContent, "exchange");
+      await writeFile(target, visible);
+      journal.recordFilesystemDivergence(id, proof(visible), proof(displaced), "restore-displaced");
+      journal.confirmFilesystemWitnessCleanup(id);
+      return runtime.status(args[0]);
+    }
+    if (command === "diverge") return apply(...args);
     assert.equal((await apply(...args)).outcome, "committed");
     process.exit(87);
   };
-  await runtime.headlessBaseRows.apply(ref, key);
-  assert.fail("The test must interrupt the batch after its first committed row");
+  const outcome = await runtime.headlessBaseRows.apply(ref, key);
+  assert.equal(command, "diverge", "The crash must interrupt the batch after its first committed row");
+  assert.equal(outcome.outcome, "partial");
+  runtime.close();
 } else {
   const { isolatedStateEnv } = await import("./test-support/isolated-state.mjs");
   await integration(isolatedStateEnv);
@@ -29,18 +50,24 @@ if (command === "crash") {
 async function integration(isolatedStateEnv) {
   const root = await mkdtemp(path.join(os.tmpdir(), "optimike-base-row-patch-"));
   const vault = path.join(root, "vault");
-  const { paths: nativePaths, excluded } = nativeCapture;
-  const [a, b] = nativePaths;
+  const { paths: expectedPaths, excluded } = inferredSelection;
+  const [a, b] = expectedPaths;
   const [twin] = excluded;
   const baseId = "Rows.base";
-  // Membership capture: native Obsidian 1.15.1 base:query, UTC, case "links-resolve",
-  // using the synthetic corpus. Only the returned paths are retained here.
-  const base = JSON.stringify(nativeCapture.base);
+  // Synthetic inferred membership, independent of any claim about Desktop.
+  const base = JSON.stringify(inferredSelection.base);
   const select = compileHeadlessBaseSelection(base, "Main");
-  assert.deepEqual([...nativePaths, ...excluded].filter(select), nativePaths);
-  // The documented file.name includes the suffix, but the captured engine omitted it.
+  assert.deepEqual([...expectedPaths, ...excluded].filter(select), expectedPaths);
   assert.throws(() => compileHeadlessBaseSelection(JSON.stringify({ filters: 'file.name == "Source"',
     views: [{ type: "table", name: "Main" }] }), "Main"), error => error.details?.feature === "file_name_semantics");
+  const table = { type: "table", name: "Main" };
+  const selector = filters => compileHeadlessBaseSelection(JSON.stringify({ filters, views: [table] }), "Main");
+  const desktopRequired = error => error.details?.reasonCode === "base_row_selection_requires_desktop";
+  const nfc = "Écrits", nfd = nfc.normalize("NFD");
+  assert.throws(() => selector({ not: [{ or: ['file.inFolder("Écrits")', 'file.ext == "md"'] }] })(`${nfd}/Sample.md`), desktopRequired);
+  assert.throws(() => selector(`file.path != "${nfd}/Sample.md"`), desktopRequired);
+  assert.throws(() => selector('file.basename != "Sample"')(`${nfd}/Sample.md`), desktopRequired);
+  assert.throws(() => selector('file.inFolder("Fi\txture")'), desktopRequired);
 
   const bytes = "\uFEFF---\r\ncréation: 2001-01-01T00:00:00\r\nmodification: 2001-01-01T00:00:00\r\nunknown: { color: blue }\r\npriority: 1\r\noriginalEmpty:\r\n---\r\nBody.\r\n";
   const before = "2001-01-01T00:00:00";
@@ -104,6 +131,12 @@ async function integration(isolatedStateEnv) {
     const denied = await plan(client, patch("unread"), true);
     assert.equal(denied.error.details.reasonCode, "vault_instructions_unread");
     await readRules(client, "Data/Links/B/AGENTS.md");
+    for (const input of [patch("zero", []), patch("oversize", Array(17).fill(rows()[0])), { ...patch("missing-view"), view: undefined }]) {
+      const invalid = await plan(client, input, true);
+      assert.equal(invalid.error.code, "VALIDATION_ERROR");
+      assert.equal(invalid.error.details.reasonCode, "invalid_tool_arguments");
+      assert.ok(invalid.error.details.validationIssues.length);
+    }
     assert.equal((await plan(client, patch("unselected", [{ ...rows()[0], path: twin }]), true)).error.details.reasonCode,
       "base_row_not_selected");
 
@@ -115,6 +148,37 @@ async function integration(isolatedStateEnv) {
     assert.equal((await plan(client, patch("unsupported-view"), true)).error.details.reasonCode,
       "base_row_selection_requires_desktop", "A matching branch cannot conceal an unsupported view filter");
     await put(baseId, base);
+    for (const unsafeBase of [
+      `defaults: &selection {filters: 'file.inFolder("Restricted")'}\n<<: *selection\nviews: [{type: table, name: Main}]\n`,
+      `views:\n  - &selection {type: table, name: Restricted, filters: 'file.inFolder("Restricted")'}\n  - {<<: *selection, type: table, name: Main}\n`,
+      `filters: &selector 'file.inFolder("Restricted")'\nviews: [{type: table, name: Main, filters: *selector}]\n`,
+    ]) {
+      await put(baseId, unsafeBase);
+      assert.equal((await plan(client, patch("unsafe-structure"), true)).error.details.reasonCode, "base_row_selection_requires_desktop");
+    }
+    if (process.platform === "linux") {
+      const noncanonical = `${nfd}/Sample.md`;
+      await put(noncanonical, bytes);
+      await put(baseId, JSON.stringify({ filters: { not: ['file.inFolder("Écrits")'] }, views: [table] }));
+      const nfdPlan = await plan(client, patch("nfd-on-disk", [{ ...rows()[0], path: noncanonical }]), true);
+      assert.equal(nfdPlan.error.details.reasonCode, "base_row_selection_requires_desktop");
+      assert.equal(await read(noncanonical), bytes);
+    }
+    await put(baseId, base);
+    await put(b, "No frontmatter.\n");
+    const retry = patch("replan", rows({ op: "set", key: "note.priority", value: 2 }));
+    await plan(client, retry, true);
+    await put(a, bytes.replace("priority: 1", "priority: 3"));
+    await put(b, bytes);
+    const replanned = await plan(client, retry);
+    assert.equal((await apply(client, replanned, "replan")).outcome, "committed");
+    assert.match(await read(a), /^priority: 2\r?$/mu);
+    assert.doesNotMatch(await read(a), /^note\.priority:/mu);
+    for (const key of ["file.path", "formula.score"]) {
+      assert.equal((await plan(client, patch("virtual", rows({ op: "set", key, value: "refused" })), true)).error.code, "FORBIDDEN");
+    }
+    await put(a, bytes);
+    await put(b, bytes);
     const changed = await plan(client, patch("cas"));
     const external = bytes.replace("priority: 1", "priority: 8");
     await put(b, external);
@@ -134,7 +198,7 @@ async function integration(isolatedStateEnv) {
     ] }));
     const sealed = await plan(client, patch("crash", writableRows));
     assert.equal(sealed.phase, "planned");
-    assert.deepEqual(sealed.rows.map(row => row.path), nativePaths);
+    assert.deepEqual(sealed.rows.map(row => row.path), expectedPaths);
     assert.equal(await read(a), bytes);
     assert.equal(await read(b), bytes);
 
@@ -203,7 +267,23 @@ async function integration(isolatedStateEnv) {
     assert.deepEqual(partial.rows.map(row => row.status), ["committed", "conflict"]);
     assert.equal(await read(b), concurrent);
     assert.ok((await read(a)).includes("priority: 9"));
-    console.log("PASS: native membership capture, headless Base row CAS, crash recovery, policy and YAML round trip");
+    const stuck = await plan(full, patch("divergence", rows({ op: "set", key: "priority", value: 10 })));
+    const diverging = fork(new URL(import.meta.url), ["diverge", stuck.planRef, "divergence"],
+      { env: { ...env, OBSIDIAN_RUNTIME_MODE: "headless-filesystem", MCP_WRITE_MODE: "full" }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    assert.deepEqual(await once(diverging, "exit"), [0, null]);
+    const operator = await call(full, "bases_rows_patch_status", { planRef: stuck.planRef });
+    assert.equal(operator.outcome, "partial");
+    assert.equal(operator.recoveryAllowed, false);
+    assert.deepEqual(operator.rows.map(row => row.status), ["committed", "outcome_unknown"]);
+    const pending = await full.callTool({ name: "obsidian_list_pending_operations", arguments: {} });
+    assert.ok(!JSON.parse(pending.content[0].text).operations.some(row => row.planRef === stuck.planRef));
+    const displaced = await call(full, "obsidian_operation_revert_plan", {
+      path: b, operationRef: operator.rows[1].revertOperationRef, idempotencyKey: "restore-diverged-row",
+    });
+    assert.equal((await call(full, "obsidian_operation_revert_apply", { planRef: displaced.planRef,
+      idempotencyKey: "restore-diverged-row" })).outcome, "committed");
+    assert.match(await read(b), /Displaced concurrent body\./u);
+    console.log("PASS: inferred synthetic selection, Base row CAS, crash and divergence recovery, policy and YAML round trip");
   } finally {
     for (const client of clients) await client.close().catch(() => {});
     await rm(root, { recursive: true, force: true, maxRetries: 3 });

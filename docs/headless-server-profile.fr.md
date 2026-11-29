@@ -221,11 +221,18 @@ sur `file.path`, `file.basename` ou `file.ext`, et les combinaisons `and`, `or`
 et `not` à un seul opérande. Les formules, propriétés frontmatter dans les
 filtres, listes, dates, liens, tags et références contextuelles exigent Desktop
 et renvoient `base_row_selection_requires_desktop`.
+Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
+Sous `not` ou `!=`, un chemin ou un littéral qui change après normalisation
+NFC est également refusé. La parité avec Desktop reste à vérifier pour `!=`,
+`not`, `file.ext`, `file.path`, la casse, NFC/NFD et `file.name`.
 
 Apply vérifie tous les hashes sous verrou avant la première écriture.
 Chaque note est publiée et journalisée séparément. Après interruption,
 status décrit chaque ligne et recover reprend le même plan après avoir
-revérifié les notes restantes. Une publication partielle est visible.
+revérifié les notes restantes. Une divergence qui ne peut être résolue que
+par l’opérateur clôt le lot. Le statut signale les lignes publiées et propose
+un retour arrière quand les preuves de la ligne le permettent. `note.propriété`
+désigne la clé `propriété`. Les clés virtuelles `file.*` et `formula.*` sont refusées.
 Les dates suivent la politique du gestionnaire et le mode lecture seule refuse
 les opérations d’écriture. Sous Windows, l’option documentée
 `MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE` reste nécessaire au remplacement.

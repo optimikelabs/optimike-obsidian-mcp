@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { config } from "../config/index.js";
 import { BASE_ROWS_KIND, BASE_ROWS_PREFIX } from "./baseRowsPatchRuntime.js";
@@ -7,7 +8,7 @@ import { nativeNotePath } from "./nativeNoteMoveContract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
 import { operationDigest, type OperationReceipt } from "./operations/contract.js";
 import { normalizeDateKey } from "./operations/filesystemDatePolicy.js";
-import { ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan } from "./operations/obsidianNoteReplaceJournal.js";
+import { ObsidianNoteReplaceConcurrencyError, displacedFilesystemEdit, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan } from "./operations/obsidianNoteReplaceJournal.js";
 import type { FilesystemNoteBackend } from "./operations/filesystemNoteBackend.js";
 import type { GovernedNoteReplaceRuntime } from "../mcp-server/tools/governedNoteReplaceTools/runtime.js";
 
@@ -44,6 +45,16 @@ function pending(state: ObsidianNoteReplacePlan["status"]) {
   return state === "applying" || state === "outcome_unknown";
 }
 
+export function canRevertBaseRow(row: ObsidianNoteReplacePlan) {
+  return row.status === "committed" || (row.status === "outcome_unknown" &&
+    Boolean(row.filesystem?.divergentObservation?.sha256) &&
+    (row.filesystem?.localStageMode !== "exchange" || Boolean(displacedFilesystemEdit(row))));
+}
+
+function operatorOnly(row: ObsidianNoteReplacePlan | undefined) {
+  return row?.status === "outcome_unknown" && Boolean(row.filesystem?.stagedIdentity);
+}
+
 /** A batch is an ordered set of private note CAS plans in the same durable journal. */
 export class HeadlessBaseRowsPatch {
   constructor(private readonly notes: GovernedNoteReplaceRuntime, private readonly backend: FilesystemNoteBackend,
@@ -75,7 +86,9 @@ export class HeadlessBaseRowsPatch {
       const identity = path.normalize("NFC").toLowerCase();
       if (paths.has(identity)) throw conflict("base_rows_duplicate_path");
       paths.add(identity);
-      const operations = canonicalizeFrontmatterPatchOperations(row.operations);
+      const operations = canonicalizeFrontmatterPatchOperations(row.operations.map(operation => ({
+        ...operation, key: operation.key.trim().replace(/^note\./iu, ""),
+      })));
       authorize("plan", path, operations.map(op => op.key), input.rows.length);
       return { path, operations };
     });
@@ -88,15 +101,23 @@ export class HeadlessBaseRowsPatch {
     }
     const base = await this.backend.readBase(input.baseId);
     const selected = compileHeadlessBaseSelection(base.yaml, input.view);
-    if (rows.some(row => !selected(row.path))) throw conflict("base_row_not_selected");
-    const seals: RowSeal[] = [];
+    if (rows.map(row => selected(row.path)).includes(false)) throw conflict("base_row_not_selected");
+    const compiledRows = [];
     for (const row of rows) {
       const source = await this.notes.readForProjection(row.path);
       const compiled = compileFrontmatterPatch(source.content, row.operations);
+      compiledRows.push({ path: row.path, source, compiled });
+    }
+    // A failed or interrupted seal has no public parent. A retry gets fresh
+    // private keys even when the old child plans have not expired yet.
+    const generation = randomUUID();
+    const seals: RowSeal[] = [];
+    for (const row of compiledRows) {
+      const { source, compiled } = row;
       const child = await this.notes.plan({
         path: row.path, nextContent: compiled.nextContent, expectedBeforeSha256: source.sha256,
         expectedBindingFingerprint: base.bindingFingerprint,
-        idempotencyKey: key + ":" + intent + ":" + operationDigest(row.path),
+        idempotencyKey: key + ":" + operationDigest([generation, row.path]),
         idempotencyIdentity: intent,
         projection: { contractVersion: 1, kind: BASE_ROW_CHILD_KIND, publicIdempotencyKey: input.idempotencyKey,
           intentDigest: intent, proof: { patchDigest: compiled.proof.patchDigest, batchKey: key,
@@ -107,12 +128,18 @@ export class HeadlessBaseRowsPatch {
         patchDigest: compiled.proof.patchDigest, changedKeys: compiled.proof.changedKeys });
     }
     const proof: BatchProof = { headlessBatch: true, view: input.view, rows: seals };
-    const pendingBatch = this.journal.create({
-      path: input.baseId, idempotencyKey: key, idempotencyIdentity: intent, requestDigest: operationDigest({ intent, proof, base: base.sha256 }),
-      beforeSha256: base.sha256, afterSha256: base.sha256, bindingFingerprint: base.bindingFingerprint, nextContent: "",
-      projection: { contractVersion: 1, kind: BASE_ROWS_KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: intent, proof },
-    });
-    return this.receipt(pendingBatch);
+    try {
+      return this.receipt(this.journal.create({
+        path: input.baseId, idempotencyKey: key, idempotencyIdentity: intent, requestDigest: operationDigest({ intent, proof, base: base.sha256 }),
+        beforeSha256: base.sha256, afterSha256: base.sha256, bindingFingerprint: base.bindingFingerprint, nextContent: "",
+        projection: { contractVersion: 1, kind: BASE_ROWS_KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: intent, proof },
+      }));
+    } catch (error) {
+      if (!(error instanceof McpError) || error.details?.reason !== "note_replace_idempotency_conflict") throw error;
+      const winner = this.journal.getByIdempotencyKey(key);
+      if (!winner || winner.idempotencyIdentity !== intent) throw conflict("base_rows_idempotency_conflict");
+      return this.status(BASE_ROWS_PREFIX + winner.operationId);
+    }
   }
 
   private receipt(batch: ObsidianNoteReplacePlan, observed = new Map<string, OperationReceipt>()) {
@@ -122,12 +149,13 @@ export class HeadlessBaseRowsPatch {
       const row = this.child(seal, batch.projection!.intentDigest);
       const receipt = observed.get(seal.operationId);
       const status = row?.status ?? "expired";
-      if (row && pending(status) && row.filesystem?.stagedIdentity) canRecover = false;
+      if (operatorOnly(row)) canRecover = false;
       return { path: seal.path, status, beforeSha256: seal.beforeSha256, patchDigest: seal.patchDigest,
         changedKeys: seal.changedKeys,
-        ...(status === "committed" ? { afterSha256: row?.filesystem?.stagedSha256,
-          ...(config.obsidianRuntimeMode === "headless-filesystem" ? { revertOperationRef: BASE_ROW_CHILD_PREFIX + seal.operationId } : {}) } : {}),
-        ...(receipt?.postflight.reason ? { reason: receipt.postflight.reason } : {}) };
+        ...(status === "committed" ? { afterSha256: row?.filesystem?.stagedSha256 } : {}),
+        ...(row && canRevertBaseRow(row) && config.obsidianRuntimeMode === "headless-filesystem" && !row.filesystem?.restoredByPlanRef
+          ? { revertOperationRef: BASE_ROW_CHILD_PREFIX + seal.operationId } : {}),
+        ...((receipt?.postflight.reason ?? row?.failure) ? { reason: receipt?.postflight.reason ?? row?.failure } : {}) };
     });
     const committed = rows.filter(row => row.status === "committed").length;
     const phase = batch.status === "planned" ? "planned" : batch.status === "applying" ? "applying" : "terminal";
@@ -157,8 +185,14 @@ export class HeadlessBaseRowsPatch {
     let complete = true;
     for (const seal of proof.rows) {
       const child = this.child(seal, batch.projection!.intentDigest);
-      if (child && pending(child.status)) await this.notes.status(childPrefix + child.operationId);
-      if (this.child(seal, batch.projection!.intentDigest)?.status !== "committed") complete = false;
+      const divergent = operatorOnly(child) && child?.filesystem?.divergentObservation !== undefined;
+      if (child && pending(child.status) && !divergent) await this.notes.status(childPrefix + child.operationId);
+      const observed = this.child(seal, batch.projection!.intentDigest);
+      if (operatorOnly(observed)) {
+        this.journal.settleUnpublishedFilesystem(batch.operationId, "failed", "base_rows_child_requires_operator");
+        return this.journal.get(batch.operationId)!;
+      }
+      if (observed?.status !== "committed") complete = false;
     }
     if (complete) {
       try { return this.journal.commitAfterVerifiedProof(batch.operationId, ["applying", "outcome_unknown"]); }
@@ -180,18 +214,16 @@ export class HeadlessBaseRowsPatch {
       const intent = current.projection!.intentDigest;
       const candidates: ObsidianNoteReplacePlan[] = [];
       let blocked = false;
-      let unknown = false;
       for (const seal of proof.rows) {
         const child = this.child(seal, intent);
         if (child?.status === "committed") continue;
+        if (child?.status === "applying" && child.filesystem?.stagedIdentity) return this.receipt(current);
         if (child && (child.status === "planned" || pending(child.status) && !child.filesystem?.stagedIdentity)) {
           candidates.push(child);
         } else {
           blocked = true;
-          if (child && pending(child.status)) unknown = true;
         }
       }
-      if (unknown) return this.receipt(current);
       if (blocked) return this.stop(current, recovery, "base_rows_child_unavailable");
 
       let base;
@@ -232,7 +264,7 @@ export class HeadlessBaseRowsPatch {
         receipts.set(child.operationId, receipt);
         if (receipt.outcome !== "committed") {
           if (receipt.outcome === "outcome_unknown" || receipt.phase === "applying") {
-            return this.receipt(this.journal.get(current.operationId)!, receipts);
+            return this.receipt(await this.reconcile(current), receipts);
           }
           return this.stop(current, true, "base_rows_child_failed", receipts);
         }

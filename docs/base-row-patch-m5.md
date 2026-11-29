@@ -45,8 +45,9 @@ filters. It combines Base-level and view-level filters with AND. Filter
 expressions support `file.inFolder("Folder")` with vault-relative folder names
 and double-quoted string comparisons with `==` or `!=` on `file.path`,
 `file.basename` (without extension) and `file.ext` (without the dot).
-`file.name` filters require Desktop because the tested native engine and the
-published syntax differ on whether that property includes the extension.
+`file.name` filters require Desktop. The selector also refuses unknown Base or
+view keys, YAML merge keys, anchors and aliases. Non-NFC paths and literals
+are refused under `not` or `!=`, including nested expressions.
 Filter trees support `and`, `or` and a single-operand `not`. Sort order and
 column definitions do not determine membership in an unlimited table.
 Frontmatter expressions, collections, links, tags, dates, contextual references,
@@ -61,12 +62,16 @@ filesystem has no multi-note transaction. Status shows every row's durable
 state. After an interruption, status reconciles attempted rows. Recover with
 the same reference and key to resume previously unattempted rows after a new
 preflight. Verified rows are never reapplied. A stopped batch with committed
-rows reports `partial`. In `headless-filesystem`, a committed row has a separate
-governed revert reference that reverses its properties under CAS.
+rows reports `partial`. An operator-only divergence terminates the batch and
+leaves unattempted rows untouched. In `headless-filesystem`, its row has a
+governed revert reference when the journal contains eligible restoration
+evidence. Committed rows can be individually reverted under CAS.
 
 The shared frontmatter compiler requires a standard frontmatter block.
-Unedited source ranges, including the Markdown body and unrelated YAML, are
-retained. Managed dates follow the [headless date and exchange contract](headless-server-profile.md#governed-markdown-writes),
+Headless `note.property` addresses the bare `property` key. Virtual `file.*`
+and `formula.*` keys are forbidden. Unedited source ranges, including the
+Markdown body and unrelated YAML, are retained. Inline comments on edited
+lines may be lost. Managed dates follow the [headless date and exchange contract](headless-server-profile.md#governed-markdown-writes),
 including the required `OPTIMIKE_VAULT_TIMEZONE` and the Windows refusal unless
 the operator explicitly enables transient absence. Readonly forbids planning,
 applying and recovering mutations. `bases_upsert_rows` remains live-only because
@@ -75,8 +80,10 @@ its direct batch API has a different write and receipt contract.
 ## Evidence and local gate
 
 Live tests cover bounded Bridge selection and the single-note write contract.
-The live `bases_query` tool replays a recorded synthetic native selection for
-comparison with the headless selector. Headless tests also cover multi-note CAS,
+The mocked `bases_query` tool and the headless selector are checked against
+an inferred synthetic fixture. Verify on Desktop before claiming parity for
+`!=`, `not`, `file.ext`, `file.path`, case, NFC/NFD normalization, and `file.name`.
+Headless tests also cover multi-note CAS,
 recovery after a process interruption, protected dates and YAML values.
 `node scripts/probe-headless-base-filters.mjs` reports aggregate coverage for
 14 synthetic structure-only fixtures. The fixture count is not an estimate of

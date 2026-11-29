@@ -1,6 +1,5 @@
 {
-  "obsidianVersion": "1.15.1",
-  "captureCase": "links-resolve",
+  "evidence": "synthetic-inferred-expectation",
   "base": {
     "filters": { "and": ["file.inFolder(\"Data/Links\")", "file.basename == \"Source\""] },
     "views": [{ "type": "table", "name": "Main" }]

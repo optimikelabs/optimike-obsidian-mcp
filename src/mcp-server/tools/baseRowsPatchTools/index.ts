@@ -7,6 +7,7 @@ import {
 import { BaseRowTargetSchema } from "../../../services/baseRowSelection.js";
 import { MAX_HEADLESS_BASE_ROWS, type HeadlessBaseRowsPatch, type HeadlessBaseRowsInput } from "../../../services/headlessBaseRowsPatch.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
+import { parseToolInput } from "../../../utils/internal/toolInputValidation.js";
 import {
   GOVERNED_PLAN_TOOL_ANNOTATIONS,
   GOVERNED_MUTATION_TOOL_ANNOTATIONS,
@@ -38,12 +39,21 @@ const Plan = BaseRowTargetSchema.extend({
   idempotencyKey: z.string().min(1).max(256),
 }).strict();
 const BatchPlan = Plan.omit({ path: true, operations: true }).extend({
-  rows: z.array(Plan.pick({ path: true, operations: true })).min(1).max(MAX_HEADLESS_BASE_ROWS),
+  rows: z.array(Plan.pick({ path: true, operations: true }))
+    .min(1, "Provide 1–16 rows.").max(MAX_HEADLESS_BASE_ROWS, "Provide 1–16 rows."),
 }).strict();
 const Status = z.object({ planRef: z.string().min(1).max(128) }).strict();
 const Apply = Status.extend({
   idempotencyKey: z.string().min(1).max(256),
 }).strict();
+const publicInputMessages = new Set(["Provide 1–16 rows."]);
+export function isBaseRowsPatchPlanInput(value: Record<string, unknown>) {
+  return (Object.hasOwn(value, "rows") ? BatchPlan : Plan).safeParse(value).success;
+}
+function validatedByHandler<S extends z.ZodTypeAny>(schema: S) {
+  const input = mcpSchema(schema);
+  return { "~standard": { ...input["~standard"], validate: (value: unknown) => ({ value }) } };
+}
 async function run(toolName: string, operation: () => Promise<unknown>) {
   try {
     return {
@@ -79,15 +89,15 @@ export function registerBaseRowsPatchTools(
   server.registerTool(
     "bases_rows_patch_plan",
     {
-      description: headless ? "Seal top-level frontmatter patches for up to 16 exact Markdown rows in one Base table view. The local authority checks the Base and view filters and refuses unsupported syntax. No note is written." :
+      description: headless ? "Seal top-level property patches for 1–16 exact Markdown rows with existing frontmatter in one Base table view. The local authority checks the Base and view filters and refuses unsupported syntax. No note is written." :
         "Seal a property patch for one exact existing Markdown row in an explicit Base/view. Uses a complete, warning-free supported-filter Bridge snapshot (max 500 rows, freshness unknown), not a native engine guarantee. No note write, creation or deletion. Reuses the durable note CAS journal.",
-      inputSchema: mcpSchema(headless ? BatchPlan.shape : Plan.shape),
+      inputSchema: headless ? validatedByHandler(BatchPlan) : validatedByHandler(Plan),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
     },
-    (params) =>
+    (params: unknown) =>
       run("bases_rows_patch_plan", () =>
-        headless ? headless.plan(BatchPlan.parse(params) as HeadlessBaseRowsInput)
-          : runtime!.plan(Plan.parse(params) as BaseRowsPatchInput),
+        headless ? headless.plan(parseToolInput(BatchPlan, params, publicInputMessages) as HeadlessBaseRowsInput)
+          : runtime!.plan(parseToolInput(Plan, params, publicInputMessages) as BaseRowsPatchInput),
       ),
   );
   server.registerTool(
@@ -123,7 +133,7 @@ export function registerBaseRowsPatchTools(
   if (headless) server.registerTool("bases_rows_patch_recover", {
     description: "Resume the same interrupted headless batch after checking its remaining note hashes and Base. Never replay a verified publication. Pass the original planRef and idempotencyKey.",
     inputSchema: mcpSchema(Apply.shape),
-    annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+    annotations: { ...GOVERNED_MUTATION_TOOL_ANNOTATIONS, destructiveHint: false },
   }, params => run("bases_rows_patch_recover", () => {
     const p = Apply.parse(params);
     return headless.recover(p.planRef, p.idempotencyKey);

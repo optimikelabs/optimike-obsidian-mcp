@@ -1156,7 +1156,9 @@ export class ObsidianNoteReplaceJournal {
     // Preserve child evidence while a batch owns it. The key is private and
     // resolves through the same journal's unique idempotency-key index.
     const parent = `SELECT 1 FROM obsidian_note_replace_plans AS parent
-      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')`;
+      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')
+        AND EXISTS (SELECT 1 FROM json_each(parent.payload_json, '$.projection.proof.rows') AS sealed
+          WHERE json_extract(sealed.value, '$.operationId') = obsidian_note_replace_plans.operation_id)`;
     // This atomic update fences an apply's planned -> applying transition.
     // Never expire an already dispatched or uncertain operation.
     const expired = this.plannedRetentionMs === 0 ? { changes: 0 } : this.db.prepare(`UPDATE obsidian_note_replace_plans

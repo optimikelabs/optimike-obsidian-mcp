@@ -1,5 +1,5 @@
 import path from "node:path";
-import { JSON_SCHEMA, load } from "js-yaml";
+import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 
 type Predicate = (notePath: string) => boolean;
@@ -9,12 +9,15 @@ export function requiresDesktop(feature: string): never {
     { reasonCode: "base_row_selection_requires_desktop", feature });
 }
 
-const quote = String.raw`"[^"\\\r\n]*"`;
+const quote = String.raw`"[^"\\\u0000-\u001f]*"`;
 const inFolder = new RegExp(String.raw`^file\.inFolder\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|basename|ext)\s*(==|!=)\s*(${quote})$`, "u");
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
+const rootKeys = new Set(["filters", "formulas", "properties", "summaries", "views"]);
+const viewKeys = new Set(["type", "name", "filters", "order", "sort", "columnSize", "groupBy", "summaries", "limit"]);
+const isNfc = (value: string) => value === value.normalize("NFC");
 
 function unsupportedExpression(expression: string): never {
   if (/\bfile\.name\b/u.test(expression)) requiresDesktop("file_name_semantics");
@@ -28,8 +31,13 @@ function unsupportedExpression(expression: string): never {
   requiresDesktop("filter_expression");
 }
 
-function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicate {
+function compile(value: unknown, budget: { nodes: number; requiresNfc: boolean }, depth = 0, underNot = false): Predicate {
   if (++budget.nodes > 128 || depth > 12) return requiresDesktop("filter_complexity");
+  const checkLiteral = (value: string, negated: boolean) => {
+    if (!negated) return;
+    budget.requiresNfc = true;
+    if (!isNfc(value)) requiresDesktop("negated_path_normalization");
+  };
   if (typeof value === "string" && value.length <= 1024) {
     const expression = value.trim();
     const folder = inFolder.exec(expression);
@@ -38,12 +46,14 @@ function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicat
       if (!directory || directory.split("/").some(part => !part || part.startsWith(".") || /[:\\]/u.test(part))) {
         return requiresDesktop("folder_argument");
       }
+      checkLiteral(directory, underNot);
       return note => note.startsWith(directory + "/");
     }
     const comparison = compare.exec(expression);
     if (comparison) {
       const [, field, operator, literal] = comparison;
       const expected = JSON.parse(literal!) as string;
+      checkLiteral(expected, underNot || operator === "!=");
       return note => {
         const extension = path.posix.extname(note);
         const actual = field === "path" ? note : field === "basename" ? path.posix.basename(note, extension) : extension.slice(1);
@@ -63,7 +73,7 @@ function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicat
     return requiresDesktop("filter_shape");
   }
   // Compile every branch before evaluating any selected row.
-  const predicates = parts.map(part => compile(part, budget, depth + 1));
+  const predicates = parts.map(part => compile(part, budget, depth + 1, underNot || operator === "not"));
   if (operator === "not") return note => !predicates[0]!(note);
   if (operator === "and") return note => predicates.every(predicate => predicate(note));
   return note => predicates.some(predicate => predicate(note));
@@ -71,15 +81,35 @@ function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicat
 
 export function compileHeadlessBaseSelection(yaml: string, viewName: string): Predicate {
   let parsed: unknown;
-  try { parsed = load(yaml, { schema: JSON_SCHEMA }); } catch { return requiresDesktop("base_yaml"); }
+  try {
+    const doc = parseDocument(yaml, { merge: false, uniqueKeys: true });
+    if (doc.errors.length || doc.warnings.length) return requiresDesktop("base_yaml");
+    visit(doc, (_key, node) => {
+      if (isAlias(node) || ((isMap(node) || isSeq(node) || isScalar(node)) && (node.anchor || node.tag))) {
+        requiresDesktop("base_structure");
+      }
+      if (isPair(node) && (!isScalar(node.key) || typeof node.key.value !== "string" || node.key.value === "<<")) {
+        requiresDesktop("base_structure");
+      }
+    });
+    parsed = doc.toJS({ maxAliasCount: 0 });
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    return requiresDesktop("base_yaml");
+  }
   if (!record(parsed) || !Array.isArray(parsed.views)) return requiresDesktop("base_view");
-  const matching = parsed.views.filter(view => record(view) && view.name === viewName);
+  if (Object.keys(parsed).some(key => !rootKeys.has(key)) || parsed.views.some(view =>
+    !record(view) || Object.keys(view).some(key => !viewKeys.has(key)))) return requiresDesktop("base_structure");
+  const matching = parsed.views.filter(view => view.name === viewName);
   if (matching.length !== 1) return requiresDesktop("base_view");
   const view = matching[0] as Record<string, unknown>;
   if (view.type !== "table") return requiresDesktop("view_type");
   if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
-  const budget = { nodes: 0 };
+  const budget = { nodes: 0, requiresNfc: false };
   const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget) : everyRow;
   const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow;
-  return note => rootFilter(note) && viewFilter(note);
+  return note => {
+    if (budget.requiresNfc && !isNfc(note)) return requiresDesktop("negated_path_normalization");
+    return rootFilter(note) && viewFilter(note);
+  };
 }

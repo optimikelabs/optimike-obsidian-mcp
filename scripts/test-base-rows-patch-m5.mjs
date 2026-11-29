@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
-import nativeCapture from "./fixtures/base-row-native-selection.json" with { type: "json" };
+import inferredSelection from "./fixtures/base-row-inferred-selection.json" with { type: "json" };
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
 import {
   GovernedFrontmatterAtomicServer,
@@ -317,7 +317,7 @@ try {
       let body = "";
       for await (const chunk of request) body += chunk;
       assert.equal(JSON.parse(body).view, "Main");
-      const rows = nativeCapture.paths.map(path => ({ file: { path }, props: {} }));
+      const rows = inferredSelection.paths.map(path => ({ file: { path }, props: {} }));
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ rows, total: rows.length, page: 1, source: "engine", evaluate: true, warnings: [] }));
     };
@@ -335,9 +335,9 @@ try {
       ]);
       const query = await client.callTool({ name: "bases_query", arguments: { base_id: "Rows.base", view: "Main" } });
       assert.equal(query.isError, false);
-      const desktopPaths = JSON.parse(query.content[0].text).rows.map(row => row.file.path);
-      const select = compileHeadlessBaseSelection(JSON.stringify(nativeCapture.base), "Main");
-      assert.deepEqual([...nativeCapture.paths, ...nativeCapture.excluded].filter(select), desktopPaths);
+      const fixturePaths = JSON.parse(query.content[0].text).rows.map(row => row.file.path);
+      const select = compileHeadlessBaseSelection(JSON.stringify(inferredSelection.base), "Main");
+      assert.deepEqual([...inferredSelection.paths, ...inferredSelection.excluded].filter(select), fixturePaths);
       assert.equal(
         tools.find((t) => t.name.endsWith("status")).annotations.readOnlyHint,
         true,
