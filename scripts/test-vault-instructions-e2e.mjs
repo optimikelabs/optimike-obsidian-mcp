@@ -199,10 +199,16 @@ try {
     assert.equal(refused.result.isError, true);
     assert.equal(refused.json.error.code, "CONFLICT");
     assert.equal(refused.json.error.details.reasonCode, "path_normalization_collision");
-    const rule = JSON.parse((await twins.read(spelling + "/AGENTS.md")).content[0].text);
-    assert.equal(rule.path, "/" + nfc + "/AGENTS.md");
-    assert.equal(rule.content, null);
-    assert.equal(rule.normalizationCollision.code, "path_normalization_collision");
+    const read = await twins.read(spelling + "/AGENTS.md");
+    assert.equal(read.isError, true);
+    const rule = JSON.parse(read.content[0].text);
+    assert.equal(rule.error.code, "CONFLICT");
+    assert.equal(rule.error.details.reasonCode, "path_normalization_collision");
+    assert.deepEqual(rule.error.details.normalizationCollision, {
+      code: "path_normalization_collision",
+      path: "/" + nfc + "/AGENTS.md",
+      diskPaths: [nfd, nfc].map(folder => "/" + folder + "/AGENTS.md").sort(),
+    });
   }
   assert.equal(readFileSync(path.join(twinsRoot, nfd, "N.md"), "utf8"), "before\n");
   await twins.close();
