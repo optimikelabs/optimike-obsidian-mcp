@@ -118,7 +118,7 @@ Tous les modes enregistrent aussi les 25 outils du contrat Operon :
 `operon_relocate_task`, `operon_list_pending_recoveries` et
 `operon_recover_mutation`.
 
-En headless, les profils `tasks`, `operational` et `full` proposent les [lectures Operon sur disque](headless-server-profile.fr.md#operon-sans-desktop). Le mode hybride dégradé peut encore servir son dernier snapshot validé. Le mode `headless-filesystem` expose un sous-ensemble pour les tâches indépendantes. [Mutations et refus](headless-server-profile.fr.md#mutations-operon-gouvernées). L’enregistrement ne garantit pas la disponibilité runtime : Operon officiel `3.9.3` conserve
+En headless, les profils `tasks`, `operational` et `full` proposent les [lectures Operon sur disque](headless-server-profile.fr.md#operon-sans-desktop). Le mode hybride dégradé peut encore servir son dernier snapshot validé. Le mode `headless-filesystem` couvre les tâches indépendantes et des cas bornés de planification, déplacement et édition de règle hebdomadaire. [Mutations et refus](headless-server-profile.fr.md#mutations-operon-gouvernées). L’enregistrement ne garantit pas la disponibilité runtime : Operon officiel `3.9.3` conserve
 l’exécution des filtres, l’adoption et les workflows Daily/Weekly après leurs
 grants exacts. Une future version non refusée ne bascule pas en lecture seule
 uniquement parce que son numéro est inconnu : le Bridge n’admet chaque mutation

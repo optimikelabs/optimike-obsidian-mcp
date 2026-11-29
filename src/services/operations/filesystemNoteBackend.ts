@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readFile, readdir, rename, rm } from "node:fs/promises";
@@ -117,6 +118,14 @@ export function filesystemJournalPath(vaultRoot: string, candidate: string, fall
  * released on process death, without deleting a lock file or expiring a live
  * owner. Shards bound the on-disk footprint; collisions only serialize writes. */
 export class PathLocks {
+  private readonly activeShards = new AsyncLocalStorage<ReadonlyMap<string, { held: boolean }>>();
+
+  runMany<T>(keys: readonly string[], write: () => Promise<T>): Promise<T> {
+    const shards = [...new Map(keys.map(key => [this.lockPath(key), key]))].sort(([a], [b]) => a.localeCompare(b));
+    const acquire = (index: number): Promise<T> => index === shards.length
+      ? write() : this.run(shards[index][1], () => acquire(index + 1));
+    return acquire(0);
+  }
   constructor(private readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
@@ -135,7 +144,11 @@ export class PathLocks {
   }
 
   async run<T>(key: string, write: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const db = new DatabaseSync(this.lockPath(key));
+    const filename = this.lockPath(key);
+    const parent = this.activeShards.getStore();
+    if (parent?.get(filename)?.held) return write();
+    const db = new DatabaseSync(filename);
+    const lock = { held: false };
     try {
       const deadline = Date.now() + waitMs;
       for (;;) {
@@ -147,8 +160,12 @@ export class PathLocks {
           await delay(25);
         }
       }
-      return await write();
+      lock.held = true;
+      const active = new Map(parent);
+      active.set(filename, lock);
+      return await this.activeShards.run(active, write);
     } finally {
+      lock.held = false;
       // No SQL data changes are required to acquire or release the lock.
       db.close();
     }
@@ -335,6 +352,10 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private pathLock(relative: string) {
     return filesystemPathLock(relative);
+  }
+
+  lockNotes<T>(paths: readonly string[], action: () => Promise<T>) {
+    return this.locks.runMany(paths.map(path => this.pathLock(path)), action);
   }
 
   private async withWriteLock<T>(plan: ObsidianNoteReplacePlan, write: () => Promise<T>): Promise<T> {

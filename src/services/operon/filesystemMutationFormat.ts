@@ -6,8 +6,9 @@ import type { OperonTask } from "./contract.js";
 // completion and cancellation as local calendar days (dateCompleted/dateCancelled).
 const fields = ["operonId", "status", "priority", "dateDue", "dateScheduled", "dateStarted",
   "dateCompleted", "dateCancelled", "datetimeStart", "datetimeEnd", "estimate",
-  "datetimeCreated", "datetimeModified"];
+  "repeat", "repeatSeriesId", "repeatOccurrenceDate", "datetimeCreated", "datetimeModified"];
 const simpleValue = /^[\p{L}\p{M}\p{N} ._:+-]+$/u;
+export const canonicalWeeklySchedule = /^mode=schedule\|freq=week\|interval=[1-9]\d?$/u;
 const portableTag = /^[\p{L}\p{M}\p{N}_/-]+$/u;
 
 export function supportsFilesystemMutationFormat(version: string, configuration: FilesystemConfiguration) {
@@ -36,7 +37,8 @@ export function normalizeTaskTags(tags: string[]) {
 }
 
 function assertSimpleField(key: string, value: string) {
-  if (!fields.includes(key) || !simpleValue.test(value) || value !== value.trim()) {
+  const valid = key === "repeat" ? canonicalWeeklySchedule.test(value) : simpleValue.test(value);
+  if (!fields.includes(key) || !valid || value !== value.trim()) {
     unsupportedFilesystemMutation("This task uses stored fields or values that require the native Operon writer.");
   }
 }

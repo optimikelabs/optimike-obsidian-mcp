@@ -80,6 +80,7 @@ const OPERON_FILESYSTEM_READ_TOOLS = new Set([
 
 const OPERON_FILESYSTEM_MUTATION_TOOLS = new Set([
   "operon_create_task", "operon_update_task", "operon_transition_task",
+  "operon_create_periodic_task", "operon_update_periodic_scheduling", "operon_relocate_task", "operon_update_recurrence",
   "operon_list_pending_recoveries", "operon_recover_mutation",
 ]);
 

@@ -312,7 +312,8 @@ const filesystemTaskTools = compileToolProfileNames({
   profile: "tasks", registrationMode: "headless-filesystem", availableStaticRequirements: WITH_CACHE,
 });
 const filesystemOperonWrites = ["operon_create_task", "operon_update_task", "operon_transition_task",
-  "operon_list_pending_recoveries", "operon_recover_mutation"];
+  "operon_list_pending_recoveries", "operon_recover_mutation", "operon_create_periodic_task",
+  "operon_update_periodic_scheduling", "operon_relocate_task", "operon_update_recurrence"];
 assert.deepEqual(filesystemTaskTools.filter(name => name.startsWith("operon_")),
   [...tasksSnapshot.filter(name => name.startsWith("operon_")), ...filesystemOperonWrites].sort((a, b) => a.localeCompare(b)));
 

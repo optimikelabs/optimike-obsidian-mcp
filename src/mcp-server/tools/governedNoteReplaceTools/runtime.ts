@@ -827,6 +827,9 @@ export class GovernedNoteReplaceRuntime {
   get isFilesystem(): boolean { return Boolean(this.backend.filesystem); }
   restoreInterruptedFilesystemReplacements() { return this.backend.filesystem?.restoreInterruptedReplacements(); }
   filesystemStatus() { return this.backend.filesystem!.status(); }
+  lockFilesystemNotes<T>(paths: readonly string[], action: () => Promise<T>) {
+    return this.backend.filesystem!.lockNotes(paths, action);
+  }
   ownsFilesystemBinding(binding: string) { return this.backend.filesystem?.ownsBinding(binding) === true; }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly filesystemRevert: FilesystemRevert | undefined;

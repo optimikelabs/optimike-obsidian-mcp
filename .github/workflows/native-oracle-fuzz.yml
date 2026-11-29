@@ -36,6 +36,12 @@ jobs:
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-paris.json
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-1729.json 1729
           node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-scheduling-seed-2718.json 2718
+      - name: Replay native Operon timed workflows
+        run: |
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-workflows-utc.json
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-workflows-paris.json
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-workflows-1729.json 1729
+          node scripts/test-operon-headless-writes.mjs scripts/native-oracle/fixtures/operon-workflows-2718.json 2718
       - name: Replay the native Operon scheduling review
         run: |
           node scripts/test-operon-scheduling-review.mjs scripts/native-oracle/fixtures/operon-scheduling-review-utc.json

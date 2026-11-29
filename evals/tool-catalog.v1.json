@@ -1013,6 +1013,7 @@
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
+          "operon_create_periodic_task",
           "operon_create_task",
           "operon_find_tasks",
           "operon_get_configuration",
@@ -1023,9 +1024,12 @@
           "operon_query_saved_filter",
           "operon_query_tasks",
           "operon_recover_mutation",
+          "operon_relocate_task",
           "operon_resolve_task",
           "operon_status",
           "operon_transition_task",
+          "operon_update_periodic_scheduling",
+          "operon_update_recurrence",
           "operon_update_task",
           "operon_validate",
           "query_tasks",
@@ -5882,7 +5886,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6482,7 +6487,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6754,7 +6760,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6798,7 +6805,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",

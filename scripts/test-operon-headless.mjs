@@ -208,6 +208,7 @@ try {
         const mutationNames = mode === "headless-filesystem" ? [
           "operon_create_task", "operon_update_task", "operon_transition_task",
           "operon_list_pending_recoveries", "operon_recover_mutation",
+          "operon_create_periodic_task", "operon_update_periodic_scheduling", "operon_update_recurrence", "operon_relocate_task",
         ] : [];
         const names = [...readNames, ...mutationNames].sort();
         assert.deepEqual(catalog.tools.filter(item => item.name.startsWith("operon_")).map(item => item.name).sort(), names);

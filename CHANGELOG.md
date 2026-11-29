@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Extend timed headless Operon writes with ISO daily and weekly note creation,
+  scheduled-day edits, registered weekly interval changes, and recoverable
+  relocation between two existing Markdown notes.
+
 - Support time slots in standalone headless Operon tasks, including exact-path
   inline creation, slot changes, terminal transitions and saved-filter ordering.
   Replay the native Obsidian 1.15.1 and Operon 4.6.0 results in UTC and Europe/Paris.

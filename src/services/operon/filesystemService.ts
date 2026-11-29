@@ -266,6 +266,7 @@ export class FilesystemOperonService {
     const recent = settings.taskFinderRecentModifiedDays ?? object(object(data?.ui).taskUiPreferences).taskFinderRecentModifiedDays;
     const recentDays = typeof recent === "number" && Number.isFinite(recent) ? Math.max(1, Math.min(7, Math.round(recent))) : 3;
     return { snapshot, configuration, provenance, invalidFrontmatter, sourceDigests, unsupportedSchedules, recentDays, legacyWithoutPipelines, cacheChangedDuringRead,
+      periodicSettings: { ...settings, ...taskCreation },
       filePipelineRouting: Array.isArray(locations) && locations.length > 0,
       extraCreationRules: (taskCreation.assigneesRequired ?? settings.assigneesRequired) === true ||
         Boolean(taskCreation.defaultInlineTaskTemplateId ?? settings.defaultInlineTaskTemplateId) ||
@@ -281,6 +282,14 @@ export class FilesystemOperonService {
     this.pending = pending;
     try { return await pending; }
     finally { if (this.pending === pending) this.pending = undefined; }
+  }
+
+  async registeredRepeatSeries() {
+    const registry = await this.pluginData("state/repeat-series.json");
+    if (registry?.version !== 5 || !registry.series || object(registry.series) !== registry.series) {
+      return unavailable("operon_filesystem_live_required", "A synchronized Operon 4.6 repeat-series registry is required.");
+    }
+    return { digest: digest(JSON.stringify(registry)), entries: object(registry.series) };
   }
 
   async mutationSnapshot() {

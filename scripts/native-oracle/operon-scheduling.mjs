@@ -84,3 +84,53 @@ export function operonScheduleProbe(timeZone, seed) {
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, operon })).digest("hex"),
   };
 }
+
+
+export function operonWorkflowProbe(timeZone, seed) {
+  const original = operonScheduleProbe(timeZone);
+  const beforeGap = " {{dateScheduled:: 2026-03-22}} {{datetimeStart:: 2026-03-22T01:30:00}} {{datetimeEnd:: 2026-03-22T03:30:00}} {{estimate:: 7200}}";
+  const weekly = index => " {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rswork" + index + "}} {{repeatOccurrenceDate:: 2026-03-22}}";
+  const generated = seed === undefined ? [] : generatedCases(seed).map(({ name, fields }, index) => {
+    const start = fields.datetimeStart;
+    const minutes = Number(start.slice(14, 16));
+    const end = new Date(Date.parse(start + "Z") + fields.estimate * 1000).toISOString().slice(0, 19);
+    const stored = " {{dateScheduled:: " + start.slice(0, 10) + "}} {{datetimeStart:: " + start + "}}" +
+      " {{datetimeEnd:: " + end + "}} {{estimate:: " + fields.estimate + "}}";
+    if (index === 1 || index === 4) {
+      return { name, operation: "update", stored, fields: { dateScheduled: index === 1 ? "2026-03-28" : "2026-03-30" } };
+    }
+    if (index === 2) {
+      return { name, operation: "update-recurrence", seriesId: "rsseed1",
+        stored: stored + " {{repeat:: mode=schedule|freq=week|interval=1}} {{repeatSeriesId:: rsseed1}} {{repeatOccurrenceDate:: 2026-03-29}}",
+        fields: { repeat: "mode=schedule|freq=week|interval=" + (2 + minutes % 5) } };
+    }
+    return { name, operation: "relocate-inline", stored };
+  });
+  const cases = seed === undefined ? [
+    { name: "reschedule", operation: "update", fields: { dateScheduled: "2026-03-29" }, stored: beforeGap },
+    { name: "clear-schedule", operation: "update", fields: { dateScheduled: null }, stored: beforeGap },
+    { name: "complete-across-gap", operation: "transition", status: "Finished", seriesId: "rswork1", stored: beforeGap + weekly(1) },
+    { name: "complete-registered", operation: "transition", status: "Finished", seriesId: "rswork4", stored: beforeGap + weekly(4) },
+    { name: "change-repeat", operation: "update-recurrence", fields: { repeat: "mode=schedule|freq=week|interval=2" },
+      seriesId: "rswork2", stored: beforeGap + weekly(2) },
+    { name: "skip-repeat", operation: "skip-recurrence", seriesId: "rswork3", skips: ["2026-03-29"], stored: beforeGap + weekly(3) },
+    { name: "relocation-paragraph", operation: "relocate-inline", stored: slot, destinationBody: "# Other note\n\nParagraph.\n\n## Later\n" },
+    { name: "relocation-empty", operation: "relocate-inline", stored: slot, destinationBody: "" },
+    { name: "relocation-no-slot", operation: "relocate-inline", stored: slot, destinationBody: "Heading\nParagraph" },
+  ] : generated;
+  const files = { "Blank.md": original.files["Blank.md"], "2026-03-29.md": original.files["2026-03-29.md"],
+    "2026-03-23.md": original.files["2026-03-23.md"] };
+  for (const [index, scenario] of cases.entries()) {
+    scenario.path = scenario.name + ".md";
+    scenario.id = "flow" + String(index).padStart(3, "0");
+    files[scenario.path] = "# " + scenario.name + "\n\n- [ ] Fixture {{operonId:: " + scenario.id + "}} {{status:: Project.Planned}}" + scenario.stored + "\n";
+    if (scenario.operation === "relocate-inline") {
+      scenario.destination = "Destination " + index + ".md";
+      files[scenario.destination] = scenario.destinationBody ?? "# Destination\n\n\n";
+      scenario.destinationLine = files[scenario.destination].split("\n").findIndex(line => !line.trim());
+    }
+  }
+  const operon = { timeZone, instant, cases, filters: [], workflows: seed === undefined };
+  return { bases: [], corpusId: "operon-workflows-v1", files, operon,
+    corpusDigest: createHash("sha256").update(JSON.stringify({ files, operon })).digest("hex") };
+}

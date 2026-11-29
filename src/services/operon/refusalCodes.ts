@@ -20,6 +20,14 @@ export const OPERON_REFUSAL_MESSAGES = {
     "Use a positive whole number of seconds (up to 365 days) for an Operon estimate.",
   [OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED]:
     "Operon settings or runtime state changed since the plan was sealed.",
+  operon_relocation_rolled_back:
+    "The relocation was rolled back. The original task was preserved.",
+  operon_relocation_interrupted_before_write:
+    "Recovery settled this relocation before either note was changed.",
+  operon_relocation_conflict:
+    "The relocation could not publish both sealed notes.",
+  operon_relocation_no_blank_line:
+    "The destination has no eligible blank line for the timed task.",
   idempotency_key_reused:
     "This call was refused and applied nothing: its idempotencyKey was already used for a different request (the dry-run of this mutation, or an earlier or still running apply). If that earlier request was only the dry-run, run the apply with a new idempotencyKey. Otherwise check its result first (operon_get_task or operon_find_tasks): it may already have created or changed the task.",
   operon_mutation_outcome_uncertain:

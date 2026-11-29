@@ -10,7 +10,7 @@ async function bounded(action, label) {
   }
 }
 
-module.exports = async function probe(oracle, { timeZone, instant, cases, filters, creates }) {
+module.exports = async function probe(oracle, { timeZone, instant, cases, filters, workflows, creates }) {
   const { app } = oracle;
   await app.plugins.enablePlugin("operon");
   const plugin = app.plugins.getPlugin("operon");
@@ -19,7 +19,10 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
   }
   const fixtureIds = ["blank01", ...cases.map(scenario => scenario.id)];
   const fixturesReady = () => fixtureIds.every(id => plugin.indexer?.getTask(id));
-  for (let i = 0; i < 150 && !fixturesReady(); i++) await wait(100);
+  for (let i = 0; i < 150 && !fixturesReady(); i++) {
+    if (i === 30 && (workflows || cases.some(scenario => scenario.destination))) await plugin.indexer.fullReindex();
+    await wait(100);
+  }
   if (!fixturesReady()) throw Object.assign(new Error("Native indexing did not settle"), { captureReason: "operon-index-not-ready" });
   const pipelines = plugin.settings.pipelines;
   const statuses = pipelines.find(row => row.name === "Project").statuses;
@@ -30,29 +33,43 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
 
   async function mutate(scenario, task) {
     const { path, id, fields, operation = "update", status } = scenario;
+    if (operation === "skip-recurrence") {
+      await plugin.updateTaskRepeatSkips(id, scenario.seriesId, scenario.skips);
+      return result("committed");
+    }
+    const recurrence = operation === "update-recurrence";
+    let destinationLine = scenario.destinationLine ?? 2;
+    if (operation === "relocate-inline" && scenario.destination) {
+      const placement = await plugin.agentRuntimeContextBridge.provider.getPlacementCandidates(
+        { mode: "lines", filePath: scenario.destination }, 20);
+      if (!placement.ok) return result(placement.error.code, placement.error.reason);
+      const candidate = placement.value.lines[0];
+      if (!candidate) return result("no-blank-line");
+      destinationLine = candidate.locator.lineNumber;
+    }
     const spec = operation === "transition"
       ? { operation, targetStatusId: statuses.find(row => row.label === status)?.id,
         expectedStatusId: statuses.find(row => "Project." + row.label === task.fieldValues.status)?.id }
       : operation === "relocate-inline"
-        ? { operation, destination: { locator: { representation: "inline", filePath: "Move.md", lineNumber: 2 }, mustBeBlank: true } }
-        : { operation, changes: Object.entries(fields).map(([field, value]) => {
-          const valueType = field === "dateDue" || field === "dateStarted" ? "date" : field === "estimate" ? "number" : Array.isArray(value) ? "list"
-            : field.startsWith("datetime") ? "datetime" : "text";
+        ? { operation, destination: { locator: { representation: "inline", filePath: scenario.destination ?? "Move.md", lineNumber: destinationLine }, mustBeBlank: true } }
+        : { operation, ...(recurrence ? { scope: "this-and-following" } : {}), changes: Object.entries(fields).map(([field, value]) => {
+          const valueType = field === "estimate" ? "number" : Array.isArray(value) ? "list"
+            : field.startsWith("datetime") ? "datetime" : field.startsWith("date") ? "date" : "text";
           return value === null ? { operation: "clear", field, valueType } : { field, valueType, value };
         }) };
     const relocation = operation === "relocate-inline";
     const request = { contractVersion: 1, requestId: id, clientInstanceId: "native-oracle",
-      idempotencyKey: id, kind: "mutation-preview", capability: relocation ? "tasks.inline.relocate.preview" : "tasks." + operation + ".preview",
-      mutationKind: relocation ? "task.inline-relocate" : "task." + operation, target: { operonId: id, locator: scenario.source === "file"
+      idempotencyKey: id, kind: "mutation-preview", capability: relocation ? "tasks.inline.relocate.preview" : recurrence ? "tasks.recurrence.preview" : "tasks." + operation + ".preview",
+      mutationKind: relocation ? "task.inline-relocate" : recurrence ? "task.recurrence" : "task." + operation, target: { operonId: id, locator: scenario.source === "file"
         ? { representation: "file", filePath: path }
         : { representation: "inline", filePath: path, lineNumber: 2 } }, spec,
       authorization: { basis: "user-explicit-request" } };
     const prepared = await plugin.prepareAgentRuntimeTaskMutation(request, instant);
     if (!prepared.ok) return result(prepared.code ?? "prepare-failed", prepared.reason);
     const plan = prepared.prepared ?? prepared.value ?? prepared;
-    if (relocation) {
+    if (relocation || recurrence) {
       const { ports } = plugin.agentRuntimeMutationGateway;
-      const request = { plan: { ...plan, spec, mutationKind: "task.inline-relocate" } };
+      const request = { plan: { ...plan, spec: plan.sealedSpec ?? spec, mutationKind: recurrence ? "task.recurrence" : "task.inline-relocate" } };
       const transaction = await ports.prepareMutationTransaction(request, plan, instant);
       if (!transaction.ok) return result(transaction.code, transaction.reason);
       const response = await ports.commitMutationTransaction(request, plan, instant, transaction, async () => {});
@@ -62,16 +79,41 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
     return result(response.status, response.reason);
   }
 
-  for (const scenario of cases) {
-    const before = await app.vault.adapter.read(scenario.path);
-    try {
-      const task = plugin.indexer.getTask(scenario.id);
-      const outcome = task ? await bounded(mutate(scenario, task), scenario.name) : result("missing-task");
-      capture.cases.push({ name: scenario.name, before, ...outcome, after: await app.vault.adapter.read(scenario.path) });
-      if (scenario.operation === "relocate-inline") capture.cases.at(-1).destination = await app.vault.adapter.read("Move.md");
-    } catch (error) {
-      capture.cases.push({ name: scenario.name, before, ...result("probe-error", error.message) });
+  const NativeDate = window.Date;
+  let clock = instant;
+  if (workflows || cases.some(scenario => scenario.seriesId)) window.Date = class extends NativeDate {
+    constructor(...args) { super(...(args.length ? args : [clock])); }
+    static now() { return NativeDate.parse(clock); }
+  };
+  try {
+    for (const scenario of cases) {
+      const before = await app.vault.adapter.read(scenario.path);
+      try {
+        const task = plugin.indexer.getTask(scenario.id);
+        if (scenario.operation === "update-recurrence" || scenario.name === "complete-registered") {
+          clock = "2026-03-20T10:00:00.000Z";
+          try { await plugin.recurrenceService.ensureSeriesEntry(task, scenario.seriesId); }
+          finally { clock = instant; }
+        }
+        const seriesPath = ".obsidian/plugins/operon/state/repeat-series.json";
+        const seriesDisk = async () => (await app.vault.adapter.exists(seriesPath)) ? await app.vault.adapter.read(seriesPath) : null;
+        const seriesBefore = scenario.seriesId && plugin.storage.repeatSeries.getEntry(scenario.seriesId);
+        const registryBefore = scenario.seriesId && await seriesDisk();
+        const outcome = task ? await bounded(mutate(scenario, task), scenario.name) : result("missing-task");
+        capture.cases.push({ name: scenario.name, before, ...outcome, after: await app.vault.adapter.read(scenario.path) });
+        if (scenario.operation === "relocate-inline") capture.cases.at(-1).destination = await app.vault.adapter.read(scenario.destination ?? "Move.md");
+        if (scenario.seriesId) {
+          const record = capture.cases.at(-1);
+          record.series = { before: seriesBefore ?? null, after: plugin.storage.repeatSeries.getEntry(scenario.seriesId) ?? null };
+          record.registry = { before: registryBefore, after: await seriesDisk() };
+        }
+      } catch (error) {
+        capture.cases.push({ name: scenario.name, before, ...result("probe-error", error.message) });
+      }
     }
+
+  } finally {
+    window.Date = NativeDate;
   }
 
   const fields = [
@@ -80,8 +122,8 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
   ];
   const item = { itemRef: "create", description: "Created slot", tags: [],
     statusId: statuses.find(row => row.label === "Planned").id, fields };
-  if (cases.some(scenario => scenario.name === "spring")) {
-    try {
+  if (cases.some(scenario => scenario.name === "spring") || workflows) {
+    if (!workflows) try {
       const { ports } = plugin.agentRuntimeMutationGateway;
       const spec = { operation: "create", items: [{ ...item, target: { representation: "inline", mode: "exact-path", filePath: "Create.md" } }] };
       const prepared = await ports.prepareCreation("create", spec, new Map([["create", "created"]]),
@@ -97,6 +139,9 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
 
     const daily = app.internalPlugins.getPluginById("daily-notes");
     if (!daily.enabled) await daily.enable();
+    if (workflows) Object.assign(plugin.settings, { manageDailyNotesWithOperon: true, dailyNoteFormat: "YYYY-MM-DD",
+      dailyNoteFolder: "", dailyNoteTemplate: "", createDailyNotesAsOperonTask: false, inlineTaskHeading: "New Todo",
+      inlineTaskDailyNoteAddStartDate: false, inlineTaskDailyNoteAddScheduledDate: false });
     Object.assign(plugin.settings, { manageWeeklyNotesWithOperon: true, weeklyNoteFormat: "YYYY-MM-DD",
       weeklyNoteFolder: "", weeklyNoteTemplate: "", createWeeklyNotesAsOperonTask: false });
     capture.periodic = [];

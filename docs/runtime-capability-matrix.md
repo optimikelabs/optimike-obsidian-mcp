@@ -123,7 +123,7 @@ Every mode also registers the 25 Operon contract tools:
 `operon_relocate_task`, `operon_list_pending_recoveries`, and
 `operon_recover_mutation`.
 
-In headless modes, the `tasks`, `operational` and `full` profiles offer [filesystem Operon reads](headless-server-profile.md#operon-without-desktop). The degraded hybrid runtime can still serve its previous validated snapshot. The `headless-filesystem` mode exposes a subset for standalone tasks. [Supported mutations and refusals](headless-server-profile.md#governed-operon-mutations). Registration does not imply runtime availability: official Operon `3.9.3` retains saved-filter evaluation,
+In headless modes, the `tasks`, `operational` and `full` profiles offer [filesystem Operon reads](headless-server-profile.md#operon-without-desktop). The degraded hybrid runtime can still serve its previous validated snapshot. The `headless-filesystem` mode supports standalone tasks, bounded periodic scheduling and relocation, and weekly rule editing. [Supported mutations and refusals](headless-server-profile.md#governed-operon-mutations). Registration does not imply runtime availability: official Operon `3.9.3` retains saved-filter evaluation,
 adoption and Daily/Weekly workflows after their exact grants. A non-denied
 future release is not forced into read-only mode solely because its product
 version is unknown: the Bridge admits each mutation only after Developer API V1

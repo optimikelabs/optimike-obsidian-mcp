@@ -67,3 +67,17 @@ export function scheduledStatus(task: OperonTask, fields: Patch, configuration: 
   const targets = pipeline?.statuses.filter(status => status.id && !status.isCancelled && !status.isFinished && status.isScheduledTarget);
   return targets?.length === 1 ? targets[0].value : undefined;
 }
+
+
+export function shiftSlotToDay(task: OperonTask, day: string | null): Patch {
+  const { datetimeStart: start, datetimeEnd: end } = task.dates;
+  if (!start || !end || !isScheduledDateTime(start) || !isScheduledDateTime(end) || start.length !== 19 || end.length !== 19) {
+    return unsupportedFilesystemMutation("Headless scheduled-date updates require both canonical start and end datetimes.");
+  }
+  if (day === null) return { dateScheduled: null, datetimeStart: null, datetimeEnd: null };
+  const delta = wallTime(day + "T00:00:00") - wallTime(start.slice(0, 10) + "T00:00:00");
+  if (!Number.isFinite(delta)) return unsupportedFilesystemMutation("The new slot day is outside the supported scheduling range.");
+  const shiftedEnd = new Date(wallTime(end) + delta).toISOString().slice(0, 19);
+  if (!isScheduledDateTime(shiftedEnd)) return unsupportedFilesystemMutation("The shifted end is outside the supported scheduling range.");
+  return { dateScheduled: day, datetimeStart: day + start.slice(10), datetimeEnd: shiftedEnd };
+}

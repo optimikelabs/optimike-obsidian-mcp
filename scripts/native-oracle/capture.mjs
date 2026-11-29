@@ -11,7 +11,7 @@ import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
-import { operonScheduleProbe, operonBundleDigest } from "./operon-scheduling.mjs";
+import { operonScheduleProbe, operonWorkflowProbe, operonBundleDigest } from "./operon-scheduling.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -88,7 +88,7 @@ async function main() {
   }
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
-    "path-spaces-probe": { type: "boolean" }, "operon-dir": { type: "string" }, "operon-zone": { type: "string" }, "operon-seed": { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "path-spaces-probe": { type: "boolean" }, "operon-dir": { type: "string" }, "operon-zone": { type: "string" }, "operon-seed": { type: "string" }, "operon-workflows": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
   if ([values["rename-probe"], values["path-spaces-probe"], values["operon-dir"], values.input].filter(Boolean).length > 1) {
@@ -102,7 +102,9 @@ async function main() {
   if (operonSeed !== undefined && (!values["operon-dir"] || !/^\d{1,6}$/u.test(operonSeed))) {
     throw new Error("Select a numeric seed for an Operon capture");
   }
-  const corpus = values["operon-dir"] ? operonScheduleProbe(operonZone, operonSeed === undefined ? undefined : Number(operonSeed))
+  if (values["operon-workflows"] && !values["operon-dir"]) throw new Error("The workflow corpus needs the pinned Operon bundle");
+  const operonCorpus = values["operon-workflows"] ? operonWorkflowProbe : operonScheduleProbe;
+  const corpus = values["operon-dir"] ? operonCorpus(operonZone, operonSeed === undefined ? undefined : Number(operonSeed))
     : values["path-spaces-probe"] ? pathSpacesProbe
     : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
