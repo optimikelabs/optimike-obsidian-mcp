@@ -18,7 +18,7 @@ import {
   digest, formatOperonLocalTime, object, parseOperonMarkdown, projectFilesystemConfiguration,
   projectFilesystemTask, splitOperonList, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
-import { compileSavedFilter, localDate } from "./filesystemFilters.js";
+import { compareSavedFilterIdentity, compileSavedFilter, localDate } from "./filesystemFilters.js";
 import { supportsFilesystemMutationFormat } from "./filesystemMutationFormat.js";
 
 const baseLimitations = [
@@ -382,7 +382,9 @@ export class FilesystemOperonService {
     try { compiled = compileSavedFilter(filter.definition, pinned, configuration, now, provenance.timeZone); }
     catch { return unavailable("operon_filesystem_filter_unsupported", "This saved filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge."); }
     const scope = query.scopePath;
-    const tasks = snapshot.tasks.filter(task => (!scope || matchesPath(task.path, scope)) && compiled.predicate(task)).sort(compiled.compare);
+    const tasks = snapshot.tasks
+      .filter(task => (!scope || matchesPath(task.path, scope)) && compiled.predicate(task))
+      .sort((a, b) => compiled.compare(a, b) || compareSavedFilterIdentity(a, b));
     const binding = digest(JSON.stringify([this.sessionId, snapshot.generation, snapshot.settingsSignature,
       query.filterSetId, query.scopePath, query.includeProperties, query.limit, localDate(now, provenance.timeZone), [...(pinned ?? [])].sort(),
     ])).slice(0, 24);

@@ -1,0 +1,910 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "paths-links-v4",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Asset.txt",
+    "Bases/anchor-view.base",
+    "Bases/ext-bare.base",
+    "Bases/ext-case.base",
+    "Bases/ext-dot.base",
+    "Bases/folder-boundary.base",
+    "Bases/merge-root.base",
+    "Bases/merge-view.base",
+    "Bases/name-case.base",
+    "Bases/name-with-extension.base",
+    "Bases/path-case.base",
+    "Bases/path-ne-nfc.base",
+    "Bases/path-ne-nfd.base",
+    "Bases/path-not-nfc.base",
+    "Bases/path-not-nfd.base",
+    "Bases/root-only.base",
+    "Bases/standalone-eq-nfc.base",
+    "Bases/standalone-eq-nfd.base",
+    "Bases/standalone-ne-nfc.base",
+    "Bases/standalone-ne-nfd.base",
+    "Bases/unicode-folder.base",
+    "Bases/unicode-nbsp-path.base",
+    "Bases/unicode-space-path.base",
+    "Café/Item.md",
+    "Comments.md",
+    "InlineHtml.md",
+    "ObjectProperties.md",
+    "Other.md",
+    "Probe.md",
+    "Projets/Alpha.md",
+    "Projets/Nested/Leaf.md",
+    "Projets2/alpha.md",
+    "Properties.md",
+    "Ready.md",
+    "Target.md",
+    "Unicode/Résumé NFC.md",
+    "Unicode/Solo/Café NFD.md"
+  ],
+  "notes": {
+    "Café/Item.md": {
+      "contentSha256": "0ba980fd0ce1ae81108db73a877c1d15e1857d2343ee66e0aac7956d30ba833e",
+      "frontmatter": {
+        "oracle": true,
+        "spelling": "NFD"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Comments.md": {
+      "contentSha256": "290ce4aeaf634c4a8168aa98894ddd1b8bd69a9c30adaff0af4e2f84fd5ba858",
+      "frontmatter": {},
+      "tags": [
+        "comment-tag"
+      ],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 10,
+              "offset": 10
+            }
+          },
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 14,
+              "offset": 14
+            },
+            "end": {
+              "line": 0,
+              "col": 30,
+              "offset": 30
+            }
+          },
+          "link": "HiddenInline",
+          "original": "[[HiddenInline]]",
+          "displayText": "HiddenInline"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 34,
+              "offset": 34
+            },
+            "end": {
+              "line": 0,
+              "col": 43,
+              "offset": 43
+            }
+          },
+          "link": "Other",
+          "original": "[[Other]]",
+          "displayText": "Other"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 1,
+              "col": 9,
+              "offset": 53
+            },
+            "end": {
+              "line": 1,
+              "col": 23,
+              "offset": 67
+            }
+          },
+          "link": "AfterStray",
+          "original": "[[AfterStray]]",
+          "displayText": "AfterStray"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 3,
+              "col": 0,
+              "offset": 69
+            },
+            "end": {
+              "line": 3,
+              "col": 14,
+              "offset": 83
+            }
+          },
+          "link": "AfterBlank",
+          "original": "[[AfterBlank]]",
+          "displayText": "AfterBlank"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 6,
+              "col": 0,
+              "offset": 88
+            },
+            "end": {
+              "line": 6,
+              "col": 15,
+              "offset": 103
+            }
+          },
+          "link": "HiddenBlock",
+          "original": "[[HiddenBlock]]",
+          "displayText": "HiddenBlock"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 7,
+              "col": 3,
+              "offset": 107
+            },
+            "end": {
+              "line": 7,
+              "col": 17,
+              "offset": 121
+            }
+          },
+          "link": "AfterBlock",
+          "original": "[[AfterBlock]]",
+          "displayText": "AfterBlock"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 9,
+              "col": 8,
+              "offset": 131
+            },
+            "end": {
+              "line": 9,
+              "col": 26,
+              "offset": 149
+            }
+          },
+          "link": "CrossLineFirst",
+          "original": "[[CrossLineFirst]]",
+          "displayText": "CrossLineFirst"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 10,
+              "col": 0,
+              "offset": 150
+            },
+            "end": {
+              "line": 10,
+              "col": 19,
+              "offset": 169
+            }
+          },
+          "link": "CrossLineSecond",
+          "original": "[[CrossLineSecond]]",
+          "displayText": "CrossLineSecond"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 10,
+              "col": 23,
+              "offset": 173
+            },
+            "end": {
+              "line": 10,
+              "col": 41,
+              "offset": 191
+            }
+          },
+          "link": "CrossLineThird",
+          "original": "[[CrossLineThird]]",
+          "displayText": "CrossLineThird"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 13,
+              "col": 0,
+              "offset": 196
+            },
+            "end": {
+              "line": 13,
+              "col": 17,
+              "offset": 213
+            }
+          },
+          "link": "UnclosedBlock",
+          "original": "[[UnclosedBlock]]",
+          "displayText": "UnclosedBlock"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Target.md": 1,
+        "Other.md": 1
+      },
+      "unresolved": {
+        "HiddenInline": 1,
+        "AfterStray": 1,
+        "AfterBlank": 1,
+        "HiddenBlock": 1,
+        "AfterBlock": 1,
+        "CrossLineFirst": 1,
+        "CrossLineSecond": 1,
+        "CrossLineThird": 1,
+        "UnclosedBlock": 1
+      }
+    },
+    "InlineHtml.md": {
+      "contentSha256": "b6a81b327cc4b80575617375ff12bf01fb6df235326a8c5e81acf3ba80e8356d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 8,
+              "offset": 8
+            },
+            "end": {
+              "line": 0,
+              "col": 21,
+              "offset": 21
+            }
+          },
+          "link": "PlainSpan",
+          "original": "[[PlainSpan]]",
+          "displayText": "PlainSpan"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 1,
+              "col": 5,
+              "offset": 34
+            },
+            "end": {
+              "line": 1,
+              "col": 15,
+              "offset": 44
+            }
+          },
+          "link": "InBold",
+          "original": "[[InBold]]",
+          "displayText": "InBold"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 9,
+              "offset": 60
+            },
+            "end": {
+              "line": 2,
+              "col": 24,
+              "offset": 75
+            }
+          },
+          "link": "SpanComment",
+          "original": "[[SpanComment]]",
+          "displayText": "SpanComment"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {
+        "PlainSpan": 1,
+        "InBold": 1,
+        "SpanComment": 1
+      }
+    },
+    "ObjectProperties.md": {
+      "contentSha256": "60706adc15c74486a0bdb21564b8c1c11ec308bc2ee37d19a753adc4fd2a6a11",
+      "frontmatter": {
+        "obj": {
+          "inner": "[[Target]]"
+        },
+        "objlist": [
+          {
+            "a": "[[Target]]"
+          }
+        ]
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "obj.inner",
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        },
+        {
+          "key": "objlist.0.a",
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        }
+      ],
+      "resolved": {
+        "Target.md": 2
+      },
+      "unresolved": {}
+    },
+    "Other.md": {
+      "contentSha256": "07b0049b98a06fc0ffb0d5a22f98ac2bc41ca9010dda5717be5c67320b47474a",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 0,
+              "offset": 9
+            },
+            "end": {
+              "line": 2,
+              "col": 9,
+              "offset": 18
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 4,
+              "col": 0,
+              "offset": 20
+            },
+            "end": {
+              "line": 4,
+              "col": 9,
+              "offset": 29
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 6,
+              "col": 0,
+              "offset": 31
+            },
+            "end": {
+              "line": 6,
+              "col": 16,
+              "offset": 47
+            }
+          },
+          "link": "Target",
+          "original": "[[Target|Shown]]",
+          "displayText": "Shown"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 2,
+        "Target.md": 1
+      },
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Projets/Alpha.md": {
+      "contentSha256": "bceda5d7fd53c301a860acab459c76fb8f029f7fe6a28b0e569d5f1fd4636684",
+      "frontmatter": {
+        "oracle": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Projets/Nested/Leaf.md": {
+      "contentSha256": "a2f34e5d10d638cb39cfa6c05ed39789b314f1f70e55608b99101483b8f5bcc6",
+      "frontmatter": {
+        "oracle": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Projets2/alpha.md": {
+      "contentSha256": "bd6b07a394d65e35bcbb28b82a38dd2989573993d128e2dc43b583afe5766ae0",
+      "frontmatter": {
+        "oracle": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Properties.md": {
+      "contentSha256": "1ad1b8eda772e8c8dcd1e1541bcb42219d39a8cf199e25c709061754a7836c2e",
+      "frontmatter": {
+        "single": "[[Target]]",
+        "multiple": "[[Target]], [[Other]]",
+        "surrounded": "prefix [[Target]] suffix",
+        "items": [
+          "[[Target]]",
+          "[[Other|alias]]",
+          "[[Target]], [[Other]]"
+        ],
+        "empty": "[[]]",
+        "embed": "![[Target]]",
+        "tags": [
+          "property-tag",
+          "nested/tag"
+        ],
+        "date": "2026-02-03",
+        "enabled": true,
+        "position": "center"
+      },
+      "tags": [
+        "body-tag",
+        "nested/tag",
+        "property-tag"
+      ],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "single",
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        },
+        {
+          "key": "multiple",
+          "link": "Target]], [[Other",
+          "original": "[[Target]], [[Other]]",
+          "displayText": "Target]], [[Other"
+        },
+        {
+          "key": "items.0",
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        },
+        {
+          "key": "items.1",
+          "link": "Other",
+          "original": "[[Other|alias]]",
+          "displayText": "alias"
+        },
+        {
+          "key": "items.2",
+          "link": "Target]], [[Other",
+          "original": "[[Target]], [[Other]]",
+          "displayText": "Target]], [[Other"
+        },
+        {
+          "key": "empty",
+          "link": "",
+          "original": "[[]]",
+          "displayText": ""
+        }
+      ],
+      "resolved": {
+        "Target.md": 2,
+        "Other.md": 1,
+        "Properties.md": 1
+      },
+      "unresolved": {
+        "Target]], [[Other": 2
+      }
+    },
+    "Ready.md": {
+      "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Target.md": {
+      "contentSha256": "a400399bd5f0dd9da434e5d4be7d428d79c3c46c634503bcfa3f114931bb6cb5",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Unicode/Résumé NFC.md": {
+      "contentSha256": "6c1750060f196c216a99d1d5a9391a1355744dcea979fecf6b9e901206fe6e3a",
+      "frontmatter": {
+        "spelling": "NFC-with-NBSP"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Unicode/Solo/Café NFD.md": {
+      "contentSha256": "6e679bf3d3ac06bbd93d52d585cdb422b8d8533272ea71a3afd8abc19df8db09",
+      "frontmatter": {
+        "spelling": "NFD-only"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/root-only.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md"
+      ]
+    },
+    {
+      "path": "Bases/path-ne-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/path-ne-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Café/Item.md",
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/path-not-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/path-not-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Café/Item.md",
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-eq-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/standalone-eq-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-ne-nfd.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/standalone-ne-nfc.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/unicode-folder.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/unicode-nbsp-path.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/unicode-space-path.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Unicode/Résumé NFC.md"
+      ]
+    },
+    {
+      "path": "Bases/path-case.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/name-case.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Projets/Alpha.md"
+      ]
+    },
+    {
+      "path": "Bases/name-with-extension.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/folder-boundary.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md"
+      ]
+    },
+    {
+      "path": "Bases/ext-bare.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Café/Item.md",
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/ext-dot.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/ext-case.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/merge-root.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Asset.txt",
+        "Bases/anchor-view.base",
+        "Bases/ext-bare.base",
+        "Bases/ext-case.base",
+        "Bases/ext-dot.base",
+        "Bases/folder-boundary.base",
+        "Bases/merge-root.base",
+        "Bases/merge-view.base",
+        "Bases/name-case.base",
+        "Bases/name-with-extension.base",
+        "Bases/path-case.base",
+        "Bases/path-ne-nfc.base",
+        "Bases/path-ne-nfd.base",
+        "Bases/path-not-nfc.base",
+        "Bases/path-not-nfd.base",
+        "Bases/root-only.base",
+        "Bases/standalone-eq-nfc.base",
+        "Bases/standalone-eq-nfd.base",
+        "Bases/standalone-ne-nfc.base",
+        "Bases/standalone-ne-nfd.base",
+        "Bases/unicode-folder.base",
+        "Bases/unicode-nbsp-path.base",
+        "Bases/unicode-space-path.base",
+        "Café/Item.md",
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/merge-view.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Café/Item.md",
+        "Comments.md",
+        "InlineHtml.md",
+        "ObjectProperties.md",
+        "Other.md",
+        "Probe.md",
+        "Projets/Alpha.md",
+        "Projets/Nested/Leaf.md",
+        "Projets2/alpha.md",
+        "Properties.md",
+        "Ready.md",
+        "Target.md",
+        "Unicode/Résumé NFC.md",
+        "Unicode/Solo/Café NFD.md"
+      ]
+    },
+    {
+      "path": "Bases/anchor-view.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Projets/Alpha.md"
+      ]
+    }
+  ],
+  "corpusDigest": "82454edfe5a21f6274c933cb49da9dc64c5f18bc8e620a39879becb4ca8b2fff",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

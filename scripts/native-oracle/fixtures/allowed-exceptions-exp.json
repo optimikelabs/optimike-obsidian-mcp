@@ -1,0 +1,108 @@
+[
+  {
+    "kind": "mismatch",
+    "surface": "markdown-inventory",
+    "scopes": [
+      "vault"
+    ],
+    "headless": [
+      "Cafe\u0301/Item.md",
+      "Caf\u00e9/Item.md",
+      "Comments.md",
+      "InlineHtml.md",
+      "ObjectProperties.md",
+      "Other.md",
+      "Probe.md",
+      "Projets/Alpha.md",
+      "Projets/Nested/Leaf.md",
+      "Projets2/alpha.md",
+      "Properties.md",
+      "Ready.md",
+      "Target.md",
+      "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
+      "Unicode/Solo/Cafe\u0301 NFD.md"
+    ],
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "note-content",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": "8432ec49fe4efe098b197088dfb289bd5b5c036659b3b5ee978690d2fa9d2689",
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter-key",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "Known path spelling difference on exp."
+  },
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/root-only.base#Rows",
+      "Bases/path-ne-nfc.base#Rows",
+      "Bases/path-ne-nfd.base#Rows",
+      "Bases/path-not-nfc.base#Rows",
+      "Bases/path-not-nfd.base#Rows",
+      "Bases/standalone-eq-nfd.base#Rows",
+      "Bases/standalone-eq-nfc.base#Rows",
+      "Bases/standalone-ne-nfd.base#Rows",
+      "Bases/standalone-ne-nfc.base#Rows",
+      "Bases/unicode-folder.base#Rows",
+      "Bases/unicode-nbsp-path.base#Rows",
+      "Bases/unicode-space-path.base#Rows",
+      "Bases/path-case.base#Rows",
+      "Bases/name-case.base#Rows",
+      "Bases/name-with-extension.base#Rows",
+      "Bases/folder-boundary.base#Rows",
+      "Bases/ext-bare.base#Rows",
+      "Bases/ext-dot.base#Rows",
+      "Bases/ext-case.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows",
+      "Bases/anchor-view.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "These persisted views require Desktop on exp."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-row-selector",
+    "scopes": [
+      null
+    ],
+    "reason": "row-selector-absent",
+    "rationale": "Persisted Bases require Desktop and this build has no governed selector adapter."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "base-frontmatter",
+    "scopes": [
+      null
+    ],
+    "reason": "base_query_requires_obsidian",
+    "rationale": "Persisted Bases require Desktop and this build has no governed selector adapter."
+  }
+]

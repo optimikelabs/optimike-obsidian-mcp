@@ -1,0 +1,30 @@
+name: Generated native oracle replay
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/native-oracle/**'
+      - 'src/**'
+      - 'package-lock.json'
+      - '.github/workflows/native-oracle-fuzz.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node --test scripts/native-oracle/fuzz/fuzz.test.mjs
+      - run: node scripts/native-oracle/fuzz/campaign.mjs --replay --check --dist dist --seed 1729 --seed 2718

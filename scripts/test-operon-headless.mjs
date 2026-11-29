@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { withOperonClient, callOperon, runParity, compareTasks, compareConfigurations, parityHasUnexpectedDifferences } from "./operon-headless-parity.mjs";
+import { withOperonClient, callOperon, runParity, compareTasks, compareConfigurations, groupSavedFilterTasks, parityHasUnexpectedDifferences } from "./operon-headless-parity.mjs";
 import { OperonCapabilitiesSchema } from "../dist/services/operon/contract.js";
 
 const root = await mkdtemp(path.join(tmpdir(), "test-operon-headless-"));
@@ -50,7 +50,8 @@ const dynamicFilter = {
   rootGroup: { logic: "all", children: [{ fieldType: "date", field: "dateDue", operator: "after", value: "{{today}}" }] },
 };
 const groupedFilter = { ...dueFilter, id: "fixture-grouped", name: "Grouped filter", groupBy: "priority" };
-const filters = [dueFilter, runtimeFilter, dynamicFilter, groupedFilter];
+const indexOrderFilter = { ...dueFilter, id: "fixture-index-order", rootGroup: { logic: "all", children: [] } };
+const filters = [dueFilter, indexOrderFilter, runtimeFilter, dynamicFilter, groupedFilter];
 const priority = { id: "pr_a", label: "A", color: null, description: null };
 const mapping = { canonicalKey: "status", visiblePropertyName: "État", type: "text", sync: "yes", enabled: true, isSystem: true, isInternal: false };
 const virtualMappings = [
@@ -113,6 +114,8 @@ const capabilities = OperonCapabilitiesSchema.parse({
   status: true, configuration: true, list: true, get: true, query: true, validate: true, finder: true, relationships: true, filterQuery: true,
   create: false, update: false, convert: false, transition: false,
 });
+// Desktop keeps index insertion order within the missing-due-date group.
+const desktopIndexOrder = [expected[4], expected[3], expected[2], expected[1], expected[0]];
 const live = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -120,7 +123,11 @@ const live = createServer(async (req, res) => {
   const edge = (sourceOperonId, kind, targetOperonId) => ({ sourceOperonId, kind, targetOperonId });
   const rows = expected.map(task => ({ task: { identity: { operonId: task.operonId } } }));
   const native = (operation, result) => ({ ...envelope, source: "operon-live", operation, result });
-  const filtered = [expected.find(task => task.operonId === "root001"), expected.find(task => task.operonId === "child01")];
+  const indexOrder = body.filterSetId === indexOrderFilter.id;
+  const filtered = indexOrder ? desktopIndexOrder : [expected[4], expected[0]];
+  const offset = Number(body.cursor ?? 0);
+  const filterPage = filtered.slice(offset, offset + Math.min(body.limit ?? 100, indexOrder ? 2 : 100));
+  const next = offset + filterPage.length;
   const data = req.url.endsWith("/tasks/query") ? {
     ...envelope, source: "operon-live", cursor: "0", hasMore: false, tasks: expected,
     count: expected.length, total: expected.length,
@@ -137,8 +144,9 @@ const live = createServer(async (req, res) => {
         derived: [edge("child02", "ancestor", "child01")], inferred: [],
       },
     }) : req.url.endsWith("/tasks/filter") ? {
-      ...envelope, source: "operon-live", cursor: "0", hasMore: false,
-      tasks: filtered, count: filtered.length, total: filtered.length,
+      ...envelope, source: "operon-live", cursor: String(offset), hasMore: next < filtered.length,
+      ...(next < filtered.length ? { nextCursor: String(next) } : {}),
+      tasks: filterPage, count: filterPage.length, total: filtered.length,
     } : req.url.endsWith("/validate") ? {
     ...envelope, source: "operon-runtime", taskCount: expected.length, summary: { P0: 0, P1: 0, P2: 0 }, violations: [],
   } : req.url.endsWith("/configuration") ? {
@@ -218,7 +226,8 @@ try {
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_find_tasks: { equal: 1, different: 0, unavailable: 0 },
           operon_get_relationships: { equal: 2, different: 0, unavailable: 0 },
-          operon_query_saved_filter: { equal: 1, different: 0, unavailable: 3 },
+          operon_query_saved_filter: { equal: 2, different: 0, unavailable: 3 },
+          operon_query_saved_filter_determinism: { equal: 2, different: 0, unavailable: 3 },
         });
         const health = await callOperon(fs, "operon_status");
         assert.doesNotThrow(() => new Intl.DateTimeFormat("en", { timeZone: health.timeZone }));
@@ -342,7 +351,7 @@ try {
   assert.equal(projectFilesystemTask(decoded[0], "Retained.md", { mtime: recentMtime }, cfg, "Europe/Paris").dates.modified, null);
   assert.equal(projectFilesystemTask(rawFile, "Clock.md", { mtime: 1 }, cfg).dates.created, null);
   assert.equal(clock.plainCheckboxProgress, undefined);
-  const { compileSavedFilter } = await import("../dist/services/operon/filesystemFilters.js");
+  const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder } = await import("../dist/services/operon/filesystemFilters.js");
   const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
   const folders = compileSavedFilter(filterSpec(
     { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "\\Program\\ACTIVE\\" },
@@ -368,6 +377,43 @@ try {
   }, null, cfg, new Date()).compare;
   assert.deepEqual([...statusTasks].sort(byStatus("asc")), [openStatus, activeStatus, unconfigured2, unconfigured10, emptyStatus]);
   assert.deepEqual([...statusTasks].sort(byStatus("desc")), [activeStatus, openStatus, unconfigured10, unconfigured2, emptyStatus]);
+  const compareDue = compileSavedFilterOrder(dueFilter, cfg);
+  const groups = groupSavedFilterTasks(desktopIndexOrder, compareDue);
+  assert.deepEqual(groups, [["child02", "child03", "child04", "root001"], ["child01"]]);
+  assert.notDeepEqual(groupSavedFilterTasks([expected[0], ...desktopIndexOrder.slice(0, -1)], compareDue), groups);
+  assert.notDeepEqual(groupSavedFilterTasks(desktopIndexOrder.slice(1), compareDue), groups);
+  const compareFullOrder = (a, b) => compareDue(a, b) || compareSavedFilterIdentity(a, b);
+  for (const line of [null, 4]) {
+    const nfc = { ...clock, path: "Caf\u00e9.md", line, operonId: "dup0001" };
+    const nfd = { ...nfc, path: "Cafe\u0301.md" };
+    for (const tasks of [[nfc, nfd], [nfd, nfc]]) {
+      assert.deepEqual(tasks.sort(compareFullOrder).map(task => task.path), [nfd.path, nfc.path]);
+    }
+  }
+  // The raw spelling only participates after the Operon ID.
+  const sameLine = { ...clock, line: 6, path: "e\u0301.md", operonId: "ident02" };
+  const anotherId = { ...sameLine, path: "\u00e9.md", operonId: "ident01" };
+  assert.equal(compareSavedFilterIdentity(sameLine, anotherId), 1);
+  assert.equal(compareSavedFilterIdentity(anotherId, sameLine), -1);
+
+  const witnessPaths = ["a.md", "B.md", "\u00e9.md", "e\u0301x.md", "z.md"];
+  const witness = Array.from({ length: 60 }, (_, i) => ({
+    ...clock, path: witnessPaths[i % witnessPaths.length], line: i % 3 ? 1 + (i % 7) : null,
+    operonId: "id" + i, fields: { dateDue: i % 4 ? "2099-01-0" + (i % 2 + 1) : "" },
+  }));
+  const ordered = [...witness].sort(compareFullOrder);
+  const orderedIds = ordered.map(task => task.operonId);
+  assert.deepEqual([...new Set(ordered.map(task => task.fields.dateDue))], ["", "2099-01-01", "2099-01-02"]);
+  let seed = 260;
+  for (let permutation = 0; permutation < 200; permutation++) {
+    const shuffled = [...witness];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = Math.floor(seed / 0x100000000 * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    assert.deepEqual(shuffled.sort(compareFullOrder).map(task => task.operonId), orderedIds);
+  }
   const week = filterSpec({ fieldType: "date", field: "dateDue", operator: "thisWeek" });
   const midnight = new Date("2026-01-04T23:30:00Z");
   const monday = { ...clock, fields: { dateDue: "2026-01-05" } };
@@ -391,6 +437,96 @@ try {
   await assert.rejects(building.getTask({ operonId: "child01" }), error =>
     error.details.reasonCode === "operon_filesystem_cache_partial");
   assert.deepEqual(await building.configurationReadiness(), { configured: true });
+  // The same tied group crosses pages with both cold cache insertion orders
+  // and after SQLite reloads the metadata in path order.
+  const tieFilter = { ...dueFilter, id: "fixture-ties",
+    rootGroup: { logic: "all", children: [
+      { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "Ties" },
+    ] },
+  };
+  const paths = ["/Ties/A.md", "/Ties/z.md", "/Ties/e\u0301.md"];
+  const tied = id => "- [ ] Fixture {{operonId:: " + id + "}} {{dateDue:: 2099-02-03}}";
+  await mkdir(path.join(vault, "Ties"));
+  await Promise.all([
+    writeFile(configurationFile, JSON.stringify({ ...pluginData, views: { filters: {
+      filterIds: [tieFilter.id], itemsById: { [tieFilter.id]: tieFilter },
+    } } })),
+    writeFile(path.join(vault, paths[0].slice(1)),
+      ["---", "operonId: tfile01", "dateDue: 2099-02-03", "---", "", tied("tline06"),
+        "", "", "", "", "", tied("tline12")].join("\n")),
+    writeFile(path.join(vault, paths[1].slice(1)),
+      tied("tlatin1") + "\n- [ ] Earlier {{operonId:: tearly1}} {{dateDue:: 2099-02-01}}"),
+    writeFile(path.join(vault, paths[2].slice(1)), tied("tdecomp")),
+  ]);
+  const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/index.js");
+  const { config } = await import("../dist/config/index.js");
+  const originalCacheConfig = {
+    obsidianSharedCacheDbPath: config.obsidianSharedCacheDbPath,
+    obsidianCacheSource: config.obsidianCacheSource,
+    obsidianCacheConcurrency: config.obsidianCacheConcurrency,
+  };
+  Object.assign(config, { obsidianCacheSource: "filesystem", obsidianCacheConcurrency: 8 });
+  const expectedPages = [["tearly1", "tfile01"], ["tline06", "tline12"], ["tlatin1", "tdecomp"]];
+  const readPages = async cache => {
+    const service = new FilesystemOperonService(cache);
+    const pages = [];
+    let cursor;
+    do {
+      const page = await service.querySavedFilter({ filterSetId: tieFilter.id, limit: 2, cursor });
+      assert.equal(page.total, 6);
+      pages.push(page.tasks.map(task => task.operonId));
+      assert.ok(pages.length <= 3);
+      cursor = page.hasMore ? page.nextCursor : undefined;
+      assert.equal(Boolean(cursor), page.hasMore);
+    } while (cursor);
+    return pages;
+  };
+  try {
+    const runs = [];
+    for (const [index, order] of [paths, [...paths].reverse()].entries()) {
+      config.obsidianSharedCacheDbPath = path.join(root, "ties-" + index + ".sqlite");
+      const cold = new VaultCacheService();
+      const read = cold.readCacheRow.bind(cold);
+      const turns = order.map(() => Promise.withResolvers());
+      turns[0].resolve();
+      let timedOut = false;
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        for (const turn of turns) turn.resolve();
+      }, 10_000).unref();
+      cold.readCacheRow = async (file, ...args) => {
+        const row = await read(file, ...args);
+        const step = order.indexOf(file);
+        if (step < 0) return row;
+        await turns[step].promise;
+        // Let the caller insert this row before releasing the next read.
+        setImmediate(() => turns[step + 1]?.resolve());
+        return row;
+      };
+      try {
+        await cold.buildVaultCache();
+        assert.equal(timedOut, false, "the controlled reads all completed");
+        assert.equal(cold.isReady(), true);
+        assert.deepEqual(cold.getEntriesByPrefix("/Ties/").map(entry => entry.path), order);
+        runs.push(await readPages(cold));
+      } finally {
+        clearTimeout(deadline);
+        await cold.close();
+      }
+    }
+    const reopened = new VaultCacheService();
+    try {
+      assert.equal(reopened.isReady(), true);
+      assert.deepEqual(reopened.getEntriesByPrefix("/Ties/").map(entry => entry.path), [...paths].sort());
+      runs.push(await readPages(reopened));
+    } finally {
+      await reopened.close();
+    }
+    assert.deepEqual(runs, [expectedPages, expectedPages, expectedPages]);
+  } finally {
+    Object.assign(config, originalCacheConfig);
+  }
+
   await writeFile(configurationFile, JSON.stringify({ language: "en" }), "utf8");
   assert.deepEqual(await building.configurationReadiness(), { configured: false, degraded: true });
   const { VaultFileService } = await import("../dist/services/vaultFileService.js");
