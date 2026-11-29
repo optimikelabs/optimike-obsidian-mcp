@@ -265,7 +265,7 @@ test('filesystem links preserve observations and reconcile edits, destination am
    ['link','ada#Life','Notes/People/Ada.md','Lovelace',null],
    ['embed','../B/Shared','B/Shared.md',null,null],
    ['link','../Space Name.md#Shown Here','Space Name.md','encoded',null],
-   ['link','#Local','Notes/Source.md',null,null],
+   ['link','#Local','Notes/Source.md','Local',null],
    ['link','Shared','A/Shared.md',null,null],
    ['link','Gone#a',null,'Gone > a',null],
    ['link','Gone#b',null,'Gone > b',null],

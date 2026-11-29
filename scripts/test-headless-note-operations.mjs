@@ -266,7 +266,7 @@ try {
     const relocated = await lifecycle("move", "apply", relatives, "relative-links");
     assert.equal(relocated.graph_postflight, "verified");
     assert.equal(await read("New/Moved.md"), "[label](../Reader/Sib.md) [[../Reader/Sib]] [[Moved#^b1]] [[#^b1]]");
-    assert.match(await read("Reader/Mover references.md"), /text \[\[Moved#\^b1\]\]/);
+    assert.match(await read("Reader/Mover references.md"), /text \[\[Mover#\^b1\]\]/);
     assert((await read("Reader/Mover references.md")).includes("| [[Moved\\|alias]] | y |"));
     assert((await read("Reader/Mover references.md")).includes("[[Moved|keep %% private %% label]]"));
     await put("Reader/Moved.md", "new candidate introduced outside the journal");
