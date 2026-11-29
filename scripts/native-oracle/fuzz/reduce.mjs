@@ -79,6 +79,27 @@ export async function minimize(initial, mismatch, evaluate) {
       partitions = Math.min(whole.length, partitions * 2);
     }
   }
+  // Try a focused vault first, then verify every accepted deletion. This
+  // avoids starting Desktop repeatedly for files unrelated to a row or link.
+  const scopedPath = mismatch.scope?.split("#Rows")[0];
+  const paths = new Set([scopedPath]);
+  const pathSet = ["markdown-inventory", "base-row-selector"].includes(mismatch.surface);
+  if (pathSet) {
+    for (const [left, right] of [[mismatch.native, mismatch.headless], [mismatch.headless, mismatch.native]]) {
+      for (const path of left) if (!right.includes(path)) paths.add(path);
+    }
+  }
+  if (mismatch.surface === "backlinks") {
+    for (const path of [...Object.keys(mismatch.native), ...Object.keys(mismatch.headless)]) paths.add(path);
+  }
+  const focused = groups.flatMap(({ id, parts }) => {
+    const normalized = id.normalize("NFC");
+    const keep = paths.has(id) || paths.has(normalized) || paths.has(normalized.replaceAll("\u00a0", " "));
+    if (!keep) return [id];
+    return pathSet && id !== scopedPath ? parts : [];
+  });
+  if (focused.length) await remove(focused);
+
   // A smaller field/block set can make a previously needed document redundant.
   let previous;
   do {

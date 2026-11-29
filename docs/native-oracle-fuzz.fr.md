@@ -24,7 +24,7 @@ La sortie va dans un nouveau dossier. Chaque graine conserve sa capture, son rap
 
 Le réducteur recapture dans Desktop et rejoue chaque candidat. Il supprime des fichiers, des groupes de propriétés YAML, des blocs Markdown et des clauses Bases en préservant le même écart. Le résultat est minimal pour des suppressions unitaires dans cette grammaire. Les deux notes témoins restent fixes. Une combinaison différente de suppressions peut donner un coffre plus petit. Rejouer un cas enregistré avec `replay.mjs --input FICHIER --capture FICHIER --dist DOSSIER`.
 
-`--capture-only` produit le rapport brut sans réduction. `--seed-captures --seed-catalog DOSSIER` réutilise les captures des graines entières. Le réducteur recapture toujours les candidats plus petits distincts.
+`--capture-only` produit le rapport brut sans réduction. `--seed-captures --seed-catalog DOSSIER` réutilise les captures des graines entières. Le réducteur recapture toujours les candidats plus petits distincts. Utiliser `--resume` avec le même dossier de sortie pour rejouer les cas enregistrés et poursuivre la réduction. Un changement du replay bloque la reprise.
 
 ## Mutations et CI
 

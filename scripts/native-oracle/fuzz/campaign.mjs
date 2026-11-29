@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,10 @@ const launcher = fileURLToPath(new URL("../capture.mjs", import.meta.url));
 const fixtures = fileURLToPath(new URL("../fixtures/fuzz/", import.meta.url));
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const json = (path, data) => writeFile(path, JSON.stringify(data, null, 2) + "\n", { flag: "wx" });
+const exists = (path) => access(path).then(() => true, (error) => {
+  if (error.code === "ENOENT") return false;
+  throw error;
+});
 
 function seeds(values) {
   const result = (values.seed ?? []).map((input) => {
@@ -60,9 +64,12 @@ async function campaign(options) {
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await mkdir(resolve(options.out));
+    if (!options.resume) await mkdir(resolve(options.out));
+    else await access(resolve(options.out));
     const output = resolve(options.out);
-    const summary = [];
+    const summaryPath = join(output, "summary.json");
+    const summary = options.resume && await exists(summaryPath)
+      ? JSON.parse(await readFile(summaryPath, "utf8")) : [];
     for (const seed of selected) {
       if (abort.signal.aborted) throw abort.signal.reason;
       const memo = new Map();
@@ -89,29 +96,49 @@ async function campaign(options) {
       const observation = await evaluate(initial);
       const { report } = observation;
       const seedPath = join(output, "seed-" + seed);
-      await mkdir(seedPath);
-      await json(join(seedPath, "input.json"), initial);
-      await writeFile(join(seedPath, "native.json"), await readFile(observation.capture), { flag: "wx" });
-      await json(join(seedPath, "report.json"), report);
+      const existing = options.resume && await exists(seedPath);
+      if (existing) {
+        const previous = JSON.parse(await readFile(join(seedPath, "report.json"), "utf8"));
+        if (JSON.stringify(previous) !== JSON.stringify(report)) throw new Error("Cannot resume after replay drift for seed " + seed);
+      } else {
+        await mkdir(seedPath);
+        await json(join(seedPath, "input.json"), initial);
+        await writeFile(join(seedPath, "native.json"), await readFile(observation.capture), { flag: "wx" });
+        await json(join(seedPath, "report.json"), report);
+      }
       const cases = [];
       const unique = new Map(targetMismatches(report).map((row) => [difference(row), row]));
       for (const [signature, mismatch] of unique) {
         const name = mismatch.surface + "-" + sha(signature).slice(0, 12);
         if (options["capture-only"]) break;
-        const { spec, result } = await minimize(initial, mismatch, evaluate);
-        const observed = targetMismatches(result.report).find((row) => difference(row) === signature);
         const path = join(seedPath, name);
-        await mkdir(path);
-        await json(join(path, "input.json"), spec);
-        await writeFile(join(path, "native.json"), await readFile(result.capture), { flag: "wx" });
-        await json(join(path, "mismatch.json"), observed);
+        let observed;
+        if (existing && await exists(path)) {
+          const { report } = await runReplay({
+            ...options, input: join(path, "input.json"), capture: join(path, "native.json"), scratch,
+          });
+          counters.replayed++;
+          observed = targetMismatches(report).find((row) => difference(row) === signature);
+          if (!observed) throw new Error("Saved case no longer reproduces: " + name);
+          console.log("Seed " + seed + ": verified saved case " + name);
+        } else {
+          const { spec, result } = await minimize(initial, mismatch, evaluate);
+          observed = targetMismatches(result.report).find((row) => difference(row) === signature);
+          await mkdir(path);
+          await json(join(path, "input.json"), spec);
+          await writeFile(join(path, "native.json"), await readFile(result.capture), { flag: "wx" });
+          await json(join(path, "mismatch.json"), observed);
+          console.log("Seed " + seed + ": reduced " + name);
+        }
         cases.push({ name, severity: observed.severity, surface: observed.surface, scope: observed.scope });
-        console.log("Seed " + seed + ": reduced " + name);
       }
-      summary.push({ seed, cases, mismatches: unique.size, ...counters,
+      const entry = { seed, cases, mismatches: unique.size, ...counters,
         legacyQueryDifferences: report.mismatches.length - targetMismatches(report).length,
-        refusals: report.refusals, unavailable: report.unavailable });
-      await writeFile(join(output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+        refusals: report.refusals, unavailable: report.unavailable };
+      const previous = summary.findIndex((row) => row.seed === seed);
+      if (previous === -1) summary.push(entry);
+      else summary[previous] = entry;
+      await writeFile(summaryPath, JSON.stringify(summary, null, 2) + "\n");
     }
   } finally {
     process.removeListener("SIGINT", cancel);
@@ -140,7 +167,7 @@ try {
     seed: { type: "string", multiple: true }, dist: { type: "string" }, selector: { type: "string" },
     "selector-dist": { type: "string" }, out: { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
     "seed-catalog": { type: "string" }, "seed-captures": { type: "boolean" }, "capture-only": { type: "boolean" },
-    replay: { type: "boolean" }, check: { type: "boolean" },
+    replay: { type: "boolean" }, check: { type: "boolean" }, resume: { type: "boolean" },
   } });
   if (!values.dist) throw new Error("Give --dist for the built runtime");
   if (values.replay) await replaySeeds({ ...values, scratch: join(homedir(), "tmp") });

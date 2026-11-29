@@ -22,7 +22,7 @@ Append `--xvfb-root DIRECTORY` for portable Xvfb and `--selector-dist DIRECTORY`
 
 Reduction recaptures Desktop and replays every candidate. It deletes files, YAML property groups, Markdown blocks and Base clauses while preserving the same surface, case and difference. Each result is minimal for single deletions in this grammar. The two readiness notes remain fixed for capture. A different combination of deletions may yield a smaller case. To reproduce a saved case without Desktop, pass its input and capture to `replay.mjs --input FILE --capture FILE --dist DIRECTORY`.
 
-Use `--capture-only` to inspect the raw campaign before reduction. To reuse already captured full seeds, use `--seed-captures --seed-catalog DIRECTORY`. Reduction still captures fresh Desktop results for every distinct smaller input.
+Use `--capture-only` to inspect the raw campaign before reduction. To reuse already captured full seeds, use `--seed-captures --seed-catalog DIRECTORY`. Reduction still captures fresh Desktop results for every distinct smaller input. Pass `--resume` with the same output directory to replay saved cases and continue reducing the rest. Replay drift blocks reuse.
 
 ## Mutation measurement and CI
 
