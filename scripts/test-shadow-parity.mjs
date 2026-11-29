@@ -135,6 +135,9 @@ try {
   await mkdir(path.join(probeVault, ".obsidian", "nested"), { recursive: true });
   await mkdir(linkTarget);
   await symlink(linkTarget, path.join(probeVault, "linked"), process.platform === "win32" ? "junction" : "dir");
+  const bootstrap = new URL("../dist/services/shadowParity/workerBootstrap.js", import.meta.url);
+  const earlyEntry = path.join(probeVault, "early-sqlite.mjs");
+  await writeFile(earlyEntry, `import "node:sqlite";\nawait import(${JSON.stringify(bootstrap.href)});\n`);
   const probeBefore = await vaultFingerprint(probeVault);
   const workerFlags = [permission, "--allow-fs-read=" + project, "--allow-fs-read=" + probeVault];
   const workerEnv = {
@@ -149,6 +152,14 @@ try {
     await promisify(execFile)(process.execPath, [
       ...workerFlags, fileURLToPath(new URL("./test-support/shadow-sqlite-native.mjs", import.meta.url)),
     ], { cwd: probeVault, env: workerEnv });
+  }
+  const earlySqlite = "data:text/javascript," + encodeURIComponent('import "node:sqlite";');
+  for (const entry of [["--import", earlySqlite, fileURLToPath(bootstrap)], [earlyEntry]]) {
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [...workerFlags, ...entry],
+        { cwd: probeVault, env: { ...workerEnv, MCP_SHADOW_INTERNAL_FIXTURE: "1" } }),
+      error => error.code === 78 && /SQLite guard must load before other modules/u.test(error.stderr),
+    );
   }
   assert.deepEqual(await vaultFingerprint(probeVault), probeBefore);
   assert.deepEqual(await readdir(linkTarget), []);
@@ -255,7 +266,11 @@ try {
     if (tool === "obsidian_global_search") {
       assert.notEqual(sample.argumentsHash, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
     }
-    await appendShadowRecord(privacyJournal, sample, 750);
+    await appendShadowRecord(privacyJournal, {
+      ...sample,
+      unexpectedPayload: sensitive.live,
+      replica: { ...sample.replica, unexpectedPayload: sensitive.frontmatter },
+    }, 750);
   }
   const sharedFiles = (await readdir(privacyJournal)).filter(name => name.endsWith(".jsonl")).sort();
   assert.deepEqual(sharedFiles, ["shadow.1.jsonl", "shadow.jsonl"]);

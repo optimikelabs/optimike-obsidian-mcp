@@ -133,4 +133,4 @@ class DatabaseSync {
 Object.defineProperty(sqlite, "DatabaseSync", { value: DatabaseSync });
 Object.defineProperty(sqlite, "backup", { value: denied });
 syncBuiltinESMExports();
-Object.defineProperty(globalThis, Symbol.for("optimike.shadow.sqlite-guard"), { value: true });
+export { DatabaseSync as guardedDatabase };

@@ -257,7 +257,9 @@ SQLite has its own protections because its native file I/O falls outside
 Node's filesystem permission checks. A guard loads before the read services,
 opens only `:memory:` connections, keeps temporary storage in memory, and
 blocks SQL for attachment, detachment, vacuuming, extensions and unrestricted
-PRAGMAs. It disables file backups and extension loading. SQLite's authorizer
+PRAGMAs. Startup refuses unexpected Node preloads or earlier SQLite loading
+and checks the guarded SQLite export before opening the read services.
+The guard disables file backups and extension loading. SQLite's authorizer
 also denies `ATTACH`, `DETACH` and PRAGMAs outside the same allowlist. The
 guard enables SQLite defensive mode and sets the attachment limit to zero
 when the runtime exposes those controls (both are active on Node 24.17).

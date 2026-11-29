@@ -260,6 +260,8 @@ Les accès disque natifs de SQLite échappent aux contrôles de fichiers de Node
 Une garde chargée avant les services de lecture limite SQLite aux bases
 `:memory:`, garde ses données temporaires en mémoire, filtre les instructions
 SQL et désactive les sauvegardes sur disque et le chargement d’extensions.
+Le démarrage refuse les préchargements Node inattendus ou un chargement
+préalable de SQLite, puis vérifie l’export gardé avant les services de lecture.
 L’autorisateur SQLite refuse `ATTACH`, `DETACH` et les PRAGMA hors liste blanche.
 La garde active aussi le mode défensif et fixe à zéro la limite de bases
 attachées quand le runtime les expose. Les deux sont actifs sous Node 24.17.

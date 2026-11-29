@@ -5,7 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
-import { maxPayloadBytes, shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
+import {
+  maxPayloadBytes, shadowStartupOrderError, shadowStartupOrderExitCode,
+  shadowTools, unknownReplica, type ShadowJob, type ShadowRecord,
+} from "./contract.js";
 
 type Settings = {
   vault: string;
@@ -87,14 +90,16 @@ export class ShadowRunner {
     const child = spawn(process.execPath, [
       permission, "--max-old-space-size=384",
       ...readableRoots.map(root => "--allow-fs-read=" + root),
-      "--import", new URL("./sqliteGuard.js", import.meta.url).href,
-      fileURLToPath(new URL("./worker.js", import.meta.url)),
+      fileURLToPath(new URL("./workerBootstrap.js", import.meta.url)),
     ], {
       env: {
         // Windows requires SystemRoot for platform services. Pass no credentials.
         SystemRoot: process.env.SystemRoot,
         TZ: process.env.TZ,
-        ...this.settings.env,
+        OBSIDIAN_VAULT_EXCLUDE_PATTERNS: this.settings.env?.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
+        OBSIDIAN_SYNC_HEARTBEAT_FILE: this.settings.env?.OBSIDIAN_SYNC_HEARTBEAT_FILE,
+        OBSIDIAN_CACHE_CONCURRENCY: this.settings.env?.OBSIDIAN_CACHE_CONCURRENCY,
+        OPERON_TIMEZONE: this.settings.env?.OPERON_TIMEZONE,
         MCP_SHADOW_INTERNAL_WORKER: "1",
         MCP_SHADOW_INTERNAL_FIXTURE: this.syntheticFixture ? "1" : undefined,
         OBSIDIAN_RUNTIME_MODE: "headless-readonly",
@@ -112,7 +117,10 @@ export class ShadowRunner {
       try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); }
       catch { /* scheduling priority is advisory across platforms */ }
     }
-    child.on("exit", () => { if (this.worker === child) this.worker = undefined; });
+    child.on("exit", code => {
+      if (this.worker === child) this.worker = undefined;
+      if (code === shadowStartupOrderExitCode) process.stderr.write(shadowStartupOrderError + "\n");
+    });
     child.unref();
     child.channel?.unref();
     return child;
@@ -174,7 +182,11 @@ export class ShadowRunner {
         const paths = record.categories.includes("agreement") || this.settings.paths === "omit"
           ? [] : record.paths.slice(0, 4).map(path =>
             this.settings.paths === "clear" ? path : authenticate("path", path));
-        finish({ ...record, paths, at, argumentsHash });
+        finish({
+          at, tool: job.tool, argumentsHash, paths,
+          categories: record.categories, comparable: record.comparable,
+          reason: record.reason, replica: record.replica,
+        });
       };
       const deadline = setTimeout(() => {
         if (cancelled) return;

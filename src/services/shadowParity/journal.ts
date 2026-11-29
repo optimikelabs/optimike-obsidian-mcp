@@ -148,8 +148,19 @@ async function recoveryCount(directory: string) {
 }
 
 export async function appendShadowRecord(directory: string, record: ShadowRecord, limit = maxJournalBytes) {
-  const line = JSON.stringify({ ...record,
+  const line = JSON.stringify({
+    at: record.at,
+    tool: record.tool,
+    argumentsHash: record.argumentsHash,
     paths: record.categories.includes("agreement") ? [] : record.paths.slice(0, 4),
+    categories: record.categories,
+    comparable: record.comparable,
+    reason: record.reason,
+    replica: {
+      lastRefreshAt: record.replica.lastRefreshAt,
+      upstreamSync: record.replica.upstreamSync,
+      lagMsUpperBound: record.replica.lagMsUpperBound,
+    },
   }) + "\n";
   if (Buffer.byteLength(line) > limit) return;
   const lease = await journalLease(directory);

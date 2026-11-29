@@ -15,11 +15,17 @@ import { readUpstreamSync } from "../upstreamSyncEvidence.js";
 import { publicMcpToolErrorPayload } from "../../utils/internal/errorHandler.js";
 import { McpError } from "../../types-global/errors.js";
 import { compareShadow, isExplicitRefusal, object, parseToolResult, shadowArgumentPaths, taskIdentity } from "./compare.js";
-import { shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
+import {
+  shadowStartupOrderError, shadowStartupOrderExitCode, shadowTools, unknownReplica,
+  type ShadowJob, type ShadowRecord,
+} from "./contract.js";
 
+if (!Reflect.get(globalThis, Symbol.for("optimike.shadow.sqlite-guard"))) {
+  process.stderr.write(shadowStartupOrderError + "\n");
+  process.exit(shadowStartupOrderExitCode);
+}
 if (process.env.MCP_SHADOW_INTERNAL_WORKER !== "1" || !process.send ||
     !process.permission || process.permission.has("fs.write") ||
-    !Reflect.get(globalThis, Symbol.for("optimike.shadow.sqlite-guard")) ||
     process.env.OBSIDIAN_SHARED_CACHE_DB_PATH !== ":memory:") process.exit(1);
 
 type Measurement = Omit<ShadowRecord, "argumentsHash" | "at" | "tool">;

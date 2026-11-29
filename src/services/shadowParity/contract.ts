@@ -35,3 +35,6 @@ export const unknownReplica: ShadowRecord["replica"] = {
 };
 
 export const maxPayloadBytes = 512 * 1024;
+
+export const shadowStartupOrderError = "Shadow parity cannot start: the SQLite guard must load before other modules.";
+export const shadowStartupOrderExitCode = 78;
