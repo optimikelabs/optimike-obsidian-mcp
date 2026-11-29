@@ -30,15 +30,14 @@ const jobs = [];
 const delegatedGates = [
   { script: "test-agentgateway-compatibility.mjs", owner: "MCP 2026 dual-stack / gateway (Linux)" },
   { script: "test-tool-routing-scorer.mjs", owner: "P6 Tool Routing Evaluation / Linux" },
+  { script: "test-operon-scheduling-review.mjs", owner: "Generated native oracle replay / generated-replay (Linux)" },
 ];
 if (mode === "all") {
   for (const file of (await readdir("scripts"))
     .filter((f) => /^test-.*\.mjs$/.test(f) && !modern.includes(f))
     .sort()) {
-    // Match the repository's existing ownership: gateway and the expensive
-    // clean-checkout scorer have one authoritative Linux gate. The scorer's
-    // many nested npm installs exceed this runner's per-script budget and are
-    // intentionally not duplicated on Windows (see the existing P6 workflow).
+    // Dedicated gates provide arguments, services or budgets that this
+    // argument-free matrix cannot reproduce.
     if (delegatedGates.some(gate => gate.script === file)) continue;
     jobs.push({ label: file, file, env: { MCP_PROTOCOL_MODE: "legacy" } });
   }
