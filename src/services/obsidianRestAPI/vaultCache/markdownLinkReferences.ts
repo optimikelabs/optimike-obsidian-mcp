@@ -11,7 +11,6 @@ export type MarkdownLinkReference = Pick<
 >;
 
 const scheme = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu;
-const htmlTag = /^<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*>$/iu;
 const markdownSyntax = gfm();
 // Remove the disabled construct from dispatch as well: GFM normally
 // registers it on every alphanumeric character.
@@ -77,14 +76,13 @@ function parseMarkdown(source: string) {
   return fromMarkdown(source, markdownOptions);
 }
 
-function* walk(root: Nodes): IterableIterator<{ node: Nodes; parent: Nodes }> {
-  const pending = [{ node: root, parent: root }];
+function* walk(root: Nodes): IterableIterator<Nodes> {
+  const pending = [root];
   while (pending.length) {
-    const entry = pending.pop()!;
-    const { node } = entry;
-    yield entry;
+    const node = pending.pop()!;
+    yield node;
     if ("children" in node) {
-      for (let i = node.children.length - 1; i >= 0; i--) pending.push({ node: node.children[i], parent: node });
+      for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
     }
   }
 }
@@ -92,8 +90,7 @@ function* walk(root: Nodes): IterableIterator<{ node: Nodes; parent: Nodes }> {
 function opaqueSpans(root: Nodes, source: string): Span[] {
   const spans: Span[] = [];
   const destinations: Span[] = [];
-  const tagsByParent = new WeakMap<Nodes, Map<string, number[]>>();
-  for (const { node, parent } of walk(root)) {
+  for (const node of walk(root)) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
@@ -107,20 +104,9 @@ function opaqueSpans(root: Nodes, source: string): Span[] {
     } else if (node.type === "image" || node.type === "definition") {
       destinations.push({ start, end });
     } else if (node.type === "html") {
+      // A block or comment occupies one HTML node. An inline tag occupies
+      // only its own markup, leaving its Markdown contents visible.
       spans.push({ start, end });
-      const tag = htmlTag.exec(node.value);
-      if (!tag || node.value.endsWith("/>")) continue;
-      const openTags = tagsByParent.get(parent) ?? new Map<string, number[]>();
-      tagsByParent.set(parent, openTags);
-      const name = tag[2].toLowerCase();
-      if (tag[1]) {
-        const open = openTags.get(name)?.pop();
-        if (open !== undefined) spans.push({ start: open, end });
-      } else {
-        const offsets = openTags.get(name) ?? [];
-        offsets.push(start);
-        openTags.set(name, offsets);
-      }
     }
   }
   const codeOrHtml = spanFilter(spans.sort((a, b) => a.start - b.start));
@@ -204,7 +190,7 @@ function collectMarkdownLinks(body: string) {
   const located: LocatedReference[] = [];
   const definitions = new Map<string, Definition>();
   const indirectLinks: Array<Extract<Nodes, { type: "linkReference" | "imageReference" }>> = [];
-  for (const { node } of walk(root)) {
+  for (const node of walk(root)) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start !== undefined && end !== undefined) {
@@ -272,9 +258,10 @@ export function extractMarkdownLinkReferences(
         if (reference) references.push({ ...reference, frontmatterKey: property });
       } else if (item && typeof item === "object" && !seen.has(item)) {
         seen.add(item);
-        const values = Object.values(item);
-        for (let i = values.length - 1; i >= 0; i--) {
-          pending.push({ item: values[i], property: Array.isArray(item) ? property + "." + i : property });
+        const entries = Object.entries(item);
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const [key, child] = entries[i];
+          pending.push({ item: child, property: property + "." + key });
         }
       }
     }

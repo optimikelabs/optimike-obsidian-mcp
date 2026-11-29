@@ -25,6 +25,7 @@ const {readHeadlessNoteLinks}=await import('./test-support/headless-note-links.m
 const context={requestId:'cache-consumer-fixture',timestamp:new Date().toISOString(),operation:'test'};
 config.obsidianVaultPath=root;config.obsidianCacheSource='rest';
 
+const oracleCapture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/obsidian-1.15.1.json',import.meta.url),'utf8'));
 const linkTexts=(markdown)=>extractMarkdownLinkReferences(markdown).map(({linkText})=>linkText);
 test('bounded sections preserve list continuations and wikilinks on oversized lines',()=>{
  const list='- list\r\n'+'    [[Continuation]] and text\r\n'.repeat(3000);
@@ -47,8 +48,7 @@ test('inline literals and an unmatched dollar pair do not hide later sections',(
  }
 });
 test('multi-section notes retain all the links Desktop captures inside comments',()=>{
- const fixture=JSON.parse(fs.readFileSync(new URL('./native-oracle/fixtures/obsidian-1.15.1.json',import.meta.url),'utf8'));
- const paths=fixture.notes['Comments.md'].links.map(ref=>ref.link);
+ const paths=oracleCapture.notes['Comments.md'].links.map(ref=>ref.link);
  const note=oracleFiles['Comments.md']+'\n';
  const copies=1200;
  const source=note.repeat(copies);
@@ -74,8 +74,20 @@ test('the smoke reports the note path and context for non-JSON link responses',a
  await assert.rejects(readHeadlessNoteLinks({callTool:async()=>({content:[{text:'invalid'}]})},'Probe.md'),
   /obsidian_note_links returned non-JSON for Probe\.md \(last status: no response\)/);
 });
-test('math and HTML hide links while adjacent Markdown remains visible',()=>{
- assert.deepEqual(linkTexts('$[[InlineMath]]$ <span>[[InlineHtml]] [x](Hidden.md)</span> [[Visible]]\n\n$$\n[[BlockMath]]\n$$\n\n<div>\n[[BlockHtml]]\n</div>'),['Visible']);
+test('Desktop indexes wikilinks inside inline HTML and skips block HTML and comments',()=>{
+ const name='InlineHtml.md';
+ const project=({original,position})=>({original,position});
+ assert.deepEqual(extractMarkdownLinkReferences(oracleFiles[name]).map(project),
+  oracleCapture.notes[name].links.map(project));
+});
+test('math hides links while adjacent Markdown remains visible',()=>{
+ assert.deepEqual(linkTexts('$[[InlineMath]]$ [[Visible]]\n\n$$\n[[BlockMath]]\n$$'),['Visible']);
+});
+test('Desktop uses the complete property path for objects and lists of objects',()=>{
+ const name='ObjectProperties.md';
+ const actual=extractMarkdownLinkReferences(oracleFiles[name])
+  .filter(({kind})=>kind==='frontmatter').map(({frontmatterKey})=>frontmatterKey);
+ assert.deepEqual(actual,oracleCapture.notes[name].frontmatterLinks.map(({key})=>key));
 });
 test('currency and dollars in link destinations do not open or close math',()=>{
  assert.deepEqual(['Costs $5 and [[Money]] then $10','$5 [[V]] $6','[a](A$1.md) [[V]] [b](B$2.md)'].map(linkTexts),[['Money'],['V'],['A$1.md','V','B$2.md']]);
@@ -332,6 +344,33 @@ test('an empty property wikilink resolves back to the source note',()=>linkFixtu
   [['frontmatter','','Self.md']]);
  assert.deepEqual(result.backlinks,[{sourcePath:'Self.md',count:1}]);
  assert.deepEqual(result.unresolved,[]);
+}));
+
+test('a persisted v17 link index is rebuilt with inline HTML links after restart',()=>linkFixture(async f=>{
+ const name='InlineHtml.md';
+ const paths=oracleCapture.notes[name].links.map(({link})=>link);
+ const read=async()=>(await f.cache.readFilesystemNoteLinks(name,200,context)).outgoing.map(({linkText})=>linkText);
+ f.write(name,oracleFiles[name]);
+ await f.cache.buildVaultCache();
+ await f.cache.linkIndexRun;
+ assert.deepEqual(await read(),paths);
+ const source='/'+name;
+ const db=f.cache.db;
+ db.exec('BEGIN IMMEDIATE');
+ try {
+  const replaced=db.prepare("UPDATE markdown_link_files SET hash = 'v17:' || substr(hash, 5) WHERE path = ?").run(source);
+  const removed=db.prepare('DELETE FROM markdown_link_refs WHERE source = ?').run(source);
+  assert.equal(replaced.changes,1);
+  assert.equal(removed.changes,paths.length);
+  db.exec('COMMIT');
+ } catch(error) {
+  db.exec('ROLLBACK');
+  throw error;
+ }
+ await f.reopen();
+ await assert.rejects(read(),isIndexPending);
+ await f.cache.linkIndexRun;
+ assert.deepEqual(await read(),paths);
 }));
 
 test('unresolved Markdown keys omit the extension and aggregate fragments',()=>linkFixture(async f=>{
