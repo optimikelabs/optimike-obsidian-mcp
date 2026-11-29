@@ -6,6 +6,7 @@ import {
   type McpRequestContext,
 } from "@modelcontextprotocol/server";
 import { mcpProtocolMode } from "../protocolMode.js";
+import { installShadowTransport, observeModernShadow } from "./shadowTransport.js";
 /**
  * @fileoverview Configures and starts the Streamable HTTP MCP transport using Hono.
  *
@@ -904,12 +905,12 @@ export async function startHttpTransport(
           },
         );
       }
-      return withActiveHttpRequestState(c.req.raw, () =>
+      return observeModernShadow(body, () => withActiveHttpRequestState(c.req.raw, () =>
         modern.fetch(c.req.raw, {
           authInfo: state.authInfo,
           parsedBody: body,
         }),
-      );
+      ));
     }
     const sessionId = c.req.header("mcp-session-id");
     const session = sessionForRequest(c, sessionId);
@@ -999,6 +1000,7 @@ export async function startHttpTransport(
         const server = await withActiveHttpRequestState(c.req.raw, () =>
           withToolProfileContext(toolProfile, () => createServerInstanceFn()),
         );
+        installShadowTransport(newTransport);
         await server.connect(newTransport);
         transport = newTransport;
       } catch (error) {

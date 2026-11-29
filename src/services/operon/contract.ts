@@ -1930,17 +1930,14 @@ function sortValue(
   }
 }
 
-export function sortOperonTasks(
-  tasks: OperonTask[],
-  query: OperonQuery,
-): OperonTask[] {
+export function compareOperonTaskSortGroups(query: OperonQuery) {
   const rules = query.sort?.length
     ? query.sort
     : [
         { field: "path" as const, direction: "asc" as const },
         { field: "line" as const, direction: "asc" as const },
       ];
-  return [...tasks].sort((left, right) => {
+  return (left: OperonTask, right: OperonTask) => {
     for (const rule of rules) {
       const direction = rule.direction === "desc" ? -1 : 1;
       const leftValue = sortValue(left, rule.field);
@@ -1951,8 +1948,18 @@ export function sortOperonTasks(
           : String(leftValue).localeCompare(String(rightValue));
       if (compared !== 0) return compared * direction;
     }
-    return left.operonId.localeCompare(right.operonId);
-  });
+    return 0;
+  };
+}
+
+export function sortOperonTasks(
+  tasks: OperonTask[],
+  query: OperonQuery,
+): OperonTask[] {
+  const compare = compareOperonTaskSortGroups(query);
+  return [...tasks].sort((left, right) =>
+    compare(left, right) || left.operonId.localeCompare(right.operonId),
+  );
 }
 
 export function parseOperonCursor(cursor: string | undefined): number {

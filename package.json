@@ -211,6 +211,8 @@
     "inspect:http": "mcp-inspector --config mcp.json --server optimike-obsidian-mcp-http",
     "test:operon-contract": "node scripts/test-operon-contract.mjs",
     "test:operon-headless": "node scripts/test-operon-headless.mjs",
+    "test:shadow-parity": "node scripts/test-shadow-parity.mjs",
+    "shadow:parity": "node dist/shadow-parity.js",
     "test:operon-service": "node scripts/test-operon-service.mjs",
     "build:bases-bridge": "npm --prefix plugins/obsidian-bases-bridge run build",
     "build:operon-bridge": "npm --prefix plugins/obsidian-operon-bridge run build",

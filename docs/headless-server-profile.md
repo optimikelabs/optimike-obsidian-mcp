@@ -237,6 +237,48 @@ node scripts/operon-headless-parity.mjs /path/to/disposable-vault-copy
 
 Use `OPERON_PARITY_VERIFY_SSL=false` only for a self-signed loopback endpoint. The harness checks the marker through REST, uses private temporary caches, pages both versions of `operon_list_tasks`, and compares configuration and validation. It checks the first finder page, depth-one relationships for up to ten tasks, and the first page of each saved filter. The output reports separate aggregate counts for known configuration differences and unavailable comparisons. Runtime versions, revision tokens, the source kind and the `sourceMtime` transport field are excluded. Unexpected differences give a nonzero exit status. Keep the copy unchanged for the comparison.
 
+## Shadow parity on a live server
+
+Set `MCP_SHADOW_PARITY=true` on an `OBSIDIAN_RUNTIME_MODE=live` backend with
+an explicit `OBSIDIAN_VAULT`. The default is disabled.
+`MCP_SHADOW_REPLICA` can point to an absolute replica path. By default the
+mirror reads the live vault's files. The regular response goes to the client
+first. A separate read-only process replays sampled note, frontmatter, link,
+listing, global search, Bases and Operon reads with an in-memory filesystem
+cache. The worker has filesystem read permissions for the app, vault copy,
+and optional heartbeat file. Native Bases views and filesystem-unsupported
+Operon filters can produce a refusal. Opaque Desktop continuations are refusals.
+Operon passes compare order between sort groups and membership within ties.
+
+| Setting | Default |
+| --- | --- |
+| `MCP_SHADOW_SAMPLE_RATE` | `0.05` probability per eligible call |
+| `MCP_SHADOW_QUEUE_SIZE` | `4` retained requests, including the active replay |
+| `MCP_SHADOW_BUDGET_MS` | `5000` ms per replay with a warm worker |
+| `MCP_SHADOW_COLD_BUDGET_MS` | `120000` ms when starting a worker and its first scan |
+| `MCP_SHADOW_MIN_INTERVAL_MS` | `15000` ms between replay starts |
+
+One worker runs at a time. On timeout it is killed and a budget error is
+recorded. The wall-clock budget caps the time available to the worker's JS
+thread. The worker refreshes its index at most once per minute unless a tool
+requests a refresh. Large payloads and samples that exceed capacity may be
+skipped. A cold full scan on a large vault may need a larger budget.
+
+Run `npm run shadow:parity -- pause` or `npm run shadow:parity -- resume` with
+the backend's `OBSIDIAN_VAULT`, replica setting and app state environment to
+toggle it while running. `npm run shadow:parity -- report` prints aggregate
+agreement by tool among comparable calls, discrepancy frequencies and p50,
+p95 and maximum upstream lag bounds. Lag requires an
+`OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to the replica. When evidence is absent,
+the lag is unknown.
+
+The private journal lives in the app state directory under
+`optimike-obsidian-mcp/shadow-parity`, with one 4 MiB active file and one
+archive. It retains argument hashes, vault-relative paths, discrepancy
+categories and cache/sync evidence. It keeps note text and tool payloads out
+of the journal. Keep the journal private. If a process dies during an append
+and leaves `journal.lock`, remove the lock after stopping all mirror writers.
+
 ## Validation
 
 ```bash

@@ -1486,9 +1486,11 @@ export class VaultCacheService {
 
   private initializeDatabase(): DatabaseSync {
     const dbPath = config.obsidianSharedCacheDbPath;
-    const dirPath = path.dirname(dbPath);
-    if (!existsSync(dirPath)) {
-      mkdirSync(dirPath, { recursive: true });
+    if (dbPath !== ":memory:") {
+      const dirPath = path.dirname(dbPath);
+      if (!existsSync(dirPath)) {
+        mkdirSync(dirPath, { recursive: true });
+      }
     }
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");

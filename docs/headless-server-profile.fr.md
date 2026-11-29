@@ -238,6 +238,52 @@ node scripts/operon-headless-parity.mjs /chemin/vers/copie-jetable
 
 Réservez `OPERON_PARITY_VERIFY_SSL=false` au certificat autosigné d’une adresse locale. Le script vérifie le marqueur via REST, utilise des caches temporaires privés, parcourt les pages d’`operon_list_tasks` des deux côtés et compare la configuration et la validation. Il vérifie la première page du finder, les relations à une profondeur de un pour dix tâches au plus et la première page de chaque filtre enregistré. Il compte à part les écarts de configuration connus et les comparaisons indisponibles. Il ignore les versions, les révisions, le type de source et le champ de transport `sourceMtime`. Un écart inattendu renvoie un code de sortie non nul. Gardez la copie stable pendant la comparaison.
 
+## Mode miroir sur un serveur live
+
+Activer `MCP_SHADOW_PARITY=true` sur un backend en
+`OBSIDIAN_RUNTIME_MODE=live` avec `OBSIDIAN_VAULT` renseigné. Le mode est
+désactivé par défaut. `MCP_SHADOW_REPLICA` accepte le chemin absolu d’une
+réplique. Par défaut, le miroir lit sur disque les fichiers du coffre live.
+Le client reçoit d’abord la réponse habituelle. Un processus séparé rejoue
+en lecture seule un échantillon des lectures de notes, du frontmatter, des
+liens, des listes, des recherches globales, des Bases et des tâches Operon.
+Ce processus utilise un cache en mémoire et peut lire l’application, la
+copie du coffre et le fichier de suivi Sync s’il est configuré. Les vues Bases,
+filtres Operon et curseurs Desktop que la lecture locale ne sait pas rejouer
+comptent comme des refus. Pour Operon, la comparaison porte sur l’ordre des
+groupes de tri et sur les membres de chaque groupe d’ex æquo.
+
+| Réglage | Valeur par défaut |
+| --- | --- |
+| `MCP_SHADOW_SAMPLE_RATE` | Probabilité de `0.05` par appel éligible |
+| `MCP_SHADOW_QUEUE_SIZE` | `4` requêtes retenues, rejeu en cours compris |
+| `MCP_SHADOW_BUDGET_MS` | `5000` ms par rejeu avec un processus déjà prêt |
+| `MCP_SHADOW_COLD_BUDGET_MS` | `120000` ms pour le démarrage du processus et son premier scan |
+| `MCP_SHADOW_MIN_INTERVAL_MS` | `15000` ms entre deux débuts de rejeu |
+
+Un seul processus de rejeu travaille à la fois. À l’échéance, le serveur
+l’arrête et journalise le dépassement. La durée maximale borne le temps
+disponible pour son fil JavaScript. L’index est rafraîchi au plus une fois
+par minute, sauf demande explicite de l’outil. Les réponses volumineuses et
+les échantillons au-delà de la capacité peuvent être écartés. Un index
+volumineux peut demander un budget plus élevé au premier scan.
+
+Exécuter `npm run shadow:parity -- pause` ou
+`npm run shadow:parity -- resume` avec les mêmes réglages de coffre, de
+réplique et de dossier de données que le backend pour agir à chaud.
+`npm run shadow:parity -- report` affiche le taux d’accord par outil sur les
+appels comparables, la fréquence des écarts et les bornes de retard Sync
+p50, p95 et max. Le retard exige un `OBSIDIAN_SYNC_HEARTBEAT_FILE` lié à la
+réplique. Sans cette preuve, le retard reste inconnu.
+
+Le journal privé se trouve sous `optimike-obsidian-mcp/shadow-parity` dans les
+données de l’application. Il conserve un fichier actif de 4 Mio et une
+archive. Il contient les empreintes des arguments, les chemins relatifs au
+coffre, les catégories d’écart et l’état du cache et de Sync. Le texte des
+notes et les réponses des outils restent hors du journal. Si un arrêt
+interrompt l’écriture et laisse `journal.lock`, retirer ce verrou après
+l’arrêt de tous les processus qui écrivent le journal.
+
 ## Validation
 
 ```bash

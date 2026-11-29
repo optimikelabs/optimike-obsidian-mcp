@@ -368,7 +368,9 @@ export class FilesystemOperonService {
       ] : configurationDifferences };
   }
 
-  async querySavedFilter(input: unknown) {
+  async querySavedFilter(input: unknown, observePage?: (
+    page: OperonTask[], compare: (left: OperonTask, right: OperonTask) => number,
+  ) => void) {
     const query = parseToolInput(OperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
     const { snapshot, provenance, configuration, pinned } = await this.view();
     const filter = configuration.views.filters.find(item => item.id === query.filterSetId);
@@ -389,6 +391,7 @@ export class FilesystemOperonService {
     }
     const offset = match ? Number(match[2]) : 0;
     const page = tasks.slice(offset, offset + query.limit);
+    observePage?.(page, compiled.compare);
     const next = offset + page.length;
     const { tasks: _full, source: _source, ...metadata } = snapshot;
     return { ok: true, ...metadata, ...provenance, total: tasks.length, count: page.length, cursor: String(offset),

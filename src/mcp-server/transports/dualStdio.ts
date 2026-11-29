@@ -11,6 +11,7 @@ import {
   StdioServerTransport,
   type StdioServerHandle,
 } from "@modelcontextprotocol/server/stdio";
+import { installShadowTransport } from "./shadowTransport.js";
 
 /**
  * SDK 2.0.0 validates the opening stdio revision and subsequent envelopes, but
@@ -22,6 +23,7 @@ import {
 export function serveDualStdio(
   factory: McpServerFactory,
   onerror: (error: Error) => void,
+  shadow = false,
 ): StdioServerHandle {
   const wire = new StdioServerTransport();
   let era: ProtocolEra | undefined;
@@ -62,6 +64,7 @@ export function serveDualStdio(
     }
     transport.onmessage?.(message);
   };
+  if (shadow) installShadowTransport(transport);
   return serveStdio(
     (context) => {
       era = context.era;
