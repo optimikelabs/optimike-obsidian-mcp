@@ -5,7 +5,109 @@
     "scopes": [
       "vault"
     ],
-    "rationale": "The cache keeps the NFC and NFD paths distinct. Desktop 1.15.1 merges these spellings in the vault inventory."
+    "headless": [
+      "Cafe\u0301/Item.md",
+      "Caf\u00e9/Item.md",
+      "Comments.md",
+      "InlineHtml.md",
+      "ObjectProperties.md",
+      "Other.md",
+      "Probe.md",
+      "Projets/Alpha.md",
+      "Projets/Nested/Leaf.md",
+      "Projets2/alpha.md",
+      "Properties.md",
+      "Ready.md",
+      "Target.md"
+    ],
+    "rationale": "The main cache keeps both NFC and NFD names as distinct disk paths."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "note-content",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": "8432ec49fe4efe098b197088dfb289bd5b5c036659b3b5ee978690d2fa9d2689",
+    "rationale": "The main cache serves the composed disk file for the NFC path. Desktop uses the decomposed file in this capture."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "The main cache reads the composed file's properties for the NFC path."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "base-frontmatter",
+    "scopes": [
+      "Caf\u00e9/Item.md"
+    ],
+    "headless": {
+      "oracle": true,
+      "spelling": "NFC"
+    },
+    "rationale": "The shared cache returns the composed file's properties for the NFC path."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "frontmatter",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": {
+      "single": "[[Target]]",
+      "multiple": "[[Target]], [[Other]]",
+      "surrounded": "prefix [[Target]] suffix",
+      "items": [
+        "[[Target]]",
+        "[[Other|alias]]",
+        "[[Target]], [[Other]]"
+      ],
+      "empty": "[[]]",
+      "embed": "![[Target]]",
+      "tags": [
+        "property-tag",
+        "nested/tag"
+      ],
+      "date": "2026-02-03T00:00:00.000Z",
+      "enabled": true,
+      "position": "center"
+    },
+    "rationale": "The main YAML reader serializes the bare date as a UTC timestamp."
+  },
+  {
+    "kind": "mismatch",
+    "surface": "base-frontmatter",
+    "scopes": [
+      "Properties.md"
+    ],
+    "headless": {
+      "single": "[[Target]]",
+      "multiple": "[[Target]], [[Other]]",
+      "surrounded": "prefix [[Target]] suffix",
+      "items": [
+        "[[Target]]",
+        "[[Other|alias]]",
+        "[[Target]], [[Other]]"
+      ],
+      "empty": "[[]]",
+      "embed": "![[Target]]",
+      "tags": [
+        "property-tag",
+        "nested/tag"
+      ],
+      "date": "2026-02-03T00:00:00.000Z",
+      "enabled": true,
+      "position": "center"
+    },
+    "rationale": "The main local Bases reader coerces the date-only value to a timestamp."
   },
   {
     "kind": "mismatch",
@@ -27,7 +129,49 @@
       "Bases/merge-view.base#Rows",
       "Bases/anchor-view.base#Rows"
     ],
-    "rationale": "The legacy local query scans cached Markdown without applying persisted Base or view filters."
+    "headless": [
+      "Cafe\u0301/Item.md",
+      "Caf\u00e9/Item.md",
+      "Comments.md",
+      "InlineHtml.md",
+      "ObjectProperties.md",
+      "Other.md",
+      "Probe.md",
+      "Projets/Alpha.md",
+      "Projets/Nested/Leaf.md",
+      "Projets2/alpha.md",
+      "Properties.md",
+      "Ready.md",
+      "Target.md"
+    ],
+    "rationale": "The local fallback scans all cached Markdown files without applying stored Base or view filters."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "link-index",
+    "scopes": [
+      null
+    ],
+    "reason": "headless-link-index-absent",
+    "rationale": "The filesystem link index is not part of the main build."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "bounded-links",
+    "scopes": [
+      null
+    ],
+    "reason": "bounded-extractor-absent",
+    "rationale": "The main build has no bounded filesystem link extractor."
+  },
+  {
+    "kind": "unavailable",
+    "surface": "frontmatter-key",
+    "scopes": [
+      null
+    ],
+    "reason": "headless-key-reader-absent",
+    "rationale": "The main build has no filesystem single-key frontmatter reader."
   },
   {
     "kind": "unavailable",
@@ -36,6 +180,6 @@
       null
     ],
     "reason": "row-selector-absent",
-    "rationale": "The governed row selector is developed on a separate branch."
+    "rationale": "The governed row selector is not part of the main build."
   }
 ]

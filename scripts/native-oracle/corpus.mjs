@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const corpusId = "paths-links-v1";
+export const corpusId = "paths-links-v3";
 export const viewType = "native-oracle-rows";
 export const pinnedVersion = "1.15.1";
 export const pinnedDigest = "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec";
@@ -8,21 +8,21 @@ export const pinnedDigest = "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a3
 const composed = "Caf\u00e9/Item.md";
 const decomposed = "Cafe\u0301/Item.md";
 export const files = {
-  [composed]: "---\noracle: true\n---\n# Composed\n",
-  [decomposed]: "---\noracle: true\n---\n# Decomposed\n",
+  [composed]: "---\noracle: true\nspelling: NFC\n---\n# Composed\n",
+  [decomposed]: "---\noracle: true\nspelling: NFD\n---\n# Decomposed\n",
   "Projets/Alpha.md": "---\noracle: true\n---\n# Alpha\n",
   "Projets2/alpha.md": "---\noracle: true\n---\n# Lower case\n",
   "Projets/Nested/Leaf.md": "---\noracle: true\n---\n# Leaf\n",
   "Ready.md": "# Readiness target\n",
   "Probe.md": "[[Ready]]\n",
   "Target.md": "# Target\n",
-  "Other.md": "# Other\n",
+  "Other.md": "# Other\n\n[[Ready]]\n\n[[Ready]]\n\n[[Target|Shown]]\n",
   "Properties.md": [
     "---", 'single: "[[Target]]"', 'multiple: "[[Target]], [[Other]]"',
     'surrounded: "prefix [[Target]] suffix"',
     'items: ["[[Target]]", "[[Other|alias]]", "[[Target]], [[Other]]"]',
     'empty: "[[]]"', 'embed: "![[Target]]"', "tags: [property-tag, nested/tag]",
-    "date: 2026-02-03", "enabled: true", "---", "", "#body-tag", "",
+    "date: 2026-02-03", "enabled: true", "position: center", "---", "", "#body-tag", "",
   ].join("\n"),
   "Comments.md": [
     "[[Target]] %% [[HiddenInline]] %% [[Other]]",
@@ -31,10 +31,18 @@ export const files = {
     "line %% [[CrossLineFirst]]", "[[CrossLineSecond]] %% [[CrossLineThird]]", "",
     "%%", "[[UnclosedBlock]] #comment-tag", "",
   ].join("\n"),
+  "ObjectProperties.md": [
+    "---", 'obj: {inner: "[[Target]]"}', 'objlist: [{a: "[[Target]]"}]', "---", "",
+  ].join("\n"),
+  "InlineHtml.md": [
+    "a <span>[[PlainSpan]]</span>", "a <b>[[InBold]]</b> b", "<span>%% [[SpanComment]] %%</span>", "",
+    "<div>", "[[HiddenBlockHtml]]", "</div>", "", "<!-- [[HiddenHtmlComment]] -->", "",
+  ].join("\n"),
   "Asset.txt": "Synthetic non-Markdown file.\n",
 };
 
 const literal = JSON.stringify;
+const folderFilter = 'filters: \'file.inFolder("Projets")\'';
 const root = 'filters: \'file.ext == "md"\'';
 const view = (extra = "") => `views:\n  - type: table\n    name: Rows\n${extra}`;
 const scalar = (filter) => `    filters: '${filter}'\n`;
@@ -44,7 +52,7 @@ function add(id, extra, rootText = root) {
   return { path, view: "Rows" };
 }
 export const bases = [
-  add("root-only", "", 'filters: \'file.inFolder("Projets")\''),
+  add("root-only", "", folderFilter),
   add("path-ne-nfc", scalar(`file.path != ${literal(composed)}`)),
   add("path-ne-nfd", scalar(`file.path != ${literal(decomposed)}`)),
   add("path-not-nfc", `    filters:\n      not:\n        - 'file.path == ${literal(composed)}'\n`),
@@ -56,7 +64,7 @@ export const bases = [
   add("ext-bare", scalar('file.ext == "md"')),
   add("ext-dot", scalar('file.ext == ".md"')),
   add("ext-case", scalar('file.ext == "MD"')),
-  add("merge-root", "", "defaults: &defaults\n" + "  " + root + "\n<<: *defaults"),
+  add("merge-root", "", "defaults: &defaults\n  " + folderFilter + "\n<<: *defaults"),
   add("merge-view", "    <<: *defaults\n", 'defaults: &defaults\n  filters: \'file.name == "Alpha"\'\n' + root),
   add("anchor-view", "    filters: *case_filter\n", 'caseFilter: &case_filter \'file.name == "Alpha"\'\n' + root),
 ];

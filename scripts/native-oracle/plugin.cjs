@@ -1,6 +1,9 @@
+const { createHash } = require("node:crypto");
 const { Plugin, BasesView, apiVersion, getAllTags } = require("obsidian");
 
 const viewType = "native-oracle-rows";
+const viewQuietMs = 250;
+const viewDeadlineMs = 2_000;
 const sort = (items) => [...items].sort();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -14,7 +17,9 @@ module.exports = class NativeOracle extends Plugin {
       this.registered = false;
     }
     this.app.workspace.onLayoutReady(() => {
-      void this.capture().catch(() => this.write({ status: "capture-failed", obsidianVersion: apiVersion }));
+      void this.capture().catch((error) => this.write({
+        status: "capture-failed", obsidianVersion: apiVersion, reason: error.captureReason ?? "plugin-error",
+      }));
     });
   }
 
@@ -27,8 +32,11 @@ module.exports = class NativeOracle extends Plugin {
         type = viewType;
         onDataUpdated() {
           const rows = this.data.data.map((entry) => entry.file.path);
-          if (rows.some((path) => typeof path !== "string")) return;
-          views.set(this, { container, paths: sort(rows) });
+          views.set(this, {
+            container,
+            paths: rows.every((path) => typeof path === "string") ? sort(rows) : undefined,
+            updatedAt: performance.now(),
+          });
         }
         onunload() {
           views.delete(this);
@@ -38,41 +46,69 @@ module.exports = class NativeOracle extends Plugin {
   }
 
   write(result) {
-    return this.app.vault.adapter.write(".obsidian/native-oracle-capture.json", JSON.stringify(result));
+    return this.app.vault.adapter.write(this.app.vault.configDir + "/native-oracle-capture.json", JSON.stringify(result));
+  }
+
+  async waitForMetadata() {
+    const { vault, metadataCache } = this.app;
+    // The plugin may be enabled after the initial resolved event. Check the
+    // pinned build's current work state, then require both maps for every note.
+    if (typeof metadataCache.isCacheClean !== "function" ||
+        !Number.isSafeInteger(metadataCache.inProgressTaskCount) ||
+        !Number.isSafeInteger(metadataCache.linkResolverQueue?.items?.length)) {
+      throw Object.assign(new Error("Metadata readiness API is unavailable"), { captureReason: "metadata-readiness-unavailable" });
+    }
+    const deadline = performance.now() + 15_000;
+    while (performance.now() < deadline) {
+      if (this.metadataIsReady(vault.getMarkdownFiles())) return;
+      await delay(50);
+    }
+    throw Object.assign(new Error("Metadata work did not finish"), { captureReason: "metadata-not-settled" });
+  }
+
+  metadataIsReady(markdown) {
+    const { metadataCache: metadata } = this.app;
+    const hasResolution = (map, path) => Object.hasOwn(map, path) && map[path] &&
+      typeof map[path] === "object" && !Array.isArray(map[path]);
+    return metadata.isCacheClean() && metadata.inProgressTaskCount === 0 &&
+      metadata.linkResolverQueue.items.length === 0 &&
+      metadata.resolvedLinks["Probe.md"]?.["Ready.md"] === 1 &&
+      markdown.every((file) => metadata.getFileCache(file) &&
+        hasResolution(metadata.resolvedLinks, file.path) && hasResolution(metadata.unresolvedLinks, file.path));
   }
 
   async capture() {
-    const { app } = this;
-    const specification = JSON.parse(await app.vault.adapter.read(".obsidian/native-oracle-input.json"));
-    const markdown = app.vault.getMarkdownFiles();
-    const metadata = app.metadataCache;
-    // A dedicated synthetic link acts as a positive readiness witness.
-    const deadline = Date.now() + 15_000;
-    while (!metadata.resolvedLinks["Probe.md"]?.["Ready.md"] || markdown.some((file) => !metadata.getFileCache(file))) {
-      if (Date.now() >= deadline) throw new Error("Metadata cache did not resolve the readiness probe");
-      await delay(50);
-    }
-    const files = sort(app.vault.getFiles().map((file) => file.path));
-    const notes = Object.fromEntries(markdown.sort((a, b) => a.path < b.path ? -1 : 1).map((file) => {
-      const cached = metadata.getFileCache(file);
-      const { position, ...frontmatter } = cached.frontmatter ?? {};
-      return [file.path, {
-        frontmatter,
-        tags: sort(new Set((getAllTags(cached) ?? []).map((tag) => tag.replace(/^#/u, "")))),
-        links: cached.links ?? [],
-        embeds: cached.embeds ?? [],
-        frontmatterLinks: cached.frontmatterLinks ?? [],
-        resolved: metadata.resolvedLinks[file.path] ?? {},
-        unresolved: metadata.unresolvedLinks[file.path] ?? {},
-      }];
-    }));
+    const { vault, metadataCache: metadata } = this.app;
+    const specification = JSON.parse(await vault.adapter.read(vault.configDir + "/native-oracle-input.json"));
+    await this.waitForMetadata();
 
     const bases = [];
     for (const specificationEntry of specification.bases) {
       bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path) });
     }
+    await this.waitForMetadata();
+    const files = sort(vault.getFiles().map((file) => file.path));
+    const markdown = vault.getMarkdownFiles().sort((a, b) => a.path < b.path ? -1 : 1);
+    const contents = await Promise.all(markdown.map((file) => vault.read(file)));
+    if (!this.metadataIsReady(markdown)) {
+      throw Object.assign(new Error("Metadata changed during capture"), { captureReason: "metadata-changed-during-capture" });
+    }
+    const notes = Object.fromEntries(markdown.map((file, index) => {
+      const cached = metadata.getFileCache(file);
+      const content = contents[index];
+      return [file.path, {
+        contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
+        frontmatter: cached.frontmatter ?? {},
+        tags: sort(new Set((getAllTags(cached) ?? []).map((tag) => tag.replace(/^#/u, "")))),
+        links: cached.links ?? [],
+        embeds: cached.embeds ?? [],
+        frontmatterLinks: cached.frontmatterLinks ?? [],
+        resolved: metadata.resolvedLinks[file.path],
+        unresolved: metadata.unresolvedLinks[file.path],
+      }];
+    }));
     await this.write({
-      schemaVersion: 1,
+      schemaVersion: 2,
       status: "captured",
       obsidianVersion: apiVersion,
       corpus: specification.corpus,
@@ -91,11 +127,24 @@ module.exports = class NativeOracle extends Plugin {
     this.views.clear();
     try {
       await leaf.openFile(file);
-      const deadline = Date.now() + 2500;
-      const currentRows = () => [...this.views.values()].find(({ container }) => leaf.view.containerEl.contains(container));
-      while (!currentRows() && Date.now() < deadline) await delay(25);
-      const rows = currentRows();
-      if (rows) return { status: "observed", paths: rows.paths };
+      const deadline = performance.now() + viewDeadlineMs;
+      let updated = false;
+      while (performance.now() < deadline) {
+        let rows;
+        for (const candidate of this.views.values()) {
+          if (leaf.view.containerEl.contains(candidate.container) && (!rows || candidate.updatedAt >= rows.updatedAt)) {
+            rows = candidate;
+          }
+        }
+        if (rows) {
+          updated = true;
+          if (rows.paths && performance.now() - rows.updatedAt >= viewQuietMs) {
+            return { status: "observed", paths: rows.paths };
+          }
+        }
+        await delay(25);
+      }
+      if (updated) return { status: "unavailable", reason: "view-did-not-settle" };
       const message = leaf.view.containerEl.innerText;
       if (/(?:error|invalid|failed)/iu.test(message)) {
         return { status: "unavailable", reason: "desktop-view-error", message: message.trim().slice(0, 500) };

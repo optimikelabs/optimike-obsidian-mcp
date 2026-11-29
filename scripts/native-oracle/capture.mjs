@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -104,10 +104,16 @@ async function main() {
     const child = spawn("/usr/bin/bwrap", args, { env: clean, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
+    if (capture.status === "capture-failed") {
+      throw new Error("Desktop capture failed: " + capture.reason);
+    }
     if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpusId) {
       throw new Error("Desktop capture missing or observed an unexpected version");
     }
     capture.corpusDigest = corpusDigest;
+    capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {
+      env: clean, encoding: "utf8",
+    }).trim();
     capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
     console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${bases.length} Bases views on Obsidian ${pinnedVersion}.`);
