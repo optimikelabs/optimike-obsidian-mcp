@@ -255,7 +255,8 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "outcome",
 ]);
 
-type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | LimitedLinkSource[];
+type PublicPathCollision = { code: "path_normalization_collision"; path: string; diskPaths: string[] };
+type SafeDetailValue = string | number | boolean | PublicToolInputIssues | PublicFormulaCheck | LimitedLinkSource[] | PublicPathCollision;
 
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
@@ -263,6 +264,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "path_normalization_collision",
   "headless_create_target_exists",
   "headless_plan_stale",
+  "headless_destination_exists",
   "headless_operation_pending",
   "headless_manual_repair_required",
   "hard_links_unsupported",
@@ -750,7 +752,35 @@ function safeDiagnosticFields(
   if (allowedFields === SAFE_ERROR_DETAIL_FIELDS && safe.reasonCode === HEADLESS_LINK_COVERAGE_INCOMPLETE) {
     Object.assign(safe, safeLimitedLinkSources(source));
   }
+  if (allowedFields === SAFE_ERROR_DETAIL_FIELDS && safe.reasonCode === "path_normalization_collision") {
+    const collision = safePathCollision(readOwnDataProperty(source, "normalizationCollision"));
+    if (collision) safe.normalizationCollision = collision;
+  }
   return safe;
+}
+
+function safePathCollision(value: unknown): PublicPathCollision | undefined {
+  const isVaultPath = (path: unknown): path is string => typeof path === "string" &&
+    path.length <= 4096 && path.startsWith("/") &&
+    !/[\\\u0000-\u001f\u007f-\u009f]/u.test(path) &&
+    path.slice(1).split("/").every(segment => segment && segment !== "." && segment !== "..") &&
+    !/^[a-z]:/iu.test(path.slice(1));
+  const path = readOwnDataProperty(value, "path");
+  const entries = readOwnDataProperty(value, "diskPaths");
+  if (!isVaultPath(path)) return;
+  const diskPaths: string[] = [];
+  try {
+    if (!Array.isArray(entries)) return;
+    const length = readOwnDataProperty(entries, "length");
+    if (typeof length !== "number") return;
+    for (let index = 0; index < Math.min(25, length); index++) {
+      const diskPath = readOwnDataProperty(entries, String(index));
+      if (isVaultPath(diskPath)) diskPaths.push(diskPath);
+    }
+  } catch {
+    return;
+  }
+  if (diskPaths.length >= 2) return { code: "path_normalization_collision", path, diskPaths };
 }
 
 function safeLimitedLinkSources(source: Record<string, unknown>): LimitedLinkSources | undefined {
@@ -859,6 +889,7 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (code === BaseErrorCode.VALIDATION_ERROR && isTextPatchRefusalCode(reasonCode))
     return TEXT_PATCH_REFUSAL_MESSAGES[reasonCode];
   if (reasonCode === "headless_create_target_exists") return "The create target already exists under this vault path identity.";
+  if (reasonCode === "headless_destination_exists") return "The move destination already exists.";
   if (reasonCode === "path_normalization_collision") return "Multiple disk entries share this normalized vault path.";
   if (typeof reasonCode === "string" && NATIVE_MOVE_PUBLIC_REASON_CODES.includes(reasonCode))
     return "The note move was refused. See reasonCode and hint.";
@@ -1243,7 +1274,7 @@ export class ErrorHandler {
     // Caller-derived suggestions go to the caller only, never to the log sink.
     logPayload.errorDetails = Object.fromEntries(
       Object.entries(finalError.details ?? {}).filter(
-        ([key]) => key !== "limitedSources" && !CALLER_DERIVED_PUBLIC_FIELDS.has(key),
+        ([key]) => key !== "limitedSources" && key !== "normalizationCollision" && !CALLER_DERIVED_PUBLIC_FIELDS.has(key),
       ),
     );
 

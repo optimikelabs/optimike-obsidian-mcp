@@ -239,7 +239,7 @@ export class HeadlessVaultFiles {
   }
 
   // Use the shared path identity on every live directory listing.
-  locate(relative: string, allowMissingParents = false): string {
+  locate(relative: string, allowMissingParents = false, moveDestination = false): string {
     const parts = safeRelativePath(relative, true).split("/");
     let current = this.root;
     for (const [index, name] of parts.entries()) {
@@ -248,7 +248,8 @@ export class HeadlessVaultFiles {
       if (physical === undefined) {
         // A case-only alias is still not a safe move destination.
         if (names.some(entry => foldedPath(entry) === foldedPath(name))) {
-          filesystemConflict("Use the exact case of the existing vault path.");
+          filesystemConflict("Use the exact case of the existing vault path.",
+            moveDestination && index === parts.length - 1 ? "headless_destination_exists" : "headless_note_path_spelling");
         }
         if (index === parts.length - 1 || allowMissingParents) return path.join(current, ...parts.slice(index));
         throw new McpError(BaseErrorCode.NOT_FOUND, "The parent folder must already exist.",

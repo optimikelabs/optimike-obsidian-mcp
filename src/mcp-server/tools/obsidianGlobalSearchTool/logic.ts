@@ -1,4 +1,4 @@
-import type { VaultPathCollision } from "../../../services/vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, type VaultPathCollision } from "../../../services/vaultPathIdentity.js";
 import path from "node:path/posix";
 import { z } from "zod/v3";
 import {
@@ -468,8 +468,10 @@ export const processObsidianGlobalSearch = async (
   const terms = ranked ? queryTerms(params.query) : undefined;
   if (terms) {
     const index = await getLexicalIndex(vaultCacheService);
+    const rankedPrefix = vaultCacheService?.isFilesystemBacked() ? normalizeVaultPathIdentity(searchPathPrefix) : searchPathPrefix;
+    collisions = vaultCacheService?.getPathNormalizationCollisions(searchPathPrefix) ?? [];
     allFilteredResults = rankLexical(index, terms, ({ entry, path }) =>
-      (!searchPathPrefix || path.startsWith(searchPathPrefix)) &&
+      (!rankedPrefix || path.startsWith(rankedPrefix)) &&
       (!sinceDate || entry.mtime >= sinceDate.getTime()) &&
       (!untilDate || entry.mtime <= untilDate.getTime()),
     ).map(({ entry, path: notePath, score, matchCount }) => ({

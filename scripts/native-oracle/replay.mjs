@@ -9,16 +9,16 @@ import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
+import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(script), "../..");
 const relative = (path) => path.replace(/^\//u, "");
 const sorted = (items) => [...items].sort();
 const markdown = (path) => path.toLowerCase().endsWith(".md");
-const pathSpellings = (path) => {
-  const nfc = path.normalize("NFC");
-  return [path, nfc, nfc.replaceAll("\u00a0", " ")];
-};
+// The capture is validated independently of the headless build being tested.
+const observedPathSpelling = (path) => path.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
+const pathSpellings = (path) => [path, path.normalize("NFC"), observedPathSpelling(path)];
 const context = { requestId: "native-oracle", operation: "nativeOracleReplay", timestamp: "2000-01-01T00:00:00Z" };
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
@@ -112,8 +112,13 @@ function projectLinks(result) {
 
 async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
   const diskNotes = Object.keys(files).filter(markdown);
-  const candidatePaths = new Set(diskNotes.flatMap(pathSpellings));
   const entry = (path) => pathToFileURL(join(dist, path)).href;
+  const identityModule = join(dist, "services/vaultPathIdentity.js");
+  // Comparing historical builds is supported, including builds predating shared path identity.
+  const normalizePath = await moduleExists(identityModule)
+    ? (await import(pathToFileURL(identityModule).href)).normalizeVaultPathIdentity
+    : observedPathSpelling;
+  const candidatePaths = new Set(diskNotes.map(normalizePath));
   const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
   const { LocalBasesService } = await import(entry("services/localBasesService.js"));
   const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
@@ -158,9 +163,18 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     const inventory = sorted(cache.getEntriesByPrefix().map((item) => relative(item.path)).filter(markdown));
     const hasLinks = typeof cache.readFilesystemNoteLinks === "function";
     const notes = {};
-    for (const path of diskNotes) {
-      if (!inventory.includes(path)) continue;
-      const { content } = await processObsidianReadNote({ filePath: path, format: "json", includeStat: false }, context, undefined, cache);
+    for (const path of inventory) {
+      let note;
+      try {
+        note = await processObsidianReadNote({ filePath: path, format: "json", includeStat: false }, context, undefined, cache);
+      } catch (error) {
+        if (error.details?.reasonCode !== "path_normalization_collision") throw error;
+        notes[path] = { status: "refused", reason: error.details.reasonCode };
+        continue;
+      }
+      const { content } = note;
+      // The link index and single-key reader address raw SQLite paths.
+      const diskPath = note.diskPath ?? path;
       notes[path] = {
         contentSha256: sha256(content.content),
         frontmatter: content.frontmatter,
@@ -169,14 +183,14 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       if (getFrontmatter) {
         const pairs = [];
         for (const key of Object.keys(content.frontmatter)) {
-          const response = await getFrontmatter({ filePath: path, key });
+          const response = await getFrontmatter({ filePath: diskPath, key });
           const { success, value } = JSON.parse(response.content[0].text);
           assert.ok(success);
           pairs.push([key, value]);
         }
         notes[path].frontmatterKeys = Object.fromEntries(pairs);
       }
-      if (hasLinks) notes[path].links = projectLinks(await noteLinks(cache, path));
+      if (hasLinks) notes[path].links = projectLinks(await noteLinks(cache, diskPath));
       if (bounded) {
         const { complete, references } = bounded.extractBoundedLinkSource(content.content, {
           ...bounded.defaultLinkExtraction, sectionBytes: 128,
@@ -206,10 +220,11 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       if (select) {
         selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
         if (selection?.status === "selected") {
-          if (!Array.isArray(selection.paths) || selection.paths.some((item) => !candidatePaths.has(item))) {
+          if (!Array.isArray(selection.paths) || selection.paths.some((item) =>
+            typeof item !== "string" || !candidatePaths.has(normalizePath(item)))) {
             throw new Error("Selector returned a path outside its synthetic Markdown candidates");
           }
-          selection = { status: "selected", paths: sorted(new Set(selection.paths)) };
+          selection = { status: "selected", paths: sorted(new Set(selection.paths.map(normalizePath))) };
         } else if (selection?.status === "refused" && typeof selection.reason === "string") {
           selection = { status: "refused", reason: selection.reason, feature: selection.feature };
         } else {
@@ -281,6 +296,10 @@ export function compare(native, headless) {
   for (const [path, note] of Object.entries(native.notes)) {
     const current = headless.notes[path];
     if (!current) continue; // Already reported in the inventory.
+    if (current.status === "refused") {
+      refusals.push({ surface: "note-content", scope: path, reason: current.reason });
+      continue;
+    }
     inspect("note-content", path, "high", note.contentSha256, current.contentSha256);
     inspect("frontmatter", path, "medium", note.frontmatter, current.frontmatter);
     if (headless.hasFrontmatterTool) inspect("frontmatter-key", path, "medium", note.frontmatter, current.frontmatterKeys);
@@ -364,6 +383,7 @@ async function replay() {
     capture: { type: "string", default: join(repo, "scripts", "native-oracle", "fixtures", "obsidian-1.15.1.json") },
     dist: { type: "string", default: join(repo, "dist") },
     input: { type: "string" },
+    "path-spaces-probe": { type: "boolean" },
     selector: { type: "string" },
     "selector-dist": { type: "string" },
     scratch: { type: "string", default: tmpdir() },
@@ -399,7 +419,8 @@ async function replay() {
 
 export async function runReplay(values) {
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
-  const corpus = await loadCorpus(values.input);
+  if (values["path-spaces-probe"] && values.input) throw new Error("Choose one corpus");
+  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native, corpus);
   await mkdir(resolve(values.scratch), { recursive: true });

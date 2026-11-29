@@ -38,16 +38,20 @@ Utilisez les mêmes valeurs `OBSIDIAN_LINK_*` pour les processus qui partagent u
 ## Identité Unicode des chemins
 
 L’inventaire du disque, la lecture des notes, la recherche globale, Tasks et
-les lignes des Bases locales utilisent des chemins relatifs en NFC et affichent les espaces insécables comme des espaces ordinaires. L’oracle
-Obsidian Desktop 1.15.1 sur ext4 a vérifié que deux graphies, composée et
+les lignes des Bases locales utilisent des chemins relatifs en NFC. Sur WSL ext4,
+Obsidian Desktop 1.15.1 affiche U+00A0 et U+202F comme des espaces ordinaires et
+conserve U+2007 et U+3000. L’oracle a vérifié que deux graphies, composée et
 décomposée, du même chemin apparaissent une seule fois sous la forme composée.
 Un chemin décomposé unique reçu via Sync est lu avec sa graphie sur disque
 et affiché en NFC.
 
 Quand plusieurs graphies partagent la même identité, les lectures affichent
 un seul chemin canonique et signalent les graphies concurrentes avec
-`path_normalization_collision`. La lecture directe renvoie le chemin canonique
-avec un contenu nul. Une note absente renvoie `NOT_FOUND` lorsque le cache local est prêt. La recherche, Tasks et les requêtes Bases locales
+`path_normalization_collision`. La lecture directe renvoie `CONFLICT`, avec
+le chemin canonique et les graphies concurrentes dans `error.details.normalizationCollision`.
+Quand le cache du disque est prêt et ne trouve pas la note, le serveur vérifie le chemin
+exact sur disque avant de répondre `NOT_FOUND`. Si la note existe, il la renvoie et
+actualise son entrée. La recherche, Tasks et les requêtes Bases locales
 filtrées écartent le contenu ambigu et signalent la collision. Une requête
 Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
 Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.

@@ -45,6 +45,7 @@ function graphProof(references: readonly MarkdownLinkReference[], note: string, 
 
 function planConflictReason(error: McpError) {
   if (isVaultPathCollision(error)) return PATH_NORMALIZATION_COLLISION;
+  if (error.details?.reasonCode === "headless_destination_exists") return "headless_destination_exists";
   return error.details?.reasonCode === HEADLESS_LINK_COVERAGE_INCOMPLETE
     ? HEADLESS_LINK_COVERAGE_INCOMPLETE : "headless_plan_stale";
 }
@@ -87,10 +88,11 @@ export class HeadlessNoteOperations {
   }
 
   private async capture(intent: Intent, files: HeadlessVaultFiles): Promise<Snapshot> {
-    const diskPath = (relative: string) => path.relative(files.root, files.locate(relative)).split(path.sep).join("/");
+    const diskPath = (relative: string, moveDestination = false) =>
+      path.relative(files.root, files.locate(relative, false, moveDestination)).split(path.sep).join("/");
     const sourcePath = diskPath(intent.source);
     intent = intent.kind === "move"
-      ? { ...intent, source: sourcePath, destination: diskPath(intent.destination) }
+      ? { ...intent, source: sourcePath, destination: diskPath(intent.destination, true) }
       : { ...intent, source: sourcePath };
     const settings = readVaultAppSettings(files.root);
     const inspectLinks = intent.kind === "delete" || settings.updateLinks;
@@ -118,7 +120,9 @@ export class HeadlessNoteOperations {
     if (intent.kind === "move" && (isTrash(destination) || !this.cache.allowsHeadlessOperationSource(destination))) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The destination is outside the filesystem link inventory.");
     }
-    if (files.state(destination, { allowMissingParents: intent.kind === "delete" })) filesystemConflict("The destination already exists.");
+    if (files.state(destination, { allowMissingParents: intent.kind === "delete" })) {
+      filesystemConflict("The destination already exists.", "headless_destination_exists");
+    }
     const after = MarkdownLinkResolver.fromPaths(inventory.paths.filter(item => item !== source).concat("/" + destination));
     const snapshot: Snapshot = { intent, destination, beforeHash: original.hash, identity: original.identity,
       size: original.size, settings, rewrites: [], backlinks: [], graphProofs: [] };
