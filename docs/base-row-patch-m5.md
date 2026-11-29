@@ -51,6 +51,9 @@ NFC identity and refuses non-NFC literals, including under equality,
 inequality and nested negation. An NFC path from a headless read can address
 a uniquely named file with a decomposed disk spelling. Row targets accept
 the single leading vault-root slash returned by cached reads.
+Views that could select a path containing a non-breaking space require
+Desktop. A target with an ordinary-space spelling is also refused if a
+non-breaking-space sibling could supply that spelling in Bases.
 The shared filesystem resolver checks the Base, the target notes and their
 ancestors before publication. A path with multiple NFC-equivalent spellings
 returns `path_normalization_collision`. This check also covers recovery
@@ -88,12 +91,18 @@ its direct batch API has a different write and receipt contract.
 
 Live tests cover bounded Bridge selection and the single-note write contract.
 The mocked `bases_query` tool and the headless selector have a synthetic
-contract fixture. The [Obsidian 1.15.1 oracle capture](https://github.com/optimikelabs/optimike-obsidian-mcp/blob/635eb0cbc8020ba1223805be393af2518c4d4390/scripts/native-oracle/fixtures/obsidian-1.15.1.json)
+contract fixture. The [Obsidian 1.15.1 oracle capture](https://github.com/optimikelabs/optimike-obsidian-mcp/blob/b63871bad6f0398b6c6d4aa167ac6c26217dc43e/scripts/native-oracle/fixtures/obsidian-1.15.1.json)
 recorded these additional Desktop behaviors on WSL ext4:
 
 - Desktop collapses NFC/NFD-equivalent disk paths to one NFC identity. With
   an NFC literal, `file.path !=` and `not` exclude that identity. An NFD
   literal leaves it selected in the captured views.
+- For a lone decomposed note, Desktop equality with an NFC literal selects
+  that note and equality with an NFD literal selects no row. Inequality does
+  the inverse. Headless accepts the NFC cases and refuses the NFD literals.
+- Desktop exposes the captured non-breaking space as an ordinary space.
+  Equality with an ordinary-space literal selects that row. Equality with
+  the on-disk literal selects no row. Headless refuses the affected views.
 - Path and name equality are case-sensitive in the captured cases.
   `file.inFolder("Projets")` includes descendants and excludes `Projets2`.
 - `file.ext` matches `md`. The `.md` and `MD` literals select no rows.
@@ -101,13 +110,10 @@ recorded these additional Desktop behaviors on WSL ext4:
   applies a filter. Headless refuses all three constructs. `file.name` is
   also refused headless, including the captured basename and case examples.
 
-Replaying the 15 captured views through `selectHeadlessBaseRows` gives seven
-exact matches and eight explicit refusals, with no extra or missing rows in
-the matched views. None of those accepted views contains non-ASCII rows.
-For a lone decomposed file, the rule that an NFC equality literal selects
-the note is inferred from the observed NFC identity. Equality against an
-NFD literal on that file, and accepted views with non-ASCII rows, still
-need a Desktop capture. The local tests cover these headless decisions.
+Replaying the 22 captured views through `selectHeadlessBaseRows` gives seven
+exact matches and fifteen explicit refusals, with no extra or missing rows
+in the matched views. One exact match contains a non-ASCII row. Behaviors
+beyond these captured cases remain unverified on Desktop.
 Headless tests also cover multi-note CAS,
 recovery after a process interruption, protected dates and YAML values.
 `node scripts/probe-headless-base-filters.mjs` reports aggregate coverage for

@@ -17,7 +17,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
-import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "./vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath, type VaultPathSiblingCheck } from "./vaultPathIdentity.js";
 import { prependMarkdownBody } from "./obsidianFrontmatterFormat.js";
 
 export type VaultFileReadResult = {
@@ -188,11 +188,11 @@ export class VaultFileService {
     return absolutePath;
   }
 
-  async resolveUniqueVaultPath(filePath: string, context: RequestContext): Promise<string> {
+  async resolveUniqueVaultPath(filePath: string, context: RequestContext, checkSiblings?: VaultPathSiblingCheck): Promise<string> {
     const absolute = this.resolveVaultPath(filePath, context);
     const relative = path.relative(this.vaultRoot, absolute).split(path.sep).join("/");
     try {
-      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative);
+      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative, checkSiblings);
     } catch (error) {
       if (hasFsCode(error, "ENOENT")) await this.resolveRealPathForWrite(this.vaultRoot, context);
       throw error;

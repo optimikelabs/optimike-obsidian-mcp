@@ -82,6 +82,12 @@ async function integration(isolatedStateEnv) {
   assert.throws(() => selectHeadlessBaseRows(yaml('file.ext == "md"'), "Main", candidates), normalizationCollision);
   assert.throws(() => selectHeadlessBaseRows(yaml(`file.path == "${candidates[0]}"`), "Main", candidates), normalizationCollision);
   assert.deepEqual(selectHeadlessBaseRows(yaml('file.path == "Distinct.md"'), "Main", candidates), ["Distinct.md"]);
+  const spaced = "Unicode/Résumé NFC.md";
+  const noBreak = spaced.replace("é NFC", "é\u00a0NFC");
+  const unsafeDisplay = error => desktopRequired(error) && error.details.feature === "non_breaking_space_path";
+  assert.throws(() => selector("file.path == " + JSON.stringify(noBreak)), unsafeDisplay);
+  assert.throws(() => selectHeadlessBaseRows(yaml("file.path == " + JSON.stringify(spaced)), "Main", [noBreak]), unsafeDisplay);
+  assert.deepEqual(selectHeadlessBaseRows(yaml('file.inFolder("Other")'), "Main", [noBreak, "Other/Item.md"]), ["Other/Item.md"]);
 
   const bytes = "\uFEFF---\r\ncréation: 2001-01-01T00:00:00\r\nmodification: 2001-01-01T00:00:00\r\nunknown: { color: blue }\r\npriority: 1\r\noriginalEmpty:\r\n---\r\nBody.\r\n";
   const before = "2001-01-01T00:00:00";
@@ -200,6 +206,22 @@ async function integration(isolatedStateEnv) {
     assert.equal(await read(spelling), bytes);
     await rm(path.join(vault, spelling));
     await rm(path.join(vault, alternate));
+
+    // Cache and disk keep whitespace distinct, but Bases can show the same
+    // space-spelled row for either file. Refuse before modifying either one.
+    await put(baseId, yaml("file.path == " + JSON.stringify(spaced)));
+    await put(spaced, bytes);
+    const spaceRow = [{ ...primary[0], path: spaced }];
+    const plannedSpace = await plan(identityClient, patch("before-nbsp", spaceRow));
+    await put(noBreak, bytes);
+    const blockedSpace = await apply(identityClient, plannedSpace, "before-nbsp", true);
+    assert.equal(blockedSpace.error.details.reasonCode, "base_row_selection_requires_desktop");
+    for (const target of [spaced, noBreak]) {
+      const blocked = await plan(identityClient, patch("after-nbsp", [{ ...spaceRow[0], path: target }]), true);
+      assert.equal(blocked.error.details.reasonCode, "base_row_selection_requires_desktop");
+      assert.equal(await read(target), bytes);
+      await rm(path.join(vault, target));
+    }
     await identityClient.close();
     clients.delete(identityClient);
     await put(baseId, base);

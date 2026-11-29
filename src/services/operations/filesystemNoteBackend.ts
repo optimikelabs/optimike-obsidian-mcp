@@ -12,7 +12,8 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
-import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
+import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION, type VaultPathSiblingCheck } from "../vaultPathIdentity.js";
+import { assertBaseRowDisplaySpelling } from "../headlessBaseRowFilter.js";
 import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from "../noteCreateContract.js";
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
@@ -177,9 +178,10 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return path.relative(this.root, absolute).split(path.sep).join("/");
   }
 
-  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false) {
+  private async physical(relative: string, allowAbsent = false, exactSpelling = false, allowShared = false,
+    checkSiblings?: VaultPathSiblingCheck) {
     this.assertVault();
-    const resolved = await this.writer.resolveUniqueVaultPath(relative, this.context);
+    const resolved = await this.writer.resolveUniqueVaultPath(relative, this.context, checkSiblings);
     const diskPath = this.relativeDiskPath(resolved);
     // Keep case-sensitive governed paths, but accept a unique spelling in an
     // NFC identity so callers can use the path returned by headless reads.
@@ -204,11 +206,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return target;
   }
 
-  private target(relative: string, allowAbsent = false, allowShared = false) {
+  private target(relative: string, allowAbsent = false, allowShared = false, checkSiblings?: VaultPathSiblingCheck) {
     try { nativeNotePath(relative); } catch {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.");
     }
-    return this.physical(relative, allowAbsent, true, allowShared);
+    return this.physical(relative, allowAbsent, true, allowShared, checkSiblings);
   }
 
   private async requireDiskTarget(diskPath: string, allowShared = true) {
@@ -341,7 +343,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   async assertExistingNotePath(relative: string) {
     try {
-      await this.target(relative);
+      await this.target(relative, false, false, assertBaseRowDisplaySpelling);
     } catch (error) {
       if (absent(error)) throw new McpError(BaseErrorCode.NOT_FOUND, "The Base row note no longer exists.",
         { reasonCode: "base_row_path_missing" });
@@ -351,7 +353,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   async matchesBatchBefore(plan: ObsidianNoteReplacePlan) {
     try {
-      const observed = await this.snapshot(plan.path);
+      const observed = await this.rawSnapshot(await this.target(plan.path, false, false, assertBaseRowDisplaySpelling));
       return plan.bindingFingerprint === this.bindingFingerprint &&
         observed.sha256 === plan.beforeSha256 && (await this.policy()).digest === plan.filesystem?.policyDigest;
     } catch (error) {

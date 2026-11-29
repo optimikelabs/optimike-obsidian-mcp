@@ -1,4 +1,5 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { assertNewNotePath } from "./noteNameMcp.js";
@@ -97,11 +98,13 @@ export function indexVaultPathIdentities(diskPaths: Iterable<string>, otherDiskP
   };
 }
 
+export type VaultPathSiblingCheck = (name: string, entries: readonly Dirent[]) => void;
+
 /**
  * Guard a write against current disk siblings, including directories absent
  * from a Markdown index. The caller still owns its containment and CAS checks.
  */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+export async function resolveUniqueVaultDiskPath(root: string, relative: string, checkSiblings?: VaultPathSiblingCheck): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[\\\u0000]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -129,6 +132,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
         identity = normalizeVaultPathIdentity(path.basename(await realpath(candidate)));
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          checkSiblings?.(name, entries);
           return path.join(current, ...parts.slice(index));
         }
         throw error;
@@ -146,6 +150,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
     if (entry.isSymbolicLink()) {
       throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
     }
+    checkSiblings?.(entry.name, entries);
     current = path.join(current, entry.name);
   }
   return current;

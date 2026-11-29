@@ -252,13 +252,19 @@ Les clés YAML inconnues, les fusions, les ancres et les alias sont refusés.
 Le sélecteur évalue l’identité NFC des chemins et refuse tout littéral
 non NFC, y compris dans `==`, `!=` et `not`. Un chemin de ligne accepte
 le slash initial renvoyé par le cache pour désigner la racine du coffre.
+Une vue susceptible de sélectionner un chemin contenant une espace
+insécable exige Desktop. Une cible écrite avec une espace ordinaire est
+aussi refusée si une entrée voisine avec une espace insécable peut
+s’afficher sous la même graphie dans Bases.
 Un nom de Base, de note ou de dossier qui possède une autre graphie équivalente en NFC renvoie
 `path_normalization_collision`, y compris si elle apparaît avant un retour arrière.
 L’oracle Obsidian 1.15.1 sur WSL ext4 confirme le résultat des cas capturés
 pour `!=` et `not` avec un littéral NFC, la casse, `Projets` face à `Projets2`,
 les formes de `file.ext` et les fusions `<<` ignorées par Desktop.
-Le comportement de l’égalité sur une note décomposée unique reste inféré.
-Les vues acceptées avec des lignes non ASCII restent à vérifier sur Desktop.
+La capture confirme aussi l’égalité et l’inégalité sur une note décomposée
+unique, et l’affichage d’une espace insécable comme espace ordinaire.
+Le rejeu donne 7 vues identiques, dont une avec une ligne non ASCII, et
+15 refus explicites. Les autres cas restent à vérifier sur Desktop.
 [Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
 
 Apply vérifie tous les hashes sous verrou avant la première écriture.
