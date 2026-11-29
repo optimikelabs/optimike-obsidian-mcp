@@ -11,8 +11,9 @@ import type {
   AtomicWriteStatusResponse,
 } from "../obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
 import { isVaultPathCollision, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
+import { supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
+import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refusalCodes.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   HEADLESS_VAULT_LOCK_BUSY,
@@ -25,6 +26,7 @@ import {
 } from "./contract.js";
 import {
   ObsidianNoteReplaceConcurrencyError,
+  FILESYSTEM_OPERON_PROJECTION,
   ObsidianNoteReplaceJournal,
   displacedFilesystemEdit,
   replacedConcurrentEdit,
@@ -39,6 +41,7 @@ import {
 } from "./modifiedTimeSettlement.js";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
+export type ValidateNoteReplay = () => Promise<typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED | undefined>;
 const DatePluginIdSchema = z.enum([
   "update-time-on-edit",
   "frontmatter-date-manager",
@@ -238,6 +241,10 @@ export interface AtomicWriteBackend {
 }
 
 export type ObsidianNoteReplacePlanInput = {
+  proposalSeal?: {
+    identity: import("./obsidianNoteReplaceJournal.js").TextPatchProposalIdentity;
+    reference: (receipt: OperationReceipt) => { planRef: string; planDigest: string };
+  };
   path: string;
   nextContent: string;
   idempotencyKey: string;
@@ -254,7 +261,7 @@ export type ObsidianNoteReplaceAdapterOptions = {
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
   filesystem?: {
-    seal(path: string, content: string, source: AtomicWriteReadResponse): Promise<{ content: string; policyDigest: string }>;
+    seal(path: string, content: string, source: AtomicWriteReadResponse, requireAtomicExchange?: boolean, previewOnly?: boolean): Promise<{ content: string; policyDigest: string }>;
     matchesEffect(plan: ObsidianNoteReplacePlan): Promise<boolean>;
   };
 };
@@ -632,6 +639,7 @@ function receipt(
       ...(plan.filesystem && plan.status === "committed" ? { source: "filesystem-reread" as const } : {}),
       ...(plan.filesystem && plan.failure === "headless_atomic_exchange_unavailable" ? { reason: plan.failure } : {}),
       ...(plan.filesystem && plan.failure === PATH_NORMALIZATION_COLLISION ? { reason: plan.failure } : {}),
+      ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED ? { reason: plan.failure } : {}),
       ...(displacedFilesystemEdit(plan) ? { reason: "headless_displaced_edit" as const } : {}),
       ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
       ...(settlementCheckAt !== undefined
@@ -727,6 +735,8 @@ export class ObsidianNoteReplaceOperationAdapter
     input: ObsidianNoteReplacePlanInput,
     afterSha256: string,
   ): OperationReceipt | undefined {
+    // A proposal may replay only through its durable association.
+    if (input.proposalSeal) return undefined;
     const existing = this.journal.getByIdempotencyKey(input.idempotencyKey);
     if (!existing) return undefined;
     const identityBound =
@@ -741,8 +751,11 @@ export class ObsidianNoteReplaceOperationAdapter
     return receipt(this.profile, existing);
   }
 
-  async plan(input: ObsidianNoteReplacePlanInput): Promise<OperationReceipt> {
+  async plan(input: ObsidianNoteReplacePlanInput, previewOnly = false): Promise<OperationReceipt> {
     validateInput(this.profile, input);
+    if (previewOnly && (!this.options.filesystem || input.projection?.kind !== FILESYSTEM_OPERON_PROJECTION || input.projection.proof.previewOnly !== true)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Only an Operon filesystem preview can bypass the plan write gate.");
+    }
     let afterSha256 = createHash("sha256")
       .update(input.nextContent, "utf8")
       .digest("hex");
@@ -758,7 +771,12 @@ export class ObsidianNoteReplaceOperationAdapter
     }
     const statusReplay = this.replayIfDurableWinner(input, afterSha256);
     if (statusReplay) return statusReplay;
-    if (!status.backend.writeEnabled) {
+    if (input.proposalSeal && status.backend.bindingFingerprint !== input.expectedBindingFingerprint) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The proposal belongs to a different Atomic Write authority.", {
+        reason: "proposal_authority_mismatch",
+      });
+    }
+    if (!previewOnly && !status.backend.writeEnabled) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
       throw new Error(
@@ -783,9 +801,11 @@ export class ObsidianNoteReplaceOperationAdapter
     ) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
-      throw new Error(
-        "Atomic-write backend identity or target changed during planning.",
-      );
+      const message = "Atomic-write backend identity or target changed during planning.";
+      if (input.proposalSeal) {
+        throw new McpError(BaseErrorCode.CONFLICT, message, { reason: "proposal_authority_mismatch" });
+      }
+      throw new Error(message);
     }
     if (
       input.expectedBeforeSha256 !== undefined &&
@@ -796,6 +816,7 @@ export class ObsidianNoteReplaceOperationAdapter
       throw new McpError(
         BaseErrorCode.CONFLICT,
         `The ${this.profile.targetLabel} changed after the domain projection was compiled.`,
+        input.proposalSeal ? { reason: "proposal_changed_during_seal", retryable: true } : undefined,
       );
     }
     if (
@@ -816,11 +837,12 @@ export class ObsidianNoteReplaceOperationAdapter
     let filesystem: ObsidianNoteReplacePlan["filesystem"];
     let nextContent = input.nextContent;
     if (this.options.filesystem) {
-      const sealed = await this.options.filesystem.seal(input.path, nextContent, read);
+      const sealed = await this.options.filesystem.seal(input.path, nextContent, read,
+        input.projection?.kind === FILESYSTEM_OPERON_PROJECTION, previewOnly);
       filesystem = { policyDigest: sealed.policyDigest, beforeContent: read.content, projectedSha256: afterSha256 };
       nextContent = sealed.content;
       afterSha256 = createHash("sha256").update(nextContent, "utf8").digest("hex");
-      if (afterSha256 === read.sha256) {
+      if (afterSha256 === read.sha256 && !(previewOnly && input.projection?.proof.noChange === true)) {
         throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The sealed edit would leave the note unchanged.");
       }
     }
@@ -860,28 +882,29 @@ export class ObsidianNoteReplaceOperationAdapter
           }
         : {}),
     });
-    return receipt(
-      this.profile,
-      this.journal.create({
-        idempotencyKey: input.idempotencyKey,
-        requestDigest,
-        ...(input.datePreparation ? { datePreparation: input.datePreparation } : {}),
-        ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
-        ...(input.idempotencyIdentity
-          ? { idempotencyIdentity: input.idempotencyIdentity }
-          : {}),
-        ...(sealedProjection ? { projection: sealedProjection } : {}),
-        path: input.path,
-        beforeSha256: read.sha256,
-        afterSha256,
-        nextContent,
-        ...(filesystem ? { filesystem } : {}),
-        bindingFingerprint: read.bindingFingerprint,
-        ...(modifiedTimeSettlementPolicy
-          ? { modifiedTimeSettlementPolicy }
-          : {}),
-      }),
-    );
+    const newPlan = {
+      idempotencyKey: input.idempotencyKey,
+      requestDigest,
+      ...(input.datePreparation ? { datePreparation: input.datePreparation } : {}),
+      ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
+      ...(input.idempotencyIdentity ? { idempotencyIdentity: input.idempotencyIdentity } : {}),
+      ...(sealedProjection ? { projection: sealedProjection } : {}),
+      path: input.path,
+      beforeSha256: read.sha256,
+      afterSha256,
+      nextContent,
+      ...(filesystem ? { filesystem } : {}),
+      bindingFingerprint: read.bindingFingerprint,
+      ...(modifiedTimeSettlementPolicy ? { modifiedTimeSettlementPolicy } : {}),
+    };
+    const seal = input.proposalSeal;
+    const plan = seal
+      ? this.journal.createTextPatchProposalPlan(newPlan, {
+          identity: seal.identity,
+          reference: (plan) => seal.reference(receipt(this.profile, plan)),
+        })
+      : this.journal.create(newPlan);
+    return receipt(this.profile, plan);
   }
 
   async apply(
@@ -942,6 +965,7 @@ export class ObsidianNoteReplaceOperationAdapter
     reference: string,
     idempotencyKey: string,
     completionMode: SettlementCompletionMode = "verified",
+    validateReplay?: ValidateNoteReplay,
   ): Promise<OperationReceipt> {
     let plan = this.required(reference, idempotencyKey);
     if (plan.status === "committed") return receipt(this.profile, plan);
@@ -1014,7 +1038,21 @@ export class ObsidianNoteReplaceOperationAdapter
         this.commitWithModifiedTimeSettlementOrReload(plan, settlement),
       );
     }
-    if (read.sha256 !== plan.beforeSha256) {
+    const sourceChanged = read.sha256 !== plan.beforeSha256;
+    const filesystemOperon = this.options.filesystem && plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION;
+    const replayConflict = !sourceChanged && filesystemOperon ? await validateReplay?.() : undefined;
+    if (sourceChanged || replayConflict) {
+      if (filesystemOperon) {
+        // Operon publication requires a durable staging witness. Without one,
+        // different bytes prove a pre-publication conflict, not an uncertain write.
+        try {
+          const conflict = this.journal.settleUnstagedFilesystemRecovery(plan.operationId, replayConflict);
+          return receipt(this.profile, conflict);
+        } catch (error) {
+          if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+          return receipt(this.profile, this.required(reference));
+        }
+      }
       return receipt(
         this.profile,
         this.uncertain(

@@ -66,14 +66,21 @@ const TASK_GROUPS = [
 ] as const satisfies readonly ToolGroupId[];
 
 const OPERON_LIVE_ONLY_READ_TOOLS = new Set([
-  "operon_query_saved_filter",
   "operon_get_diagnostics",
-  "operon_find_tasks",
-  "operon_resolve_task",
-  "operon_get_relationships",
   "operon_build_context",
   "operon_get_timer_state",
-  "operon_list_pending_recoveries",
+]);
+
+const OPERON_FILESYSTEM_READ_TOOLS = new Set([
+  "operon_query_saved_filter",
+  "operon_find_tasks",
+  "operon_get_relationships",
+  "operon_resolve_task",
+]);
+
+const OPERON_FILESYSTEM_MUTATION_TOOLS = new Set([
+  "operon_create_task", "operon_update_task", "operon_transition_task",
+  "operon_list_pending_recoveries", "operon_recover_mutation",
 ]);
 
 export const TOOL_PROFILES: Readonly<
@@ -96,7 +103,7 @@ export const TOOL_PROFILES: Readonly<
   tasks: {
     id: "tasks",
     description:
-      "Task-focused work: note context, Markdown Tasks compatibility, the complete Operon MCP contract when the Desktop Bridge is configured, and only the snapshot-safe Operon read subset in non-live runtimes.",
+      "Task-focused work: note context, Markdown Tasks compatibility, the complete Operon MCP contract when the Desktop Bridge is configured, and read-only Operon tools over the synchronized vault in headless modes.",
     groups: TASK_GROUPS,
     preferCanonicalAlternatives: true,
   },
@@ -163,7 +170,7 @@ function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, mode?: 
   const required = governedLifecycleRoles(family, mode);
   if (!required.every(role => roles.has(role))) return false;
   return roles.size === required.length ||
-    (mode === undefined && family === "base-rows" && roles.size === required.length + 1 && roles.has("recover"));
+    (mode === undefined && ["base-rows", "note-move", "note-delete"].includes(family) && roles.size === required.length + 1 && roles.has("recover"));
 }
 
 function hideIncompleteGovernedFamilies(
@@ -202,8 +209,12 @@ function operonLiveForRegistrationMode(
 function modernRuntimeAvailable(
   entry: ToolSurfaceEntry,
   operonLive: boolean,
+  operonFilesystem: boolean,
+  filesystemWrites: boolean,
 ): boolean {
+  if (OPERON_FILESYSTEM_MUTATION_TOOLS.has(entry.name)) return operonLive || filesystemWrites;
   if (entry.group === "tasks.operon.write") return operonLive;
+  if (OPERON_FILESYSTEM_READ_TOOLS.has(entry.name)) return operonLive || operonFilesystem;
   if (
     entry.group === "tasks.operon.read" &&
     OPERON_LIVE_ONLY_READ_TOOLS.has(entry.name)
@@ -216,18 +227,20 @@ function modernRuntimeAvailable(
 interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
   registrationMode?: ToolRegistrationMode;
+  operonFilesystem?: boolean;
 }
 
 function finalizeProfileEntries(
   definition: ToolProfileDefinition,
   entries: readonly ToolSurfaceEntry[],
   operonLive: boolean,
+  headlessFilesystem: boolean,
   options: FinalizeProfileEntriesOptions = {},
 ): readonly ToolSurfaceEntry[] {
   let selected =
     definition.id === "full" || definition.id === "operational"
       ? entries
-      : entries.filter((entry) => modernRuntimeAvailable(entry, operonLive));
+      : entries.filter((entry) => modernRuntimeAvailable(entry, operonLive, options.operonFilesystem ?? false, headlessFilesystem));
 
   // A concrete McpServer registers tools one at a time. During that transient
   // construction phase a governed family is necessarily incomplete. Keep the
@@ -265,7 +278,8 @@ export function compileToolProfile({
     definition,
     entries,
     operonLiveForRegistrationMode(registrationMode),
-    { registrationMode },
+    registrationMode === "headless-filesystem",
+    { registrationMode, operonFilesystem: registrationMode.startsWith("headless-") },
   );
 }
 
@@ -279,6 +293,7 @@ export interface SelectAvailableToolProfileInput {
   profile: ToolProfileId;
   availableNames: readonly string[];
   registrationMode?: ToolRegistrationMode;
+  operonFilesystem?: boolean;
 }
 
 /**
@@ -298,6 +313,7 @@ export function selectAvailableToolProfileNames({
   profile,
   availableNames,
   registrationMode,
+  operonFilesystem = registrationMode?.startsWith("headless-") ?? false,
 }: SelectAvailableToolProfileInput): readonly string[] {
   const uniqueNames = [...new Set(availableNames)];
   if (profile === "full") {
@@ -312,8 +328,10 @@ export function selectAvailableToolProfileNames({
     .filter((entry) => groups.has(entry.group));
   const operonLive = operonLiveForRegistrationMode(registrationMode);
 
-  return finalizeProfileEntries(definition, entries, operonLive, {
+  const headlessFilesystem = registrationMode === "headless-filesystem";
+  return finalizeProfileEntries(definition, entries, operonLive, headlessFilesystem, {
     tolerateIncompleteRegistration: true,
     registrationMode,
+    operonFilesystem,
   }).map((entry) => entry.name);
 }

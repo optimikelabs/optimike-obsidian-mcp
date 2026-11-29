@@ -1,5 +1,4 @@
 import path from "node:path";
-import type { Dirent } from "node:fs";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision } from "./vaultPathIdentity.js";
@@ -19,21 +18,9 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const everyRow: Predicate = () => true;
 const rootKeys = new Set(["filters", "formulas", "properties", "summaries", "views"]);
 const viewKeys = new Set(["type", "name", "filters", "order", "sort", "columnSize", "groupBy", "summaries", "limit"]);
-const nonBreakingSpace = "\u00a0";
 const checkLiteral = (value: string) => {
-  if (value.includes(nonBreakingSpace)) requiresDesktop("non_breaking_space_path");
-  if (value !== normalizeVaultPathIdentity(value)) requiresDesktop("non_nfc_path_literal");
+  if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
-
-/** Bases can display a no-break space as an ordinary space. Protect row
- * admission without changing the vault's on-disk whitespace identities. */
-export function assertBaseRowDisplaySpelling(name: string, entries: readonly Dirent[]): void {
-  if (name.includes(nonBreakingSpace)) requiresDesktop("non_breaking_space_path");
-  if (name.includes(" ") && entries.some(entry => entry.name.includes(nonBreakingSpace) &&
-      normalizeVaultPathIdentity(entry.name).replaceAll(nonBreakingSpace, " ") === normalizeVaultPathIdentity(name))) {
-    requiresDesktop("non_breaking_space_path");
-  }
-}
 
 function unsupportedExpression(expression: string): never {
   if (/\bfile\.name\b/u.test(expression)) requiresDesktop("file_name_semantics");
@@ -123,12 +110,7 @@ export function compileHeadlessBaseSelection(yaml: string, viewName: string): Pr
   return diskPath => {
     // Exclude hidden notes and ancestors before evaluating even a negated filter.
     if (diskPath.split("/").some(component => component.startsWith("."))) return false;
-    const note = normalizeVaultPathIdentity(diskPath);
-    const selected = matches(note);
-    if (note.includes(nonBreakingSpace) && (selected || matches(note.replaceAll(nonBreakingSpace, " ")))) {
-      return requiresDesktop("non_breaking_space_path");
-    }
-    return selected;
+    return matches(normalizeVaultPathIdentity(diskPath));
   };
 }
 

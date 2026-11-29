@@ -1183,6 +1183,7 @@ async function createMcpServerInstance(
   const vaultInstructions = defaultVaultInstructionsRuntime(
     obsidianService,
     vaultCacheService,
+    governedNoteReplaceRuntime,
   );
   const instructions = withToolSearchInstruction(
     await vaultInstructionsServerText(vaultInstructions),
@@ -1204,7 +1205,10 @@ async function createMcpServerInstance(
   installLegacyToolCatalog(server.server);
   installToolSearchHints(server);
   installMcpSdkToolErrorPrivacyBoundary(server);
-  installMcpToolPublicErrorBoundary(server);
+  installMcpToolPublicErrorBoundary(
+    server,
+    vaultCacheService && (() => vaultCacheService.beginVaultMutation()),
+  );
   installVaultInstructionsGate(server, vaultInstructions);
 
   try {
@@ -1242,6 +1246,10 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
+    if (obsidianService || (vaultCacheService && (isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem))) {
+      registerObsidianGetFrontmatterTool(server, obsidianService, vaultCacheService);
+      await registerObsidianNoteLinksTool(server, obsidianService, vaultCacheService);
+    }
     if (vaultCacheService) {
       await registerObsidianGlobalSearchTool(
         server,
@@ -1292,7 +1300,6 @@ async function createMcpServerInstance(
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
       await registerBasesQueryTool(server, undefined, localBasesService);
     } else if (!isHeadlessReadonly && obsidianService) {
-      await registerObsidianNoteLinksTool(server, obsidianService);
       await registerObsidianDeleteNoteTool(
         server,
         obsidianService,
@@ -1313,7 +1320,6 @@ async function createMcpServerInstance(
         obsidianService,
         vaultCacheService,
       );
-      registerObsidianGetFrontmatterTool(server, obsidianService);
       await registerObsidianManageTagsTool(
         server,
         obsidianService,

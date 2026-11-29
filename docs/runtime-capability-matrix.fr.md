@@ -45,7 +45,9 @@ exclusive. Voir le [profil serveur headless](headless-server-profile.fr.md) pour
 | Lire/lister/rechercher                       | REST/cache                   | REST/cache                                 | Cache/filesystem          | Cache/filesystem                | Cache/filesystem                    | Cache/filesystem                                                           |
 | Liens sémantiques natifs d’une note           | Oui, `MetadataCache` public  | Oui tant que l’API Desktop est live        | Non                       | Non                             | Non                                 | Non                                                                        |
 | Tasks list/query                             | Cache/filesystem             | Cache/filesystem                           | Cache/filesystem          | Cache/filesystem                | Cache/filesystem                    | Cache/filesystem                                                           |
-| Recherche sémantique Smart Connections       | `.smart-env` + embedder      | `.smart-env` + embedder compatible         | `.smart-env` + embedder   | `.smart-env` + embedder         | `.smart-env` + embedder             | `.smart-env` + embedder                                                    |
+| Écritures Operon | Bridge Desktop | Bridge Desktop | Indisponible | Indisponible | Indisponible | Création inline, mises à jour scalaires et transitions de tâches indépendantes, avec récupération |
+| Lecture des tâches Operon                     | Bridge Desktop               | Bridge Desktop                            | Snapshot validé          | Markdown + données du plugin   | Markdown + données du plugin      | Markdown + données du plugin                                               |
+| Recherche sémantique Smart Connections       | `.smart-env` / `CURRENT` + embedder      | `.smart-env` / `CURRENT` + embedder compatible         | `.smart-env` / `CURRENT` + embedder   | `.smart-env` / `CURRENT` + embedder         | `.smart-env` / `CURRENT` + embedder             | `.smart-env` / `CURRENT` + embedder                                                    |
 | Status/maintenance runtime                   | Oui                          | Oui                                        | Oui                       | Oui                             | Oui                                 | Oui                                                                        |
 | Cockpit des opérations gouvernées en attente | Oui | Oui | Non | Non | Oui | Oui |
 | Racines documentaires externes               | Config locale optionnelle    | Config locale optionnelle                  | Config locale optionnelle | Config locale optionnelle       | Config locale optionnelle           | Config locale optionnelle                                                  |
@@ -67,10 +69,12 @@ exclusive. Voir le [profil serveur headless](headless-server-profile.fr.md) pour
 | Création Markdown durable M4 | Opt-in, guarded/full | Idem si Desktop est live | Non | Non | Création exclusive | Création exclusive |
 | Patch gouverné d’une row Base existante M5 | CAS note + snapshot Base | Idem si Desktop est live | Non | Non | Non | Non |
 | Active file / UI / commandes                 | Via Desktop/plugin           | Via Desktop/plugin tant que l’API répond   | Non                       | Non                             | Non                                 | Non                                                                        |
-| Bases list/schema/query                      | Bases Bridge REST            | Bases Bridge REST                          | Non                       | Fallback local en lecture seule | Fallback local en lecture seule     | Fallback local avec filtres simples (`eq`, `contains`, `in`, comparaisons) |
+| Bases list/schema/query                      | Bases Bridge REST            | Bases Bridge REST                          | Non                       | Liste et schéma locaux, [parcours de propriétés sur demande explicite](../OPERATIONS.fr.md#dépendances-requises) | Comme headless-readonly | Comme headless-readonly |
 | Bases create/upsert                          | Bases Bridge REST            | Bases Bridge REST                          | Non                       | Non                             | Non                                 | `.base` YAML create/config                     |
 | JSON Canvas create/edit                      | CAS graphe gouverné          | Idem tant que l’API/Bridge répondent       | Non                       | Non                             | Non                                 | `.canvas` direct minimal : create, text node, edge, validate               |
 | Parité plugins Obsidian                      | Plugins Desktop              | Plugins Desktop tant que l’API répond      | Non                       | Non                             | Non                                 | Non                                                                        |
+
+La provenance des lectures headless, le statut runtime et les endpoints HTTP distinguent la synchronisation amont de l’âge du cache local. Le garde-fou d’âge facultatif peut refuser les écritures tout en laissant les lectures disponibles. Le statut runtime et le statut HTTP authentifié listent les conflits Sync indexés. La recherche sémantique peut aussi utiliser un index externe publié et indiquer son état d’actualisation. Voir le [profil headless](headless-server-profile.fr.md#preuve-de-synchronisation-amont) et le [mode service](semantic-index-producer.fr.md#mode-service).
 
 ## Registre des tools par mode
 
@@ -112,9 +116,9 @@ Tous les modes enregistrent aussi les 25 outils du contrat Operon :
 `operon_update_task`, `operon_transition_task`, `operon_set_relationships`,
 `operon_update_recurrence`, `operon_convert_task`,
 `operon_relocate_task`, `operon_list_pending_recoveries` et
-`operon_recover_mutation`. Hors mode live, ils restent limités aux snapshots
-validés en lecture seule ; toute mutation échoue fermée. L’enregistrement ne
-garantit pas la disponibilité runtime : Operon officiel `3.9.3` conserve
+`operon_recover_mutation`.
+
+En headless, les profils `tasks`, `operational` et `full` proposent les [lectures Operon sur disque](headless-server-profile.fr.md#operon-sans-desktop). Le mode hybride dégradé peut encore servir son dernier snapshot validé. Le mode `headless-filesystem` expose un sous-ensemble pour les tâches indépendantes. [Mutations et refus](headless-server-profile.fr.md#mutations-operon-gouvernées). L’enregistrement ne garantit pas la disponibilité runtime : Operon officiel `3.9.3` conserve
 l’exécution des filtres, l’adoption et les workflows Daily/Weekly après leurs
 grants exacts. Une future version non refusée ne bascule pas en lecture seule
 uniquement parce que son numéro est inconnu : le Bridge n’admet chaque mutation
@@ -175,11 +179,14 @@ du mode runtime :
 
 | Mode runtime                     | Tools enregistrées                                                                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `headless-readonly`              | `bases_get_schema`, `bases_list`, `bases_query`, `list_all_tasks`, `obsidian_global_search`, `obsidian_list_notes`, `obsidian_read_note`, `obsidian_runtime_maintenance`, `obsidian_runtime_status`, `obsidian_validate_format`, `query_tasks`, `smart_semantic_search`                                                                                                                                                          |
+| `headless-readonly`              | `bases_get_schema`, `bases_list`, `bases_query`, `list_all_tasks`, `obsidian_global_search`, `obsidian_list_notes`, `obsidian_get_frontmatter`, `obsidian_note_links`, `obsidian_read_note`, `obsidian_runtime_maintenance`, `obsidian_runtime_status`, `obsidian_validate_format`, `query_tasks`, `smart_semantic_search`                                                                                                                                                          |
 | `headless-guarded`               | Tout `headless-readonly`, plus patch texte et frontmatter gouvernés, création durable, cockpit |
-| `headless-filesystem`            | Tout `headless-guarded`, plus remplacement gouverné et retour arrière, `bases_create`, `bases_upsert_config`, `obsidian_admin_filesystem`, `obsidian_delete_note`, `obsidian_manage_canvas`, `obsidian_move_note`                                                                                                                                                                              |
+| `headless-filesystem`            | Tout `headless-guarded`, plus remplacement gouverné et retour arrière, `bases_create`, `bases_upsert_config`, `obsidian_admin_filesystem`, `obsidian_delete_note`, `obsidian_manage_canvas`, `obsidian_move_note` et les familles gouvernées de déplacement et de corbeille avec le cache filesystem |
 | `hybrid` API indisponible        | `list_all_tasks`, `obsidian_global_search`, `obsidian_list_notes`, `obsidian_read_note`, `obsidian_runtime_maintenance`, `obsidian_runtime_status`, `obsidian_validate_format`, `query_tasks`, `smart_semantic_search`                                                                                                                                                                                                           |
-| `hybrid` API disponible / `live` | Tools read/search/tasks/runtime/sémantique dont `obsidian_note_links` live-only, plans gouvernés remplacement de note, patch texte, Frontmatter, formules Base et Canvas, suppression gouvernée de note `obsidian_note_delete_plan/apply/status` (`operational` et `full`, voir [suppression gouvernée](governed-note-delete.md)), plus outils REST d’écriture et Bases Bridge : `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
+| `hybrid` API disponible / `live` | Tools read/search/tasks/runtime/sémantique dont `obsidian_get_frontmatter` et `obsidian_note_links` via Desktop, plans gouvernés remplacement de note, patch texte, Frontmatter, formules Base et Canvas, suppression gouvernée de note `obsidian_note_delete_plan/apply/status` (`operational` et `full`, voir [suppression gouvernée](governed-note-delete.md)), plus outils REST d’écriture et Bases Bridge : `bases_check`, `bases_create`, `bases_functions`, `bases_get_schema`, `bases_list`, `bases_query`, `bases_upsert_config`, `bases_upsert_rows`, `obsidian_delete_note`, `obsidian_manage_frontmatter`, `obsidian_manage_tags`, `obsidian_search_replace`, `obsidian_update_note` |
+
+Avec `useRegex: true`, `obsidian_global_search` traite `^` et `$` comme des
+ancres de début et de fin de ligne, en mode live comme en mode headless.
 
 ## Déplacement natif M3
 
@@ -187,7 +194,9 @@ du mode runtime :
 
 ## Liens sémantiques natifs d’une note M2
 
-`obsidian_note_links` lit uniquement les surfaces publiques du `MetadataCache` d’Obsidian Desktop (`getFileCache`, `getFirstLinkpathDest`, `resolvedLinks`, `unresolvedLinks`) et `resolveSubpath`. Les résultats sont bornés et déterministes ; les backlinks viennent uniquement des relations résolues. La fraîcheur du cache reste `unknown` lorsque l’API publique ne fournit aucun horodatage, et l’observation est explicitement un snapshot best-effort non atomique. Aucun write ni aucune garantie de préservation du graphe n’est implicite.
+En live et hybrid-live, `obsidian_note_links` lit les surfaces publiques du `MetadataCache` d’Obsidian Desktop (`getFileCache`, `getFirstLinkpathDest`, `resolvedLinks`, `unresolvedLinks`) et `resolveSubpath`. Les résultats sont bornés et déterministes ; les backlinks viennent uniquement des relations résolues. La fraîcheur du cache reste `unknown` lorsque l’API publique ne fournit aucun horodatage, et l’observation est explicitement un snapshot best-effort non atomique. Aucun write ni aucune garantie de préservation du graphe n’est implicite.
+
+Avec le cache partagé actif, les trois modes headless fournissent les deux outils à partir du [Markdown indexé](headless-server-profile.fr.md#contrat).
 
 ## Patch texte gouverné du corps Markdown P4
 

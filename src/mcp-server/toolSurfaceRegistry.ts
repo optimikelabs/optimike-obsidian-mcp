@@ -166,9 +166,11 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
   "obsidian_note_move_plan",
   "obsidian_note_move_apply",
   "obsidian_note_move_status",
+  "obsidian_note_move_recover",
   "obsidian_note_delete_plan",
   "obsidian_note_delete_apply",
   "obsidian_note_delete_status",
+  "obsidian_note_delete_recover",
   "obsidian_note_replace_plan",
   "obsidian_note_replace_apply",
   "obsidian_note_replace_status",
@@ -263,12 +265,16 @@ const LIVE_MODES = [
   "hybrid-live",
 ] as const satisfies readonly ToolRegistrationMode[];
 
-const BASE_READ_MODES = [
-  "live",
-  "hybrid-live",
+const HEADLESS_MODES = [
   "headless-readonly",
   "headless-guarded",
   "headless-filesystem",
+] as const satisfies readonly ToolRegistrationMode[];
+
+const LIVE_AND_HEADLESS_MODES = [
+  "live",
+  "hybrid-live",
+  ...HEADLESS_MODES,
 ] as const satisfies readonly ToolRegistrationMode[];
 
 const GUARDED_NOTE_MODES = [
@@ -325,7 +331,8 @@ function defineTool(
 
 /** Recovery is a domain contract, not a mandatory synthetic fourth tool. */
 export function governedLifecycleRoles(family: string, mode?: ToolRegistrationMode): readonly GovernedLifecycleRole[] {
-  if (family === "base-rows" && (mode === "headless-guarded" || mode === "headless-filesystem")) {
+  if ((family === "base-rows" && (mode === "headless-guarded" || mode === "headless-filesystem")) ||
+      (mode === "headless-filesystem" && (family === "note-move" || family === "note-delete"))) {
     return ["plan", "apply", "status", "recover"];
   }
   return ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family)
@@ -339,11 +346,15 @@ function governedFamily(
   family: string,
   modes: readonly ToolRegistrationMode[] = LIVE_MODES,
 ): readonly ToolSurfaceEntry[] {
-  return governedLifecycleRoles(family).map((role) =>
-    defineTool(`${prefix}_${role}`, group, family, modes, {
+  const headlessFileOperation = family === "note-move" || family === "note-delete";
+  const roles = governedLifecycleRoles(family, headlessFileOperation ? "headless-filesystem" : undefined);
+  return roles.map((role) =>
+    defineTool(`${prefix}_${role}`, group, family,
+      !headlessFileOperation ? modes : role === "recover" ? FILESYSTEM_ONLY : LIVE_OR_FILESYSTEM_MODES, {
       annotationClass: role === "plan" ? "governed-plan"
         : role === "status" ? "read-only" : "governed-mutation",
       lifecycleRole: role,
+      ...(headlessFileOperation ? { availabilityRules: [{ modes: FILESYSTEM_ONLY, requires: ["vault-cache"] }] } : {}),
     }),
   );
 }
@@ -381,12 +392,14 @@ const OPERON_MUTATION_TOOLS = [
 ] as const;
 
 export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
-  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", LIVE_MODES, {
-    annotationClass: "read-only",
+  defineTool("obsidian_get_frontmatter", "notes.read", "frontmatter-read", LIVE_AND_HEADLESS_MODES, {
+    availabilityRules: [{ modes: HEADLESS_MODES, requires: ["vault-cache"] }],
   }),
   ...governedFamily("asset_import", "assets.governed", "asset-import").map(entry => ({...entry, availabilityRules: [{modes: LIVE_MODES, requires: ["asset-policy" as const]}]})),
   defineTool("obsidian_read_note", "notes.read", "notes-core", ALL_MODES),
-  defineTool("obsidian_note_links", "notes.read", "note-links", LIVE_MODES),
+  defineTool("obsidian_note_links", "notes.read", "note-links", LIVE_AND_HEADLESS_MODES, {
+    availabilityRules: [{ modes: HEADLESS_MODES, requires: ["vault-cache"] }],
+  }),
   defineTool("obsidian_list_notes", "notes.read", "notes-core", ALL_MODES),
   defineTool("obsidian_global_search", "notes.read", "notes-core", ALL_MODES, {
     availabilityRules: [
@@ -437,7 +450,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     "notes.direct.admin",
     "notes-admin",
     FILESYSTEM_ONLY,
-    { surfaceClass: "direct", annotationClass: "destructive" },
+    { surfaceClass: "direct", annotationClass: "destructive", preferredAlternativeFamily: "note-move" },
   ),
 
   ...governedFamily("bases_rows_patch", "bases.governed", "base-rows", GUARDED_NOTE_MODES),
@@ -478,7 +491,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
     GUARDED_NOTE_MODES,
   ),
 
-  defineTool("bases_list", "bases.read", "bases", BASE_READ_MODES, {
+  defineTool("bases_list", "bases.read", "bases", LIVE_AND_HEADLESS_MODES, {
     availabilityRules: [
       {
         modes: ["headless-readonly"],
@@ -486,7 +499,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
       },
     ],
   }),
-  defineTool("bases_get_schema", "bases.read", "bases", BASE_READ_MODES, {
+  defineTool("bases_get_schema", "bases.read", "bases", LIVE_AND_HEADLESS_MODES, {
     availabilityRules: [
       {
         modes: ["headless-readonly"],
@@ -494,7 +507,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
       },
     ],
   }),
-  defineTool("bases_query", "bases.read", "bases", BASE_READ_MODES, {
+  defineTool("bases_query", "bases.read", "bases", LIVE_AND_HEADLESS_MODES, {
     availabilityRules: [
       {
         modes: ["headless-readonly"],

@@ -223,16 +223,18 @@ export type NoteLinkObservation = {
   linkPath: string;
   subpath: string;
   resolution:
-    | { status: "resolved"; targetPath: string }
+    | { status: "resolved"; targetPath: string; ambiguous?: true }
     | { status: "unresolved" };
   subpathValidation: NoteSubpathValidation;
+  confidence?: "uncertain";
   provenance:
     | "metadataCache.links"
     | "metadataCache.embeds"
-    | "metadataCache.frontmatterLinks";
+    | "metadataCache.frontmatterLinks"
+    | "filesystem";
 };
 
-export type NoteLinksResponse = {
+export type NoteLinksResponse = NoteLinksProjection & {
   ok: true;
   contractVersion: 1;
   path: string;
@@ -259,9 +261,41 @@ export type NoteLinksResponse = {
     backlinks: "metadataCache.resolvedLinks";
     unresolved: "metadataCache.unresolvedLinks";
   };
+};
+
+export type FilesystemNoteLinksResponse = NoteLinksProjection & {
+  ok: true;
+  contractVersion: 1;
+  path: string;
+  backend: { kind: "filesystem"; bindingFingerprint: string };
+  indexCoverage?: {
+    reason: "bounded_large_note_extraction";
+    sourceComplete: boolean;
+    backlinksComplete: boolean;
+  } & import("../headlessLinkCoverage.js").LimitedLinkSources;
+  cache: {
+    available: true;
+    consistency: "best_effort_non_atomic_snapshot";
+    freshness: {
+      status: "unknown";
+      observedAt: string;
+      observedFileMtimeMs: number;
+      reason: "filesystem_cache_may_lag_disk";
+    };
+  };
+  provenance: {
+    sourceMetadata: "filesystem";
+    resolution: "filesystem";
+    subpath: "unavailable";
+    backlinks: "filesystem";
+    unresolved: "filesystem";
+  };
+};
+
+export type NoteLinksProjection = {
   outgoing: NoteLinkObservation[];
-  unresolved: Array<{ linkText: string; count: number }>;
-  backlinks: Array<{ sourcePath: string; count: number }>;
+  unresolved: Array<{ linkText: string; count: number; confidence?: "uncertain" }>;
+  backlinks: Array<{ sourcePath: string; count: number; confidence?: "uncertain" }>;
   coverage: {
     outgoing: {
       available: boolean;
@@ -488,7 +522,7 @@ export interface BaseSchemaResponse {
  */
 export interface BaseQueryRequest {
   view?: string;
-  filter?: Record<string, unknown>;
+  filter?: unknown;
   sort?: Array<{
     prop: string;
     dir?: "asc" | "desc";
@@ -514,11 +548,13 @@ export interface BaseQueryRow {
  * Response payload emitted by the query endpoint.
  */
 export interface BaseQueryResponse {
+  filterVersion?: number;
   total: number;
   page: number;
   rows: BaseQueryRow[];
   evaluate?: boolean;
   source?: "engine" | "fallback" | "local-fallback";
+  mode?: "property-scan";
   limitations?: string[];
 }
 

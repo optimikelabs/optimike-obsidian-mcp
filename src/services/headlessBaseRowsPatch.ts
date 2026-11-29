@@ -3,7 +3,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { config } from "../config/index.js";
 import { BASE_ROWS_KIND, BASE_ROWS_PREFIX } from "./baseRowsPatchRuntime.js";
 import { compileHeadlessBaseSelection } from "./headlessBaseRowFilter.js";
-import { indexVaultPathIdentities, normalizeVaultPathIdentity, refuseVaultPathCollision } from "./vaultPathIdentity.js";
+import { indexVaultPathIdentities, isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION, refuseVaultPathCollision } from "./vaultPathIdentity.js";
 import { canonicalizeFrontmatterPatchOperations, compileFrontmatterPatch, type FrontmatterPatchOperation } from "./frontmatterPatchCompiler.js";
 import { nativeNotePath } from "./nativeNoteMoveContract.js";
 import { assertWriteAllowed } from "./writePolicy.js";
@@ -234,6 +234,10 @@ export class HeadlessBaseRowsPatch {
 
       let base;
       try { base = await this.backend.readBase(current.path); } catch (error) {
+        if (isVaultPathCollision(error)) {
+          this.stop(current, recovery, PATH_NORMALIZATION_COLLISION);
+          throw error;
+        }
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       if (!base || base.sha256 !== current.beforeSha256 || base.bindingFingerprint !== current.bindingFingerprint) {
@@ -243,7 +247,19 @@ export class HeadlessBaseRowsPatch {
       for (const child of candidates) {
         assertWriteAllowed({ operation: "bases_rows_patch_apply", action: recovery ? "recover" : "apply",
           target: child.path, targetType: "filePath", contentLength: child.nextContent.length });
-        if (!selected(child.path) || !await this.backend.matchesBatchBefore(child)) {
+        let matches: boolean;
+        try {
+          matches = selected(child.path) && await this.backend.matchesBatchBefore(child);
+        } catch (error) {
+          if (isVaultPathCollision(error)) {
+            if (child.status === "planned") {
+              this.journal.transition(child.operationId, ["planned"], "conflict", PATH_NORMALIZATION_COLLISION);
+            }
+            this.stop(current, recovery, PATH_NORMALIZATION_COLLISION);
+          }
+          throw error;
+        }
+        if (!matches) {
           if (child.status === "planned") this.journal.transition(child.operationId, ["planned"], "conflict", "base_rows_before_changed");
           blocked = true;
         }

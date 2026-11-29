@@ -95,11 +95,13 @@ for (const family of cycle.expectedSurface.threeMemberFamilies) {
   assert.deepEqual(governedLifecycleRoles(family), ["plan", "apply", "status"]);
 }
 const nonLiveModes = ["hybrid-degraded", "headless-readonly", "headless-guarded", "headless-filesystem"];
+const milestoneNames = new Set(cycle.milestones.flatMap(({ tools }) => tools));
 for (const registrationMode of ["live", ...nonLiveModes]) {
   const names = compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache"] });
   for (const m of cycle.milestones) {
-    const expected = registrationMode === "live" || (["M4", "M5"].includes(m.id) &&
-      ["headless-guarded", "headless-filesystem"].includes(registrationMode)) ? m.tools : [];
+    const expected = registrationMode === "live" || (m.id === "M2" && registrationMode.startsWith("headless-")) ||
+      (m.id === "M3" && registrationMode === "headless-filesystem") ||
+      (["M4", "M5"].includes(m.id) && ["headless-guarded", "headless-filesystem"].includes(registrationMode)) ? m.tools : [];
     assert.deepEqual(names.filter(name => m.tools.includes(name)).sort(), [...expected].sort(),
       `${m.id} has an unexpected surface in ${registrationMode}`);
   }
@@ -107,6 +109,12 @@ for (const registrationMode of ["live", ...nonLiveModes]) {
   assert.deepEqual(reverts, registrationMode === "headless-filesystem"
     ? [...cycle.expectedSurface.headlessGovernedRevert].sort() : [],
   `Governed revert has an unexpected surface in ${registrationMode}`);
+  const withoutCache = compileToolNames({ registrationMode, availableStaticRequirements: [] });
+  if (registrationMode !== "live") {
+    const writableHeadless = ["headless-guarded", "headless-filesystem"].includes(registrationMode);
+    assert.deepEqual(withoutCache.filter((name) => milestoneNames.has(name)),
+      writableHeadless ? [...expectedMilestoneTools.M4, ...expectedMilestoneTools.M5].sort() : [], `${registrationMode} without cache`);
+  }
 }
 assert.deepEqual(json("evals/tool-catalog.v1.json"), buildCatalog(), "Regenerate stale tool catalogue");
 const requiredContracts = [
@@ -122,7 +130,7 @@ for (const name of requiredDocs) {
 }
 const qualifiedBridgeVersions = {
   "obsidian-atomic-write-bridge": "0.10.0",
-  "obsidian-bases-bridge": "1.3.0",
+  "obsidian-bases-bridge": "1.3.2",
   "obsidian-operon-bridge": "0.9.9",
 };
 for (const bridge of Object.keys(qualifiedBridgeVersions)) {

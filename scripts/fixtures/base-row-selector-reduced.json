@@ -30,11 +30,7 @@
         "Group/Sub/Non breaking 6c1.md",
         "Probe.md",
         "Ready.md"
-      ],
-      "refusal": {
-        "reasonCode": "base_row_selection_requires_desktop",
-        "feature": "non_breaking_space_path"
-      }
+      ]
     },
     {
       "id": "d6f8df4d7615",
@@ -51,11 +47,7 @@
         "Group/Sub/Non breaking 6c1.md",
         "Probe.md",
         "Ready.md"
-      ],
-      "refusal": {
-        "reasonCode": "base_row_selection_requires_desktop",
-        "feature": "non_breaking_space_path"
-      }
+      ]
     },
     {
       "id": "f6b770901cc8",
@@ -72,11 +64,7 @@
         "Group/Sub/Non breaking 6c1.md",
         "Probe.md",
         "Ready.md"
-      ],
-      "refusal": {
-        "reasonCode": "base_row_selection_requires_desktop",
-        "feature": "non_breaking_space_path"
-      }
+      ]
     },
     {
       "id": "1604388b41ee",
@@ -92,11 +80,7 @@
         "Group/Sub/Non breaking a9e.md",
         "Probe.md",
         "Ready.md"
-      ],
-      "refusal": {
-        "reasonCode": "base_row_selection_requires_desktop",
-        "feature": "non_breaking_space_path"
-      }
+      ]
     },
     {
       "id": "4d726abff6d2",
@@ -113,11 +97,7 @@
         "Group/Sub/Non breaking a9e.md",
         "Probe.md",
         "Ready.md"
-      ],
-      "refusal": {
-        "reasonCode": "base_row_selection_requires_desktop",
-        "feature": "non_breaking_space_path"
-      }
+      ]
     },
     {
       "id": "6f19f0ddc991",

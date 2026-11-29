@@ -13,6 +13,23 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 - Utiliser un vault dédié ou copié, pas le vault Desktop vivant.
 - Garder Obsidian Headless Sync en `pull-only` pour la première validation serveur.
 - Garder Optimike MCP en `headless-readonly` tant que list/read/search/tasks/Bases/status ne sont pas verts.
+- Avec le cache partagé actif, `obsidian_get_frontmatter` lit une clé YAML et `obsidian_note_links` renvoie les liens sortants, les liens non résolus et les backlinks. L’index couvre les wikilinks, les liens et intégrations Markdown locaux et les wikilinks YAML entre guillemets. Il ignore les liens dans le code, les commentaires, les formules en ligne ou en bloc et les éléments HTML. Le comportement des métadonnées Desktop dans le HTML en ligne reste à vérifier.
+- Un wikilink vide dans une propriété pointe vers sa propre note et les embeds dans les propriétés sont ignorés. Un commentaire de bloc non fermé, ouvert en début de ligne, masque la fin de la note. Les compteurs de liens non résolus regroupent les cibles Markdown avec ou sans extension `.md`.
+- Ces règles du mode headless restent des inférences à vérifier sur un coffre de test Desktop. Chaque valeur texte YAML ou élément de liste fournit au plus un wikilink, pris du premier `[[` au dernier `]]` même si la valeur contient du texte en dehors du lien. Les marqueurs `%%` d’un commentaire en ligne s’apparient uniquement sur la même ligne.
+- Dans un wikilink headless, `[[` non échappé ouvre un nouveau lien si l’alias courant est inachevé. Les crochets simples sont admis dans les alias. Dans le corps d’une note, les commentaires sont retirés des cibles et des alias. Les positions renvoyées restent celles de la note d’origine.
+- L’index des liens se construit sur un thread séparé après la mise à disposition du cache texte. La lecture, les listes, la recherche et le frontmatter restent disponibles pendant la construction. Durant cette période, `obsidian_note_links` renvoie `SERVICE_UNAVAILABLE` avec `reasonCode: headless_link_index_building` et `retryable: true`.
+- Les grosses notes sont analysées par sections, si possible entre deux paragraphes. Si le délai d’analyse expire, le worker réessaie par sections plus petites. Un repli qui aboutit conserve ses références utilisables, même si sa couverture est limitée. Si le repli expire ou si une note isolée épuise la mémoire du worker, l’index peut réessayer par sections plus petites une minute plus tard. L’atteinte du plafond marque la source `region` jusqu’à ce que son contenu change. Les erreurs de stockage retardent l’indexation et préservent les références existantes.
+- Lorsqu’une source limitée concerne la réponse, `indexCoverage.sourceComplete` décrit ses liens sortants et non résolus. `backlinksComplete` vaut false si une source limitée contient ou pourrait contenir un lien vers la note demandée. Une source limitée peut produire des liens manquants ou en trop. Ses entrées portent `confidence: "uncertain"`. `limitedSourceCount` compte les sources concernées et `limitedSources` affiche jusqu’à 20 chemins relatifs au coffre avec leur motif (`cap`, `region`, `timeout` ou `oom`). Le motif `region` couvre les sections incertaines et les autres échecs d’extraction.
+
+L’index filesystem se règle avec `OBSIDIAN_LINK_LARGE_NOTE_BYTES` (262144 par défaut), `OBSIDIAN_LINK_SECTION_BYTES` (65536), `OBSIDIAN_LINK_MAX_REFERENCES` (8192 par source traitée par sections) et `OBSIDIAN_LINK_BATCH_BYTES` (262144 octets de texte source par lot). Une modification des limites d’extraction entraîne la reconstruction de l’index des liens après la disponibilité du cache texte.
+Le budget d’analyse initial se règle avec `OBSIDIAN_LINK_PARSE_TIMEOUT_MS` (10000 par défaut). Il augmente avec la taille de la source. Le repli conserve jusqu’à 32768 références pour les notes sous le seuil des grosses notes.
+`OBSIDIAN_LINK_MAX_RETRY_ATTEMPTS` plafonne le nombre de tentatives pour une même empreinte après une expiration ou un épuisement de mémoire (2 par défaut, de 1 à 10). Le premier échec compte dans le plafond, donc la valeur 3 autorise jusqu’à deux réessais différés.
+Avec `requireComplete: true`, `obsidian_note_links` refuse une couverture filesystem incomplète et renvoie `headless_link_coverage_incomplete` avec les diagnostics des sources.
+Utilisez les mêmes valeurs `OBSIDIAN_LINK_*` pour les processus qui partagent une base de cache, car des réglages d’extraction différents les font réindexer les notes les uns des autres.
+- Lorsqu’un processus réconcilie le cache texte partagé, l’outil de liens renvoie un motif réessayable qui précise l’état du cache. `headless_link_cache_refreshing` indique un rafraîchissement complet ou périodique en cours. `headless_link_cache_events_pending` indique des événements de fichiers en cours de traitement. `headless_link_cache_uncertain` indique que le cache attend un rafraîchissement réussi.
+- Quand plusieurs chemins Markdown correspondent, la résolution sur disque privilégie le dossier de la note source, puis le chemin le plus court, puis l’ordre alphabétique. Elle indique `resolution.ambiguous: true` lorsqu’elle départage plusieurs candidats. Ce départage reste à confirmer dans Desktop. Les chemins explicites relatifs ou depuis la racine ciblent l’emplacement indiqué. Le scan résout les noms des pièces jointes et les chemins exclus par l’utilisateur sans mettre leur contenu en cache. Les exclusions techniques comme `node_modules`, `dist`, `build`, `tmp` et `coverage` restent hors de l’inventaire. Les chemins commençant par un point exigent une réinclusion explicite de type gitignore.
+- Le comptage regroupe les références par chemin de destination, y compris lorsque leurs fragments diffèrent. La validation des fragments de titre et de bloc est `unknown`. Le headless apparie les balises HTML en ligne à l’intérieur d’un même bloc Markdown. Pour les formules en ligne, il applique la [règle de délimitation de Pandoc](https://pandoc.org/MANUAL.html#extension-tex_math_dollars) et préserve les dollars dans les destinations de liens, les autoliens et les wikilinks. Les règles exactes des métadonnées Desktop pour le HTML en ligne et les délimiteurs dollar restent à vérifier.
+- Le backend filesystem lit le cache partagé, qui peut contenir du Markdown actualisé via Local REST. Après une mise à jour REST, seules les lignes dont l’empreinte a changé sont réindexées, sans rouvrir les notes du coffre. Un changement de racine ou de périmètre d’exclusions impose un nouvel inventaire sur disque.
 - Garder le cache MCP hors du vault synchronisé.
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Le déplacement, la suppression, les écritures Bases, la validation de format et les outils Canvas minimaux suivent des contrats filesystem bornés.
@@ -20,7 +37,7 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 ## Identité Unicode des chemins
 
 L’inventaire du disque, la lecture des notes, la recherche globale, Tasks et
-les lignes des Bases locales utilisent des chemins relatifs en NFC. L’oracle
+les lignes des Bases locales utilisent des chemins relatifs en NFC et affichent les espaces insécables comme des espaces ordinaires. L’oracle
 Obsidian Desktop 1.15.1 sur ext4 a vérifié que deux graphies, composée et
 décomposée, du même chemin apparaissent une seule fois sous la forme composée.
 Un chemin décomposé unique reçu via Sync est lu avec sa graphie sur disque
@@ -28,16 +45,16 @@ et affiché en NFC.
 
 Quand plusieurs graphies partagent la même identité, les lectures affichent
 un seul chemin canonique et signalent les graphies concurrentes avec
-`path_normalization_collision`. La lecture directe renvoie le chemin NFC
-avec un contenu nul. La recherche, Tasks et les requêtes Bases locales
+`path_normalization_collision`. La lecture directe renvoie le chemin canonique
+avec un contenu nul. Une note absente renvoie `NOT_FOUND` lorsque le cache local est prêt. La recherche, Tasks et les requêtes Bases locales
 filtrées écartent le contenu ambigu et signalent la collision. Une requête
 Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
 Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.
 
 Le choix du contenu par Desktop a été observé uniquement sur ext4 et peut
 varier selon le système de fichiers. Le mode headless ne renvoie le contenu
-d’aucune des entrées concurrentes. Les écritures sur disque vérifient de
-nouveau la cible et tous ses ancêtres, puis refusent avec
+d’aucune des entrées concurrentes. Les écritures gouvernées sur disque, y compris le déplacement, la suppression,
+la reprise et la restauration, vérifient de nouveau la cible et tous ses ancêtres, puis refusent avec
 `path_normalization_collision` tant que les entrées sont ambiguës.
 Ce contrôle s’applique au plan, à la publication, à la reprise et au retour
 arrière, même si les instructions du coffre sont désactivées. Un fichier
@@ -58,6 +75,195 @@ MCP_WRITE_MODE=readonly
 OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,**/screenshots/**,**/*screenshots*/**"
 SEMANTIC_SEARCH_PREWARM=false
 ```
+
+## Provenance des lectures de notes
+
+Dans les trois modes headless, `obsidian_runtime_status` indique le mode
+d’exécution et renvoie `headlessRead.source: "filesystem"`. Le serveur
+lit depuis son cache local sans connexion à Obsidian Desktop.
+`headlessRead.refreshing` signale un scan en attente ou en cours.
+`headlessRead.newestFileMtimeMs` contient la date de modification la plus
+récente parmi les fichiers Markdown indexés par ce processus, ou `null` si
+l’index est vide. `sharedCache.lastRefreshAt` indique la fin du dernier
+rafraîchissement réussi connu de cet index.
+`headlessRead.lastSuccessfulRefreshStartedAt` indique son début. Ce champ
+vaut `null` si le début est inconnu, notamment avec un ancien état SQLite.
+`headlessRead.refreshOrigin`
+indique s’il provient de ce processus (`"process-refresh"`) ou de l’état
+SQLite chargé au démarrage (`"startup-snapshot"`). Chaque processus conserve
+son propre repère pendant les scans des autres serveurs. Les dates sont
+exprimées en millisecondes depuis l’époque Unix.
+
+`obsidian_read_note`, `obsidian_list_notes` et `obsidian_global_search`
+renvoient un objet `provenance` pour les lectures réussies et les erreurs de
+disponibilité lorsque le cache headless est activé, y compris en mode
+compact. Il contient `source: "filesystem"`, `refreshOrigin` quand
+l’origine est connue, `lastSuccessfulRefreshStartedAt` et `lastRefreshAt`.
+`partial: true` signifie que les résultats peuvent être incomplets.
+Ce champ apparaît aussi quand une requête attend la fin du premier scan.
+`refreshing: true` signale une activité de rafraîchissement pendant la
+requête, même si le scan se termine avant la réponse.
+
+La fenêtre `maintenant − lastSuccessfulRefreshStartedAt` couvre les
+modifications sur disque que le scan a pu manquer en raison de son
+déroulement, y compris juste après un redémarrage qui réutilise l’état
+SQLite. Un fichier peut changer entre sa lecture et la fin du scan. Les
+fichiers peuvent être observés à des moments différents. Cette fenêtre
+décrit uniquement le déroulement du scan.
+
+## Preuve de synchronisation amont
+
+Le statut runtime, la provenance des lectures et les deux endpoints HTTP
+exposent `upstreamSync`, `lastSuccessfulPullAt`, `lagSecondsUpperBound` et
+`evidenceSource`. Le champ HTTP `freshnessScope: "local-cache"` et les codes de
+readiness restent liés à la lecture locale. Comparez la dernière synchronisation
+au début du scan pour savoir si le cache MCP a observé ses changements.
+`lagSecondsUpperBound` arrondit à la seconde supérieure le temps écoulé depuis
+le **début** de la dernière synchronisation réussie. Cette borne porte sur
+l’âge de l’observation du coffre distant. Les modifications non envoyées par
+un appareil, les fichiers exclus et les appareils déconnectés échappent à
+cette mesure.
+
+| Signal | Donnée exploitable |
+| --- | --- |
+| Exécution ponctuelle de `ob sync` | Une sortie normale à zéro marque la fin de la passe, même sans téléchargement. Un code non nul, une interruption ou un délai dépassé marque un échec. |
+| `ob sync --continuous` | La présence du processus signale son exécution. Sa sortie ne prouve pas un pull réussi. |
+| `ob sync-status --json` | Configuration exploitable par programme, sans date documentée de dernier pull réussi ni repère côté serveur. |
+| Journaux CLI et Sync | Diagnostic humain, sans schéma stable de corrélation, de fin ou d’horodatage. |
+| Fichiers d’état internes et dates des notes | Aucun schéma stable ni date de pull documentés. Les fichiers répliqués peuvent conserver les dates d’origine. |
+
+Voir [Obsidian Headless Sync](https://obsidian.md/help/sync/headless),
+[la référence CLI](https://github.com/obsidianmd/obsidian-headless#commands) et
+[les conflits Sync](https://obsidian.md/help/sync/troubleshoot).
+
+Définissez `OBSIDIAN_SYNC_HEARTBEAT_FILE` avec un chemin absolu hors du coffre,
+dans un dossier contrôlé par l’opérateur. Le lecteur attend le
+[reçu JSON versionné](headless-server-profile.md#upstream-sync-evidence).
+Écrivez d’abord un fichier temporaire voisin, puis remplacez le reçu en une
+opération atomique. Le script livré crée un reçu privé. Utilisez le même
+compte dédié pour MCP et le script, ou des permissions qui donnent au compte
+MCP la lecture à chaque remplacement.
+
+Le reçu v2 contient `vaultBinding`, le SHA-256 du chemin réel absolu du coffre
+en UTF-8, sans retour à la ligne. Un reçu d’un autre coffre ou un ancien reçu
+sans empreinte donne `unknown`. Utilisez des dates ISO UTC avec millisecondes.
+L’état du reçu est `running`
+au démarrage, `ok` après réussite, ou `error` après échec. Conservez le dernier
+`lastSuccessfulPull` au démarrage et en cas d’échec, ou laissez `null` jusqu’à
+la première réussite. Le backend renvoie `unknown` si la preuve est absente,
+illisible, datée dans le futur, incohérente ou si aucun pull réussi n’a été
+observé. Le délai `OBSIDIAN_SYNC_STALL_SECONDS` (600 par défaut) donne
+`stalled` si le reçu n’est plus actualisé. Un reçu récent signalant un échec
+donne `error`. Sinon, un pull réussi dans la fenêtre
+`OBSIDIAN_SYNC_CURRENT_SECONDS` (180 par défaut) donne `current`, puis
+`lagging` au-delà. Une exécution en cours peut conserver l’état établi par
+la dernière passe réussie.
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` active le garde-fou d’écriture
+optionnel. Une écriture headless renvoie `upstream_sync_write_blocked` face
+à un état `unknown`, `stalled`, `error` ou à un pull trop ancien. L’erreur
+inclut `upstreamSync` et le code `syncWriteRefusal`. Les
+lectures, les simulations et les préconditions existantes restent
+applicables. Le statut runtime et `/statusz` authentifié listent les chemins
+relatifs des `syncConflictFiles` indexés, selon le motif Markdown daté
+d’Obsidian, avec une limite de 100 et le total `syncConflictCount`. La fusion
+automatique par défaut d’Obsidian ne crée aucun fichier de conflit. Une liste
+vide indique seulement qu’aucun fichier indexé ne correspond au motif.
+`/readyz` public ne contient aucun nom de note.
+
+Le script livré `scripts/obsidian-sync-heartbeat.mjs` exécute une passe du CLI
+avec un délai maximal et écrit le reçu. Planifiez-le sous le compte ayant
+déjà exécuté `ob sync-setup`. Utilisez un seul service Sync par coffre, en
+`pull-only` pour une réplique en lecture seule. Voir les
+[exemples de déploiement](../OPERATIONS.fr.md#services-sync-et-index-sémantique-headless).
+
+## Operon sans Desktop
+
+Choisissez `MCP_TOOL_PROFILE=tasks`, `operational` ou `full`. Dans les trois modes headless, `operon_list_tasks`, `operon_query_tasks`, `operon_get_task`, `operon_find_tasks`, `operon_get_relationships`, `operon_get_configuration`, `operon_status` et `operon_validate` lisent la copie synchronisée. `operon_query_saved_filter` prend un ID exact obtenu via `operon_get_configuration`.
+
+Le lecteur analyse le Markdown du cache. Il reconnaît les cases inline avec un `operonId` et des champs `{{clé:: valeur}}`, ainsi que les tâches fichier identifiées par leur frontmatter YAML. Un dossier comme `_Operon` sert de destination de création. Une tâche fichier peut se trouver ailleurs. Les deux formats portent les identifiants, dates, règles et occurrences de récurrence, relations stockées et champs gérés. Le lecteur ignore les blocs de code clôturés et les commentaires. L’indentation seule ne définit pas de parent.
+
+Synchronisez `.obsidian/plugins/operon/data.json` avec les notes. Ce fichier fournit les pipelines, identifiants et indicateurs de statut terminal, priorités, correspondances de champs, dossiers exclus, réglages de création et filtres enregistrés. Le lecteur accepte les réglages à plat et les paquets versionnés (2 et 3). En l’absence du fichier, il peut lire les champs canoniques, et les outils de configuration et de filtres renvoient `operon_filesystem_configuration_missing`. Le manifeste du plugin fournit sa version s’il est présent. Les épingles peuvent venir du paquet ou de l’ancien fichier `state/pinned-tasks.json`. Les index d’exécution, minuteurs actifs, automatismes de récurrence, rappels, numéros de série et caches de calendrier restent gérés par le plugin.
+
+La [documentation de stockage d’Operon](https://www.operon.cc/docs/docs-046-plugin-data-and-state-files/) décrit les fichiers JSON de récurrence et de minuteurs, les enregistrements de livraison des rappels et l’index d’exécution reconstructible.
+
+Chaque lecture indique `source: "filesystem"`, `freshness`, `cacheStatus`, `lastRefreshAt`, `lastRefreshCompletedAt` et `partial`. Avec `partial: true`, l’index est incomplet pendant le démarrage, une actualisation ou une erreur du cache. Quand l’outil propose `forceRefresh`, ce paramètre actualise l’index partagé depuis le disque. L’actualisation ne prouve pas que Desktop ou Sync est actif.
+
+Les anciens réglages sans liste de pipelines permettent la lecture des tâches et signalent que la résolution des statuts de workflow est indisponible. Si le serveur utilise un autre fuseau que Desktop, renseignez le fuseau IANA du coffre dans `OPERON_TIMEZONE`. Le lecteur consulte cette variable puis le réglage du plugin s’il existe. Une valeur non vide et invalide de `OPERON_TIMEZONE` empêche le démarrage. La variable `TZ` influe sur le fuseau serveur et déclenche toujours l’avertissement en l’absence de fuseau Operon configuré. Il applique le même fuseau aux horodatages des fichiers et aux dates relatives. Les réponses indiquent `timeZone` et `timeZoneSource`. Elles contiennent aussi `timeZoneWarning` si le lecteur utilise le fuseau par défaut du serveur ou se replie sur UTC quand ce fuseau est indisponible.
+
+Le finder classe les résultats localement en s’appuyant sur les dates stockées. Les relations lues comprennent les liens stockés, leurs inverses et la hiérarchie qui en découle. La validation, les scores du finder, les révisions et les métadonnées de configuration peuvent différer de Desktop. Le diagnostic des capacités indique que la lecture Operon est prête lorsque le cache est prêt et que `data.json` est valide. Les relations inférées par le moteur, la découverte des modèles de dossier et les minuteurs exigent Desktop. L’outil de compatibilité pour les minuteurs renvoie `operon_filesystem_live_required`. Les filtres enregistrés prennent en charge les groupes imbriqués, les arborescences de dossiers ainsi que les conditions usuelles sur les cases, textes, dates, listes, tags et épingles persistées. Comme dans Operon 4.6, `thisWeek` couvre du lundi au dimanche. En tri croissant, les dates vides passent en premier. Les statuts vides passent en dernier dans les deux sens. Le tri par dossier laisse la main au critère suivant. Quand toutes les clés du filtre sont à égalité, le mode headless compare le chemin relatif NFC en ordre ordinal, puis la ligne numérique (zéro pour les tâches fichier), puis l’identifiant Operon. Si l’égalité persiste, il compare les graphies brutes des chemins en ordre ordinal. Ce départage s’applique avant la pagination. Dans le bundle Desktop Operon 4.6.0 examiné, les ex æquo conservent leur ordre d’insertion dans l’index. Leur séquence brute ne fait donc pas partie du contrat de parité. Les champs, opérateurs ou tris non pris en charge renvoient `operon_filesystem_filter_unsupported`.
+
+La liste utilise le niveau `warm` du Bridge Developer API V1 et les identifiants canoniques de priorité. Elle omet la progression native des cases. Pour une tâche fichier, le lecteur peut utiliser la date de création du fichier. Il signale alors qu’elle peut correspondre à l’arrivée de la copie synchronisée. Comme Operon 4.6, le lecteur retient la plus récente entre la date de modification stockée et le `mtime` converti dans le fuseau retenu. Une tâche inline utilise sa propre date de modification stockée. L’index ignore les chemins masqués et applique les exclusions Operon aux fichiers disponibles dans le cache partagé. Les exclusions du cache peuvent réduire ce périmètre, ce que signale la réponse. Les filtres groupés et dynamiques renvoient une erreur explicite, et les curseurs sont liés à la génération qui les a produits.
+
+En headless, `operon_get_configuration` explique les écarts connus dans `configurationDifferences`. Le lecteur ajoute les sept champs fixes du catalogue Developer API et dérive les modèles de tâche fichier minimaux à partir des pipelines. Il signale les modèles de dossier de Desktop comme `unknown`. Il conserve le sens de synchronisation des champs ainsi que la langue, les cibles des tâches parentes et les réglages d’index et de documentation stockés. Il lit les filtres sur disque, y compris lorsque le Bridge 0.9.9 lit `filters` au premier niveau du catalogue et qu’Operon 4.6 publie les définitions dans `policies.filters`.
+
+### Mutations Operon gouvernées
+
+`headless-filesystem` reprend les schémas de `operon_create_task`,
+`operon_update_task`, `operon_transition_task`, `operon_list_pending_recoveries`
+et `operon_recover_mutation`. Il exige Operon 4.6.0, les noms canoniques des
+champs scalaires, un cache complet et la politique de dates des écritures
+Markdown gouvernées. L’échange atomique est obligatoire, même si le repli
+avec absence transitoire est activé pour d’autres outils. L’application exige
+`OPERON_MUTATIONS_ENABLED=true` et une politique MCP autorisant l’écriture.
+
+| Outil | Périmètre sur disque |
+| --- | --- |
+| `operon_create_task` | Ajout d’une tâche inline indépendante à la fin d’une note existante passée dans `task.targetPath` |
+| `operon_update_task` | Description ou tags inline. Priorité, échéance et date de démarrage sur une tâche inline canonique ou une tâche-fichier à propriétés scalaires simples. Une chaîne vide efface un champ scalaire pris en charge |
+| `operon_transition_task` | Statut configuré, identifiant stable ou intention du pipeline de la tâche. Un statut terminal règle la case et la date locale de fin ou d’annulation |
+| `operon_resolve_task` | Identifiant, emplacement exact, chemin, nom ou recherche textuelle locale. Les ambiguïtés sont signalées |
+| `operon_list_pending_recoveries` / `operon_recover_mutation` | Réconciliation du même plan dans le journal. La récupération accepte `recovery.kind="developer-api"` en politique d’écriture complète. Les deux appels exigent une liste de préfixes Operon vide |
+
+Lancer une simulation et utiliser une autre clé d’idempotence pour
+l’application. La simulation peut sceller un aperçu sous `MCP_WRITE_MODE=readonly`
+sans modifier le coffre. Une transition vers le statut courant ou l’effacement
+d’un champ absent renvoie `noChange` et un objet `fieldValues` vide. En cas de
+perte de réponse, relire le résultat avec la même requête et sa clé d’application,
+ou réconcilier la référence renvoyée. Si un autre appareil modifie la note
+après une interruption avant la mise en place des octets à publier, la reprise
+enregistre un `CONFLICT` définitif et préserve la modification. Avant la préparation de l’écriture, une modification des réglages ou de l’état d’Operon clôt aussi la reprise en `CONFLICT`, tandis qu’un échange atomique indisponible la laisse en attente. La
+révision issue de la lecture lie les octets de la note et la configuration.
+Une modification concurrente déclenche `CONFLICT`. Les reçus indiquent
+`source: "filesystem"`. Les dates de la tâche utilisent
+`OPTIMIKE_VAULT_TIMEZONE`. Régler cette valeur sur le fuseau des appareils qui
+exécutent Obsidian. Operon utilise l’heure locale du processus Desktop. La date de modification de la note suit la
+politique de dates des écritures gouvernées.
+
+Le mode sur disque refuse les tâches récurrentes, suivies par un minuteur ou
+reliées à d’autres tâches, ainsi que les transitions susceptibles de déclencher
+un déplacement, un archivage, un désépinglage ou une mise à jour de la
+numérotation des projets. La création de tâches-fichiers, le routage
+automatique, les modèles, les champs complexes et les propriétés non gérées
+exigent Desktop. Les dates-heures de début et de fin, l’estimation et toute
+mise à jour d’une tâche avec un début ou une fin de créneau enregistrés
+exigent aussi Desktop. Operon peut en déduire une date planifiée, une heure de
+fin et d’autres effets de workflow. Voir les [règles de planification d’Operon 4.6.0](https://github.com/hasanyilmaz/operon/blob/4.6.0/src/core/scheduling-rules.ts).
+Les profils de compatibilité signalent aussi cette exigence
+pour l’adoption (conversion des métadonnées Tasks), les notes quotidiennes ou
+hebdomadaires (routage et réalignement), les mises à jour par lot (plusieurs
+sources), les épingles (état du plugin), les relations (liens réciproques et
+agrégats), la récurrence (séries et occurrences suivantes), les déplacements et
+les conversions (plusieurs sources).
+
+Après le build, `node scripts/test-operon-headless-writes.mjs` compare les
+octets produits aux captures synthétiques du moteur d’écriture et du
+sérialiseur inline d’Operon 4.6.0. Les captures de tâches-fichiers utilisent le
+substitut YAML des tests amont. `stringifyYaml` d’Obsidian et la parité de bout
+en bout avec Desktop et le Bridge restent à vérifier. Comme Operon, le mode
+headless refuse un BOM avant le frontmatter d’une tâche-fichier avec
+`malformed-frontmatter`. Il conserve le BOM inline et les fins de ligne
+d’origine. Desktop peut réécrire des lignes modifiées ou du frontmatter en LF.
+
+### Banc de parité Operon
+
+Lancez `npm run build` puis `npm run test:operon-headless` pour exercer MCP sur un coffre synthétique avec un Bridge Local REST simulé. Pour une comparaison manuelle, ouvrez une copie jetable dans Desktop, activez Operon et le Bridge en lecture seule, puis attendez la fin de l’indexation. Ajoutez à la racine `operon-parity-copy.md` avec une seule ligne `operon-parity-copy: <nouvel UUID>`. Renseignez `OPERON_PARITY_LOCAL_REST_URL` avec l’adresse locale et `OPERON_PARITY_LOCAL_REST_KEY` avec sa clé, puis lancez la commande suivante.
+
+```bash
+node scripts/operon-headless-parity.mjs /chemin/vers/copie-jetable
+```
+
+Réservez `OPERON_PARITY_VERIFY_SSL=false` au certificat autosigné d’une adresse locale. Le script vérifie le marqueur via REST, utilise des caches temporaires privés, parcourt les pages d’`operon_list_tasks` des deux côtés et compare la configuration et la validation. Il vérifie la première page du finder, les relations à une profondeur de un pour dix tâches au plus et toutes les pages de chaque filtre enregistré. Pour les filtres, il compare l’ordre des groupes distincts et les identifiants des membres de chaque groupe d’ex æquo. Un contrôle distinct exige la même séquence headless avec différentes tailles de page. Il compte à part les écarts de configuration connus et les comparaisons indisponibles. Il ignore les versions, les révisions, le type de source et le champ de transport `sourceMtime`. Un écart inattendu renvoie un code de sortie non nul. Gardez la copie stable pendant la comparaison.
 
 ## Validation
 
@@ -89,7 +295,9 @@ Le smoke serveur vérifie que :
 - `obsidian_runtime_maintenance refresh_all` fonctionne ;
 - le status runtime confirme la politique `readonly` ;
 - list/read/tasks passent sur le vault ;
-- le fallback local Bases est disponible.
+- la liste et le schéma des Bases sont disponibles localement. Les lignes d’une
+  Base nécessitent Obsidian et le Bases Bridge. En headless, `bases_query` exige
+  `property_only: true` pour [parcourir les propriétés des notes Markdown en cache](../OPERATIONS.fr.md#dépendances-requises).
 
 ## Écritures guarded
 
@@ -188,8 +396,14 @@ par défaut, d’après l’identité du coffre quel que soit le mode headless, 
 dans le répertoire d’état local si le cache est dans le coffre. Le verrou par
 coffre est dans l’état local indépendamment du chemin du journal. Les processus
 qui coopèrent partagent cet état. `MCP_HEADLESS_GOVERNED_JOURNAL_PATH` accepte
-un chemin absolu hors du coffre. Le journal conserve les versions antérieures
-et les divergences traitées pendant 30 jours. Protégez-le comme les données du coffre.
+un chemin absolu hors du coffre. Protégez le journal comme les données du coffre.
+Après 30 jours, le journal purge automatiquement les entrées clôturées et les
+divergences résolues dont les fichiers témoins ont disparu. Si des fichiers
+sont encore présents, le journal conserve le contenu d’origine jusqu’à ce
+qu’un nettoyage manuel puisse les retirer. La purge automatique et le nettoyage
+manuel conservent les entrées d’une ancienne identité du coffre et les omettent
+de l’aperçu. Après un déplacement ou un renommage, le serveur ne peut pas
+vérifier leurs témoins dans le coffre courant.
 Si le verrou du chemin reste occupé pendant 15 secondes, apply renvoie le motif
 réessayable `headless_vault_lock_busy`. Le statut indique `failed` et la tentative
 n’a effectué aucune écriture. Une fois le verrou libéré, utilisez un nouveau
@@ -218,8 +432,7 @@ Après une interruption, appelez status avec la référence d’origine. Il peut
 clore une écriture jamais publiée ou nettoyer le lien temporaire après une
 création. Une interruption pendant l’échange natif laisse un fichier complet
 à la cible. Le démarrage réconcilie aussi son fichier temporaire journalisé avant
-de servir les outils et retire les fichiers de sonde vides dont le nom correspond
-exactement au motif, à la racine et dans les dossiers visibles. Avec l’ancienne séquence activée, le démarrage et le premier statut
+de servir les outils. Avec l’ancienne séquence activée, le démarrage et le premier statut
 rétablissent un original absent depuis sa sauvegarde par un lien exclusif et
 signalent un conflit. Une écriture déjà
 préparée ne se rejoue pas. Pour annuler une écriture terminée, planifiez un
@@ -234,7 +447,7 @@ en vigueur. Annuler une création rétablit l’absence du chemin et exige
 
 `bases_get_schema` lit les métadonnées et les définitions des formules. Sa
 projection locale expose les filtres représentés par un objet YAML.
-`bases_query` lit les propriétés Markdown du cache et applique les filtres
+En headless, `bases_query` avec `property_only: true` lit les propriétés Markdown du cache et applique les filtres
 de la requête par égalité, alternatives et `eq/ne/in/contains/gt/gte/lt/lte`,
 avec tri et pagination demandés. Les champs de fichier disponibles sont le
 chemin, le nom, les dates de création et modification et la taille.
@@ -254,19 +467,18 @@ non NFC, y compris dans `==`, `!=` et `not`. Un chemin de ligne accepte
 le slash initial renvoyé par le cache pour désigner la racine du coffre.
 Les fichiers et dossiers dont le nom commence par un point sont exclus
 avant l’évaluation des filtres.
-Une vue susceptible de sélectionner un chemin contenant une espace
-insécable exige Desktop. Une cible écrite avec une espace ordinaire est
-aussi refusée si une entrée voisine avec une espace insécable peut
-s’afficher sous la même graphie dans Bases.
-Un nom de Base, de note ou de dossier qui possède une autre graphie équivalente en NFC renvoie
-`path_normalization_collision`, y compris si elle apparaît avant un retour arrière.
+Les chemins affichés convertissent les espaces insécables en espaces
+ordinaires. Les littéraux de filtre sont comparés tels qu’ils sont écrits.
+Deux graphies avec la même identité après normalisation des accents et des
+espaces renvoient `path_normalization_collision` au plan, à l’application,
+à la reprise et au retour arrière.
 L’oracle Obsidian 1.15.1 sur WSL ext4 confirme le résultat des cas capturés
 pour `!=` et `not` avec un littéral NFC, la casse, `Projets` face à `Projets2`,
 les formes de `file.ext` et les fusions `<<` ignorées par Desktop.
 La capture confirme aussi l’égalité et l’inégalité sur une note décomposée
 unique, et l’affichage d’une espace insécable comme espace ordinaire.
-Le rejeu donne 7 vues identiques, dont une avec une ligne non ASCII, et
-15 refus explicites. Les autres cas restent à vérifier sur Desktop.
+Sept cas réduits testent aussi les espaces insécables et les chemins cachés.
+Les autres cas restent à vérifier sur Desktop.
 [Détail des observations](base-row-patch-m5.md#evidence-and-local-gate)
 
 Apply vérifie tous les hashes sous verrou avant la première écriture.
@@ -279,6 +491,104 @@ désigne la clé `propriété`. Les clés virtuelles `file.*` et `formula.*` son
 Les dates suivent la politique du gestionnaire et le mode lecture seule refuse
 les opérations d’écriture. Sous Windows, l’option documentée
 `MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE` reste nécessaire au remplacement.
+
+### Déplacement et corbeille gouvernés
+
+En `headless-filesystem`, avec le cache filesystem et `MCP_WRITE_MODE=full`,
+appeler `obsidian_note_move_plan` avec les chemins relatifs de départ et d’arrivée
+et une clé d’idempotence. Il inspecte les liens Markdown indexés et les embeds
+de pièces jointes. Il préserve la syntaxe et les libellés déjà présents, y
+compris dans les scalaires YAML. Il ajuste les liens sortants de la note
+déplacée si leur cible change, et refuse une opération qui détournerait un
+lien résolu depuis une autre note. L’aperçu est plafonné. Au-delà de 100 notes
+à réécrire ou de 100 sources de backlinks pour une suppression, le plan renvoie
+`headless_backlink_limit`. La vérification de sécurité examine séparément
+jusqu’à 1 000 notes candidates, y compris les liens vers le nom de destination.
+Au-delà, elle renvoie `headless_backlink_inspection_limit`. Les plans utilisent
+le même découpage que l’index des liens. Si une source incomplète peut affecter
+les chemins du plan, l’outil renvoie `headless_link_coverage_incomplete`.
+Un déplacement avec `alwaysUpdateLinks: false` reste possible. Le plan sonde la
+création exclusive de liens physiques avant de sceller l’opération. Appliquer
+avec la clé d’origine. Un plan périmé renvoie `headless_plan_stale`.
+
+`app.json` pilote l’actualisation via `alwaysUpdateLinks` et la forme des chemins
+via `newLinkFormat`. `useMarkdownLinks` concerne les liens générés. Le
+déplacement conserve les wikilinks et liens Markdown dans leur syntaxe
+d’origine. Voir les [réglages d’Obsidian](https://obsidian.md/help/settings#files-and-links).
+
+Appeler `obsidian_note_delete_plan` pour examiner les liens entrants. S’il en
+existe, soumettre un nouveau plan avec `acknowledgeBacklinks: true` après les
+avoir examinés. L’application déplace le fichier dans un emplacement libre
+sous `.trash` par défaut. Le MCP accepte aussi `trashFolder` ou `trashFolderPath`
+comme chemin local de remplacement. Il refuse les valeurs explicites
+`trashOption: "system"` et `trashOption: "none"`. Sans ce réglage, le MCP choisit
+la corbeille du coffre pour fournir une destination restaurable sans accès à
+la corbeille système. [Obsidian Desktop utilise par défaut la corbeille système](https://obsidian.md/help/manage-notes).
+
+Les deux opérations actualisent les chemins touchés dans le cache et l’index.
+Le reçu de vérification s’appuie sur une relecture. Les appels de statut
+suivants rendent la preuve de fin d’opération avec `cache: "recorded"` et
+`postflightSource: "recorded"`. Après une interruption,
+appeler `*_status` puis `*_recover` avec la même référence et clé si
+`recoveryAllowed` est vrai. Si une édition externe empêche la reprise,
+`abandonAllowed` permet d’appeler `*_recover` avec `action: "abandon"`.
+Le verrou est libéré pour une réparation manuelle. Le reçu conserve
+`nextAction: "manual_repair"` et fournit dans `repairProofs` les chemins,
+empreintes SHA-256 et éditions inverses. Les plages UTF-16 visent le fichier
+réécrit, de la fin vers le début. Vérifier `afterSha256` avant de les appliquer.
+Le journal privé conserve le texte d’avant dans `headless_file_operations.payload.rewrites`.
+Sans effet publié, l’opération se règle en conflit et libère son verrou. La
+reprise ou l’abandon supprime les fichiers de préparation encore accessibles.
+
+La sonde des liens physiques utilise ses propres fichiers temporaires sur le
+même système de fichiers et peut renvoyer `hard_links_unsupported`. Un seul
+balayage tourne en arrière-plan au démarrage. La reprise vérifie la racine du
+coffre et les dossiers sur les chemins du plan. Une ancienne sonde avec un seul
+lien est conservée. Le statut liste ces chemins dans
+`probeCleanup.orphanedLegacyProbes` pour examen manuel. Chaque remplacement est atomique. Les autres
+processus ne partagent pas les verrous, et plusieurs remplacements peuvent
+être visibles en cours d’opération. Ce parcours s’applique à un coffre copié
+ou dédié. L’[ADR](adr/ADR-External-Reference-Integrity.md#vault-only-moves)
+précise la distinction avec le déplacement de documents externes.
+
+`operational` privilégie ces outils. Le profil `full` conserve également les
+anciens outils directs dont le contrôle hash/mtime porte sur un seul fichier.
+
+### Maintenance locale du journal
+
+Lancez ces commandes depuis le dossier d’installation avec la même configuration
+du coffre, du mode headless, du journal et de l’état local que le serveur.
+
+```sh
+node dist/headless-journal-maintenance.js --dry-run
+node dist/headless-journal-maintenance.js --apply <planDigest>
+```
+
+Relisez l’aperçu avant de transmettre son empreinte. Il n’écrit aucune entrée
+dans le journal ni dans le WAL. Si un processus écrit dans le journal ou s’est
+arrêté brutalement, SQLite peut toucher à l’index `-shm`, qui ne stocke aucune
+entrée. Les premières versions de Node 22 dépourvues de prise en charge des
+URI SQLite peuvent aussi créer des fichiers auxiliaires vides pour un journal
+fermé. Le nettoyage s’exécute sur demande. Il supprime les entrées clôturées et les
+divergences résolues de plus de 30 jours ainsi que leurs
+fichiers temporaires aux noms exacts quand le journal conserve les mêmes octets.
+Dans le coffre, seuls sont concernés `.mcp-write-<UUID d’opération>.tmp`,
+`.mcp-write-<UUID d’opération>.bak` et les sondes vides
+`.mcp-exchange-<UUID de sonde>-a.tmp` ou `-b.tmp` de plus de 24 heures.
+En dehors du coffre, la commande utilise le journal configuré et son dossier
+`.removed`. Elle préserve les liens symboliques, les sondes récentes, les
+fichiers sans preuve d’appartenance, les opérations planifiées, en cours ou
+en attente de reprise et les entrées dont le verrou est occupé. Pour une opération
+non validée, le fichier `.bak` et son entrée sont conservés tant que la note
+courante ne correspond pas à l’empreinte avant ou après l’opération. Sous Windows,
+les conflits de partage et les refus d’accès ont un motif commun. Sous Linux,
+un refus d’accès sur une entrée est signalé par `file_access_denied`.
+La commande ignore ces entrées et poursuit. Au démarrage, le serveur nettoie les
+sondes vides abandonnées quand il peut prendre le même verrou de sonde.
+
+Après une interruption ou si la liste a changé, relancez le dry-run. Le
+journal conserve son entrée jusqu’à la suppression de tous ses fichiers
+temporaires dont il détient une copie vérifiée.
 
 ## Décision go/no-go serveur
 

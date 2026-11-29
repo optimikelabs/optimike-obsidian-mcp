@@ -33,6 +33,7 @@ export function installToolProfileRegistrationGate(
   server: McpServer,
   profile: ToolProfileId = resolveToolProfile(),
   registrationMode?: ToolRegistrationMode,
+  operonFilesystem = registrationMode?.startsWith("headless-") ?? false,
 ): void {
   if (profile === "full") return;
 
@@ -48,6 +49,7 @@ export function installToolProfileRegistrationGate(
         profile,
         availableNames: [...handles.keys()],
         registrationMode,
+        operonFilesystem,
       }),
     );
 

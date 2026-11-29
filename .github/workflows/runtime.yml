@@ -51,6 +51,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node scripts/test-headless-governed-notes.mjs
+      - run: node scripts/test-operon-headless-writes.mjs
+      - run: node scripts/test-headless-journal-sweep.mjs
 
   runtime:
     needs: changes
@@ -92,6 +94,10 @@ jobs:
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-path-identity.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-operon-headless-writes.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: npm run test:semantic-index-producer
       - if: env.RUN_SUITE == 'true'
         run: npm run test:external-roots
       - if: env.RUN_SUITE == 'true'

@@ -121,7 +121,7 @@ async function injectAfterFilesystemEffect() {
   if (mode === "revert-plan-other-volume") {
     // macOS exposes its temporary directory through a symlink. The backend
     // resolves that alias before checking the journal's device.
-    const removedDirectory = path.join(realpathSync(path.dirname(state)), path.basename(state) + ".removed");
+    const removedDirectory = path.join(realpathSync.native(path.dirname(state)), path.basename(state) + ".removed");
     const originalStat = fsp.lstat;
     fsp.lstat = async (filename, options) => {
       const info = await originalStat(filename, options);
@@ -287,7 +287,7 @@ async function checkDivergenceRetention(directory) {
     assert.equal(journal.get(plan.operationId).status, "outcome_unknown", "Uncleaned witnesses remain attributable");
     journal.confirmFilesystemWitnessCleanup(plan.operationId);
     now += 110;
-    assert.equal(journal.get(plan.operationId), undefined, "Settled divergence follows terminal retention");
+    assert.equal(journal.get(plan.operationId).status, "outcome_unknown", "Pending divergent evidence outlives terminal retention");
   } finally { journal.close(); }
 }
 
@@ -368,6 +368,25 @@ async function checkAtomicExchange() {
     assert.equal(failure.outcome, "failed");
     assert.equal(failure.postflight.reason, "headless_atomic_exchange_unavailable");
     assert.equal(await readFile(filename, "utf8"), content);
+
+    const { config } = await import("../dist/config/index.js");
+    const { FILESYSTEM_OPERON_PROJECTION } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+    const originalFallback = config.headlessAllowTransientAbsence;
+    const key = "operon-strict-exchange";
+    const digest = "a".repeat(64);
+    const operon = { path: raced, nextContent: published, idempotencyKey: key, idempotencyIdentity: digest,
+      projection: { contractVersion: 1, kind: FILESYSTEM_OPERON_PROJECTION, publicIdempotencyKey: key, intentDigest: digest, proof: {} } };
+    try {
+      config.headlessAllowTransientAbsence = true;
+      await assert.rejects(injected(undefined, refuseVolume).plan(operon), {
+        code: "SERVICE_UNAVAILABLE", details: { reasonCode: "headless_atomic_exchange_unavailable" },
+      });
+      const sealed = await unavailable.plan(operon);
+      const apply = await unavailable.apply(sealed.planRef, key);
+      assert.equal(apply.outcome, "failed");
+      assert.equal(apply.postflight.reason, "headless_atomic_exchange_unavailable");
+      assert.equal(await readFile(filename, "utf8"), content);
+    } finally { config.headlessAllowTransientAbsence = originalFallback; }
 
     for (const [key, write] of [
       ["in-place", target => writeFileSync(target, interference)],
@@ -601,7 +620,9 @@ async function integration() {
     await writeFile(path.join(vault, "Archive", nonempty), "preserve");
     await writeFile(path.join(vault, "Archive", unrelated), "");
     const guarded = await start("headless-guarded");
-    for (const file of [orphan, `Archive/${orphan}`]) await assert.rejects(read(file), { code: "ENOENT" });
+    for (const file of [orphan, `Archive/${orphan}`]) {
+      await assert.rejects(read(file), { code: "ENOENT" }, "Startup removes empty orphan exchange probes");
+    }
     assert.equal(await read(`Archive/${nonempty}`), "preserve");
     assert.equal(await read(`Archive/${unrelated}`), "");
     const first = await start("headless-filesystem");
@@ -843,6 +864,12 @@ async function integration() {
 
 if (process.argv[2] === "observe-exchange") observePath(process.argv[3]);
 else if (process.argv[2] === "hold-vault-lock") await holdVaultLock(process.argv[3]);
+else if (process.argv[2] === "check-atomic-exchange") {
+  process.env.TZ = "UTC";
+  process.env.OPTIMIKE_VAULT_TIMEZONE = "UTC";
+  await checkAtomicExchange();
+  console.log("PASS: native atomic exchange, conflict and recovery contracts");
+}
 else if (process.argv[2]) await injectAfterFilesystemEffect();
 else {
   process.env.TZ = "UTC";

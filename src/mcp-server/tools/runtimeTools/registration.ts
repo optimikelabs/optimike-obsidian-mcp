@@ -41,6 +41,8 @@ import { registerOperationCloseTool, registerOperationCockpitTool } from "../ope
 import { registerFilesystemRevertTools } from "../operationCockpitTools/revert.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { config } from "../../../config/index.js";
+import { HeadlessNoteOperations } from "../../../services/operations/headlessNoteOperations.js";
 
 const MaintenanceInputSchema = z.object({
   action: z
@@ -81,6 +83,9 @@ export async function registerRuntimeTools(
 ): Promise<void> {
   const profile = resolveToolProfile();
   const registrationMode = resolveToolRegistrationMode(obsidianService);
+  const headless = registrationMode === "headless-filesystem" && vaultCacheService && config.obsidianVaultPath
+    ? new HeadlessNoteOperations(config.obsidianVaultPath, config.obsidianNoteReplaceJournalPath, vaultCacheService)
+    : undefined;
   server.registerTool(
     "obsidian_runtime_status",
     {
@@ -95,6 +100,7 @@ export async function registerRuntimeTools(
         profile,
         registrationMode,
         runtimeStatus,
+        externalGeneration: runtimeStatus.externalGeneration,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
         probes: { atomicWrite: governedNoteReplaceRuntime?.isFilesystem
@@ -168,8 +174,18 @@ export async function registerRuntimeTools(
   registerFilesystemRevertTools(server, registrationMode === "headless-filesystem" ? governedNoteReplaceRuntime?.filesystemRevert : undefined);
 
   await registerGovernedNoteReplaceTools(server, registrationMode === "headless-guarded" ? undefined : governedNoteReplaceRuntime);
-  registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
-  registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
+  registerNativeNoteMoveTools(server, headless ? {
+    plan: input => headless.planMove(input),
+    apply: (ref, key) => headless.apply("move", ref, key),
+    status: ref => headless.status("move", ref),
+    recover: (ref, key, action) => headless.recover("move", ref, key, action),
+  } : governedNoteReplaceRuntime?.nativeMove);
+  registerNoteDeleteTools(server, headless ? {
+    plan: input => headless.planDelete(input),
+    apply: (ref, key) => headless.apply("delete", ref, key),
+    status: ref => headless.status("delete", ref),
+    recover: (ref, key, action) => headless.recover("delete", ref, key, action),
+  } : governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
   registerVaultFileCreateTools(server, [governedNoteReplaceRuntime?.baseCreate, governedNoteReplaceRuntime?.canvasCreate]);
   registerBaseRowsPatchTools(
@@ -187,5 +203,5 @@ export async function registerRuntimeTools(
   await registerGovernedBaseFormulaTools(server, governedBaseFormulaRuntime);
   registerGovernedBaseConfigTools(server, governedBaseFormulaRuntime?.configPatch);
   await registerGovernedCanvasTools(server, governedCanvasRuntime);
-  await registerOperonTools(server);
+  await registerOperonTools(server, registrationMode.startsWith("headless-"), vaultCacheService, governedNoteReplaceRuntime);
 }

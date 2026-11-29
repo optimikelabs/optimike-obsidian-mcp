@@ -5,6 +5,7 @@
   "main": "dist/index.js",
   "files": [
     "dist",
+    "scripts/semantic-index",
     "NOTICE",
     "README.md",
     "README.fr.md",
@@ -160,11 +161,14 @@
     "docs/releases/3.23.0.fr.md",
     "docs/releases/3.23.1.md",
     "docs/releases/3.23.1.fr.md",
-    "docs/semantic-vector-cache-encoding.md"
+    "docs/semantic-vector-cache-encoding.md",
+    "docs/semantic-index-producer.md",
+    "docs/semantic-index-producer.fr.md"
   ],
   "bin": {
     "optimike-obsidian-mcp": "dist/index.js",
-    "optimike-obsidian-mcp-proxy": "dist/stdio-proxy.js"
+    "optimike-obsidian-mcp-proxy": "dist/stdio-proxy.js",
+    "optimike-semantic-index": "scripts/semantic-index-producer.mjs"
   },
   "type": "module",
   "repository": {
@@ -194,9 +198,10 @@
     "test:headless-long-run": "node scripts/long-run-headless-server.mjs",
     "snapshot:vault": "node scripts/snapshot-vault.mjs",
     "check:vault-exclusions": "node scripts/check-vault-exclusion-policy.mjs",
-    "test:runtime": "npm run build && npm run test:operon-startup-order-offline && npm run smoke:headless-readonly && npm run smoke:hybrid-unavailable && npm run smoke:hybrid-api-available && npm run smoke:headless-guarded && npm run smoke:headless-filesystem && npm run smoke:headless-status && node scripts/test-headless-governed-notes.mjs && npm run test:local-rest-api-compat",
+    "test:runtime": "npm run build && npm run test:operon-startup-order-offline && npm run test:operon-headless && npm run smoke:headless-readonly && npm run smoke:hybrid-unavailable && npm run smoke:hybrid-api-available && npm run smoke:headless-guarded && npm run smoke:headless-filesystem && node scripts/test-headless-note-operations.mjs && npm run smoke:headless-status && node scripts/test-headless-governed-notes.mjs && node scripts/test-headless-journal-sweep.mjs && npm run test:local-rest-api-compat",
     "audit:production": "npm audit --omit=dev --audit-level=high",
     "verify:code": "npm run audit:production && npm run build",
+    "test:semantic-index-producer": "node --test scripts/test-semantic-index-producer.mjs",
     "rebuild": "npx ts-node --esm scripts/clean.ts && npm run build",
     "fetch:spec": "npx ts-node --esm scripts/fetch-openapi-spec.ts",
     "docs:generate": "typedoc --tsconfig ./tsconfig.typedoc.json",
@@ -205,6 +210,7 @@
     "inspect:stdio": "mcp-inspector --config mcp.json --server optimike-obsidian-mcp-stdio",
     "inspect:http": "mcp-inspector --config mcp.json --server optimike-obsidian-mcp-http",
     "test:operon-contract": "node scripts/test-operon-contract.mjs",
+    "test:operon-headless": "node scripts/test-operon-headless.mjs",
     "test:operon-service": "node scripts/test-operon-service.mjs",
     "build:bases-bridge": "npm --prefix plugins/obsidian-bases-bridge run build",
     "build:operon-bridge": "npm --prefix plugins/obsidian-operon-bridge run build",
@@ -234,7 +240,7 @@
     "test:operon-startup-order-offline": "node scripts/smoke-operon-35-live.mjs --offline-startup-order-contract",
     "test:cycle": "npm run build && node scripts/check-cycle-source.mjs",
     "test:cycle:package": "npm run test:cycle && npm run test:package",
-    "test:base-rows": "npm run build && node scripts/test-base-rows-selection-m5.mjs && node scripts/test-base-rows-patch-m5.mjs && node scripts/test-headless-base-rows-patch.mjs && node scripts/probe-headless-base-filters.mjs",
+    "test:base-rows": "npm run build && node scripts/test-base-rows-selection-m5.mjs && node scripts/test-base-rows-patch-m5.mjs && node scripts/test-headless-base-rows-patch.mjs && node scripts/test-headless-write-path-identity.mjs && node scripts/probe-headless-base-filters.mjs",
     "maintenance:foreign-journals": "node scripts/list-foreign-journals.mjs",
     "test:audit-suite": "npm run build && node scripts/test-inline-tags.mjs && node scripts/test-journal-hygiene.mjs && node scripts/test-wal-maintenance.mjs && node scripts/test-operon-recovery-policy.mjs && node scripts/test-proxy-mutation-failure.mjs && node scripts/test-note-delete.mjs",
     "test:native-note-move": "npm run build && node scripts/test-native-note-move-m3.mjs && node scripts/test-native-note-move-surface.mjs && node scripts/test-native-note-move-refusal-reason.mjs",
@@ -350,7 +356,7 @@
   "author": "Optimike (Mickael Ahouansou)",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/inspector": "^0.21.2",

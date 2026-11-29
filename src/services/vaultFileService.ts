@@ -17,7 +17,8 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
-import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath, type VaultPathSiblingCheck } from "./vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "./vaultPathIdentity.js";
+import { assertHeadlessSyncWriteAllowed } from "./upstreamSyncEvidence.js";
 import { prependMarkdownBody } from "./obsidianFrontmatterFormat.js";
 
 export type VaultFileReadResult = {
@@ -188,11 +189,11 @@ export class VaultFileService {
     return absolutePath;
   }
 
-  async resolveUniqueVaultPath(filePath: string, context: RequestContext, checkSiblings?: VaultPathSiblingCheck): Promise<string> {
+  async resolveUniqueVaultPath(filePath: string, context: RequestContext): Promise<string> {
     const absolute = this.resolveVaultPath(filePath, context);
     const relative = path.relative(this.vaultRoot, absolute).split(path.sep).join("/");
     try {
-      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative, checkSiblings);
+      return await resolveUniqueVaultDiskPath(this.vaultRoot, relative);
     } catch (error) {
       if (hasFsCode(error, "ENOENT")) await this.resolveRealPathForWrite(this.vaultRoot, context);
       throw error;
@@ -286,7 +287,7 @@ export class VaultFileService {
     let keys = await getKeys();
     while (true) {
       const result = await withFileLocks(keys, async () => {
-        // A directory entry can change while this caller waits.
+        // An earlier mutation can replace a symlink while this caller waits.
         const currentKeys = await getKeys();
         if (
           keys.length !== currentKeys.length ||
@@ -339,6 +340,15 @@ export class VaultFileService {
     }
   }
 
+  async readBirthtime(filePath: string, context: RequestContext): Promise<number | undefined> {
+    const absolutePath = this.resolveVaultPath(filePath, context);
+    await this.assertRealPathInsideVault(absolutePath, context);
+    const { birthtimeMs, ctimeMs } = await stat(absolutePath);
+    // Node can expose inode change time as birthtime on filesystems without it.
+    if (process.platform !== "win32" && birthtimeMs === ctimeMs) return undefined;
+    return birthtimeMs > 0 ? Math.round(birthtimeMs) : undefined;
+  }
+
   async read(
     filePath: string,
     context: RequestContext,
@@ -375,7 +385,9 @@ export class VaultFileService {
     content: string,
     context: RequestContext,
   ): Promise<VaultFileReadResult> {
-    return this.withLockedFiles([filePath], context, () => this.replaceFile(filePath, content, undefined, context));
+    return this.withLockedFiles([filePath], context, async () => {
+      return this.replaceFile(filePath, content, undefined, context);
+    });
   }
 
   private async readIfPresent(filePath: string, context: RequestContext) {
@@ -430,6 +442,7 @@ export class VaultFileService {
     const parent = path.dirname(absolutePath);
     await this.resolveRealPathForWrite(parent, context);
     await this.assertNewFileName(filePath, absolutePath);
+    await assertHeadlessSyncWriteAllowed(context);
     await mkdir(parent, { recursive: true });
     await this.assertRealPathInsideVault(parent, context);
     const tempPath = `${absolutePath}.${randomBytes(8).toString("hex")}.tmp`;
@@ -757,6 +770,7 @@ export class VaultFileService {
       }
       await this.assertNewFileName(targetPath, targetAbsolutePath);
       await this.resolveRealPathForWrite(targetParent, context);
+      await assertHeadlessSyncWriteAllowed(context);
       await mkdir(targetParent, { recursive: true });
       await this.assertRealPathInsideVault(targetParent, context);
 
@@ -776,6 +790,7 @@ export class VaultFileService {
       const current = await this.read(filePath, context);
       this.assertWritePreconditions(current, preconditions, context);
       const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
+      await assertHeadlessSyncWriteAllowed(context);
       await this.assertUnchanged(filePath, absolutePath, current.hash, context);
       await rm(absolutePath, { force: false });
       return current;

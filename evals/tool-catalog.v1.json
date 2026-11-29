@@ -6,12 +6,12 @@
     "vault-cache",
     "asset-policy"
   ],
-  "toolCount": 117,
+  "toolCount": 119,
   "classificationCounts": {
     "canonical-unique": 50,
     "alias-redundant": 0,
     "compatibility-historical": 1,
-    "governed-operation": 50,
+    "governed-operation": 52,
     "diagnostic": 11,
     "administration": 5
   },
@@ -303,8 +303,10 @@
       "external_runtime_status",
       "external_stat",
       "list_all_tasks",
+      "obsidian_get_frontmatter",
       "obsidian_global_search",
       "obsidian_list_notes",
+      "obsidian_note_links",
       "obsidian_read_note",
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
@@ -363,12 +365,14 @@
       "obsidian_frontmatter_patch_plan",
       "obsidian_frontmatter_patch_recover",
       "obsidian_frontmatter_patch_status",
+      "obsidian_get_frontmatter",
       "obsidian_global_search",
       "obsidian_list_notes",
       "obsidian_list_pending_operations",
       "obsidian_note_create_apply",
       "obsidian_note_create_plan",
       "obsidian_note_create_status",
+      "obsidian_note_links",
       "obsidian_read_note",
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
@@ -435,6 +439,7 @@
       "obsidian_frontmatter_patch_plan",
       "obsidian_frontmatter_patch_recover",
       "obsidian_frontmatter_patch_status",
+      "obsidian_get_frontmatter",
       "obsidian_global_search",
       "obsidian_list_notes",
       "obsidian_list_pending_operations",
@@ -443,6 +448,15 @@
       "obsidian_note_create_apply",
       "obsidian_note_create_plan",
       "obsidian_note_create_status",
+      "obsidian_note_delete_apply",
+      "obsidian_note_delete_plan",
+      "obsidian_note_delete_recover",
+      "obsidian_note_delete_status",
+      "obsidian_note_links",
+      "obsidian_note_move_apply",
+      "obsidian_note_move_plan",
+      "obsidian_note_move_recover",
+      "obsidian_note_move_status",
       "obsidian_note_replace_apply",
       "obsidian_note_replace_plan",
       "obsidian_note_replace_recover",
@@ -574,8 +588,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
@@ -589,12 +605,14 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_text_patch_apply",
@@ -612,12 +630,18 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
+          "obsidian_note_move_apply",
+          "obsidian_note_move_plan",
+          "obsidian_note_move_recover",
+          "obsidian_note_move_status",
           "obsidian_note_replace_apply",
           "obsidian_note_replace_plan",
           "obsidian_note_replace_recover",
@@ -768,8 +792,10 @@
           "bases_get_schema",
           "bases_list",
           "bases_query",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
@@ -787,12 +813,14 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_text_patch_apply",
@@ -815,6 +843,7 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
@@ -822,6 +851,11 @@
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
+          "obsidian_note_move_apply",
+          "obsidian_note_move_plan",
+          "obsidian_note_move_recover",
+          "obsidian_note_move_status",
           "obsidian_note_replace_apply",
           "obsidian_note_replace_plan",
           "obsidian_note_replace_recover",
@@ -842,7 +876,7 @@
       }
     },
     "tasks": {
-      "description": "Task-focused work: note context, Markdown Tasks compatibility, the complete Operon MCP contract when the Desktop Bridge is configured, and only the snapshot-safe Operon read subset in non-live runtimes.",
+      "description": "Task-focused work: note context, Markdown Tasks compatibility, the complete Operon MCP contract when the Desktop Bridge is configured, and read-only Operon tools over the synchronized vault in headless modes.",
       "modes": {
         "live": [
           "list_all_tasks",
@@ -942,15 +976,21 @@
         ],
         "headless-readonly": [
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
+          "operon_find_tasks",
           "operon_get_configuration",
+          "operon_get_relationships",
           "operon_get_task",
           "operon_list_tasks",
+          "operon_query_saved_filter",
           "operon_query_tasks",
+          "operon_resolve_task",
           "operon_status",
           "operon_validate",
           "query_tasks",
@@ -958,16 +998,22 @@
         ],
         "headless-guarded": [
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
+          "operon_find_tasks",
           "operon_get_configuration",
+          "operon_get_relationships",
           "operon_get_task",
           "operon_list_tasks",
+          "operon_query_saved_filter",
           "operon_query_tasks",
+          "operon_resolve_task",
           "operon_status",
           "operon_validate",
           "query_tasks",
@@ -975,17 +1021,28 @@
         ],
         "headless-filesystem": [
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_validate_format",
+          "operon_create_task",
+          "operon_find_tasks",
           "operon_get_configuration",
+          "operon_get_relationships",
           "operon_get_task",
+          "operon_list_pending_recoveries",
           "operon_list_tasks",
+          "operon_query_saved_filter",
           "operon_query_tasks",
+          "operon_recover_mutation",
+          "operon_resolve_task",
           "operon_status",
+          "operon_transition_task",
+          "operon_update_task",
           "operon_validate",
           "query_tasks",
           "smart_semantic_search"
@@ -1282,8 +1339,10 @@
           "external_runtime_status",
           "external_stat",
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
@@ -1342,12 +1401,14 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
@@ -1414,6 +1475,7 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
@@ -1422,6 +1484,15 @@
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_delete_apply",
+          "obsidian_note_delete_plan",
+          "obsidian_note_delete_recover",
+          "obsidian_note_delete_status",
+          "obsidian_note_links",
+          "obsidian_note_move_apply",
+          "obsidian_note_move_plan",
+          "obsidian_note_move_recover",
+          "obsidian_note_move_status",
           "obsidian_note_replace_apply",
           "obsidian_note_replace_plan",
           "obsidian_note_replace_recover",
@@ -1750,8 +1821,10 @@
           "external_runtime_status",
           "external_stat",
           "list_all_tasks",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
@@ -1810,12 +1883,14 @@
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
@@ -1876,19 +1951,27 @@
           "external_stat",
           "list_all_tasks",
           "obsidian_admin_filesystem",
-          "obsidian_delete_note",
           "obsidian_frontmatter_patch_apply",
           "obsidian_frontmatter_patch_plan",
           "obsidian_frontmatter_patch_recover",
           "obsidian_frontmatter_patch_status",
+          "obsidian_get_frontmatter",
           "obsidian_global_search",
           "obsidian_list_notes",
           "obsidian_list_pending_operations",
           "obsidian_manage_canvas",
-          "obsidian_move_note",
           "obsidian_note_create_apply",
           "obsidian_note_create_plan",
           "obsidian_note_create_status",
+          "obsidian_note_delete_apply",
+          "obsidian_note_delete_plan",
+          "obsidian_note_delete_recover",
+          "obsidian_note_delete_status",
+          "obsidian_note_links",
+          "obsidian_note_move_apply",
+          "obsidian_note_move_plan",
+          "obsidian_note_move_recover",
+          "obsidian_note_move_status",
           "obsidian_note_replace_apply",
           "obsidian_note_replace_plan",
           "obsidian_note_replace_recover",
@@ -3683,16 +3766,12 @@
         "headless-filesystem"
       ],
       "profiles": [
-        "full",
-        "operational"
+        "full"
       ],
       "profileModes": {
         "full": [
           "live",
           "hybrid-live",
-          "headless-filesystem"
-        ],
-        "operational": [
           "headless-filesystem"
         ]
       },
@@ -3701,6 +3780,7 @@
         "tools": [
           "obsidian_note_delete_apply",
           "obsidian_note_delete_plan",
+          "obsidian_note_delete_recover",
           "obsidian_note_delete_status"
         ]
       },
@@ -3708,9 +3788,7 @@
         "tools": [
           "obsidian_delete_note"
         ],
-        "modes": [
-          "headless-filesystem"
-        ]
+        "modes": []
       }
     },
     {
@@ -3915,7 +3993,10 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-readonly",
+        "headless-guarded",
+        "headless-filesystem"
       ],
       "profiles": [
         "standard",
@@ -3927,25 +4008,52 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ]
-      }
+      },
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-readonly",
+            "headless-guarded",
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_global_search",
@@ -4274,16 +4382,27 @@
         "headless-filesystem"
       ],
       "profiles": [
-        "full",
-        "operational"
+        "full"
       ],
       "profileModes": {
         "full": [
           "headless-filesystem"
-        ],
-        "operational": [
-          "headless-filesystem"
         ]
+      },
+      "replacement": {
+        "family": "note-move",
+        "tools": [
+          "obsidian_note_move_apply",
+          "obsidian_note_move_plan",
+          "obsidian_note_move_recover",
+          "obsidian_note_move_status"
+        ]
+      },
+      "fallback": {
+        "tools": [
+          "obsidian_move_note"
+        ],
+        "modes": []
       }
     },
     {
@@ -4440,7 +4559,8 @@
       "annotationClass": "governed-mutation",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "full",
@@ -4449,14 +4569,26 @@
       "profileModes": {
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "apply"
+      "lifecycleRole": "apply",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_delete_plan",
@@ -4468,7 +4600,8 @@
       "annotationClass": "governed-plan",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "full",
@@ -4477,14 +4610,61 @@
       "profileModes": {
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "plan"
+      "lifecycleRole": "plan",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "obsidian_note_delete_recover",
+      "canonicalName": "obsidian_note_delete_recover",
+      "classification": "governed-operation",
+      "group": "notes.direct.admin",
+      "family": "note-delete",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-mutation",
+      "registrationModes": [
+        "headless-filesystem"
+      ],
+      "profiles": [
+        "full",
+        "operational"
+      ],
+      "profileModes": {
+        "full": [
+          "headless-filesystem"
+        ],
+        "operational": [
+          "headless-filesystem"
+        ]
+      },
+      "lifecycleRole": "recover",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_delete_status",
@@ -4496,7 +4676,8 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "full",
@@ -4505,14 +4686,26 @@
       "profileModes": {
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "status"
+      "lifecycleRole": "status",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_links",
@@ -4524,7 +4717,10 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-readonly",
+        "headless-guarded",
+        "headless-filesystem"
       ],
       "profiles": [
         "standard",
@@ -4536,25 +4732,52 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ]
-      }
+      },
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-readonly",
+            "headless-guarded",
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_move_apply",
@@ -4566,7 +4789,8 @@
       "annotationClass": "governed-mutation",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "standard",
@@ -4577,22 +4801,36 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "apply"
+      "lifecycleRole": "apply",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_move_plan",
@@ -4604,7 +4842,8 @@
       "annotationClass": "governed-plan",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "standard",
@@ -4615,22 +4854,79 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "plan"
+      "lifecycleRole": "plan",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "obsidian_note_move_recover",
+      "canonicalName": "obsidian_note_move_recover",
+      "classification": "governed-operation",
+      "group": "notes.governed",
+      "family": "note-move",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-mutation",
+      "registrationModes": [
+        "headless-filesystem"
+      ],
+      "profiles": [
+        "standard",
+        "authoring",
+        "full",
+        "operational"
+      ],
+      "profileModes": {
+        "standard": [
+          "headless-filesystem"
+        ],
+        "authoring": [
+          "headless-filesystem"
+        ],
+        "full": [
+          "headless-filesystem"
+        ],
+        "operational": [
+          "headless-filesystem"
+        ]
+      },
+      "lifecycleRole": "recover",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_move_status",
@@ -4642,7 +4938,8 @@
       "annotationClass": "read-only",
       "registrationModes": [
         "live",
-        "hybrid-live"
+        "hybrid-live",
+        "headless-filesystem"
       ],
       "profiles": [
         "standard",
@@ -4653,22 +4950,36 @@
       "profileModes": {
         "standard": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "authoring": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "operational": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ]
       },
-      "lifecycleRole": "status"
+      "lifecycleRole": "status",
+      "availabilityRules": [
+        {
+          "modes": [
+            "headless-filesystem"
+          ],
+          "requires": [
+            "vault-cache"
+          ]
+        }
+      ]
     },
     {
       "name": "obsidian_note_replace_apply",
@@ -5704,7 +6015,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -5748,7 +6060,10 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -5884,7 +6199,10 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6020,7 +6338,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6112,7 +6431,10 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6204,7 +6526,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6292,7 +6615,10 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-readonly",
+          "headless-guarded",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6472,7 +6798,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",
@@ -6604,7 +6931,8 @@
       "profileModes": {
         "tasks": [
           "live",
-          "hybrid-live"
+          "hybrid-live",
+          "headless-filesystem"
         ],
         "full": [
           "live",

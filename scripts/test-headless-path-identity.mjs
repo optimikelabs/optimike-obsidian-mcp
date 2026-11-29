@@ -1,6 +1,5 @@
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +12,7 @@ import { ObsidianNoteReplaceJournal } from "../dist/services/operations/obsidian
 const nfc = "Caf\u00e9";
 const nfd = "Cafe\u0301";
 assert.equal(normalizeVaultPathIdentity(nfd), nfc);
-assert.equal(normalizeVaultPathIdentity("A\u00a0B.md"), "A\u00a0B.md");
+assert.equal(normalizeVaultPathIdentity("A\u00a0B.md"), "A B.md");
 const nfcTwin = nfc + "/Item.md";
 const nfdTwin = nfd + "/Item.md";
 const mixed = nfd + "/Nested/\u00c9tat.md";
@@ -21,6 +20,9 @@ const syncOnly = "Re\u0301ception/De\u0301po\u0302t/Note.md";
 const canonicalSync = syncOnly.normalize("NFC");
 const emptyTwinNote = "Ae\u0301-empty/Only.md";
 const canonicalEmptyTwin = emptyTwinNote.normalize("NFC");
+const nbsp = "Space\u00a0Only.md";
+const nbspTwin = "Double\u00a0Space.md";
+const nbspCanonical = "Double Space.md";
 const sample = indexVaultPathIdentities([nfdTwin, nfcTwin, mixed, syncOnly]);
 assert.equal(sample.paths.get(nfcTwin), null);
 assert.equal(sample.paths.get(canonicalSync), syncOnly);
@@ -39,6 +41,9 @@ const fixture = new Map([
   [nfcTwin, "- [ ] nfcfixture primary\n"],
   [nfdTwin, "- [ ] nfcfixture shadow\n"],
   [mixed, "# mixed nested\n"],
+  [nbsp, "Nonbreaking spelling.\n"],
+  [nbspTwin, "First spelling.\n"],
+  [nbspCanonical, "Second spelling.\n"],
   [syncOnly, "- [ ] nfcfixture Sync path\n"],
   [emptyTwinNote, "- [ ] hidden by empty ancestor twin\n"],
   ["Inventory.base", "views:\n  - type: table\n    name: All\n"],
@@ -54,7 +59,7 @@ const transportOptions = {
   args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
   cwd: root,
   env: { ...isolatedStateEnv(), MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: "full",
-    MCP_WRITE_MODE: "guarded", OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_ENABLE_CACHE: "true",
+    MCP_WRITE_MODE: "full", OBSIDIAN_RUNTIME_MODE: "headless-filesystem", OBSIDIAN_ENABLE_CACHE: "true",
     MCP_VAULT_INSTRUCTIONS: "off", TZ: "UTC", OPTIMIKE_VAULT_TIMEZONE: "UTC",
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: journalPath, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
     OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, "cache.sqlite"),
@@ -85,6 +90,16 @@ try {
   assert.equal(emptyAncestor.content, null);
   assert.equal(emptyAncestor.normalizationCollision.path, "/A\u00e9-empty");
   assert.equal(read.normalizationCollision.code, "path_normalization_collision");
+  const missing = await call("obsidian_read_note", { filePath: "Definitely Absent.md" }, true);
+  assert.equal(missing.error.code, "NOT_FOUND");
+  const uniqueSpace = await call("obsidian_read_note", { filePath: "Space Only.md", format: "json" });
+  assert.match(uniqueSpace.content.content, /Nonbreaking spelling/u);
+  const duplicateSpace = await call("obsidian_read_note", { filePath: nbspCanonical, format: "json" });
+  assert.equal(duplicateSpace.normalizationCollision.code, "path_normalization_collision");
+  const occupied = await call("obsidian_note_create_plan", {
+    path: "Space Only.md", idempotencyKey: "occupied-space", content: "Refused.\n",
+  }, true);
+  assert.equal(occupied.error.details.reasonCode, "headless_create_target_exists");
   const list = await call("obsidian_list_notes", { dirPath: nfd, recursionDepth: -1, responseMode: "compact" });
   assert.equal(list.entries.filter(entry => entry.path?.endsWith("Item.md")).length, 1);
   assert.ok(list.entries.some(entry => entry.path?.endsWith("Nested/\u00c9tat.md")));
@@ -92,9 +107,9 @@ try {
   const search = await call("obsidian_global_search", { query: "nfcfixture", responseMode: "compact" });
   assert.deepEqual(search.results.map(hit => hit.path.replace(/^\//u, "")), [canonicalSync]);
   assert.ok(search.pathNormalizationCollisions.some(item => item.path === "/" + nfcTwin));
-  const rows = await call("bases_query", { base_id: "Inventory.base", limit: 20 });
+  const rows = await call("bases_query", { base_id: "Inventory.base", property_only: true, limit: 20 });
   assert.deepEqual(rows.rows.map(row => row.file.path.replace(/^\//u, "")).sort(),
-    [nfcTwin, mixed.normalize("NFC"), canonicalSync, canonicalEmptyTwin].sort());
+    [nfcTwin, mixed.normalize("NFC"), canonicalSync, canonicalEmptyTwin, "Space Only.md", nbspCanonical].sort());
   const collidedRow = rows.rows.find(row => row.file.path.endsWith("Item.md"));
   assert.equal(collidedRow.file.normalizationCollision.code, "path_normalization_collision");
   assert.deepEqual(collidedRow.props, {});
@@ -113,7 +128,7 @@ try {
   const patch = (target, idempotencyKey, text = "refused") => ({
     path: target, idempotencyKey, operations: [{ op: "append_body", text }],
   });
-  const targets = [nfcTwin, nfdTwin, mixed];
+  const targets = [nfcTwin, nfdTwin, mixed, nbspTwin, nbspCanonical];
   // If the filesystem accepts a case alias, that alias still addresses the collision.
   const caseAlias = nfcTwin.toLowerCase();
   try {
@@ -125,15 +140,14 @@ try {
   for (const target of targets) {
     await refused("obsidian_text_patch_plan", patch(target, "blocked-text"));
   }
-  const beforeHash = content => createHash("sha256").update(content).digest("hex");
   await refused("obsidian_frontmatter_patch_plan", { path: nfcTwin, idempotencyKey: "blocked-frontmatter",
     operations: [{ op: "set", key: "status", value: "done" }] });
   await refused("obsidian_note_replace_plan", { path: nfcTwin, idempotencyKey: "blocked-replace", nextContent: "Different.\n" });
   await refused("obsidian_note_create_plan", { path: "A\u00e9-empty/New.md", idempotencyKey: "blocked-new", content: "New.\n" });
-  await refused("obsidian_move_note", { sourcePath: nfcTwin, targetPath: "Moved.md", expectedHash: beforeHash(fixture.get(nfcTwin)) });
-  await refused("obsidian_move_note", { sourcePath: canonicalSync, targetPath: "A\u00e9-empty/Moved.md",
-    expectedHash: beforeHash(fixture.get(syncOnly)) });
-  await refused("obsidian_delete_note", { filePath: nfcTwin, expectedHash: beforeHash(fixture.get(nfcTwin)) });
+  await refused("obsidian_note_move_plan", { sourcePath: nfcTwin, destinationPath: "Moved.md", idempotencyKey: "blocked-move" });
+  await refused("obsidian_note_move_plan", { sourcePath: canonicalSync, destinationPath: "A\u00e9-empty/Moved.md",
+    idempotencyKey: "blocked-move-destination" });
+  await refused("obsidian_note_delete_plan", { path: nfcTwin, idempotencyKey: "blocked-delete", acknowledgeBacklinks: true });
 
   const plannedAlias = await call("obsidian_text_patch_plan", patch(canonicalSync, "alias", "Sync alias updated"));
   const aliasWrite = await call("obsidian_text_patch_apply", { planRef: plannedAlias.planRef, idempotencyKey: "alias" });
@@ -171,6 +185,8 @@ try {
   const conflictAtApply = await call("obsidian_text_patch_apply", { planRef: lateApply.planRef, idempotencyKey: "late-apply" });
   assert.equal(conflictAtApply.outcome, "conflict");
   assert.equal(conflictAtApply.postflight.reason, collision);
+  const settledApply = await call("obsidian_text_patch_status", { planRef: lateApply.planRef, idempotencyKey: "late-apply" });
+  assert.equal(settledApply.outcome, "conflict");
   const conflictAtCreate = await call("obsidian_note_create_apply", { planRef: lateCreate.planRef, idempotencyKey: "late-create" });
   assert.equal(conflictAtCreate.outcome, "conflict");
   assert.equal(conflictAtCreate.reasonCode, collision);
@@ -189,7 +205,7 @@ try {
   } finally {
     await sqliteTransport.close();
   }
-  console.log("PASS: NFC identity, physical Sync spelling, cache/list/search/Tasks/Bases reads and colliding write refusals");
+  console.log("PASS: NFC and nonbreaking-space identity, physical Sync spelling, cache/list/search/Tasks/Bases reads and colliding write refusals");
 } finally {
   await transport.close();
   await rm(root, { recursive: true, force: true, maxRetries: 3 });

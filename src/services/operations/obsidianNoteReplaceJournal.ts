@@ -9,6 +9,21 @@ import type {
   ModifiedTimeSettlementPolicy,
 } from "./modifiedTimeSettlement.js";
 
+export const FILESYSTEM_OPERON_PROJECTION = "operon.filesystem.mutation";
+
+// Retain the exact child rows still referenced by the sealed batch.
+export const BASE_BATCH_CHILD_OWNER = `SELECT 1 FROM obsidian_note_replace_plans AS parent
+      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')
+        AND EXISTS (SELECT 1 FROM json_each(parent.payload_json, '$.projection.proof.rows') AS sealed
+          WHERE json_extract(sealed.value, '$.operationId') = obsidian_note_replace_plans.operation_id)`;
+
+export const HEADLESS_RETENTION_STATES = `(status IN ('committed', 'conflict', 'rejected', 'failed', 'expired') OR (
+  status = 'outcome_unknown'
+  AND json_type(payload_json, '$.filesystem.divergentObservation') IS NOT NULL
+  AND json_type(payload_json, '$.filesystem.displacedEditRecoverable') IS NULL
+  AND (json_extract(payload_json, '$.filesystem.witnessesCleaned') = 1
+    OR json_type(payload_json, '$.filesystem.localStage') IS NULL)))`;
+
 export type ObsidianNoteReplaceStatus =
   | "planned"
   | "applying"
@@ -120,6 +135,29 @@ export type ObsidianNoteReplacePlan = {
   administrativeClosure?: AdministrativeClosureEvidence;
 };
 
+export type TextPatchProposalIdentity = {
+  id: string;
+  intentDigest: string;
+  publicIdempotencyKey: string;
+  path: string;
+  beforeSha256: string;
+  bindingFingerprint: string;
+};
+
+export type TextPatchProposalTrace = TextPatchProposalIdentity & {
+  operationId: string | null;
+  planRef: string | null;
+  planDigest: string | null;
+  terminalStatus: ObsidianNoteReplaceStatus | null;
+};
+
+export type TextPatchProposalSeal = {
+  identity: TextPatchProposalIdentity;
+  reference: (plan: ObsidianNoteReplacePlan) => { planRef: string; planDigest: string };
+};
+
+type NewPlan = Omit<ObsidianNoteReplacePlan, "operationId" | "status" | "createdAt" | "updatedAt">;
+
 export class ObsidianNoteReplaceConcurrencyError extends Error {
   constructor() {
     super("The note replacement state changed concurrently.");
@@ -153,16 +191,20 @@ export type ObsidianNoteReplaceJournalOptions = {
   now?: () => number;
   terminalRetentionMs?: number;
   plannedRetentionMs?: number;
+  proposalConflictRetentionMs?: number;
+  proposalTraceRetentionMs?: number;
   purgeIntervalMs?: number;
   executionLeaseMs?: number;
   executionSweepIntervalMs?: number;
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
   startupRetryDelayMs?: number;
+  filesystemWitnessesAbsent?: (plan: ObsidianNoteReplacePlan) => boolean;
 };
 
 export type PendingOperationKind =
   | "obsidian.operation.revert"
+  | typeof FILESYSTEM_OPERON_PROJECTION
   | "obsidian.note.replace"
   | "obsidian.frontmatter.patch"
   | "obsidian.base.formula.patch"
@@ -222,6 +264,7 @@ const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
+export const NOTE_REPLACE_TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 function isTransientSqliteContention(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const sqliteError = error as Error & {
@@ -273,12 +316,15 @@ export class ObsidianNoteReplaceJournal {
   private readonly now: () => number;
   private readonly terminalRetentionMs: number;
   private readonly plannedRetentionMs: number;
+  private readonly proposalConflictRetentionMs: number;
+  private readonly proposalTraceRetentionMs: number;
   private readonly purgeIntervalMs: number;
   private readonly executionLeaseMs: number;
   private readonly executionSweepIntervalMs: number;
   private readonly sqliteBusyTimeoutMs: number;
   private readonly startupRetryWindowMs: number;
   private readonly startupRetryDelayMs: number;
+  private readonly filesystemWitnessesAbsent?: ObsidianNoteReplaceJournalOptions["filesystemWitnessesAbsent"];
   private readonly executionOwner = { instanceId: randomUUID() };
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
@@ -290,9 +336,12 @@ export class ObsidianNoteReplaceJournal {
     options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.filesystemWitnessesAbsent = options.filesystemWitnessesAbsent;
     this.terminalRetentionMs =
-      options.terminalRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
+      options.terminalRetentionMs ?? NOTE_REPLACE_TERMINAL_RETENTION_MS;
     this.plannedRetentionMs = options.plannedRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
+    this.proposalConflictRetentionMs = options.proposalConflictRetentionMs ?? 90 * 24 * 60 * 60 * 1000;
+    this.proposalTraceRetentionMs = options.proposalTraceRetentionMs ?? 365 * 24 * 60 * 60 * 1000;
     this.purgeIntervalMs = options.purgeIntervalMs ?? 60 * 60 * 1000;
     this.executionLeaseMs = options.executionLeaseMs ?? 30_000;
     this.executionSweepIntervalMs = options.executionSweepIntervalMs ?? 1_000;
@@ -351,6 +400,42 @@ export class ObsidianNoteReplaceJournal {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           )
+        `);
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS operon_filesystem_recovery_keys (
+            idempotency_key TEXT PRIMARY KEY,
+            operation_id TEXT NOT NULL REFERENCES obsidian_note_replace_plans(operation_id) ON DELETE CASCADE
+          ) STRICT
+        `);
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS obsidian_text_patch_proposals (
+            id TEXT PRIMARY KEY,
+            intent_digest TEXT NOT NULL,
+            public_key TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL,
+            before_sha256 TEXT NOT NULL,
+            binding_fingerprint TEXT NOT NULL,
+            operation_id TEXT UNIQUE,
+            plan_ref TEXT,
+            plan_digest TEXT,
+            terminal_status TEXT,
+            retained_since TEXT,
+            CHECK (
+              (operation_id IS NULL AND plan_ref IS NULL AND plan_digest IS NULL AND terminal_status IS 'conflict')
+              OR (operation_id IS NOT NULL AND plan_ref IS NOT NULL AND plan_digest IS NOT NULL)
+            )
+          ) STRICT
+        `);
+        this.ensureProposalRetentionColumn();
+        this.db.exec(`
+          CREATE TRIGGER IF NOT EXISTS obsidian_text_patch_proposal_trace_on_purge
+          AFTER DELETE ON obsidian_note_replace_plans
+          BEGIN
+            UPDATE obsidian_text_patch_proposals
+            SET terminal_status = OLD.status, retained_since = OLD.updated_at
+            WHERE operation_id = OLD.operation_id;
+          END;
+          DROP TRIGGER IF EXISTS obsidian_text_patch_proposal_retention;
         `);
         this.db.exec(`
           CREATE TABLE IF NOT EXISTS obsidian_note_replace_runtime_leases (
@@ -478,14 +563,80 @@ export class ObsidianNoteReplaceJournal {
   }
 
   create(
-    input: Omit<
-      ObsidianNoteReplacePlan,
-      "operationId" | "status" | "createdAt" | "updatedAt"
-    >,
+    input: NewPlan,
     maximumActiveProjectionRows?: number,
   ): ObsidianNoteReplacePlan {
     this.maybePurgeTerminalPlans();
     const existing = this.getByIdempotencyKey(input.idempotencyKey);
+    return this.insertPlan(input, existing, maximumActiveProjectionRows);
+  }
+
+  getTextPatchProposal(id: string): TextPatchProposalTrace | undefined {
+    this.maybePurgeTerminalPlans();
+    return this.selectTextPatchProposal(id);
+  }
+
+  private selectTextPatchProposal(id: string): TextPatchProposalTrace | undefined {
+    return this.db.prepare(`SELECT id, intent_digest AS intentDigest, public_key AS publicIdempotencyKey,
+      path, before_sha256 AS beforeSha256, binding_fingerprint AS bindingFingerprint,
+      operation_id AS operationId, plan_ref AS planRef, plan_digest AS planDigest,
+      terminal_status AS terminalStatus FROM obsidian_text_patch_proposals WHERE id = ?`)
+      .get(id) as TextPatchProposalTrace | undefined;
+  }
+
+  recordTextPatchProposalConflict(identity: TextPatchProposalIdentity): void {
+    this.insertTextPatchProposal(identity, null, null, "conflict");
+  }
+
+  createTextPatchProposalPlan(input: NewPlan, seal: TextPatchProposalSeal): ObsidianNoteReplacePlan {
+    const { identity } = seal;
+    if (identity.path !== input.path ||
+        identity.beforeSha256 !== input.beforeSha256 ||
+        identity.bindingFingerprint !== input.bindingFingerprint ||
+        input.projection?.kind !== "obsidian.text.patch" ||
+        input.projection.publicIdempotencyKey !== identity.publicIdempotencyKey) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The plan does not match the proposal identity.");
+    }
+    this.maybePurgeTerminalPlans();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      // A proposal conflict or expired trace also owns its ID. Never associate
+      // an existing ordinary plan, even if a caller used this key before import existed.
+      if (this.selectTextPatchProposal(identity.id) || this.selectByIdempotencyKey(input.idempotencyKey)) {
+        throw noteReplaceIdempotencyConflict();
+      }
+      const plan = this.insertPlan(input);
+      const reference = seal.reference(plan);
+      this.insertTextPatchProposal(identity, plan.operationId, reference, null);
+      this.db.exec("COMMIT");
+      return plan;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private insertTextPatchProposal(
+    identity: TextPatchProposalIdentity,
+    operationId: string | null,
+    reference: { planRef: string; planDigest: string } | null,
+    terminalStatus: "conflict" | null,
+  ): void {
+    this.db.prepare(`INSERT INTO obsidian_text_patch_proposals
+      (id, intent_digest, public_key, path, before_sha256, binding_fingerprint,
+       operation_id, plan_ref, plan_digest, terminal_status, retained_since)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .run(identity.id, identity.intentDigest, identity.publicIdempotencyKey,
+        identity.path, identity.beforeSha256, identity.bindingFingerprint,
+        operationId, reference?.planRef ?? null, reference?.planDigest ?? null, terminalStatus,
+        terminalStatus ? new Date(this.now()).toISOString() : null);
+  }
+
+  private insertPlan(
+    input: NewPlan,
+    existing?: ObsidianNoteReplacePlan,
+    maximumActiveProjectionRows?: number,
+  ): ObsidianNoteReplacePlan {
     if (existing) {
       if (!sameRequestInput(existing, input)) {
         throw noteReplaceIdempotencyConflict();
@@ -513,8 +664,10 @@ export class ObsidianNoteReplaceJournal {
       updatedAt: now,
       effectTracking: { contractVersion: 1, untracked: false, attempts: [] },
     };
+    const operon = input.projection?.kind === FILESYSTEM_OPERON_PROJECTION;
     const insertValues = maximumActiveProjectionRows === undefined
-      ? "VALUES (?, ?, ?, ?, ?, ?)"
+      ? operon ? "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM operon_filesystem_recovery_keys WHERE idempotency_key = ?)"
+        : "VALUES (?, ?, ?, ?, ?, ?)"
       : "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM obsidian_note_replace_plans WHERE status IN ('planned','applying','outcome_unknown') AND json_extract(payload_json, '$.projection.kind') = ?) < ?";
     const inserted = this.db
       .prepare(
@@ -530,6 +683,7 @@ export class ObsidianNoteReplaceJournal {
         JSON.stringify(plan),
         plan.createdAt,
         plan.updatedAt,
+        ...(operon && maximumActiveProjectionRows === undefined ? [input.idempotencyKey] : []),
         ...(maximumActiveProjectionRows === undefined ? [] : [input.projection!.kind, maximumActiveProjectionRows]),
       );
     if (inserted.changes === 1) return plan;
@@ -537,8 +691,9 @@ export class ObsidianNoteReplaceJournal {
     // Another process won the same-key race after our optimistic lookup.
     // SQLite serializes the conflicting insert; reload its durable winner
     // instead of surfacing a UNIQUE constraint as an MCP INTERNAL_ERROR.
-    const winner = this.getByIdempotencyKey(input.idempotencyKey);
+    const winner = this.selectByIdempotencyKey(input.idempotencyKey);
     if (!winner) {
+      if (operon && this.operonRecoveryOwner(input.idempotencyKey)) throw this.operonKeyConflict();
       if (maximumActiveProjectionRows !== undefined) {
         throw new McpError(
           BaseErrorCode.SERVICE_UNAVAILABLE,
@@ -552,6 +707,29 @@ export class ObsidianNoteReplaceJournal {
       throw noteReplaceIdempotencyConflict();
     }
     return winner;
+  }
+
+  private operonRecoveryOwner(key: string) {
+    const row = this.db.prepare("SELECT operation_id FROM operon_filesystem_recovery_keys WHERE idempotency_key = ?").get(key);
+    return row?.operation_id;
+  }
+
+  private operonKeyConflict() {
+    return new McpError(BaseErrorCode.CONFLICT, "The Operon idempotency key is already in use.", { reasonCode: "idempotency_key_reused" });
+  }
+
+  bindOperonRecoveryKey(operationId: string, key: string) {
+    this.assertOpen();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const owner = this.operonRecoveryOwner(key);
+      if ((owner && owner !== operationId) || this.selectByIdempotencyKey(key)) throw this.operonKeyConflict();
+      if (!owner) this.db.prepare("INSERT INTO operon_filesystem_recovery_keys VALUES (?, ?)").run(key, operationId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   get(operationId: string): ObsidianNoteReplacePlan | undefined {
@@ -574,6 +752,10 @@ export class ObsidianNoteReplaceJournal {
   getByIdempotencyKey(key: string): ObsidianNoteReplacePlan | undefined {
     this.maybeMarkInterruptedPlans();
     this.maybePurgeTerminalPlans();
+    return this.selectByIdempotencyKey(key);
+  }
+
+  private selectByIdempotencyKey(key: string): ObsidianNoteReplacePlan | undefined {
     const row = this.db
       .prepare(
         "SELECT payload_json FROM obsidian_note_replace_plans WHERE idempotency_key = ?",
@@ -765,6 +947,12 @@ export class ObsidianNoteReplaceJournal {
   settleUnpublishedFilesystem(operationId: string, status: "conflict" | "failed", reason = "headless_not_published"): void {
     this.transitionInternal(operationId, ["applying", "outcome_unknown"], status,
       reason, undefined, true, undefined);
+  }
+
+  settleUnstagedFilesystemRecovery(operationId: string, reason = "The note changed before the interrupted operation reached publication."): ObsidianNoteReplacePlan {
+    return this.transitionInternal(operationId, ["outcome_unknown"], "conflict",
+      reason, undefined, false, undefined,
+      undefined, undefined, true);
   }
 
   settleFilesystemLockBusy(plan: ObsidianNoteReplacePlan): void {
@@ -1025,10 +1213,14 @@ export class ObsidianNoteReplaceJournal {
     settlementEvidence: ModifiedTimeSettlementEvidence | undefined,
     effectProof?: OperationProof,
     filesystemUpdate?: Partial<NonNullable<ObsidianNoteReplacePlan["filesystem"]>>,
+    requireUnstagedFilesystem = false,
   ): ObsidianNoteReplacePlan {
     this.maybePurgeTerminalPlans();
     const current = this.get(operationId);
     if (!current || !expected.includes(current.status)) {
+      throw new ObsidianNoteReplaceConcurrencyError();
+    }
+    if (requireUnstagedFilesystem && (!current.filesystem || current.filesystem.stagedIdentity)) {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     if (next === "committed" && current.filesystem?.divergentObservation !== undefined) {
@@ -1154,19 +1346,13 @@ export class ObsidianNoteReplaceJournal {
     if (now < this.nextPurgeAt) return;
     const cutoff = new Date(now - this.terminalRetentionMs).toISOString();
     const expiredAt = new Date(now).toISOString();
-    // Preserve child evidence while a batch owns it. The key is private and
-    // resolves through the same journal's unique idempotency-key index.
-    const parent = `SELECT 1 FROM obsidian_note_replace_plans AS parent
-      WHERE parent.idempotency_key = json_extract(obsidian_note_replace_plans.payload_json, '$.projection.proof.batchKey')
-        AND EXISTS (SELECT 1 FROM json_each(parent.payload_json, '$.projection.proof.rows') AS sealed
-          WHERE json_extract(sealed.value, '$.operationId') = obsidian_note_replace_plans.operation_id)`;
     // This atomic update fences an apply's planned -> applying transition.
     // Never expire an already dispatched or uncertain operation.
     const expired = this.plannedRetentionMs === 0 ? { changes: 0 } : this.db.prepare(`UPDATE obsidian_note_replace_plans
       SET status = 'expired', updated_at = ?,
           payload_json = json_set(payload_json, '$.status', 'expired', '$.updatedAt', ?, '$.nextContent', '')
       WHERE status = 'planned' AND created_at < ?
-        AND NOT EXISTS (${parent} AND parent.status IN ('applying', 'outcome_unknown'))`)
+        AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER} AND parent.status IN ('applying', 'outcome_unknown'))`)
       .run(expiredAt, expiredAt, new Date(now - this.plannedRetentionMs).toISOString());
     this.db.prepare(`DELETE FROM obsidian_note_replace_runtime_leases
       WHERE expires_at IS NOT NULL AND expires_at <= ?`).run(expiredAt);
@@ -1174,21 +1360,43 @@ export class ObsidianNoteReplaceJournal {
       .prepare(
         `DELETE FROM obsidian_note_replace_plans
          WHERE status IN ('committed', 'conflict', 'rejected', 'failed', 'expired')
-           AND NOT EXISTS (${parent})
+           AND NOT EXISTS (${BASE_BATCH_CHILD_OWNER})
+           AND json_type(payload_json, '$.filesystem') IS NULL
            AND updated_at < ?`,
       )
       .run(cutoff);
-    const expiredDivergences = this.db.prepare(`DELETE FROM obsidian_note_replace_plans
-      WHERE status = 'outcome_unknown' AND updated_at < ?
-        AND NOT EXISTS (${parent})
-        AND json_type(payload_json, '$.filesystem.divergentObservation') IS NOT NULL
-        AND (json_extract(payload_json, '$.filesystem.witnessesCleaned') = 1
-          OR json_type(payload_json, '$.filesystem.localStage') IS NULL)`).run(cutoff);
-    if (Number(result.changes) > 0 || Number(expired.changes) > 0 || Number(expiredDivergences.changes) > 0) {
+    // Older traces had no timestamp. Give them a full window from the first
+    // sweep after upgrade. Live and unresolved plans never enter this sweep.
+    this.db.prepare(`UPDATE obsidian_text_patch_proposals SET retained_since = ?
+      WHERE terminal_status IS NOT NULL AND retained_since IS NULL`).run(expiredAt);
+    const purgedProposals = this.db.prepare(`DELETE FROM obsidian_text_patch_proposals
+      WHERE (operation_id IS NULL AND retained_since < ?)
+         OR (operation_id IS NOT NULL AND retained_since < ?)`)
+      .run(new Date(now - this.proposalConflictRetentionMs).toISOString(),
+        new Date(now - this.proposalTraceRetentionMs).toISOString());
+    const purgedFilesystem = this.purgeFilesystemPlans(cutoff);
+    if (Number(result.changes) > 0 || Number(expired.changes) > 0 || Number(purgedProposals.changes) > 0 || purgedFilesystem) {
       this.walCheckpointRequired = true;
       this.checkpointSensitiveFrames();
     }
     this.nextPurgeAt = now + this.purgeIntervalMs;
+  }
+
+  private purgeFilesystemPlans(cutoff: string): boolean {
+    if (!this.filesystemWitnessesAbsent) return false;
+    const rows = this.db.prepare(`SELECT operation_id, payload_json FROM obsidian_note_replace_plans
+      WHERE NOT EXISTS (${BASE_BATCH_CHILD_OWNER}) AND updated_at < ? AND json_type(payload_json, '$.filesystem') = 'object'
+      AND ${HEADLESS_RETENTION_STATES}`)
+      .all(cutoff) as Array<{ operation_id: string; payload_json: string }>;
+    const remove = this.db.prepare("DELETE FROM obsidian_note_replace_plans WHERE operation_id = ? AND payload_json = ?");
+    let removed = false;
+    for (const row of rows) {
+      if (this.filesystemWitnessesAbsent(JSON.parse(row.payload_json) as ObsidianNoteReplacePlan)) {
+        // No filesystem effect. Keep any row changed since reading it.
+        if (Number(remove.run(row.operation_id, row.payload_json).changes) > 0) removed = true;
+      }
+    }
+    return removed;
   }
 
   private markInterruptedPlans(): void {
@@ -1335,6 +1543,18 @@ export class ObsidianNoteReplaceJournal {
     } catch (error) {
       // Another process may have completed the same additive migration.
       if (!hasEpoch()) throw error;
+    }
+  }
+
+  private ensureProposalRetentionColumn(): void {
+    const hasRetention = () =>
+      (this.db.prepare("PRAGMA table_info(obsidian_text_patch_proposals)").all() as Array<{ name: string }>)
+        .some((column) => column.name === "retained_since");
+    if (hasRetention()) return;
+    try {
+      this.db.exec("ALTER TABLE obsidian_text_patch_proposals ADD COLUMN retained_since TEXT");
+    } catch (error) {
+      if (!hasRetention()) throw error;
     }
   }
 

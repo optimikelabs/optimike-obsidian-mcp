@@ -16,7 +16,7 @@ The existing direct batch tool remains distinct; single-row governance does not 
 
 The caller supplies `baseId`, a unique explicit `view`, the exact `path`, operations and an idempotency key. Names, aliases and display labels do not select notes. Property keys are raw frontmatter keys, not Base display names; computed/file/formula properties are rejected.
 
-Planning reads a bounded Base snapshot, checks its SHA and binding, queries with `evaluate:false`, then rereads the Base. Bases Bridge 1.2.2 or later supplies a `baseSnapshot` tied to the exact YAML bytes parsed for the query. The reader checks its path, hash and binding against the sealed snapshot; an old Bridge without this proof fails closed. This also rejects a Base A→B→A change during the query, even when surrounding reads both see A. Selection requires a complete fallback response with at most 500 rows, no warnings, unique file paths and exactly one target match. Truncation, unsupported filters, unknown view, ambiguous view names, or a changed Base/binding fail closed. The Bridge supported-filter snapshot is **not a native engine completeness guarantee**. Its metadata cache freshness is explicitly unknown.
+Planning reads a bounded Base snapshot, checks its SHA and binding, queries the qualified Bridge route with `evaluate: false` and `selection: "supported-filter-snapshot"`, then rereads the Base. The selector opts into the existing governed snapshot on Bases Bridge 1.3.2 and is ignored by older Bridges that already return that snapshot with `evaluate: false`. Bases Bridge 1.2.2 or later supplies a `baseSnapshot` tied to the exact YAML bytes parsed for the query. The reader checks its path, hash and binding against the sealed snapshot. An old Bridge without this proof fails closed. This also rejects a Base A→B→A change during the query, even when surrounding reads both see A. Selection requires a complete fallback response with at most 500 rows, no warnings, unique file paths and exactly one target match. Truncation, unsupported filters, unknown view, ambiguous view names, or a changed Base/binding fail closed. The Bridge supported-filter snapshot covers only supported filters and has unknown metadata cache freshness.
 
 The compiler preserves every note byte outside the authorized frontmatter source ranges. The resulting full note, before/after hashes, intent and Base selection proof are sealed through the existing durable note journal. No new journal or transaction manager is created. Protected keys and unsupported YAML are refused.
 
@@ -52,11 +52,12 @@ NFC identity and refuses non-NFC literals, including under equality,
 inequality and nested negation. An NFC path from a headless read can address
 a uniquely named file with a decomposed disk spelling. Row targets accept
 the single leading vault-root slash returned by cached reads.
-Views that could select a path containing a non-breaking space require
-Desktop. A target with an ordinary-space spelling is also refused if a
-non-breaking-space sibling could supply that spelling in Bases.
+Paths displayed by headless use ordinary spaces for nonbreaking spaces.
+The filter literal is compared as written. In the captured cases, an
+ordinary-space literal matches that identity and a nonbreaking-space
+literal does not.
 The shared filesystem resolver checks the Base, the target notes and their
-ancestors before publication. A path with multiple NFC-equivalent spellings
+ancestors before publication. A path with multiple spellings equivalent under NFC and space normalization
 returns `path_normalization_collision`. This check also covers recovery
 and revert, including a twin that appears after a row was committed.
 Filter trees support `and`, `or` and a single-operand `not`. Sort order and
@@ -103,7 +104,7 @@ recorded these additional Desktop behaviors on WSL ext4:
   the inverse. Headless accepts the NFC cases and refuses the NFD literals.
 - Desktop exposes the captured non-breaking space as an ordinary space.
   Equality with an ordinary-space literal selects that row. Equality with
-  the on-disk literal selects no row. Headless refuses the affected views.
+  the on-disk literal selects no row. Headless matches both captured results.
 - Path and name equality are case-sensitive in the captured cases.
   `file.inFolder("Projets")` includes descendants and excludes `Projets2`.
 - `file.ext` matches `md`. The `.md` and `MD` literals select no rows.
@@ -111,9 +112,8 @@ recorded these additional Desktop behaviors on WSL ext4:
   applies a filter. Headless refuses all three constructs. `file.name` is
   also refused headless, including the captured basename and case examples.
 
-Replaying the 22 captured views through `selectHeadlessBaseRows` gives seven
-exact matches and fifteen explicit refusals, with no extra or missing rows
-in the matched views. One exact match contains a non-ASCII row. Behaviors
+The synthetic differential tests also replay seven reduced views covering
+nonbreaking spaces and hidden paths. Behaviors
 beyond these captured cases remain unverified on Desktop.
 Headless tests also cover multi-note CAS,
 recovery after a process interruption, protected dates and YAML values.

@@ -111,7 +111,7 @@ assert.deepEqual([...governedFamilies.keys()].sort(), [
 for (const [family, entries] of governedFamilies) {
   assert.deepEqual(
     entries.map((entry) => entry.lifecycleRole).sort(),
-    ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "asset-import"].includes(family)
+    ["note-create", "base-create", "canvas-create", "asset-import"].includes(family)
       ? ["apply", "plan", "status"]
       : expectedLifecycleRoles,
     `${family} must expose its complete declared lifecycle`,
@@ -123,17 +123,21 @@ for (const [family, entries] of governedFamilies) {
   );
   if (family === "base-rows") {
     for (const entry of entries) {
-      const modes = entry.lifecycleRole === "recover"
+      assert.deepEqual([...entry.registrationModes].sort(), entry.lifecycleRole === "recover"
         ? ["headless-filesystem", "headless-guarded"]
-        : ["headless-filesystem", "headless-guarded", "hybrid-live", "live"];
-      assert.deepEqual([...entry.registrationModes].sort(), modes, `${entry.name} mode boundary`);
+        : ["headless-filesystem", "headless-guarded", "hybrid-live", "live"]);
+    }
+    continue;
+  }
+  const headlessFileOperation = family === "note-move" || family === "note-delete";
+  if (headlessFileOperation) {
+    for (const entry of entries) {
+      assert.deepEqual(entry.registrationModes, entry.lifecycleRole === "recover"
+        ? ["headless-filesystem"] : ["live", "hybrid-live", "headless-filesystem"]);
     }
   } else {
-    assert.equal(
-      new Set(entries.map((entry) => entry.registrationModes.join("|"))).size,
-      1,
-      `${family} lifecycle must share one registration boundary`,
-    );
+    assert.equal(new Set(entries.map((entry) => entry.registrationModes.join("|"))).size, 1,
+      `${family} lifecycle must share one registration boundary`);
   }
 }
 
