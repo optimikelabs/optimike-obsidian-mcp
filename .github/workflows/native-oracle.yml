@@ -25,5 +25,4 @@ jobs:
       - name: Replay the committed Desktop capture
         run: >-
           node scripts/native-oracle/replay.mjs
-          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions.json
           --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-exp.json
