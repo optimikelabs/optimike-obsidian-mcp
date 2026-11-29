@@ -6,6 +6,15 @@ import { assertNewNotePath } from "./noteNameMcp.js";
 export const PATH_NORMALIZATION_COLLISION = "path_normalization_collision";
 export const FILESYSTEM_COLLIDING_PATHS_KEY = "filesystem_colliding_paths";
 
+export function refuseVaultPathCollision(): never {
+  throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this normalized vault path.",
+    { reasonCode: PATH_NORMALIZATION_COLLISION });
+}
+
+export function isVaultPathCollision(error: unknown): boolean {
+  return error instanceof McpError && error.details?.reasonCode === PATH_NORMALIZATION_COLLISION;
+}
+
 export function parseFilesystemCollidingPaths(value: unknown): string[] | undefined {
   if (typeof value !== "string") return undefined;
   try {
@@ -17,9 +26,9 @@ export function parseFilesystemCollidingPaths(value: unknown): string[] | undefi
   return undefined;
 }
 
-/** Identity for already decoded vault paths. Case and whitespace remain distinct. */
+/** Identity for decoded paths. Case stays distinct and no-break spaces display as ordinary spaces. */
 export function normalizeVaultPathIdentity(value: string): string {
-  return value.normalize("NFC");
+  return value.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
 }
 
 export type VaultPathCollision = {
@@ -31,6 +40,18 @@ export type VaultPathCollision = {
 function prefixes(value: string): string[] {
   const parts = value.split("/");
   return parts.flatMap((part, index) => part ? [parts.slice(0, index + 1).join("/")] : []);
+}
+
+/** Find the unique disk spelling in one directory. Shared by async and sync writers. */
+export function uniqueVaultDiskName(names: Iterable<string>, requested: string): string | undefined {
+  const identity = normalizeVaultPathIdentity(requested);
+  let match: string | undefined;
+  for (const name of names) {
+    if (normalizeVaultPathIdentity(name) !== identity) continue;
+    if (match !== undefined && match !== name) refuseVaultPathCollision();
+    match = name;
+  }
+  return match;
 }
 
 /** Collect the physical spellings that share a name within one directory. */
@@ -106,10 +127,10 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   for (let index = 0; index < parts.length; index++) {
     const name = parts[index];
     const entries = await readdir(current, { withFileTypes: true });
-    let identity = normalizeVaultPathIdentity(name);
-    let matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
+    const names = entries.map(entry => entry.name);
+    let match = uniqueVaultDiskName(names, name);
 
-    if (matches.length === 0) {
+    if (match === undefined) {
       // A case-insensitive filesystem can still open this component. Resolve
       // its actual spelling before checking collisions or walking descendants.
       const candidate = path.join(current, name);
@@ -117,24 +138,19 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
         if ((await lstat(candidate)).isSymbolicLink()) {
           throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
         }
-        identity = normalizeVaultPathIdentity(path.basename(await realpath(candidate)));
+        match = uniqueVaultDiskName(names, path.basename(await realpath(candidate)));
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
           return path.join(current, ...parts.slice(index));
         }
         throw error;
       }
-      matches = entries.filter(entry => normalizeVaultPathIdentity(entry.name) === identity);
-      if (matches.length === 0) {
+      if (match === undefined) {
         throw new McpError(BaseErrorCode.CONFLICT, "The vault path spelling changed during lookup.");
       }
     }
 
-    if (matches.length > 1) {
-      throw new McpError(BaseErrorCode.CONFLICT, "Multiple disk entries share this NFC vault path.",
-        { reasonCode: PATH_NORMALIZATION_COLLISION });
-    }
-    const entry = matches[0];
+    const entry = entries.find(candidate => candidate.name === match)!;
     if (entry.isSymbolicLink()) {
       throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
     }

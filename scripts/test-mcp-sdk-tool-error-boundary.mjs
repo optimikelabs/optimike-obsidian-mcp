@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { z } from "zod/v3";
-import { mcpSchema } from "../dist/mcp-server/mcpSchema.js";
+import { mcpSchema, mcpSchemaWithPublicValidation } from "../dist/mcp-server/mcpSchema.js";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "hybrid";
 process.env.OBSIDIAN_VAULT = process.cwd();
@@ -23,6 +23,9 @@ const {
   installMcpToolPublicErrorBoundary,
   reportOpaqueServerFailure,
 } = await import("../dist/mcp-server/server.js");
+const { registerObsidianGlobalSearchTool } = await import(
+  "../dist/mcp-server/tools/obsidianGlobalSearchTool/registration.js"
+);
 
 // Startup/background reporting must not inspect `instanceof`, `.message`, or
 // `.stack` itself. A revoked Proxy and throwing Error accessors are therefore
@@ -81,6 +84,7 @@ const backendMarker = "P0-SDK-BACKEND-MARKER-7a92";
 const server = new McpServer({ name: "mcp-sdk-privacy-test", version: "1" });
 installMcpSdkToolErrorPrivacyBoundary(server);
 installMcpToolPublicErrorBoundary(server);
+await registerObsidianGlobalSearchTool(server, undefined);
 
 server.registerTool(
   "throws_raw_error",
@@ -130,6 +134,15 @@ server.registerTool(
   async () => ({
     content: [{ type: "text", text: "validated" }],
   }),
+);
+let publicValidationDispatches = 0;
+server.registerTool(
+  "validates_public_input",
+  { inputSchema: mcpSchemaWithPublicValidation({ expected: z.literal("expected") }) },
+  async () => {
+    publicValidationDispatches++;
+    return { content: [{ type: "text", text: "validated" }] };
+  },
 );
 server.registerTool("voluntary_error", {}, async () => ({
   content: [{ type: "text", text: "voluntary client feedback" }],
@@ -235,6 +248,35 @@ try {
     }),
     "input validation error",
   );
+  const invalid = await client.callTool({
+    name: "validates_public_input",
+    arguments: { expected: callerMarker },
+  });
+  assert.equal(invalid.isError, true);
+  assert.equal(publicValidationDispatches, 0);
+  assert(!text(invalid).includes(callerMarker));
+  const publicError = JSON.parse(text(invalid)).error;
+  assert.equal(publicError.code, "VALIDATION_ERROR");
+  assert.equal(publicError.details.reasonCode, "invalid_tool_arguments");
+  assert.deepEqual(publicError.details.validationIssues, [
+    { path: "expected", message: "Invalid value for this field." },
+  ]);
+
+  const { tools } = await client.listTools();
+  const search = tools.find((tool) => tool.name === "obsidian_global_search");
+  assert.equal(search.inputSchema.properties.pageSize.maximum, 500);
+  const oversizedSearch = await client.callTool({
+    name: search.name,
+    arguments: { query: callerMarker, pageSize: 501 },
+  });
+  assert.equal(oversizedSearch.isError, true);
+  assert.equal(text(oversizedSearch).includes(callerMarker), false);
+  const { error } = JSON.parse(text(oversizedSearch));
+  assert.equal(error.code, "VALIDATION_ERROR");
+  assert.deepEqual(error.details.validationIssues, [
+    { path: "pageSize", message: "Use at most 500 result files per page." },
+  ]);
+
   assertBoundaryResult(
     await client.callTool({ name: `unknown_${callerMarker}`, arguments: {} }),
     "unknown tool error",
