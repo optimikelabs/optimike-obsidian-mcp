@@ -63,9 +63,9 @@ U+2007 et U+3000 et ne sélectionne les notes qu’avec leur graphie sur disque.
 Utiliser `--path-spaces-probe` pour la capture et le rejeu.
 
 Le rejeu enregistre une lecture ambiguë comme un refus explicite
-`path_normalization_collision`. Il projette les résultats du sélecteur sur
-l’identité commune du coffre, puis compare cet ensemble aux chemins observés
-dans Desktop.
+`path_normalization_collision`. Le banc projette les résultats du sélecteur selon
+les graphies observées dans les captures Desktop, puis compare cet ensemble aux
+chemins des lignes Desktop. Cette projection est indépendante du runtime testé.
 
 **Restent inférés ou hors corpus** les cas généraux de liens YAML et de rendu des commentaires, les autres versions et systèmes de fichiers Desktop, et la normalisation Operon de datetimeStart/End. Operon ne fait pas partie de l’API de base de Desktop et le coffre synthétique ne le charge pas.
 

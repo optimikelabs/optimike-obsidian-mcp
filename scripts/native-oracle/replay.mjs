@@ -19,6 +19,14 @@ const markdown = (path) => path.toLowerCase().endsWith(".md");
 // The capture is validated independently of the headless build being tested.
 const observedPathSpelling = (path) => path.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
 const pathSpellings = (path) => [path, path.normalize("NFC"), observedPathSpelling(path)];
+export function projectSelectorRows(paths, diskNotes) {
+  const candidates = new Set(diskNotes.map(observedPathSpelling));
+  if (!Array.isArray(paths) || paths.some(item =>
+    typeof item !== "string" || !candidates.has(observedPathSpelling(item)))) {
+    throw new Error("Selector returned a path outside its synthetic Markdown candidates");
+  }
+  return sorted(new Set(paths.map(observedPathSpelling)));
+}
 const context = { requestId: "native-oracle", operation: "nativeOracleReplay", timestamp: "2000-01-01T00:00:00Z" };
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
@@ -113,12 +121,6 @@ function projectLinks(result) {
 async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
   const diskNotes = Object.keys(files).filter(markdown);
   const entry = (path) => pathToFileURL(join(dist, path)).href;
-  const identityModule = join(dist, "services/vaultPathIdentity.js");
-  // Comparing historical builds is supported, including builds predating shared path identity.
-  const normalizePath = await moduleExists(identityModule)
-    ? (await import(pathToFileURL(identityModule).href)).normalizeVaultPathIdentity
-    : observedPathSpelling;
-  const candidatePaths = new Set(diskNotes.map(normalizePath));
   const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
   const { LocalBasesService } = await import(entry("services/localBasesService.js"));
   const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
@@ -220,11 +222,7 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       if (select) {
         selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
         if (selection?.status === "selected") {
-          if (!Array.isArray(selection.paths) || selection.paths.some((item) =>
-            typeof item !== "string" || !candidatePaths.has(normalizePath(item)))) {
-            throw new Error("Selector returned a path outside its synthetic Markdown candidates");
-          }
-          selection = { status: "selected", paths: sorted(new Set(selection.paths.map(normalizePath))) };
+          selection = { status: "selected", paths: projectSelectorRows(selection.paths, diskNotes) };
         } else if (selection?.status === "refused" && typeof selection.reason === "string") {
           selection = { status: "refused", reason: selection.reason, feature: selection.feature };
         } else {

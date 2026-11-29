@@ -5,9 +5,16 @@ import { test } from "node:test";
 import { files } from "./corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
-import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
+import { compare, projectReferences, projectSelectorRows, validateCapture, verifyExceptions } from "./replay.mjs";
 
 const capture = JSON.parse(readFileSync(new URL("./fixtures/obsidian-1.15.1.json", import.meta.url), "utf8"));
+
+test("the harness projects Desktop aliases and rejects a selector that collapses figure spaces", () => {
+  const diskNotes = ["Cafe\u0301\u202fA.md", "Figure\u2007Space.md"];
+  assert.deepEqual(projectSelectorRows([...diskNotes, "Caf\u00e9 A.md"], diskNotes),
+    ["Caf\u00e9 A.md", "Figure\u2007Space.md"]);
+  assert.throws(() => projectSelectorRows(["Figure Space.md"], diskNotes), /outside its synthetic Markdown candidates/u);
+});
 
 function compareNote(path, note) {
   return compare(

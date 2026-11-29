@@ -74,8 +74,9 @@ matches only the ordinary-space literal. It preserves U+2007 and U+3000 and
 matches only their physical spelling. Use `--path-spaces-probe` for capture and replay.
 
 The replay records an ambiguous note read as an explicit `path_normalization_collision`
-refusal. It projects selector results to the shared vault identity and compares
-the resulting set with Desktop's observed row paths.
+refusal. The harness projects selector results using the spellings observed in the
+Desktop captures and compares the set with Desktop's row paths. This projection is
+independent of the runtime being tested.
 
 **Still inferred or outside this corpus:** general YAML link recognition and comment rendering beyond the captured cases, other Desktop versions and filesystems, and Operon scheduling normalization for datetimeStart/End. Operon is not a core Desktop API and the synthetic vault does not load it.
 

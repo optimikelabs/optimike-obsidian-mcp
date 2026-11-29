@@ -74,6 +74,7 @@ type VisibleCacheIndexEntry = (CacheIndexEntry & { diskPath?: string; normalizat
 type CacheRow = CacheIndexEntry & { content: string };
 type FileObservation = Pick<CacheIndexEntry, "mtime" | "size" | "hash">;
 type DirectFilesystemRead = CacheRow & { observedAt: string };
+type VerifiedFilesystemRead = CacheRow & { observedAt?: string };
 
 function sameFileObservation(left: FileObservation, right: FileObservation): boolean {
   return left.mtime === right.mtime && left.size === right.size && left.hash === right.hash;
@@ -679,38 +680,72 @@ export class VaultCacheService {
     return await this.readCacheRow(filePath, "filesystem", context);
   }
 
-  /** A ready inventory can lag behind disk. Verify an exact miss before reporting absence. */
-  public async readFilesystemNoteOnMiss(filePath: string, context: RequestContext): Promise<DirectFilesystemRead | undefined> {
-    if (!this.filesystemInventory) return undefined;
+  /** Verify the current identity and metadata before serving cached Markdown bytes. */
+  public async readVerifiedFilesystemNote(filePath: string, context: RequestContext): Promise<VerifiedFilesystemRead | undefined> {
     const root = getVaultRoot();
     const normalized = normalizedCacheFilePath(filePath);
     if (!normalized || isVaultPathExcluded(normalized, this.vaultExclusionMatcher)) return undefined;
     const unavailable = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
       "The filesystem could not verify the note.", { retryable: true });
-    if (!root || this.closing || this.closed || this.queuedCacheWrites >= 1024) throw unavailable();
-    return this.serializeCacheWrite(async () => {
+    if (!root || this.closing || this.closed) throw unavailable();
+
+    const resolve = async (requested: string) => {
       try {
-        // A missing vault is unavailable, even though lookup would also see ENOENT.
-        await fs.access(root);
-        try {
-          const row = await this.readVisibleFilesystemRow(root, normalized, context);
-          if (!row) return undefined;
-          this.upsertRow(row);
-          return { ...row, observedAt: new Date().toISOString() };
-        } catch (error) {
-          if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) return undefined;
-          const code = (error as NodeJS.ErrnoException)?.code;
-          if (code === "ENOENT" || code === "ENOTDIR") {
-            await fs.access(root);
-            return undefined;
-          }
-          throw error;
-        }
+        const absolute = await resolveUniqueVaultDiskPath(root, requested.slice(1));
+        const physical = vaultRelativePathFromAbsolute(absolute, root);
+        if (isVaultPathExcluded(physical, this.vaultExclusionMatcher)) return undefined;
+        const stat = await fs.lstat(absolute);
+        return stat.isFile() ? { path: physical, stat } : undefined;
       } catch (error) {
-        if (error instanceof McpError) throw error;
-        throw unavailable();
+        if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) return undefined;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+        // An unavailable root is different from an absent note.
+        await fs.access(root);
+        return undefined;
       }
-    });
+    };
+    const inspect = async () => {
+      const identity = normalizeVaultPathIdentity(normalized);
+      const exact = await resolve(normalized);
+      const fallback = !exact ? this.findMatchingPath(normalized) : undefined;
+      const match = exact ?? (fallback && fallback !== identity ? await resolve(fallback) : undefined);
+      const priorPath = this.pathProjection()?.paths.get(normalizeVaultPathIdentity(match?.path ?? fallback ?? normalized));
+      return { match, priorPath };
+    };
+
+    try {
+      const { match, priorPath } = await inspect();
+      if (this.filesystemInventory && match && (!priorPath || priorPath === match.path)) {
+        const entry = this.getPhysicalEntry(match.path);
+        if (entry && entry.size === match.stat.size && entry.mtime === Math.round(match.stat.mtimeMs) &&
+            entry.ctime === Math.round(match.stat.ctimeMs)) {
+          return { ...entry, path: match.path };
+        }
+      }
+      if (!match && !priorPath) return undefined;
+
+      // Recheck after waiting for refresh/events. An earlier observation must
+      // not overwrite or delete an entry that a newer cache writer settled.
+      return await this.serializeCacheWrite(async () => {
+        const { match, priorPath } = await inspect();
+        if (!match) {
+          if (priorPath) {
+            this.deleteRow(priorPath);
+            this.checkedFilesystemVersion = undefined;
+            if (this.markdownLinks && !this.isBuilding) this.scheduleFilesystemLinkIndex();
+          }
+          return undefined;
+        }
+        const row = await this.readCacheRow(match.path, "filesystem", context);
+        if (priorPath && priorPath !== row.path) this.deleteRow(priorPath);
+        this.upsertRow(row);
+        return { ...row, observedAt: new Date().toISOString() };
+      });
+    } catch (error) {
+      if (error instanceof McpError) throw error;
+      throw unavailable();
+    }
   }
 
   public async getEntry(filePath: string): Promise<CacheEntry | undefined> {
@@ -727,6 +762,10 @@ export class VaultCacheService {
       if (!physical) return undefined;
       filePath = physical;
     }
+    return this.getPhysicalEntry(filePath);
+  }
+
+  private getPhysicalEntry(filePath: string): CacheEntry | undefined {
     // This version changes for commits from another connection. Local
     // writes invalidate their own entries in upsertRow and deleteRow.
     const version = this.readDataVersion();
