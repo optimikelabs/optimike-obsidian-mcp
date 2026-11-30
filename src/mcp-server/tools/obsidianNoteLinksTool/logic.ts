@@ -54,8 +54,8 @@ export async function processObsidianNoteLinks(
     }
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
-      "obsidian_note_links requires a live Obsidian Desktop metadata cache.",
-      context,
+      vaultCache ? "The filesystem cache is not ready." : "obsidian_note_links requires a live Obsidian Desktop metadata cache.",
+      vaultCache ? { reasonCode: "link_snapshot_cache_not_ready", retryable: true } : context,
     );
   }
   const parsed = ObsidianNoteLinksInputSchema.parse(input);
