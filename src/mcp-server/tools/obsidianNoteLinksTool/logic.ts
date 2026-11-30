@@ -1,4 +1,6 @@
 import { z } from "zod/v3";
+import { readHeadlessNoteLinks, type HeadlessNoteLinksResponse } from "../../../services/obsidianRestAPI/headlessNoteLinks.js";
+import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type {
   NoteLinksResponse,
   ObsidianRestApiService,
@@ -38,8 +40,18 @@ export async function processObsidianNoteLinks(
   input: ObsidianNoteLinksInput,
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
-): Promise<NoteLinksResponse> {
+  vaultCache?: VaultCacheService,
+): Promise<NoteLinksResponse | HeadlessNoteLinksResponse> {
   if (!obsidianService) {
+    const databasePath = vaultCache?.isReady() ? vaultCache.getStats().dbPath : undefined;
+    if (typeof databasePath === "string") {
+      const parsed = ObsidianNoteLinksInputSchema.parse(input);
+      return readHeadlessNoteLinks({
+        databasePath,
+        path: parsed.filePath,
+        limit: parsed.limit,
+      });
+    }
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
       "obsidian_note_links requires a live Obsidian Desktop metadata cache.",

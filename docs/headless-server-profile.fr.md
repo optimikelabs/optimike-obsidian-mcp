@@ -8,6 +8,19 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
+## Liens filesystem facultatifs
+
+Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly` pour
+exposer `obsidian_note_links` quand le cache filesystem partagé est activé.
+Une fois le cache prêt, le worker en lit une copie bornée. L'outil rapporte les
+liens sortants, les liens entrants et les références non résolues, et indique
+la couverture si l'analyse est incomplète. Les cibles ambiguës restent non
+résolues. Les ancres et la fraîcheur par rapport au disque restent inconnues.
+Le worker ne persiste pas d'index.
+
+Le réglage est désactivé par défaut. L'outil Desktop et les autres modes
+gardent leur comportement.
+
 ## Contrat
 
 - Utiliser un vault dédié ou copié, pas le vault Desktop vivant.
