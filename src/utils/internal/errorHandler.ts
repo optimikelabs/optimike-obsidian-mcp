@@ -254,6 +254,11 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  "link_snapshot_capacity",
+  "link_snapshot_cache_not_ready",
+  "link_snapshot_busy",
+  "link_snapshot_timeout",
+  "link_snapshot_unavailable",
   "invalid_tool_arguments",
   "base_query_invalid_filter",
   "base_query_filter_bridge_upgrade_required",
@@ -718,6 +723,8 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  if (reasonCode === "link_snapshot_capacity")
+    return "The filesystem link inventory exceeds 12,000 notes or 2 MiB of paths. Reduce the indexed scope before retrying.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

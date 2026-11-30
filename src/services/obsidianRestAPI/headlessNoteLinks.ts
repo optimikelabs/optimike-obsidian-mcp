@@ -2,7 +2,10 @@ import { Worker } from "node:worker_threads";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { NoteLinkObservation } from "../obsidianRestAPI/types.js";
 
-type FilesystemLink = Omit<NoteLinkObservation, "provenance"> & { provenance: "filesystem-cache" };
+type FilesystemLink = Omit<NoteLinkObservation, "provenance" | "resolution"> & {
+  provenance: "filesystem-cache";
+  resolution: NoteLinkObservation["resolution"] | { status: "ambiguous" | "non_markdown_target_unindexed" };
+};
 type Coverage = { available: true; total: number; returned: number; truncated: boolean };
 
 export type HeadlessNoteLinksResponse = {
@@ -30,16 +33,29 @@ export type HeadlessNoteLinksResponse = {
 };
 
 export type LinkSnapshotQuery = { databasePath: string; path: string; limit: number };
-export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" };
+export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "capacity" };
 
-let active = false;
-function unavailable() {
-  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The bounded filesystem link snapshot is unavailable.");
+const pending = new Map<string, Promise<HeadlessNoteLinksResponse>>();
+let last = Promise.resolve();
+const MAX_PENDING = 8;
+
+function unavailable(reasonCode = "link_snapshot_unavailable") {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The bounded filesystem link snapshot is unavailable.",
+    { reasonCode, retryable: true });
 }
 
-export async function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksResponse> {
-  if (active) throw unavailable();
-  active = true;
+export function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksResponse> {
+  const key = JSON.stringify([query.databasePath, query.path, query.limit]);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  if (pending.size >= MAX_PENDING) return Promise.reject(unavailable("link_snapshot_busy"));
+  const result = last.then(() => runSnapshot(query)).finally(() => pending.delete(key));
+  pending.set(key, result);
+  last = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksResponse> {
   let worker: Worker | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -52,7 +68,7 @@ export async function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<H
       running.once("message", resolve);
       running.once("error", () => reject(unavailable()));
       running.once("exit", () => reject(unavailable()));
-      deadline = setTimeout(() => reject(unavailable()), 8_000);
+      deadline = setTimeout(() => reject(unavailable("link_snapshot_timeout")), 8_000);
     });
     if (!("error" in result)) return result;
     if (result.error === "missing") {
@@ -61,16 +77,16 @@ export async function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<H
     if (result.error === "collision") {
       throw new McpError(BaseErrorCode.CONFLICT, "Multiple paths share the note's filesystem identity.");
     }
+    if (result.error === "capacity") {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The filesystem link index supports at most 12,000 cached Markdown notes.",
+        { reasonCode: "link_snapshot_capacity", retryable: false });
+    }
     throw unavailable();
   } catch (error) {
     if (error instanceof McpError) throw error;
     throw unavailable();
   } finally {
     clearTimeout(deadline);
-    try {
-      await worker?.terminate();
-    } finally {
-      active = false;
-    }
+    await worker?.terminate();
   }
 }

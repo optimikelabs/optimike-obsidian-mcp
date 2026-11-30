@@ -70,7 +70,8 @@ export class MarkdownLinkResolver {
     if (target.startsWith("./") || target.startsWith("../")) return local ? this.explicitTarget(local) : undefined;
     const normalized = path.posix.normalize(target);
     if (normalized.startsWith("../")) return local ? this.explicitTarget(local) : undefined;
-    return this.chooseTarget(this.byBasename(basename), local, "/" + normalized.toLowerCase());
+    return (local ? this.explicitTarget(local) : undefined)
+      ?? this.chooseTarget(this.byBasename(basename), undefined, "/" + normalized.toLowerCase());
   }
 
 }

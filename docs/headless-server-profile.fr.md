@@ -12,11 +12,21 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 
 Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly` pour
 exposer `obsidian_note_links` quand le cache filesystem partagé est activé.
-Une fois le cache prêt, le worker en lit une copie bornée. L'outil rapporte les
-liens sortants, les liens entrants et les références non résolues, et indique
-la couverture si l'analyse est incomplète. Les cibles ambiguës restent non
-résolues. Les ancres et la fraîcheur par rapport au disque restent inconnues.
-Le worker ne persiste pas d'index.
+Une fois le cache prêt, un seul worker analyse l'inventaire à la fois. Les
+appels simultanés identiques partagent le résultat. Jusqu'à huit demandes
+distinctes peuvent être prises en charge, demande active comprise. La note
+demandée est analysée en premier. Une note du dossier source l'emporte sur les
+homonymes. Les liens ambigus et les cibles non Markdown non indexées sont
+signalés à part des liens cassés. L'inventaire Markdown ne permet pas de confirmer
+la présence d'une pièce jointe. Les ancres et la fraîcheur sur disque restent
+inconnues.
+
+L'inventaire accepte jusqu'à 12 000 notes Markdown et 2 Mio de chemins. Au-delà,
+`link_snapshot_capacity` renvoie `retryable: false`. Réduire le périmètre du
+cache avant de relancer. Le worker limite l'analyse à 16 Mio de texte, 1 Mio par
+note et 65 536 références. La réponse signale toute couverture partielle.
+Le worker dispose de huit secondes et de 96 Mio pour l'ancienne génération V8.
+Il ne persiste pas d'index.
 
 Le réglage est désactivé par défaut. L'outil Desktop et les autres modes
 gardent leur comportement.
