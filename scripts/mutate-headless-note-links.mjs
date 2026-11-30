@@ -29,7 +29,7 @@ const cases = [
   ["cache-refresh-does-not-index", service, 'if (this.isCacheReady && refreshSource === "filesystem")', "if (false)", /runtime cache refresh schedules .*indexing/u, "--mcp-only"],
   ["reparse-unchanged-notes", index, "AND (s.hash IS NULL OR s.hash<>f.hash)", "", /an unchanged refresh must not parse notes again/u, "--snapshot-only"],
   ["full-scan-for-single-file", index, 'if (work.changedPaths && meta.get("built"))', "if (false)", /a file event only indexes the affected source/u, "--snapshot-only"],
-  ["report-lag-as-current", snapshot, 'status: lagNotes ? "lagging" : "current"', 'status: "current"', /a changed cache hash is reported/u, "--snapshot-only"],
+  ["report-lag-as-current", snapshot, 'lagNotes ? "lagging" : "current"', '"current"', /a changed cache hash is reported/u, "--snapshot-only"],
   ["show-stale-links", snapshot, / AND f\.hash=s\.hash/gu, "", /stale backlinks must be filtered/u, "--snapshot-only"],
   ["do-not-name-incomplete-sources", snapshot, " : incompleteSources,", " : [],", /the index names every incomplete source/u, "--resolution-only"],
   ["unbounded-queue", queue, "if (pending.size >= MAX_PENDING)", "if (false)", /the ninth distinct request must be refused/u, "--snapshot-only"],

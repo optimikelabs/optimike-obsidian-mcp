@@ -334,6 +334,17 @@ export class VaultCacheService {
     });
   }
 
+  private async proveLinkIndexVaultIdentity(): Promise<string> {
+    const root = getVaultRoot();
+    if (!root) throw new Error("link_index_vault_unavailable");
+    const stat = await fs.stat(root, { bigint: true });
+    if (!stat.isDirectory()) throw new Error("link_index_vault_unavailable");
+    const identity = stat.dev + ":" + stat.ino;
+    const previous = this.readMetadataValue("link_index_vault_identity");
+    if (previous !== undefined && previous !== identity) throw new Error("link_index_vault_changed");
+    return identity;
+  }
+
   private scheduleLinkRefresh(scanFiles: boolean, changedPath?: string): void {
     if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(() => undefined);
   }
@@ -537,8 +548,11 @@ export class VaultCacheService {
             this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "excluded" };
           }
+          let vaultIdentity: string | undefined;
           try {
+            vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
             const source = await this.pickRefreshSource();
+            if (vaultIdentity && source !== "filesystem") throw new Error("link_index_vault_unavailable");
             // Local REST can briefly miss a just-written file before indexing.
             // Preserve the legacy bounded retries; never retry arbitrary failures.
             const read = () => this.readCacheRow(normalizedPath, source, context);
@@ -553,6 +567,9 @@ export class VaultCacheService {
                      error.code === BaseErrorCode.SERVICE_UNAVAILABLE),
                 })
               : await read();
+            if (vaultIdentity && (await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) {
+              throw new Error("link_index_vault_changed");
+            }
             this.upsertRow(row);
             this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "updated" };
@@ -561,6 +578,16 @@ export class VaultCacheService {
               (error instanceof McpError &&
                 error.code === BaseErrorCode.NOT_FOUND) ||
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
+            if (missing && this.linkIndexer) {
+              // An individual absence is not evidence while a scan has lost
+              // coverage or the filesystem at this path cannot be proved.
+              const state = this.readMetadataValue("refresh_state");
+              const current = await this.proveLinkIndexVaultIdentity().catch(() => undefined);
+              if (!vaultIdentity || current !== vaultIdentity || (state !== "complete" && state !== "pending-events")) {
+                this.markFreshnessUncertain();
+                return { ok: false, reason: "read_failed" };
+              }
+            }
             if (missing) {
               this.deleteRow(normalizedPath);
               this.scheduleLinkRefresh(false, normalizedPath);
@@ -806,11 +833,17 @@ export class VaultCacheService {
     try {
       this.upsertMetadataValue("refresh_state", "building");
       const startTime = Date.now();
+      const vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
       const refreshSource = await this.pickRefreshSource();
+      if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       const remoteFiles =
         refreshSource === "filesystem"
           ? await this.listAllMarkdownFilesFromFilesystem(context)
           : await this.listAllMarkdownFiles("/", context);
+      if (vaultIdentity && remoteFiles.length === 0 && this.metadataCache.size > 0
+        && this.readMetadataValue("link_index_vault_identity") === undefined) {
+        throw new Error("link_index_empty_inventory_unverified");
+      }
       const remoteFileSet = new Set(remoteFiles);
       const cachedFileSet = new Set(this.metadataCache.keys());
 
@@ -818,12 +851,15 @@ export class VaultCacheService {
       let filesUpdated = 0;
       let filesRemoved = 0;
 
-      for (const cachedFile of cachedFileSet) {
-        if (!remoteFileSet.has(cachedFile)) {
-          this.deleteRow(cachedFile);
-          filesRemoved++;
+      const pruneAbsent = () => {
+        for (const cachedFile of cachedFileSet) {
+          if (!remoteFileSet.has(cachedFile)) {
+            this.deleteRow(cachedFile);
+            filesRemoved++;
+          }
         }
-      }
+      };
+      if (!vaultIdentity) pruneAbsent();
 
       const processFile = async (
         filePath: string,
@@ -935,6 +971,11 @@ export class VaultCacheService {
         : this.uncertaintyGeneration !== uncertaintyAtStart
           ? "cache_freshness_uncertain"
           : null;
+      if (vaultIdentity && this.lastRefreshError === null) {
+        if ((await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) throw new Error("link_index_vault_changed");
+        if (this.uncertaintyGeneration !== uncertaintyAtStart) this.lastRefreshError = "cache_freshness_uncertain";
+        else pruneAbsent();
+      }
       this.isCacheReady = this.lastRefreshError === null;
       this.lastRefreshCompletedAt = Date.now();
       this.lastRefreshDurationMs = Math.round(duration * 1000);
@@ -949,6 +990,7 @@ export class VaultCacheService {
         if (this.isCacheReady) {
           this.upsertMetadataValue("last_refresh_at", String(Date.now()));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
+          if (vaultIdentity) this.upsertMetadataValue("link_index_vault_identity", vaultIdentity);
         }
         this.db.exec("COMMIT");
       } catch (error) {

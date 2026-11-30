@@ -30,7 +30,7 @@ export type HeadlessNoteLinksResponse = {
   unresolved: { linkText: string; count: number }[];
   backlinks: { sourcePath: string; count: number }[];
   coverage: { outgoing: Coverage; unresolved: Coverage; backlinks: Coverage };
-  indexFreshness: { status: "current" | "lagging"; lagNotes: number; relativeTo: "filesystem_cache"; cacheRefreshState: string };
+  indexFreshness: { status: "current" | "lagging" | "degraded"; lagNotes: number; relativeTo: "filesystem_cache"; cacheRefreshState: string };
   indexCoverage: { sourceComplete: boolean; backlinksComplete: boolean; incompleteSources: { path: string; reason: string }[] };
 };
 

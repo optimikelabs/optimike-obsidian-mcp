@@ -26,6 +26,12 @@ La fraîcheur sur disque et la validation des ancres restent inconnues.
 `incompleteSources` nomme les chemins et les motifs d'une couverture
 partielle. Éviter les réparations de liens à partir d'une source incomplète.
 
+L'index indique `degraded` si un scan est incomplet ou si le montage du coffre
+ne peut pas être vérifié. Les liens en cache restent visibles comme observations
+antérieures. Le cache attend un scan vérifié avant de retirer les notes absentes.
+Si le coffre a été déplacé volontairement vers un autre répertoire, utiliser
+une nouvelle base de cache pour ce coffre.
+
 Une note Markdown du dossier source l'emporte sur les homonymes. La recherche
 de pièces jointes par nom privilégie le dossier source, puis la racine et le
 chemin le plus court. L'inventaire des pièces jointes suit le rafraîchissement

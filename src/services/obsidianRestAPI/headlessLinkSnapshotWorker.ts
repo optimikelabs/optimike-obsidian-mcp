@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
@@ -59,6 +59,16 @@ function coverage(total: number, returned: number) {
   return { available: true as const, total, returned, truncated: total > returned };
 }
 
+function verifiedVaultRoot(root: string, expected: unknown): string | undefined {
+  try {
+    const physical = realpathSync.native(root);
+    const stat = statSync(physical, { bigint: true });
+    if (stat.isDirectory() && (expected === undefined || stat.dev + ":" + stat.ino === expected)) return physical;
+  } catch {
+    // Serve cached Markdown observations even when the mount cannot be read.
+  }
+}
+
 type Reference = Omit<HeadlessNoteLinksResponse["outgoing"][number], "resolution" | "subpathValidation" | "provenance">;
 
 class LinkSnapshot {
@@ -95,7 +105,10 @@ class LinkSnapshot {
       const refreshState = String(cacheMeta.get("refresh_state")?.value ?? "unknown");
       const attachmentList = db.prepare("SELECT path FROM headless_link_attachments WHERE name=?");
       const matcher = createVaultExclusionMatcher(query.excludePatterns ?? []);
-      const vaultRoot = query.vaultRoot ? realpathSync.native(query.vaultRoot) : undefined;
+      const vaultRoot = query.vaultRoot && refreshState === "complete"
+        ? verifiedVaultRoot(query.vaultRoot, cacheMeta.get("link_index_vault_identity")?.value)
+        : undefined;
+      const degraded = refreshState !== "complete" || (!!query.vaultRoot && !vaultRoot);
       const attachmentsComplete = indexMeta.get("attachments_complete")?.value === "1";
       const chosenNote = (source: string, link: string) => resolver.resolve(source, normalizeVaultPathIdentity(link));
       const outgoing: HeadlessNoteLinksResponse["outgoing"] = [];
@@ -114,7 +127,8 @@ class LinkSnapshot {
         const couldBeAttachment = !!name && extension !== ".md";
         const canCheck = !!vaultRoot && couldBeAttachment && attachmentProbes < MAX_ATTACHMENT_PROBES;
         let checkedAttachment: string | undefined;
-        let inconclusive = couldBeAttachment && (vaultRoot ? !canCheck || !attachmentsComplete : attachmentExtensions.has(extension.slice(1)));
+        let inconclusive = couldBeAttachment && (vaultRoot ? !canCheck || !attachmentsComplete
+          : !!query.vaultRoot || attachmentExtensions.has(extension.slice(1)));
         if (!chosen && canCheck) {
           attachmentProbes++;
           checkedAttachment = attachment(vaultRoot, target, display.linkPath);
@@ -176,7 +190,7 @@ class LinkSnapshot {
       const unresolved = [...unresolvedCounts].sort(([a], [b]) => a.localeCompare(b))
         .slice(0, query.limit).map(([linkText, count]) => ({ linkText, count }));
       const sourceComplete = !incomplete.has(physical) && !unresolvedAttachment;
-      const backlinksComplete = incomplete.size === 0;
+      const backlinksComplete = !degraded && incomplete.size === 0;
 
       return {
         ok: true, contractVersion: 1, path: target.slice(1),
@@ -198,7 +212,7 @@ class LinkSnapshot {
           unresolved: coverage(unresolvedCounts.size, unresolved.length),
           backlinks: coverage(backlinkCount, backlinks.length),
         },
-        indexFreshness: { status: lagNotes ? "lagging" : "current", lagNotes, relativeTo: "filesystem_cache", cacheRefreshState: refreshState },
+        indexFreshness: { status: degraded ? "degraded" : lagNotes ? "lagging" : "current", lagNotes, relativeTo: "filesystem_cache", cacheRefreshState: refreshState },
         indexCoverage: {
           sourceComplete, backlinksComplete,
           incompleteSources: unresolvedAttachment

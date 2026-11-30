@@ -23,6 +23,12 @@ separately. Disk freshness and anchor validation remain unknown.
 `incompleteSources` names paths and reasons for partial coverage. Treat
 sources marked incomplete as unsuitable for link repair.
 
+The index reports `degraded` while a scan is incomplete or the configured vault
+mount cannot be verified. Cached links remain visible as historical evidence.
+The cache waits for a verified scan before pruning absent notes. If the vault
+has intentionally moved to a different directory identity, use a fresh cache
+database for that vault.
+
 An ordinary Markdown note in the source directory outranks other basenames.
 Attachments resolve by filename across the vault, preferring the source
 directory and then the root and shortest matching path. The attachment
