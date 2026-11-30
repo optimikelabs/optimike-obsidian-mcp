@@ -461,15 +461,18 @@ async function main() {
         const result = await client.callTool({
           name: "obsidian_get_frontmatter", arguments: { filePath: "Projects/Properties.md", key },
         });
-        assert.deepEqual(jsonOf(result, key), {
+        const { provenance, ...payload } = jsonOf(result, key);
+        assert.deepEqual(payload, {
           success: true,
           message: `Successfully retrieved key '${key}' from frontmatter.`,
           ...(value === undefined ? {} : { value }),
-          provenance: {
-            source: "filesystem", upstreamSync: "unknown", lastSuccessfulPullAt: null,
-            lagSecondsUpperBound: null, evidenceSource: null,
-          },
         });
+        assert.equal(provenance.source, "filesystem");
+        if (testSyncGuard) {
+          const { lastSuccessfulPull } = JSON.parse(await readFile(receipt, "utf8"));
+          assert.equal(provenance.lastSuccessfulPullAt, lastSuccessfulPull.completedAt);
+          assert.equal(provenance.evidenceSource, "heartbeat-file");
+        }
       }
       const links = await readHeadlessNoteLinks(client, "Projects/Headless.md", Math.min(timeoutMs, 60_000));
       assert.equal(links.backend.kind, "filesystem");
