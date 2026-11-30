@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod/v3";
+import { semanticVaultBinding } from "./semanticVaultBinding.js";
 import { readSmartEnvV3, smartBlockVectorFile, smartModelFingerprint } from "./smartEnvV3.js";
 
 const generationIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -17,8 +18,9 @@ const vectorFile = z.object({
 const manifestSchema = z.object({
   generation: z.string().regex(generationIdPattern),
   createdAt: isoTime.optional().catch(undefined),
-  builtAt: isoTime.optional().catch(undefined),
-  coverage: z.object({ indexedNotes: count, indexedSections: count, candidateNotes: count }).optional().catch(undefined),
+  builtAt: isoTime,
+  coverage: z.object({ indexedNotes: count, indexedSections: count, candidateNotes: count.positive() }),
+  vaultBinding: vectorFile.shape.sha256,
   model: z.object({
     provider_key: z.enum(["ollama", "openai", "transformers", "xenova"]),
     model_key: z.string().trim().min(1),
@@ -41,8 +43,35 @@ export type ExternalSemanticGeneration = {
   manifest: z.infer<typeof manifestSchema>;
 };
 
-export function externalSemanticGenerationConfigured(): boolean {
-  return process.env.SMART_ENV_GENERATION_POINTER !== undefined;
+const admissionPolicy = z.object({
+  maxAgeSeconds: z.coerce.number().int().positive().safe(),
+  minCoveragePercent: z.coerce.number().positive().max(100),
+});
+
+async function validateAdmission(manifest: ExternalSemanticGeneration["manifest"]): Promise<void> {
+  const policy = admissionPolicy.safeParse({
+    maxAgeSeconds: process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS ?? 86400,
+    minCoveragePercent: process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT ?? 90,
+  });
+  if (!policy.success) throw new Error("Invalid semantic generation age or coverage policy");
+  const ageSeconds = (Date.now() - Date.parse(manifest.builtAt)) / 1000;
+  if (ageSeconds < 0 || ageSeconds > policy.data.maxAgeSeconds)
+    throw new Error("Semantic generation build time is in the future or exceeds the maximum age");
+
+  const { indexedNotes, indexedSections, candidateNotes } = manifest.coverage;
+  if (indexedNotes !== manifest.vectors.notes.count || indexedSections !== manifest.vectors.sections.count ||
+      indexedNotes > candidateNotes)
+    throw new Error("Semantic generation coverage does not match its vector counts");
+  if (indexedNotes / candidateNotes < policy.data.minCoveragePercent / 100)
+    throw new Error("Semantic generation coverage is below the configured minimum");
+
+  const vault = process.env.OBSIDIAN_VAULT;
+  if (!vault || !path.isAbsolute(vault))
+    throw new Error("An absolute OBSIDIAN_VAULT is required to validate the semantic generation");
+  const canonicalVault = await fs.realpath(vault);
+  const stat = await fs.lstat(canonicalVault, { bigint: true });
+  if (!stat.isDirectory() || semanticVaultBinding(canonicalVault, stat) !== manifest.vaultBinding)
+    throw new Error("Semantic generation vault binding does not match OBSIDIAN_VAULT");
 }
 
 function canonicalProvider(provider: string): string {
@@ -80,6 +109,7 @@ export async function resolveExternalSemanticGeneration(): Promise<ExternalSeman
   await requiredFile("generation.json");
   const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
   const manifest = manifestSchema.parse(JSON.parse(manifestText));
+  await validateAdmission(manifest);
   const { model, fingerprint, vectors } = manifest;
   if (manifest.generation !== id ||
       fingerprint !== smartModelFingerprint(model) ||

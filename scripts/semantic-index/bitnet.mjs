@@ -10,12 +10,15 @@ export function validateVector(vector, dimensions) {
   }
 }
 
-export function bitnetClient(endpoint, modelId, revision, modelSha256, signal) {
+export function bitnetClient(endpoint, modelId, revision, modelSha256, signal, allowInsecureHttp = false) {
   const base = new URL(endpoint);
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password ||
       base.pathname !== "/" || base.search || base.hash) {
     throw Error("Endpoint must be an HTTP(S) origin without credentials");
   }
+  const loopback = base.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(base.hostname);
+  if (base.protocol === "http:" && !loopback && !allowInsecureHttp)
+    throw Error("A remote BitNet endpoint requires HTTPS or explicit --allow-insecure-http");
   async function request(route, payload) {
     const timeout = AbortSignal.timeout(125_000);
     const response = await fetch(new URL(route, base), {

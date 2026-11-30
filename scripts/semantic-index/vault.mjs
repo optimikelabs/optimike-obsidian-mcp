@@ -3,6 +3,10 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { parseDocument } from "yaml";
 import { extractInlineTags } from "../../dist/services/markdownTags.js";
+import { semanticVaultBinding } from "../../dist/services/semanticVaultBinding.js";
+import {
+  createVaultExclusionMatcher, isVaultPathExcluded, parseVaultExcludePatterns,
+} from "../../dist/services/vaultExclusions.js";
 import { parse_markdown_blocks } from "./vendor/jsbrains-markdown.mjs";
 import { selectSmartEnvBlocks } from "./smart-env-selection.mjs";
 
@@ -48,10 +52,6 @@ function inode(stat) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
 }
 
-function vaultBinding(vault, stat) {
-  return sha256(vault + "\0" + inode(stat));
-}
-
 function stamp(stat) {
   return [inode(stat), stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
@@ -63,6 +63,9 @@ export async function inventory(vault, excludedPaths, excludedByProfile = () => 
   const files = new Map();
   const unsafePaths = new Map();
   const excludes = new Set(excludedPaths);
+  const mcpExclusions = createVaultExclusionMatcher(
+    parseVaultExcludePatterns(process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS),
+  );
   // Filter only known exclusions. A failed traversal of an included entry aborts.
   async function walk(relative) {
     const directory = path.join(vault, relative);
@@ -74,8 +77,10 @@ export async function inventory(vault, excludedPaths, excludedByProfile = () => 
     directories.set(relative, inode(stat));
     for (const name of (await readdir(directory)).sort()) {
       const child = relative ? relative + "/" + name : name;
-      if (name.startsWith(".") || excludes.has(child) || excludedByProfile(child, true)) continue;
+      if (name.startsWith(".") || excludes.has(child) || excludedByProfile(child, true) ||
+          isVaultPathExcluded(child, mcpExclusions)) continue;
       const entry = await lstat(path.join(vault, child), { bigint: true });
+      if ((entry.isSymbolicLink() || entry.isDirectory()) && isVaultPathExcluded(child + "/", mcpExclusions)) continue;
       if (entry.isSymbolicLink()) throw Error("Symbolic links require an explicit path exclusion");
       if (entry.isDirectory()) await walk(child);
       else if (/\.md$/iu.test(name) && !excludedByProfile(child)) {
@@ -89,7 +94,7 @@ export async function inventory(vault, excludedPaths, excludedByProfile = () => 
   }
   await walk("");
   if (directories.get("") !== inode(root)) throw Error("Vault root was replaced during inventory");
-  return { binding: vaultBinding(vault, root), files, directories, unsafePaths };
+  return { binding: semanticVaultBinding(vault, root), files, directories, unsafePaths };
 }
 
 export async function readSource(vault, relative, expected) {
@@ -117,7 +122,7 @@ export async function verifyIncludedSources(vault, binding, included, signal) {
   async function checkRoot() {
     signal.throwIfAborted();
     const root = await lstat(vault, { bigint: true });
-    if (!root.isDirectory() || vaultBinding(vault, root) !== binding || await realpath(vault) !== vault) {
+    if (!root.isDirectory() || semanticVaultBinding(vault, root) !== binding || await realpath(vault) !== vault) {
       throw Error("Vault root or volume differs from the build");
     }
     return root.dev;

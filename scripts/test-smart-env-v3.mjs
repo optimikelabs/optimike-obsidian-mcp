@@ -64,6 +64,22 @@ try {
   assert.equal(vectors[0].model, "qwen3-embedding:0.6b");
   assert.equal(await detectSmartEnvQueryProvider(root, vectors[0].model), "ollama");
 
+  // A concurrent Smart Connections append can leave a partial source row.
+  const sourceFile = path.join(root, "smart_sources", "smart_sources.ajson");
+  const baseline = await Promise.all([false, true].map(blocks => readSmartEnvV3(root, { blocks })));
+  assert.equal(baseline[0].notes.length, 1);
+  await writeFile(sourceFile, [
+    '"other:Ignored.md": {}',
+    '"smart_sources:Notes/Broken.md": {',
+    record("Current", "same", "same", 0),
+    record("Stale", "new", "old", 1),
+  ].join(",\n"), "utf8");
+  assert.deepEqual(
+    await Promise.all([false, true].map(blocks => readSmartEnvV3(root, { blocks }))),
+    baseline,
+    "legacy note and section results survive foreign and truncated source rows",
+  );
+
   // Re-embedding can refresh last_read without re-importing source metadata.
   await writeFile(
     path.join(root, "smart_sources", "smart_sources.ajson"),

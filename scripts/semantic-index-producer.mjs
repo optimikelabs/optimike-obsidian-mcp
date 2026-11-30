@@ -20,7 +20,7 @@ const help = `Usage: optimike-semantic-index --enable --vault DIR --index DIR --
        [--exclude-path RELATIVE/PATH]... [--exclude-heading TITLE]...
        [--min-note-chars N] [--min-block-chars N]
        [--max-deletion-percent 10] [--max-deletions 50]
-       [--allow-deletions]
+       [--allow-deletions] [--allow-insecure-http]
 
        optimike-semantic-index service --enable <same options, except --rebuild and --allow-deletions>
        [--poll-ms 15000] [--debounce-ms 5000]
@@ -443,6 +443,7 @@ async function main() {
     model: { type: "string" },
     revision: { type: "string" },
     "model-sha256": { type: "string" },
+    "allow-insecure-http": { type: "boolean" },
     rebuild: { type: "boolean" },
     "allow-deletions": { type: "boolean" },
     "max-deletions": { type: "string", default: "50" },
@@ -512,7 +513,9 @@ async function main() {
     options[key] = value;
   }
   const controller = new AbortController();
-  const client = bitnetClient(options.endpoint, options.model, options.revision, options["model-sha256"], controller.signal);
+  const client = bitnetClient(
+    options.endpoint, options.model, options.revision, options["model-sha256"], controller.signal, options["allow-insecure-http"],
+  );
   const { vault, index } = await resolveRoots(options.vault, options.index);
   const smartEnv = bootstrap ? (await resolveRoots(options["from-smart-env"], index)).vault : undefined;
   await mkdir(index, { recursive: true, mode: 0o700 });

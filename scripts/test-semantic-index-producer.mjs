@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readExternalSemanticGeneration, resolveExternalSemanticGeneration } from "../dist/services/externalSemanticGeneration.js";
 import { readSmartEnvV3, smartTextHash } from "../dist/services/smartEnvV3.js";
+import { bitnetClient } from "./semantic-index/bitnet.mjs";
 import { scanBootstrap } from "./semantic-index/bootstrap.mjs";
 import { selectSmartEnvBlocks } from "./semantic-index/smart-env-selection.mjs";
 import { inventory } from "./semantic-index/vault.mjs";
@@ -25,7 +26,7 @@ const producerTimeout = Number(process.env.SEMANTIC_INDEX_TEST_TIMEOUT_MS ?? 20_
 assert.ok(Number.isInteger(producerTimeout) && producerTimeout > 0 && producerTimeout <= 2 ** 31 - 1,
   "SEMANTIC_INDEX_TEST_TIMEOUT_MS must be a positive timer delay in milliseconds");
 
-async function fixture(t) {
+async function fixture(t, env = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "semantic-index-test-"));
   const vault = path.join(root, "vault");
   const index = path.join(root, "index");
@@ -104,7 +105,11 @@ async function fixture(t) {
       "--vault", vault, "--index", index, "--endpoint", `http://127.0.0.1:${server.address().port}`,
       "--model", model, "--revision", "fixture-revision", "--model-sha256", weights,
       "--min-note-chars", "1", "--min-block-chars", "0", ...args,
-    ], { timeout: producerTimeout, windowsHide: true }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+    ], {
+      timeout: producerTimeout,
+      windowsHide: true,
+      env: { ...process.env, OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "", ...env },
+    }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
     return { child, result: promise };
   }
   const start = (...args) => launch("--enable", ...args);
@@ -186,9 +191,9 @@ test("without --enable the producer refuses before creating an index or contacti
   }
 });
 
-test("the opt-in reader pins and validates the producer's generation", async t => {
-  const f = await fixture(t);
-  const env = ["SMART_ENV_GENERATION_POINTER", "SMART_ENV_QUERY_FINGERPRINT",
+function isolateReaderEnv(t, vault) {
+  const env = ["SMART_ENV_GENERATION_POINTER", "SMART_ENV_QUERY_FINGERPRINT", "OBSIDIAN_VAULT",
+    "SMART_ENV_GENERATION_MAX_AGE_SECONDS", "SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT",
     "QUERY_EMBEDDER", "QUERY_EMBEDDER_MODEL", "OPENAI_EMBEDDING_DIMENSIONS"];
   const saved = new Map(env.map(key => [key, process.env[key]]));
   t.after(() => {
@@ -198,6 +203,12 @@ test("the opt-in reader pins and validates the producer's generation", async t =
     }
   });
   for (const key of env) delete process.env[key];
+  process.env.OBSIDIAN_VAULT = vault;
+}
+
+test("the opt-in reader pins and validates the producer's generation", async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
 
   await f.put("Published.md", note("A synthetic vector."));
   const { generation: id } = await f.run();
@@ -224,6 +235,122 @@ test("the opt-in reader pins and validates the producer's generation", async t =
   changed[0] ^= 1;
   await writeFile(vectorFile, changed);
   await assert.rejects(readExternalSemanticGeneration(generation), /vector checksum/u);
+});
+
+test("reader rejects missing, stale, partial and foreign generations", async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  await f.put("Published.md", note("A synthetic vector."));
+  const { generation: id } = await f.run();
+  const manifest = await f.manifest(id);
+  const manifestFile = path.join(f.generation(id), "generation.json");
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_QUERY_FINGERPRINT = manifest.fingerprint;
+  assert.equal((await resolveExternalSemanticGeneration()).id, id);
+
+  for (const [changes, refusal] of [
+    [{ builtAt: undefined }, /builtAt/u],
+    [{ builtAt: "invalid" }, /builtAt/u],
+    [{ builtAt: "2020-01-01T00:00:00.000Z" }, /maximum age/u],
+    [{ builtAt: new Date(Date.now() + 60_000).toISOString() }, /in the future/u],
+    [{ coverage: undefined }, /coverage/u],
+    [{ coverage: { ...manifest.coverage, candidateNotes: 0 } }, /coverage/u],
+    [{ coverage: { ...manifest.coverage, candidateNotes: 100_000 } }, /configured minimum/u],
+    [{ coverage: { ...manifest.coverage, indexedSections: 0 } }, /vector counts/u],
+    [{ vaultBinding: undefined }, /vaultBinding/u],
+  ]) {
+    await writeFile(manifestFile, JSON.stringify({ ...manifest, ...changes }), "utf8");
+    await assert.rejects(resolveExternalSemanticGeneration, refusal);
+  }
+
+  process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS = "1";
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, builtAt: new Date(Date.now() - 2_000).toISOString(),
+  }), "utf8");
+  await assert.rejects(resolveExternalSemanticGeneration, /maximum age/u);
+  delete process.env.SMART_ENV_GENERATION_MAX_AGE_SECONDS;
+
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "50";
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, coverage: { ...manifest.coverage, candidateNotes: 2 },
+  }), "utf8");
+  assert.equal((await resolveExternalSemanticGeneration()).manifest.coverage.candidateNotes, 2);
+  process.env.SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT = "0.0064";
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, coverage: { ...manifest.coverage, candidateNotes: 15_625 },
+  }), "utf8");
+  assert.equal((await resolveExternalSemanticGeneration()).manifest.coverage.candidateNotes, 15_625);
+  const otherVault = path.join(f.root, "other-vault");
+  await mkdir(otherVault);
+  await writeFile(path.join(otherVault, "Published.md"), note("A synthetic vector."), "utf8");
+  process.env.OBSIDIAN_VAULT = otherVault;
+  await assert.rejects(resolveExternalSemanticGeneration, /vault binding does not match OBSIDIAN_VAULT/u);
+  delete process.env.OBSIDIAN_VAULT;
+  await assert.rejects(resolveExternalSemanticGeneration, /absolute OBSIDIAN_VAULT is required/u);
+});
+
+test("reader rejects hostile paths, missing rows, wrong vector sizes and incompatible registry", async t => {
+  const f = await fixture(t);
+  isolateReaderEnv(t, f.vault);
+  await f.put("A.md", note("First note."));
+  await f.put("B.md", note("Second note."));
+  const { generation: id } = await f.run("--min-block-chars", "1000");
+  const { fingerprint } = await f.manifest(id);
+  const directory = f.generation(id);
+  process.env.SMART_ENV_GENERATION_POINTER = path.join(f.index, "CURRENT");
+  process.env.SMART_ENV_QUERY_FINGERPRINT = fingerprint;
+  const generation = await resolveExternalSemanticGeneration();
+  assert.equal((await readExternalSemanticGeneration(generation)).notes.length, 2);
+
+  const sources = path.join(directory, "smart_sources", "smart_sources.ajson");
+  const sourceRecords = await readFile(sources, "utf8");
+  assert.match(sourceRecords, /"path":"A\.md"/u);
+  const hostile = sourceRecords.replace('"smart_sources:A.md"', '"smart_sources:../x.md"')
+    .replace('"path":"A.md"', '"path":"../x.md"');
+  await writeFile(sources, hostile, "utf8");
+  await assert.rejects(() => readExternalSemanticGeneration(generation), /Invalid Smart Environment source record/u);
+  const remaining = sourceRecords.split("\n").filter(line => !line.startsWith('"smart_sources:A.md"')).join("\n");
+  assert.notEqual(remaining, sourceRecords);
+  await writeFile(sources, remaining, "utf8");
+  await assert.rejects(() => readExternalSemanticGeneration(generation), /note vectors do not match its manifest/u);
+  await writeFile(sources, sourceRecords, "utf8");
+
+  const vectors = path.join(directory, "smart_sources", fingerprint);
+  const bytes = await readFile(vectors);
+  await writeFile(vectors, Buffer.concat([bytes, Buffer.of(0)]));
+  await assert.rejects(resolveExternalSemanticGeneration, /vector file size does not match its manifest/u);
+  await writeFile(vectors, bytes);
+
+  const registry = path.join(directory, "embedding_models", "embedding_models.ajson");
+  const registryText = await readFile(registry, "utf8");
+  const changedRegistry = registryText.replace('"provider_key":"ollama"', '"provider_key":"openai"');
+  assert.notEqual(registryText, changedRegistry);
+  await writeFile(registry, changedRegistry, "utf8");
+  await assert.rejects(() => readExternalSemanticGeneration(generation), /registry does not match its manifest/u);
+});
+
+test("remote BitNet needs HTTPS or an explicit cleartext override", async t => {
+  const f = await fixture(t);
+  await f.fail(/remote BitNet endpoint requires HTTPS/u, "--endpoint", "http://192.0.2.1:8080");
+  assert.deepEqual(await readdir(f.root), ["vault"]);
+  const signal = new AbortController().signal;
+  assert.doesNotThrow(() => bitnetClient("https://example.test", model, "fixture", weights, signal));
+  assert.doesNotThrow(() => bitnetClient("http://[::1]:8080", model, "fixture", weights, signal));
+  assert.doesNotThrow(() => bitnetClient("http://192.0.2.1:8080", model, "fixture", weights, signal, true));
+});
+
+test("the producer excludes MCP default and configured paths before encoding", async t => {
+  const f = await fixture(t, { OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "private/**,Draft*.md" });
+  await mkdir(path.join(f.vault, "private"));
+  await mkdir(path.join(f.vault, "screenshots"));
+  await f.put("private/Secret.md", note("Excluded by configured directory pattern."));
+  await f.put("screenshots/Secret.md", note("Excluded by the default MCP policy."));
+  await f.put("Draft-secret.md", note("Excluded by configured filename pattern."));
+  await f.put("Keep.md", note("Included."));
+  const { generation: id } = await f.run();
+  assert.deepEqual(Object.keys((await f.manifest(id)).sources), ["Keep.md"]);
+  assert.ok(f.requests.length > 0);
+  assert.ok(f.requests.every(item => /^Keep\.md(?:#|$)/u.test(item.source_path)));
 });
 
 test("service polls changes, backs off, and atomically replaces the generation under the producer lock", async t => {
@@ -1177,17 +1304,17 @@ test("bootstrap and its refresh mirror Smart Environment exclusions and Desktop 
   const desktop = await smartEnvFixture(f, { settings: {
     smart_sources: { file_exclusions_list: ["deleted.md"], folder_exclusions_list: ["hidden-*"] },
     smart_blocks: { embed_blocks: true, min_chars: 0 },
-    gitignore_exclusions: ["build"],
+    gitignore_exclusions: ["archive"],
   } });
   await mkdir(path.join(f.vault, "hidden-archive"));
-  await mkdir(path.join(f.vault, "build"));
-  await f.put("build/keep.md", note("The parent matches but this file does not"));
+  await mkdir(path.join(f.vault, "archive"));
+  await f.put("archive/keep.md", note("The parent matches but this file does not"));
   await f.put("hidden-archive/keep.md", note("Excluded by folder glob"));
   await f.put("ignore#hash.md", note("Excluded by key syntax"));
   await f.put("fenced.md", "# Outer\n~~~\n# Desktop heading\nVisible content\n~~~");
   const receipt = await f.run("bootstrap", "--from-smart-env", desktop);
   const loaded = await f.load(receipt.generation);
-  assert.deepEqual(loaded.notes.map(row => row.notePath), ["build/keep.md", "changed.md", "excluded.md", "fenced.md", "fresh.md"]);
+  assert.deepEqual(loaded.notes.map(row => row.notePath), ["archive/keep.md", "changed.md", "excluded.md", "fenced.md", "fresh.md"]);
   assert.ok(loaded.blocks.refs.some(row => row.notePath === "fenced.md" && row.blockKey === "#Desktop heading#{1}"));
   assert.ok(f.requests.every(row => !/^(?:hidden-archive\/|ignore#hash\.md|deleted\.md)/u.test(row.source_path)));
   f.requests.length = 0;

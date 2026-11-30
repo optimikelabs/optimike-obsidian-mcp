@@ -16,10 +16,16 @@ trusted endpoint and restrict access to the index, including any backups. On
 Windows, set access restrictions on the parent directory before the first build.
 Supply the revision and SHA-256 from the model distribution or deployment lock.
 The CLI checks the weights digest against the digest the bridge reports.
+Use HTTPS for remote endpoints. HTTP is accepted for IPv4 loopback addresses
+and `[::1]`. `--allow-insecure-http` explicitly permits a remote HTTP
+endpoint and sends note text in cleartext.
 
 ## Corpus and encoding
 
-The CLI scans UTF-8 Markdown without modifying it. Hidden files and directories
+The CLI scans UTF-8 Markdown without modifying it. It applies the MCP server's
+default vault exclusions and the patterns in the producer process's
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS`, in addition to the CLI and Smart
+Connections exclusions. Hidden files and directories
 (names beginning with a dot) are skipped. Repeat `--exclude-path` for exact,
 case-sensitive vault-relative file or directory paths, using forward slashes.
 Repeat `--exclude-heading` for exact, case-sensitive titles of parsed headings.
@@ -215,6 +221,19 @@ service readers and a separately retained copy for readers fixed to a directory.
 Code calling `resolveExternalSemanticGeneration` can opt in by setting
 `SMART_ENV_GENERATION_POINTER` to the absolute path to `CURRENT` and
 `SMART_ENV_QUERY_FINGERPRINT` to the expected query profile fingerprint.
+Set `OBSIDIAN_VAULT` to the absolute path of the producer's source vault.
+The reader compares the canonical vault path and filesystem identity with the
+binding in the manifest.
+
+The manifest must record a valid build time, vault binding and coverage.
+`SMART_ENV_GENERATION_MAX_AGE_SECONDS` sets the maximum build age in seconds
+(positive integer, default `86400`). Future build times are rejected.
+`SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` sets the minimum share of candidate
+notes indexed (greater than 0 and at most 100, default `90`). Candidates include
+notes skipped by encoding or size restrictions after the inventory exclusions.
+The reader checks that the coverage counts match the vector counts. An
+unchanged service inventory can keep its existing generation until it ages out.
+Run an explicit build to refresh its publication time.
 Without the pointer setting, the resolver returns no generation and reads no
 files. The reader opens the captured generation, checks the manifest, registry
 and vector checksums, and returns validated vectors to its caller. The MCP

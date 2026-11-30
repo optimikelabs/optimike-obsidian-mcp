@@ -18,11 +18,16 @@ sauvegardes. Sous Windows, définir ces droits sur le dossier parent avant la
 première génération. Prendre la révision et le SHA-256 dans la distribution du
 modèle ou le verrou de déploiement. La CLI vérifie le SHA-256 déclaré par le
 bridge pour les poids.
+Utiliser HTTPS pour les encodeurs distants. HTTP est accepté sur les adresses
+de boucle locale IPv4 et `[::1]`. `--allow-insecure-http` autorise
+explicitement un encodeur distant en HTTP et transmet le texte des notes en clair.
 
 ## Corpus et encodage
 
 La CLI parcourt le Markdown UTF-8 en lecture seule et ignore les noms commençant
-par un point. Répéter `--exclude-path` pour chaque chemin relatif à exclure,
+par un point. Elle applique les exclusions par défaut du serveur MCP et les
+motifs de `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` du processus producteur, en plus
+des exclusions de la CLI et de Smart Connections. Répéter `--exclude-path` pour chaque chemin relatif à exclure,
 fichier ou dossier, en respectant la casse et avec des barres obliques. Répéter
 `--exclude-heading` pour chaque titre exact à exclure parmi les titres reconnus
 par le parseur. Le producteur retire ces plages du texte des notes et écarte les
@@ -227,6 +232,21 @@ qui ouvrent un dossier fixe.
 Le code qui appelle `resolveExternalSemanticGeneration` peut activer le lecteur
 en donnant à `SMART_ENV_GENERATION_POINTER` le chemin absolu de `CURRENT` et à
 `SMART_ENV_QUERY_FINGERPRINT` l’empreinte attendue du profil de requête.
+Donner à `OBSIDIAN_VAULT` le chemin absolu du coffre source du producteur.
+Le lecteur compare le chemin canonique et l’identité du coffre sur le disque
+à l’empreinte inscrite dans le manifeste.
+
+Le manifeste doit contenir une date de construction, une identité de coffre
+et une couverture valides. `SMART_ENV_GENERATION_MAX_AGE_SECONDS` fixe l’âge
+maximum en secondes (entier positif, `86400` par défaut). Une date future
+est refusée. `SMART_ENV_GENERATION_MIN_COVERAGE_PERCENT` fixe la part
+minimale des notes candidates indexées (strictement supérieure à 0 et au plus
+égale à 100, `90` par défaut). Les notes que l’encodage ou le seuil de
+taille écarte après les exclusions d’inventaire comptent parmi les candidates.
+Le lecteur vérifie que les compteurs de couverture correspondent aux vecteurs.
+Le service peut conserver la génération existante tant que l’inventaire est
+identique, même si elle expire. Une construction explicite renouvelle sa date
+de publication.
 Sans le réglage du pointeur, le lecteur renvoie une génération absente sans
 lire de fichier. Il ouvre la génération identifiée, vérifie le manifeste, le
 registre et les sommes de contrôle, puis renvoie les vecteurs validés.
