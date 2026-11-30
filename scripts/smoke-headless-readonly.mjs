@@ -175,7 +175,7 @@ async function createTempVault() {
       "    order: [formula.score]",
       "  - type: table",
       "    name: Unsupported",
-      "    filters: 'file.hasTag(\"sample\")'",
+      "    filters: 'file.hasSomething(\"sample\")'",
       "  - type: table",
       "    name: Embedded",
       "    filters: 'this.file.path == \"Root.md\" && type == \"smoke\"'",
