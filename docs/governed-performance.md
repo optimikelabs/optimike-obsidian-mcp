@@ -6,6 +6,8 @@ detailed responses. No date-settlement deadline is reduced.
 
 Cold semantic note-vector reads and decoding run in a worker. A cached
 readiness probe checks a read-only SQLite snapshot and returns only a summary.
+Semantic worker jobs time out after 30 seconds, and the server requests worker
+termination. The capability diagnostic retains its own shorter deadline.
 Source reads still coalesce with queries of the same generation and signature.
 The probe uses the worker's summary. Queries rebuild their arrays from a
 transferable buffer in short slices.

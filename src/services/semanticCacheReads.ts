@@ -2,7 +2,10 @@ import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { SmartVec } from "./smartEnv.js";
+
+export const SEMANTIC_WORKER_TIMEOUT_MS = 30_000;
 
 const SLICE_BUDGET_MS = 8;
 
@@ -63,12 +66,27 @@ export function readInSemanticWorker<K extends keyof ReadInputs>(
         execArgv: [],
       },
     );
-    worker.once("message", resolve);
-    worker.once("error", reject);
+    const timeout = setTimeout(() => {
+      // A stalled native operation can delay termination. Do not keep
+      // coalesced requests or process shutdown waiting for the worker.
+      worker.unref();
+      void worker.terminate().catch(() => undefined);
+      reject(new McpError(
+        BaseErrorCode.TIMEOUT,
+        "Semantic worker did not finish within 30 seconds.",
+      ));
+    }, SEMANTIC_WORKER_TIMEOUT_MS);
+    worker.once("message", (result: ReadOutputs[K]) => {
+      clearTimeout(timeout);
+      resolve(result);
+    });
+    worker.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
     worker.once("exit", (code) => {
-      reject(
-        new Error(`Semantic reader exited without a result (code ${code})`),
-      );
+      clearTimeout(timeout);
+      reject(new Error(`Semantic worker exited without a result (code ${code})`));
     });
   });
 }

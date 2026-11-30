@@ -8,6 +8,7 @@ import {
   requestContextService,
   type RequestContext,
 } from "../utils/index.js";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { SmartVec } from "./smartEnv.js";
 import {
   pickDominantDimension,
@@ -751,8 +752,9 @@ export class SemanticCacheService {
           smartEnvDir: this.smartEnvDir,
           signature: sourceState.signature,
         });
-      } catch {
-        this.warnUnreadableCache();
+      } catch (error) {
+        if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
+        this.logSemanticSourceFallback();
       }
     }
     // A probe falls back to the authoritative source without writing.
@@ -841,9 +843,9 @@ export class SemanticCacheService {
     return readSemanticManifest(this.db);
   }
 
-  private warnUnreadableCache(context?: RequestContext): void {
+  private logSemanticSourceFallback(context?: RequestContext): void {
     logger.warning(
-      "Semantic cache rows are unreadable; rebuilding from .smart-env.",
+      "Semantic cache could not be read. Trying Smart Environment sources.",
       context ?? requestContextService.createRequestContext({
         operation: "SemanticCacheService.loadSnapshotFromDb",
       }),
@@ -871,8 +873,9 @@ export class SemanticCacheService {
         refreshedAt: manifest.refreshed_at,
         items: await unpackSemanticVectors(items),
       };
-    } catch {
-      this.warnUnreadableCache(context);
+    } catch (error) {
+      if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
+      this.logSemanticSourceFallback(context);
       return null;
     }
   }
