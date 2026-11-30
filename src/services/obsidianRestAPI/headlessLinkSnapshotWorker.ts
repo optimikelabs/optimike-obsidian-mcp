@@ -1,3 +1,4 @@
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
@@ -9,10 +10,30 @@ import { MarkdownLinkResolver } from "./vaultCache/markdownLinkResolver.js";
 
 const MAX_NOTES = 12_000;
 const MAX_PATH_BYTES = 2 * 1024 * 1024;
-const TOTAL_BYTES = 16 * 1024 * 1024;
-const MAX_NOTE_BYTES = 1024 * 1024;
+const TOTAL_BYTES = 128 * 1024 * 1024;
+const MAX_NOTE_BYTES = 2 * 1024 * 1024;
+const MAX_ATTACHMENT_PROBES = 256;
 const MAX_REFERENCES = 65_536;
 const canonical = (path: string) => "/" + normalizeVaultPathIdentity(path.replace(/^\/+/, ""));
+const attachmentExtensions = new Set("avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav webm mkv mov mp4 ogv pdf canvas base".split(" "));
+
+function attachment(root: string, source: string, target: string): string | undefined {
+  if (!target || target.includes("\\") || target.includes(":")) return;
+  const relative = target.replace(/^\/+/, "");
+  const candidates = target.startsWith("/") ? [relative] : [path.posix.join(path.posix.dirname(source).slice(1), target), relative];
+  for (const candidate of new Set(candidates)) {
+    const absolute = path.resolve(root, candidate);
+    const inside = path.relative(root, absolute);
+    if (!inside || path.isAbsolute(inside) || inside === ".." || inside.startsWith(".." + path.sep)) continue;
+    try {
+      const file = lstatSync(absolute);
+      if (file.isFile() && path.relative(root, realpathSync.native(absolute)) === inside) return inside.split(path.sep).join("/");
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+}
+
 type Metadata = { path: string; mtime: number };
 
 function coverage(total: number, returned: number) {
@@ -61,6 +82,8 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
     const outgoing: HeadlessNoteLinksResponse["outgoing"] = [];
     const backlinks: HeadlessNoteLinksResponse["backlinks"] = [];
     const unresolvedCounts = new Map<string, number>();
+    const vaultRoot = query.vaultRoot ? realpathSync.native(query.vaultRoot) : undefined;
+    let attachmentProbes = 0;
     let outgoingCount = 0;
     let backlinkCount = 0;
     let bytes = 0;
@@ -105,13 +128,20 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
 
         outgoingCount++;
         const extension = path.posix.extname(display.linkPath).toLowerCase();
+        const knownAttachment = attachmentExtensions.has(extension.slice(1));
+        const canCheck = !!vaultRoot && !!extension && extension !== ".md" && attachmentProbes < MAX_ATTACHMENT_PROBES;
+        const checkedAttachment = !chosen && canCheck
+          ? (attachmentProbes++, attachment(vaultRoot, source, display.linkPath))
+          : undefined;
         const resolution = resolvedPath
           ? { status: "resolved" as const, targetPath: resolvedPath.slice(1) }
           : chosen
             ? { status: "ambiguous" as const }
-            : extension && extension !== ".md"
-              ? { status: "non_markdown_target_unindexed" as const }
-              : { status: "unresolved" as const };
+            : checkedAttachment
+              ? { status: "attachment" as const, targetPath: checkedAttachment }
+              : knownAttachment && !canCheck
+                ? { status: "non_markdown_target_unindexed" as const }
+                : { status: "unresolved" as const };
         if (resolution.status === "unresolved") {
           unresolvedCounts.set(display.linkText, (unresolvedCounts.get(display.linkText) ?? 0) + 1);
         }

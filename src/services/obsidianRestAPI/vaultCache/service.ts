@@ -302,6 +302,10 @@ export class VaultCacheService {
     return this.metadataCache.size;
   }
 
+  public getFilesystemVaultRoot(): string | undefined {
+    return getVaultRoot();
+  }
+
   public getStats(): Record<string, unknown> {
     const eventCache = this.eventSupervisor?.snapshot() ?? {
       state: config.obsidianCacheEventsEnabled ? "not_applicable" : "disabled",
