@@ -5,6 +5,7 @@
   "main": "dist/index.js",
   "files": [
     "dist",
+    "scripts/semantic-index",
     "NOTICE",
     "README.md",
     "README.fr.md",
@@ -164,11 +165,14 @@
     "docs/releases/3.23.2.fr.md",
     "docs/releases/3.23.3.md",
     "docs/releases/3.23.3.fr.md",
+    "docs/semantic-index-producer.md",
+    "docs/semantic-index-producer.fr.md",
     "docs/semantic-vector-cache-encoding.md"
   ],
   "bin": {
     "optimike-obsidian-mcp": "dist/index.js",
-    "optimike-obsidian-mcp-proxy": "dist/stdio-proxy.js"
+    "optimike-obsidian-mcp-proxy": "dist/stdio-proxy.js",
+    "optimike-semantic-index": "scripts/semantic-index-producer.mjs"
   },
   "type": "module",
   "repository": {
@@ -199,6 +203,7 @@
     "snapshot:vault": "node scripts/snapshot-vault.mjs",
     "check:vault-exclusions": "node scripts/check-vault-exclusion-policy.mjs",
     "test:runtime": "npm run build && npm run test:operon-startup-order-offline && npm run smoke:headless-readonly && npm run smoke:hybrid-unavailable && npm run smoke:hybrid-api-available && npm run smoke:headless-guarded && npm run smoke:headless-filesystem && npm run smoke:headless-status && npm run test:local-rest-api-compat",
+    "test:semantic-index-producer": "node --test scripts/test-semantic-index-producer.mjs",
     "audit:production": "npm audit --omit=dev --audit-level=high",
     "verify:code": "npm run audit:production && npm run build",
     "rebuild": "npx ts-node --esm scripts/clean.ts && npm run build",
