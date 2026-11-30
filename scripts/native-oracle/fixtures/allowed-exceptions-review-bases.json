@@ -1,1 +1,26 @@
-[]
+[
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/dates.base#Rows",
+      "Bases/dates-gt-string.base#Rows",
+      "Bases/mtime-gt-string.base#Rows",
+      "Bases/cmp-gt9.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "feature": "greater",
+    "rationale": "The native value matrix did not certify every observed operand variant for the comparison."
+  },
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/cmp-formulas.base#Rows",
+      "Bases/links.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "feature": "contains",
+    "rationale": "The native value matrix did not certify every observed operand variant for contains."
+  }
+]

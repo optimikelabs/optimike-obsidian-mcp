@@ -13,6 +13,7 @@ import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { cvProbe as reviewBases } from "./review-bases-probe.mjs";
 import { cvProbe as reviewBases2 } from "./review-bases2-probe.mjs";
+import { matrixProbe } from "./bases-matrix.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
@@ -78,16 +79,17 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    timezone: { type: "string" }, out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
+    "bases-matrix": { type: "boolean" }, timezone: { type: "string" }, out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
     "review-bases": { type: "boolean" }, "review-bases2": { type: "boolean" },
     "base-expressions-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (values.timezone && !["UTC", "Europe/Paris"].includes(values.timezone)) throw new Error("Unsupported oracle timezone");
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  if ([values["rename-probe"], values["path-spaces-probe"], values["base-expressions-probe"], values["review-bases"], values["review-bases2"], values.input].filter(Boolean).length > 1) {
+  if ([values["bases-matrix"], values["rename-probe"], values["path-spaces-probe"], values["base-expressions-probe"], values["review-bases"], values["review-bases2"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
-  const corpus = values["review-bases"] ? reviewBases : values["review-bases2"] ? reviewBases2
+  const corpus = values["bases-matrix"] ? matrixProbe
+    : values["review-bases"] ? reviewBases : values["review-bases2"] ? reviewBases2
     : values["base-expressions-probe"] ? baseExpressionsProbe
     : values["path-spaces-probe"] ? pathSpacesProbe
     : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);

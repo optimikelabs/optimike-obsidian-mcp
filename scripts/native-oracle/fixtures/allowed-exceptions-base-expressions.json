@@ -9,5 +9,15 @@
     "reason": "base_query_requires_obsidian",
     "feature": "sort_mixed_types",
     "rationale": "Mixed primitive sort keys have Desktop-specific order. Normalize the key with a formula before sorting headlessly."
+  },
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": [
+      "Bases/contains.base#Rows"
+    ],
+    "reason": "base_query_requires_obsidian",
+    "feature": "contains",
+    "rationale": "The native value matrix did not certify every observed operand variant for contains."
   }
 ]

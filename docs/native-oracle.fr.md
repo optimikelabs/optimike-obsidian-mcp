@@ -70,6 +70,21 @@ Relancez la capture avec `--review-bases` ou `--review-bases2` et
 `--timezone UTC` ou `--timezone Europe/Paris`. Rejouez avec le même corpus
 et l’option `--capture`.
 
+## Matrice de valeurs Bases
+
+La matrice sonde les opérateurs et fonctions des vues nommées headless avec des valeurs nulles, absentes ou en erreur, des scalaires, des liens, des listes et des objets. Quatre lignes synthétiques font varier les valeurs de chaque type. Les sondes supplémentaires couvrent l’égalité au jour près, les deux changements d’heure et les comparaisons de chemins et de textes NFC/NFD.
+
+Les captures Obsidian 1.15.1 versionnées couvrent UTC et Europe/Paris. Le rejeu exige une valeur exacte pour chaque combinaison de types certifiée et un refus explicite pour les autres. La certification porte sur les types et valeurs observés. Elle ne démontre pas le comportement de toutes les entrées possibles ou des autres versions de Desktop.
+
+```bash
+node scripts/native-oracle/capture.mjs --bases-matrix --timezone UTC --out ~/tmp/bases-matrix.utc.json
+node scripts/native-oracle/replay-bases-matrix.mjs --capture ~/tmp/bases-matrix.utc.json \
+  --policy src/services/baseValueOperations.json
+node scripts/native-oracle/mutate-bases-matrix.mjs
+```
+
+Recapturez avec `--timezone Europe/Paris` pour vérifier les jours locaux et les changements d’heure. La commande de mutation modifie un refus à la fois dans une copie jetable de l’évaluateur compilé.
+
 ## Observations vérifiées et inférences
 
 La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.

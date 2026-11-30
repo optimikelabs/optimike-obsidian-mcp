@@ -1,4 +1,5 @@
 import path from "node:path";
+import allowedValueOperations from "./baseValueOperations.json" with { type: "json" };
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
@@ -54,6 +55,17 @@ export function requiresObsidianBaseQuery(feature: string): never {
   throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "This Base view requires the Obsidian engine.", {
     reasonCode: "base_query_requires_obsidian", feature, retryable: false,
   });
+}
+
+const certifiedOperations = new Set(allowedValueOperations);
+const operatorFeatures: Record<string, string> = {
+  "==": "equals", "!=": "not_equals", ">": "greater", ">=": "greater_or_equal",
+  "&&": "logical_and", "||": "logical_or", "!": "logical_not", "-": "negative",
+};
+
+function requireValueOperation(operation: string, ...operands: unknown[]): void {
+  const signature = [operation, ...operands.map(value => isFormulaError(value) ? "error" : typed(value))].join(":");
+  if (!certifiedOperations.has(signature)) requiresObsidianBaseQuery(operatorFeatures[operation] ?? operation);
 }
 
 function tokenize(source: string): Token[] {
@@ -119,6 +131,7 @@ function typedNoteValue(row: Row, value: unknown, depth = 0): unknown {
 function truth(value: unknown): boolean {
   if (Array.isArray(value)) return value.length > 0;
   if (isFormulaError(value)) return false;
+  if (isRecord(value) && !(value instanceof Date) && !isLinkValue(value)) return Object.keys(value).length > 0;
   return Boolean(value);
 }
 
@@ -163,6 +176,7 @@ function valueText(value: unknown, depth = 0): string {
 }
 
 function relation(operator: string, left: unknown, right: unknown, row: Row): unknown {
+  requireValueOperation(operator, left, right);
   if (isFormulaError(left)) return left;
   if (isFormulaError(right)) return right;
   if (operator === "==" || operator === "!=") return equal(left, right, row) === (operator === "==");
@@ -220,6 +234,7 @@ function typeLabel(value: unknown): string {
 }
 
 function applyMethod(name: string, value: unknown, argument: unknown, row: Row): unknown {
+  requireValueOperation(name, value, argument);
   if (isFormulaError(value)) return value;
   if (isFormulaError(argument)) return argument;
   if (name === "isType") return typed(value) === argument || isLinkValue(value) && argument === "string";
@@ -237,6 +252,7 @@ function applyMethod(name: string, value: unknown, argument: unknown, row: Row):
 function logical(operator: "and" | "or", expressions: Expression[], row: Row): unknown {
   for (const expression of expressions) {
     const value = expression(row);
+    requireValueOperation(operator === "and" ? "&&" : "||", value);
     if (isFormulaError(value)) return value;
     if (truth(value) === (operator === "or")) return operator === "or";
   }
@@ -308,6 +324,7 @@ class Parser {
       const inner = this.unary();
       return row => {
         const value = inner(row);
+        requireValueOperation("!", value);
         return value == null || isFormulaError(value) ? value : !truth(value);
       };
     }
@@ -315,6 +332,7 @@ class Parser {
       const inner = this.unary();
       return row => {
         const value = inner(row);
+        requireValueOperation("-", value);
         if (typeof value === "number") return -value;
         return value == null || isFormulaError(value) ? value : new FormulaError("Unable to negate " + valueText(value));
       };
@@ -365,6 +383,7 @@ class Parser {
         const [folder] = this.arguments("file.inFolder", 1);
         return row => {
           const value = folder!(row);
+          requireValueOperation("file.inFolder", value);
           if (isFormulaError(value) || value == null) return value;
           if (typeof value !== "string") return requiresObsidianBaseQuery("file.inFolder");
           const name = normalizeVaultPathIdentity(value.replace(/^\/+|\/+$/gu, ""));
@@ -380,17 +399,23 @@ class Parser {
       const args = this.arguments(word, 2, 3);
       return row => {
         const condition = args[0]!(row);
+        requireValueOperation("if", condition);
         if (isFormulaError(condition)) return condition;
         return truth(condition) ? args[1]!(row) : args[2]?.(row) ?? null;
       };
     }
     const args = this.arguments(word, 1, word === "link" ? 2 : 1);
     const argument = args[0]!;
-    if (word === "number") return row => numberValue(argument(row));
-    if (word === "date") return row => dateValue(argument(row));
+    if (word === "number" || word === "date") return row => {
+      const value = argument(row);
+      requireValueOperation(word, value);
+      return word === "number" ? numberValue(value) : dateValue(value);
+    };
     return row => {
       const value = argument(row);
       const display = args[1]?.(row);
+      if (args.length === 1) requireValueOperation("link", value);
+      else requireValueOperation("link", value, display);
       if (args.length === 2 && typeof display !== "string") return null;
       if (isFormulaError(value)) return value;
       if (isLinkValue(value)) return linkValue(row, value.raw, display as string | undefined);
@@ -418,6 +443,7 @@ function compileFilter(value: unknown, expression: (source: string) => Expressio
         const compiled = parts.map(part => compileFilter(part, expression, budget, depth + 1));
         if (operator === "not") return row => {
           const value = compiled[0]!(row);
+          requireValueOperation("!", value);
           return isFormulaError(value) ? value : !truth(value);
         };
         return row => logical(operator === "and" ? "and" : "or", compiled, row);

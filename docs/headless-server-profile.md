@@ -456,6 +456,8 @@ file identities return `path_normalization_collision` when they can affect
 the result. The [Desktop fixture](native-oracle.md#named-table-expressions)
 documents the cases verified against Obsidian.
 
+The [native Bases matrix](native-oracle.md#bases-value-matrix) supplies the allowed operand signatures. An unsupported combination refuses the whole view with the operation in `feature`.
+
 `bases_get_schema` reads Base metadata and formula definitions. Its local
 projection exposes mapping-valued filters. In headless, `bases_query` with
 `property_only: true` scans cached Markdown

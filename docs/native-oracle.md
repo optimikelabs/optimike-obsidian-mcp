@@ -82,6 +82,21 @@ Recapture with `--review-bases` or `--review-bases2` and
 `--timezone UTC` or `--timezone Europe/Paris`. Pass the same corpus flag
 and `--capture` to the replay.
 
+## Bases value matrix
+
+The type matrix probes the operators and functions of the named headless table evaluator with null, missing and error values, scalar types, links, lists and objects. Four synthetic rows vary the values inside those types. Extra probes exercise date-only equality, both DST transitions and NFC/NFD path and text comparisons.
+
+The committed Obsidian 1.15.1 captures cover UTC and Europe/Paris. Replay requires an exact value for each certified operand signature and an explicit refusal for each uncertified one. The certification applies to the observed type classes and values. It does not establish behavior for other Desktop builds or every possible input value.
+
+```bash
+node scripts/native-oracle/capture.mjs --bases-matrix --timezone UTC --out ~/tmp/bases-matrix.utc.json
+node scripts/native-oracle/replay-bases-matrix.mjs --capture ~/tmp/bases-matrix.utc.json \
+  --policy src/services/baseValueOperations.json
+node scripts/native-oracle/mutate-bases-matrix.mjs
+```
+
+Capture again with `--timezone Europe/Paris` to verify local calendar values and DST. The mutation command changes one refusal at a time in a disposable copy of the compiled evaluator.
+
 ## Verified observations and remaining inference
 
 The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, records these **verified Desktop observations** for this sample.

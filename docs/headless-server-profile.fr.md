@@ -472,6 +472,8 @@ la `feature` en cause. Une ambiguïté de chemin qui peut changer le résultat
 renvoie `path_normalization_collision`. Le [banc Desktop](native-oracle.fr.md#expressions-de-tables-nommées)
 détaille les cas vérifiés dans Obsidian.
 
+La [matrice native des Bases](native-oracle.fr.md#matrice-de-valeurs-bases) détermine les combinaisons de types autorisées. Une combinaison non couverte entraîne un refus de la vue entière et indique l’opération dans `feature`.
+
 `bases_get_schema` lit les métadonnées et les définitions des formules. Sa
 projection locale expose les filtres représentés par un objet YAML.
 En headless, `bases_query` avec `property_only: true` lit les propriétés Markdown du cache et applique les filtres
