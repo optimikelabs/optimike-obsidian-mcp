@@ -30,6 +30,20 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,**/screenshots/**,**/*screensh
 SEMANTIC_SEARCH_PREWARM=false
 ```
 
+### Optional Sync evidence
+
+Configure `OBSIDIAN_SYNC_HEARTBEAT_FILE` with the absolute path to a local
+producer's JSON receipt outside the vault. In a headless mode,
+`obsidian_runtime_status.headlessRead` then reports evidence from the last pull.
+Version 2 and 3 receipts must be bound to the configured vault. The observation
+uses the pull start for the age bound (180 seconds for `current`) and treats a
+heartbeat older than 600 seconds as `stalled`. A pull in progress preserves the
+last successful pull. An unreadable, invalid or slow receipt reports `unknown`.
+
+Leaving the variable unset omits the observation. Live and hybrid modes ignore
+it. This setting only adds diagnostic fields to runtime status. Existing write
+policy, tool availability and HTTP readiness keep their current contracts.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
@@ -50,7 +64,8 @@ notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.
 
 The option applies to complete note reads with stats. The same cache path
-matching is used. Frontmatter key reads, search, Bases and writes retain their
+matching and the same frontmatter and tag representation are used with or without
+the option. Frontmatter key reads, search, Bases and writes retain their
 existing contracts.
 
 ## Validation
