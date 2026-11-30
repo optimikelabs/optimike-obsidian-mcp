@@ -102,6 +102,13 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
       await appendFile(${JSON.stringify(path.join(vault, phonePath))}, 'Phone edit.\\n');
       return originalApply.apply(this, args);
     };`;
+  if (options.expireSyncOnApply) bootstrap += `
+    import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
+    const originalApply = GovernedNoteReplaceRuntime.prototype.apply;
+    GovernedNoteReplaceRuntime.prototype.apply = function (...args) {
+      Date.now = () => ${(options.instant ?? instant) + 212_000};
+      return originalApply.apply(this, args);
+    };`;
   if (options.crash) bootstrap += `
     import { ObsidianNoteReplaceJournal } from ${JSON.stringify(journalModule)};
     const record = ObsidianNoteReplaceJournal.prototype.recordEffectAttempt;
@@ -122,7 +129,8 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
     command: process.execPath, args: ["--import", pathToFileURL(startup).href, entry], cwd: root,
     env: { ...isolatedStateEnv(), OBSIDIAN_VAULT: vault, OBSIDIAN_RUNTIME_MODE: mode,
       OBSIDIAN_SYNC_HEARTBEAT_FILE: await syntheticSyncHeartbeat(vault, path.join(state, `heartbeat-${clients.length}.json`),
-        options.instant ?? instant),
+        (options.instant ?? instant) - (options.syncAgeMs ?? 0)),
+      OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "180",
       OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(state, "cache.sqlite"),
       MCP_HEADLESS_GOVERNED_JOURNAL_PATH: path.join(state, "governed.sqlite"),
       OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_BASE_URL: "http://127.0.0.1:9", OBSIDIAN_API_KEY: "",
@@ -201,11 +209,21 @@ try {
   const writer = capabilities.find(row => row.id === "operon-write");
   assert.equal(writer.authorized, process.platform !== "win32");
   assert.equal(writer.operations.find(row => row.id === "recurrence").available, false);
+  const lagging = await start("headless-filesystem", "tasks", { syncAgeMs: 181_000 });
+  const stalePlan = await rejects(lagging, "operon_transition_task",
+    payload(initial, "lagging-plan", { intent: "complete", dryRun: true }), "SERVICE_UNAVAILABLE");
+  assert.equal(stalePlan.reason, "upstream_sync_write_blocked");
+  await bytes(textPath, before);
   if (process.platform === "win32") {
     const error = await rejects(first, "operon_transition_task", payload(initial, "windows-refusal", { intent: "complete" }), "SERVICE_UNAVAILABLE");
     assert.equal(error.reason, "headless_atomic_exchange_unavailable");
     await bytes(textPath, before);
   } else {
+    const expiring = await start("headless-filesystem", "tasks", { expireSyncOnApply: true });
+    const staleApply = await rejects(expiring, "operon_transition_task",
+      payload(initial, "lagging-apply", { intent: "complete" }), "SERVICE_UNAVAILABLE");
+    assert.equal(staleApply.reason, "upstream_sync_write_blocked");
+    await bytes(textPath, before);
     const full = await start("headless-filesystem", "full", { cacheSkew: true });
     const paths = await profile(full, "full", "headless-filesystem");
     assert.ok(paths.includes("operon_update_recurrence"));
