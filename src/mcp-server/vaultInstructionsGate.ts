@@ -1,3 +1,4 @@
+import { OPERON_REPEAT_REGISTRY_PATH } from "../services/operations/obsidianNoteReplaceJournal.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -66,6 +67,7 @@ export interface VaultInstructionsRuntime {
   seals: () => VaultInstructionsSealJournal | undefined;
   assetFolder?: string;
   resolveOperonTaskPath?: (operonId: string) => Promise<string | undefined>;
+  operonTransitionMayWriteRegistry?: (operonId: string) => Promise<boolean>;
   resolveOperonPeriodicPath?: (input: unknown) => string;
   resolveOperonRecoveryPaths?: (recoveryRef: string) => string[];
   /**
@@ -116,6 +118,7 @@ type TargetSpec =
       targets: VaultInstructionsTarget[];
       /** Tasks whose note folder may receive a new file task (parent task). */
       parentFolderOf?: string[];
+      checkSeriesForTransition?: boolean;
       /** The configured Operon file-task folder receives the new file. */
       configuredFileTaskFolder?: boolean;
     };
@@ -289,11 +292,17 @@ function directTargets(
         ? { kind: "operon", operonIds: ids as string[], targets: [] }
         : { kind: "unresolved", hint: "Give every task operonId in items." };
     }
+    case "operon_transition_task":
+    case "operon_update_recurrence":
+      return typeof p.operonId === "string"
+        ? { kind: "operon", operonIds: [p.operonId],
+          targets: name === "operon_update_recurrence" && runtime.operonTransitionMayWriteRegistry && p.changes?.skipDate !== undefined
+            ? file(OPERON_REPEAT_REGISTRY_PATH) : [],
+          checkSeriesForTransition: name === "operon_transition_task" }
+        : { kind: "unresolved", hint: "Give the task operonId." };
     case "operon_set_pinned":
     case "operon_update_task":
-    case "operon_transition_task":
     case "operon_set_relationships":
-    case "operon_update_recurrence":
     case "operon_update_periodic_scheduling":
       return typeof p.operonId === "string"
         ? { kind: "operon", operonIds: [p.operonId], targets: [] }
@@ -728,6 +737,16 @@ async function resolveTargets(
     const note = await taskNote(operonId);
     if (typeof note !== "string") return note;
     targets.push({ path: note });
+    if (spec.checkSeriesForTransition && runtime.operonTransitionMayWriteRegistry) {
+      try {
+        if (await withDeadline(runtime.operonTransitionMayWriteRegistry(operonId), timeout)) {
+          targets.push(...file(OPERON_REPEAT_REGISTRY_PATH));
+        }
+      } catch (error) {
+        if (error instanceof VaultInstructionsUnavailableError) return { unavailable: error.reason };
+        return { hint: "The Operon recurrence targets could not be resolved." };
+      }
+    }
   }
   const parentFolders = spec.parentFolderOf ?? [];
   for (const operonId of parentFolders) {

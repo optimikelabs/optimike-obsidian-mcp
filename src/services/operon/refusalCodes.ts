@@ -12,6 +12,14 @@ export const OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED = "operon_filesystem_rec
 export const OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED = "operon_filesystem_stored_schedule_unsupported";
 
 export const OPERON_REFUSAL_MESSAGES = {
+  operon_repeat_conflict:
+    "The Operon occurrence or series registry changed before the sealed recurrence could publish.",
+  operon_repeat_rolled_back:
+    "The incomplete recurrence was rolled back. The series registry was restored to its sealed original bytes.",
+  operon_repeat_registry_missing:
+    "Headless recurrence requires an existing Operon 4.6 repeat-series registry. Initialize it in Obsidian Desktop.",
+  operon_repeat_skip_unavailable:
+    "The Desktop Bridge does not expose the native skip interface. Use Obsidian Desktop or a supported headless runtime.",
   [OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]:
     "A stored Operon time or estimate uses an unsupported format. Inspect or normalize it in Obsidian Desktop.",
   operon_filesystem_invalid_datetime:

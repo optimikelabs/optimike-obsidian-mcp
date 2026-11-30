@@ -2918,6 +2918,10 @@ export class OperonService {
   async updateRecurrence(input: unknown): Promise<OperonMutationResult> {
     const params: OperonUpdateRecurrence =
       parseOperonInput(OperonUpdateRecurrenceSchema, input);
+    if (params.changes.skipDate !== undefined) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The Desktop Bridge does not expose recurrence skipping.",
+        { reasonCode: "operon_repeat_skip_unavailable" });
+    }
     return this.executeMutation(
       "recurrence",
       params.operonId,

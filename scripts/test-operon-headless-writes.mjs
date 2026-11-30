@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { compileToolProfileNames } from "../dist/mcp-server/toolProfiles.js";
-import { OperonFilesystemMutationResultSchema, OperonFilesystemPendingRecoveriesSchema, OperonUpdateRecurrenceSchema } from "../dist/services/operon/contract.js";
+import { OperonFilesystemMutationResultSchema, OperonFilesystemPendingRecoveriesSchema } from "../dist/services/operon/contract.js";
 import native from "./fixtures/operon-4.6.0-native-write-bytes.json" with { type: "json" };
 import { operonScheduleProbe, operonWorkflowProbe, operonBundleDigest } from "./native-oracle/operon-scheduling.mjs";
 import { pinnedDigest } from "./native-oracle/corpus.mjs";
@@ -127,6 +127,28 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
         else process.exit(92);
       }
       return result;
+    };`;
+  if (options.repeatFault) bootstrap += `
+    import { ObsidianNoteReplaceJournal } from ${JSON.stringify(journalModule)};
+    const [part, method] = ${JSON.stringify(options.repeatFault)};
+    const original = ObsidianNoteReplaceJournal.prototype[method];
+    ObsidianNoteReplaceJournal.prototype[method] = function (id, ...args) {
+      const result = original.call(this, id, ...args);
+      const proof = this.get(id)?.projection?.proof;
+      const target = proof?.repeatRollback ? 'rollback' : proof?.repeatRegistryPart ? 'registry' : proof?.repeatPart ? 'note' : '';
+      if (target === part) process.exit(93);
+      return result;
+    };`;
+  if (options.repeatExternal) bootstrap += `
+    import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
+    import { writeFile } from 'node:fs/promises';
+    const original = GovernedNoteReplaceRuntime.prototype.apply;
+    GovernedNoteReplaceRuntime.prototype.apply = async function (ref, ...args) {
+      const proof = this.inspect(ref).projection?.proof;
+      if (proof?.repeatPart && !proof.repeatRollback && Boolean(proof.repeatRegistryPart) === ${options.repeatExternal.part === "registry"}) {
+        await writeFile(${JSON.stringify(path.join(vault, options.repeatExternal.path))}, ${JSON.stringify(options.repeatExternal.content)});
+      }
+      return original.call(this, ref, ...args);
     };`;
   if (options.atomicUnavailable) bootstrap += `
     import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
@@ -432,17 +454,32 @@ async function replayWorkflows() {
       const { baseTemporalTemplate: slot } = native.series.after;
       assert.equal(slot.mode, "timed");
       assert.deepEqual([slot.startTime, slot.endTime], ["01:30:00", "03:30:00"]);
-      assert.match(native.after, /datetimeStart:: 2026-03-29T01:30:00/);
-      assert.match(native.after, /datetimeEnd:: 2026-03-29T03:30:00/);
-      assert.notEqual(native.series.after.updatedAt, native.series.before?.updatedAt);
-      for (const dryRun of [true, false]) {
-        const request = payload(row, key + "-" + dryRun, { intent: "complete", dryRun });
-        const refusal = await rejects(client, "operon_transition_task", request, "SERVICE_UNAVAILABLE");
-        assert.equal(refusal.reason, "operon_filesystem_live_required");
+      const active = scenario.instant ? await start("headless-filesystem", "full", { instant: Date.parse(scenario.instant) }) : client;
+      const request = payload(await task(active, scenario.id), key, { intent: "complete" });
+      const dryRun = { ...request, dryRun: true, idempotencyKey: "preview-" + key };
+      if (native.registry.before === null) {
+        for (const input of [dryRun, request]) {
+          const refusal = await rejects(active, "operon_transition_task", input, "SERVICE_UNAVAILABLE");
+          assert.equal(refusal.reason, "operon_repeat_registry_missing");
+        }
         await bytes(scenario.path, native.before);
         await unchanged();
+      } else {
+        assert.equal((await call(active, "operon_transition_task", dryRun)).status, "planned");
+        await bytes(scenario.path, native.before);
+        await unchanged();
+        const result = await call(active, "operon_transition_task", request);
+        assert.equal(result.status, "applied");
+        assert.match(result.nextOccurrenceId, /^[a-z0-9]{7}$/u);
+        assert.notEqual(result.nextOccurrenceId, scenario.id);
+        // The native writer allocates a fresh random Operon ID.
+        await bytes(scenario.path, native.after.replace(/(\[ \].*?\{\{operonId:: )[a-z0-9]{7}/u, "$1" + result.nextOccurrenceId));
+        await bytes(registryPath, native.registry.after);
+        assert.equal((await call(active, "operon_transition_task", request)).status, "already-applied");
+        assert.equal((await task(active, result.nextOccurrenceId)).checkbox, "open");
+        assert.equal((await task(active, scenario.id)).checkbox, "done");
       }
-      assert.deepEqual((await call(client, "operon_list_pending_recoveries")).recoveries, []);
+      assert.deepEqual((await call(active, "operon_list_pending_recoveries")).recoveries, []);
     } else if (scenario.operation === "update-recurrence") {
       assert.equal(native.outcome, "committed", JSON.stringify(native));
       assert.equal(native.registry.before, native.registry.after);
@@ -457,11 +494,15 @@ async function replayWorkflows() {
       const unchanged = await useNativeRegistryBaseline(native, scenario.seriesId);
       assert.deepEqual(native.series.after.skipDates, scenario.skips);
       assert.equal(native.before, native.after, "native skip only changes the registry");
-      assert.equal(OperonUpdateRecurrenceSchema.safeParse(payload(row, key, {
-        scope: "this-and-following", changes: { skipDates: scenario.skips },
-      })).success, false, "Skip dates are a native UI operation outside the Developer API mutation schema.");
+      const request = payload(row, key, { scope: "this-and-following", changes: { skipDate: scenario.skips[0] } });
+      const preview = await call(client, "operon_update_recurrence", { ...request, dryRun: true, idempotencyKey: "preview-" + key });
+      assert.equal(preview.status, "planned");
       await bytes(scenario.path, native.before);
       await unchanged();
+      assert.equal((await call(client, "operon_update_recurrence", request)).status, "applied");
+      assert.equal((await call(client, "operon_update_recurrence", request)).status, "already-applied");
+      await bytes(scenario.path, native.before);
+      await bytes(registryPath, native.registry.after);
     }
   }
   if (seed === undefined) {
@@ -531,8 +572,94 @@ async function replayWorkflows() {
     await bytes(editedSource, setup.get(editedSource) + "Phone edit.\n");
     await bytes(editedTarget, setup.get(editedTarget));
   }
+  if (seed === undefined && zone === "Europe/Paris") await replayRepeatFaults(client, capture, registryPath);
   console.log("Operon timed workflow replay passed for " + zone + (seed === undefined ? "" : ", seed " + seed) + ".");
 }
+
+async function replayRepeatFaults(client, capture, registryPath) {
+  const scenario = scheduleCorpus.operon.cases.find(row => row.name === "complete-registered");
+  const native = capture.cases.find(row => row.name === scenario.name);
+  const set = (relative, content) => writeFile(path.join(vault, relative), content);
+  const reset = () => Promise.all([set(scenario.path, native.before), set(registryPath, native.registry.before)]);
+  const attempt = "recordEffectAttempt";
+  const stage = "recordFilesystemStage";
+  const publish = "confirmFilesystemPublication";
+  const faultCases = [
+    ["registry", attempt, "operon_repeat_conflict"],
+    ["registry", stage, "operon_repeat_conflict"],
+    ["registry", publish, "operon_repeat_rolled_back"],
+    ["note", attempt, "operon_repeat_rolled_back"],
+    ["note", stage, "operon_repeat_rolled_back"],
+    ["note", publish, "applied"],
+    ["rollback", stage, "operon_repeat_rolled_back"],
+    ["rollback", publish, "operon_repeat_rolled_back"],
+  ];
+  for (const [part, method, expected] of faultCases) {
+    await reset();
+    const key = part + "-" + method;
+    const fault = part === "rollback" ? ["registry", publish] : [part, method];
+    const crashed = await start("headless-filesystem", "full", { repeatFault: fault });
+    const request = payload(await task(crashed, scenario.id), "crash-" + key, { intent: "complete" });
+    await assert.rejects(call(crashed, "operon_transition_task", request), /closed/u, key);
+    const { recoveries } = await call(client, "operon_list_pending_recoveries");
+    assert.equal(recoveries.length, 1, key);
+    assert.match(recoveries[0].recoveryRef, /^operon-filesystem-repeat:v1:/u);
+    const recovery = { recoveryRef: recoveries[0].recoveryRef, idempotencyKey: "recover-" + key, recovery: { kind: "developer-api" } };
+    if (part === "rollback") {
+      const interruptedRollback = await start("headless-filesystem", "full", { repeatFault: [part, method] });
+      await assert.rejects(call(interruptedRollback, "operon_recover_mutation", recovery), /closed/u, key);
+      assert.equal((await call(client, "operon_list_pending_recoveries")).recoveries.length, 1);
+    }
+    if (expected === "applied") {
+      const receipt = await call(client, "operon_recover_mutation", recovery);
+      assert.equal(receipt.status, "applied", key);
+      assert.equal((await call(client, "operon_recover_mutation", recovery)).status, "already-applied", key);
+      await bytes(registryPath, native.registry.after);
+      const expectedNote = native.after.replace(/(\[ \].*?\{\{operonId:: )[a-z0-9]{7}/u, "$1" + receipt.nextOccurrenceId);
+      await bytes(scenario.path, expectedNote);
+      assert.equal((await task(client, receipt.nextOccurrenceId)).checkbox, "open");
+      assert.equal((await task(client, scenario.id)).checkbox, "done");
+    } else {
+      assert.equal((await rejects(client, "operon_recover_mutation", recovery, "CONFLICT")).reason, expected, key);
+      assert.equal((await rejects(client, "operon_recover_mutation", recovery, "CONFLICT")).reason, expected, key);
+      await bytes(registryPath, native.registry.before);
+      await bytes(scenario.path, native.before);
+      assert.equal((await task(client, scenario.id)).checkbox, "open");
+    }
+    assert.deepEqual((await call(client, "operon_list_pending_recoveries")).recoveries, [], key);
+  }
+
+  for (const part of ["note", "registry"]) {
+    await reset();
+    const editedPath = part === "registry" ? registryPath : scenario.path;
+    const edit = part === "registry" ? native.registry.before.replace("Fixture", "External edit") : native.before + "\nExternal edit.\n";
+    const editing = await start("headless-filesystem", "full", { repeatExternal: { part, path: editedPath, content: edit } });
+    const request = payload(await task(editing, scenario.id), "repeat-external-" + part, { intent: "complete" });
+    const refusal = await rejects(editing, "operon_transition_task", request, "CONFLICT");
+    assert.equal(refusal.reason, part === "registry" ? "operon_repeat_conflict" : "operon_repeat_rolled_back");
+    await bytes(registryPath, part === "registry" ? edit : native.registry.before);
+    await bytes(scenario.path, part === "note" ? edit : native.before);
+    assert.deepEqual((await call(client, "operon_list_pending_recoveries")).recoveries, []);
+  }
+
+  const skip = scheduleCorpus.operon.cases.find(row => row.name === "skip-registered");
+  const nativeSkip = capture.cases.find(row => row.name === skip.name);
+  await Promise.all([set(skip.path, nativeSkip.before), set(registryPath, nativeSkip.registry.before)]);
+  const skipping = await start("headless-filesystem", "full", { repeatFault: ["registry", publish] });
+  const skipRequest = payload(await task(skipping, skip.id), "crash-skip", {
+    scope: "this-and-following", changes: { skipDate: skip.skips[0] },
+  });
+  await assert.rejects(call(skipping, "operon_update_recurrence", skipRequest), /closed/u);
+  const { recoveries } = await call(client, "operon_list_pending_recoveries");
+  assert.equal(recoveries.length, 1);
+  const result = await call(client, "operon_recover_mutation", { recoveryRef: recoveries[0].recoveryRef,
+    idempotencyKey: "recover-crashed-skip", recovery: { kind: "developer-api" } });
+  assert.equal(result.status, "applied");
+  await bytes(registryPath, nativeSkip.registry.after);
+  await bytes(skip.path, nativeSkip.before);
+  assert.deepEqual((await call(client, "operon_list_pending_recoveries")).recoveries, []);
+}
+
 
 async function runMutationRegression() {
   const first = await start();

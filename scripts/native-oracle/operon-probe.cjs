@@ -33,6 +33,7 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
 
   async function mutate(scenario, task) {
     const { path, id, fields, operation = "update", status } = scenario;
+    const at = scenario.instant ?? instant;
     if (operation === "skip-recurrence") {
       await plugin.updateTaskRepeatSkips(id, scenario.seriesId, scenario.skips);
       return result("committed");
@@ -64,18 +65,18 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
         ? { representation: "file", filePath: path }
         : { representation: "inline", filePath: path, lineNumber: 2 } }, spec,
       authorization: { basis: "user-explicit-request" } };
-    const prepared = await plugin.prepareAgentRuntimeTaskMutation(request, instant);
+    const prepared = await plugin.prepareAgentRuntimeTaskMutation(request, at);
     if (!prepared.ok) return result(prepared.code ?? "prepare-failed", prepared.reason);
     const plan = prepared.prepared ?? prepared.value ?? prepared;
     if (relocation || recurrence) {
       const { ports } = plugin.agentRuntimeMutationGateway;
       const request = { plan: { ...plan, spec: plan.sealedSpec ?? spec, mutationKind: recurrence ? "task.recurrence" : "task.inline-relocate" } };
-      const transaction = await ports.prepareMutationTransaction(request, plan, instant);
+      const transaction = await ports.prepareMutationTransaction(request, plan, at);
       if (!transaction.ok) return result(transaction.code, transaction.reason);
-      const response = await ports.commitMutationTransaction(request, plan, instant, transaction, async () => {});
+      const response = await ports.commitMutationTransaction(request, plan, at, transaction, async () => {});
       return result(response.status, response.reason);
     }
-    const response = await plugin.commitAgentRuntimeTaskMutation(plan.sealedSpec ?? spec, plan, instant);
+    const response = await plugin.commitAgentRuntimeTaskMutation(plan.sealedSpec ?? spec, plan, at);
     return result(response.status, response.reason);
   }
 
@@ -90,12 +91,19 @@ module.exports = async function probe(oracle, { timeZone, instant, cases, filter
       const before = await app.vault.adapter.read(scenario.path);
       try {
         const task = plugin.indexer.getTask(scenario.id);
-        if (scenario.operation === "update-recurrence" || scenario.name === "complete-registered") {
-          clock = "2026-03-20T10:00:00.000Z";
-          try { await plugin.recurrenceService.ensureSeriesEntry(task, scenario.seriesId); }
-          finally { clock = instant; }
-        }
+        clock = scenario.instant ?? instant;
         const seriesPath = ".obsidian/plugins/operon/state/repeat-series.json";
+        if (scenario.emptyRegistry) {
+          await app.vault.adapter.write(seriesPath, JSON.stringify({ version: 5, series: {} }, null, "\t"));
+          await plugin.storage.repeatSeries.load();
+        }
+        if (scenario.operation === "update-recurrence" || scenario.name === "complete-registered" || scenario.register) {
+          clock = "2026-03-20T10:00:00.000Z";
+          try {
+            await plugin.recurrenceService.ensureSeriesEntry(task, scenario.seriesId);
+            if (scenario.baselineSkips) await plugin.storage.repeatSeries.updateSkipDates(scenario.seriesId, scenario.baselineSkips, "2026-03-20T11:00:00");
+          } finally { clock = scenario.instant ?? instant; }
+        }
         const seriesDisk = async () => (await app.vault.adapter.exists(seriesPath)) ? await app.vault.adapter.read(seriesPath) : null;
         const seriesBefore = scenario.seriesId && plugin.storage.repeatSeries.getEntry(scenario.seriesId);
         const registryBefore = scenario.seriesId && await seriesDisk();

@@ -117,6 +117,14 @@ export function operonWorkflowProbe(timeZone, seed) {
     { name: "relocation-paragraph", operation: "relocate-inline", stored: slot, destinationBody: "# Other note\n\nParagraph.\n\n## Later\n" },
     { name: "relocation-empty", operation: "relocate-inline", stored: slot, destinationBody: "" },
     { name: "relocation-no-slot", operation: "relocate-inline", stored: slot, destinationBody: "Heading\nParagraph" },
+    { name: "skip-registered", operation: "skip-recurrence", seriesId: "rswork5", register: true,
+      skips: ["2026-03-29"], stored: beforeGap + weekly(5) },
+    { name: "complete-after-skip", operation: "transition", status: "Finished", seriesId: "rswork6", register: true,
+      baselineSkips: ["2026-03-29"], stored: beforeGap + weekly(6) },
+    { name: "complete-autumn", operation: "transition", status: "Finished", seriesId: "rswork7", register: true,
+      instant: "2026-10-25T03:05:06.000Z", stored: (beforeGap + weekly(7)).replaceAll("2026-03-22", "2026-10-18") },
+    { name: "complete-in-existing-registry", operation: "transition", status: "Finished", seriesId: "rswork8",
+      emptyRegistry: true, stored: beforeGap + weekly(8) },
   ] : generated;
   const files = { "Blank.md": original.files["Blank.md"], "2026-03-29.md": original.files["2026-03-29.md"],
     "2026-03-23.md": original.files["2026-03-23.md"] };

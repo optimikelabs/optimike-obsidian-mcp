@@ -465,7 +465,7 @@ export async function registerOperonTools(
     "operon_update_recurrence",
     {
       description: writer
-        ? "Change only the interval of an existing registered weekly timed inline series in full write mode. Completing, skipping, clearing and changing time slots for recurring tasks require Desktop."
+        ? "Change the interval of a registered timed weekly inline series, or add its next unskipped date with changes.skipDate alone and scope this-and-following. Apply requires full write mode. Use different idempotency keys for dry-run and apply."
         : "Set or explicitly clear the recurrence rule for a repeating Operon task or a task that should repeat. Update the rule and its official temporal fields, except dateScheduled, for this-task or this-and-following. dateScheduled is reserved for operon_update_periodic_scheduling. This apply is reserved for full write policy; expectedRevision and idempotencyKey are mandatory; dryRun defaults to true. Use one idempotencyKey for the dry-run and a new one for the apply; reusing the dry-run key returns idempotency_key_reused.",
       inputSchema: mcpSchema(OperonUpdateRecurrenceSchema.shape),
       annotations: MUTATION_ANNOTATIONS,

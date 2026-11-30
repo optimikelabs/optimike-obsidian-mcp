@@ -27,6 +27,7 @@ import {
 import {
   ObsidianNoteReplaceConcurrencyError,
   FILESYSTEM_OPERON_PROJECTION,
+  OPERON_REPEAT_REGISTRY_PATH,
   ObsidianNoteReplaceJournal,
   displacedFilesystemEdit,
   replacedConcurrentEdit,
@@ -672,11 +673,11 @@ function receipt(
 function validateInput(
   profile: AtomicResourceProfile,
   input: ObsidianNoteReplacePlanInput,
+  filesystem: boolean,
 ): void {
-  if (
-    !input.path ||
-    !input.path.toLowerCase().endsWith(profile.requiredExtension)
-  ) {
+  const registry = filesystem && input.path === OPERON_REPEAT_REGISTRY_PATH &&
+    input.projection?.kind === FILESYSTEM_OPERON_PROJECTION && input.projection.proof.repeatRegistryPart === true;
+  if (!registry && (!input.path || !input.path.toLowerCase().endsWith(profile.requiredExtension))) {
     throw new Error(`path must identify a ${profile.targetLabel}.`);
   }
   if (!input.idempotencyKey.trim()) {
@@ -752,7 +753,7 @@ export class ObsidianNoteReplaceOperationAdapter
   }
 
   async plan(input: ObsidianNoteReplacePlanInput, previewOnly = false): Promise<OperationReceipt> {
-    validateInput(this.profile, input);
+    validateInput(this.profile, input, Boolean(this.options.filesystem));
     if (previewOnly && (!this.options.filesystem || input.projection?.kind !== FILESYSTEM_OPERON_PROJECTION || input.projection.proof.previewOnly !== true)) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Only an Operon filesystem preview can bypass the plan write gate.");
     }

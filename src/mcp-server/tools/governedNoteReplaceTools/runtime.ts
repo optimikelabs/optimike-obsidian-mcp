@@ -55,6 +55,7 @@ import {
 } from "../../../services/operations/obsidianNoteReplaceOperationAdapter.js";
 import {
   FILESYSTEM_OPERON_PROJECTION,
+  OPERON_REPEAT_REGISTRY_PATH,
   ObsidianNoteReplaceJournal,
   type ObsidianNoteReplacePlan,
   type PendingOperationRowsInput,
@@ -1347,7 +1348,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
             plan.executionStartedAtEpochMs));
     if (
       (result.outcome !== "committed" && !mayHaveWritten) ||
-      !this.vaultCacheService
+      !this.vaultCacheService || plan.path === OPERON_REPEAT_REGISTRY_PATH
     ) {
       return result;
     }

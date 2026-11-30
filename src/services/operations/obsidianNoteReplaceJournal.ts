@@ -10,6 +10,7 @@ import type {
 } from "./modifiedTimeSettlement.js";
 
 export const FILESYSTEM_OPERON_PROJECTION = "operon.filesystem.mutation";
+export const OPERON_REPEAT_REGISTRY_PATH = ".obsidian/plugins/operon/state/repeat-series.json";
 
 export const HEADLESS_RETENTION_STATES = `(status IN ('committed', 'conflict', 'rejected', 'failed', 'expired') OR (
   status = 'outcome_unknown'

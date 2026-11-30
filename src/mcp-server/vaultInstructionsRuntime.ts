@@ -108,6 +108,11 @@ export function defaultVaultInstructionsRuntime(
       };
       return typeof result?.task?.path === "string" ? result.task.path : undefined;
     },
+    operonTransitionMayWriteRegistry: filesystemWriter && filesystemOperon ? async operonId => {
+      const { task } = await filesystemOperon.getTask({ operonId, forceRefresh: true });
+      if (!task) throw new Error("The Operon occurrence could not be resolved.");
+      return Boolean(task.recurrence?.repeating || task.recurrence?.seriesId || task.recurrence?.occurrenceDate);
+    } : undefined,
     resolveOperonPeriodicPath: filesystemWriter ? params => filesystemWriter.periodicCreationPath(params) : undefined,
     resolveOperonRecoveryPaths: filesystemWriter ? ref => filesystemWriter.recoveryPaths(ref) : undefined,
     resolveOperonFileTaskFolder: async () => {

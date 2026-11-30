@@ -21,7 +21,7 @@ import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesyste
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
-import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
+import { FILESYSTEM_OPERON_PROJECTION, OPERON_REPEAT_REGISTRY_PATH, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
 import { filesystemOperationId } from "./headlessJournalWitnesses.js";
 
 export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
@@ -232,6 +232,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   private target(relative: string, allowAbsent = false, allowShared = false) {
+    if (relative === OPERON_REPEAT_REGISTRY_PATH) return this.physical(relative, allowAbsent, true, allowShared);
     try { nativeNotePath(relative); } catch {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.");
     }
@@ -334,6 +335,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     const policy = await this.policy();
     const snapshot = await this.snapshot(relative);
     if (snapshot.sha256 !== source.sha256) throw conflict("The note changed during plan preparation.");
+    if (relative === OPERON_REPEAT_REGISTRY_PATH) {
+      if (!requireAtomicExchange) throw conflict("The repeat registry requires an internal Operon plan.");
+      if (!previewOnly) await this.probeReplacement(relative, true);
+      return { content: proposed, policyDigest: policy.digest };
+    }
     const before = frontmatter(source.content), after = frontmatter(proposed);
     for (const key of policy.keys.map(normalizeDateKey)) {
       const entries = (fm: Record<string, unknown>) => Object.entries(fm).filter(([name]) => normalizeDateKey(name) === key);
@@ -754,7 +760,12 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       const policy = await this.policy();
       if (policy.digest !== plan.filesystem.policyDigest) throw conflict("The date policy changed after planning.");
-      const content = plan.projection?.proof.restoreDisplaced === true ? plan.nextContent :
+      const registry = relative === OPERON_REPEAT_REGISTRY_PATH;
+      if (registry && (plan.projection?.kind !== FILESYSTEM_OPERON_PROJECTION ||
+          plan.projection.proof.repeatRegistryPart !== true || expectedHash === undefined)) {
+        throw conflict("The repeat registry requires a sealed existing-file Operon CAS.");
+      }
+      const content = registry || plan.projection?.proof.restoreDisplaced === true ? plan.nextContent :
         materializeFilesystemDates(policy, relative, plan.nextContent, this.now(), plan.filesystem.beforeContent);
       const sha256 = hash(content);
       if (sha256 === expectedHash) throw conflict("The sealed write would leave the note unchanged.");

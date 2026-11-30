@@ -1365,6 +1365,7 @@ export const OperonSetRelationshipsSchema =
 
 const OperonRecurrenceChangesSchema = z
   .object({
+    skipDate: OperonDateKeySchema.optional().describe("Add the next unskipped weekly occurrence to the series skip list in headless mode. Use this field alone with this-and-following."),
     repeat: z.string().trim().min(1).nullable().optional(),
     datetimeRepeatEnd: z.string().trim().min(1).nullable().optional(),
     dateStarted: z.string().trim().min(1).nullable().optional(),
@@ -1636,7 +1637,7 @@ export const OperonMutationResultSchema = z.union([
  * native Bridge proof. The Bridge decoder continues to require operon-live. */
 export const OperonFilesystemMutationResultSchema = z.union([
   OperonMutationSuccessSchema.extend({ source: z.literal("filesystem"), nativeProof: z.never().optional(),
-    noChange: z.literal(true).optional(), fieldValues: z.object({}).strict().optional() }),
+    noChange: z.literal(true).optional(), fieldValues: z.object({}).strict().optional(), nextOccurrenceId: OperonIdSchema.optional() }),
   OperonMutationFailureReceiptSchema.extend({ source: z.literal("filesystem") }),
 ]);
 

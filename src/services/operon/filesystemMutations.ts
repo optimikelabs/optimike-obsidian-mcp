@@ -5,7 +5,7 @@ import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { parseToolInput } from "../../utils/internal/toolInputValidation.js";
 import { operationDigest, type OperationReceipt } from "../operations/contract.js";
 import { atomicExchangeUnavailable } from "../operations/filesystemAtomicExchange.js";
-import { FILESYSTEM_OPERON_PROJECTION } from "../operations/obsidianNoteReplaceJournal.js";
+import { FILESYSTEM_OPERON_PROJECTION, OPERON_REPEAT_REGISTRY_PATH } from "../operations/obsidianNoteReplaceJournal.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "../vaultExclusions.js";
 import {
@@ -18,6 +18,8 @@ import { formatOperonLocalTime, object, parseOperonMarkdown, type FilesystemConf
 import { canonicalWeeklySchedule, editTaskSource, renderInlineTask, supportsFilesystemMutationFormat, unsupportedFilesystemMutation, type SimpleTaskEdit } from "./filesystemMutationFormat.js";
 import { hasFilesystemSchedule, isScheduledDateTime, isScheduledEstimate, scheduleUpdate, scheduledStatus, shiftSlotToDay } from "./filesystemScheduling.js";
 import { FilesystemOperonRelocation, OPERON_RELOCATION_REF } from "./filesystemRelocation.js";
+import { FilesystemOperonRepeatTransaction, OPERON_REPEAT_REF } from "./filesystemRepeatTransaction.js";
+import { compileRepeatProjection } from "./filesystemRepeatProjection.js";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import type { FilesystemOperonService } from "./filesystemService.js";
 import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED, OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES } from "./refusalCodes.js";
@@ -31,7 +33,8 @@ type Snapshot = Awaited<ReturnType<FilesystemOperonService["mutationSnapshot"]>>
 type WriteAction = "operon_create_task" | "operon_update_task" | "operon_transition_task" |
   "operon_create_periodic_task" | "operon_update_periodic_scheduling" | "operon_update_recurrence";
 type ScheduledTaskEdit = SimpleTaskEdit & { noChange?: boolean; schedulingTimeZone?: string; repeatRegistryDigest?: string };
-type MutationEdit = { content: string; operonId: string; noChange?: boolean; schedulingTimeZone?: string; repeatRegistryDigest?: string };
+type MutationEdit = { content: string; operonId: string; noChange?: boolean; schedulingTimeZone?: string; repeatRegistryDigest?: string;
+  recurrence?: { registry: Awaited<ReturnType<GovernedNoteReplaceRuntime["readForProjection"]>>; registryAfter: string; nextId?: string } };
 type Control = { idempotencyKey: string; dryRun: boolean; operonId?: string; expectedRevision?: string };
 
 function conflict(message: string, reasonCode = "revision_conflict"): never {
@@ -151,10 +154,12 @@ function scheduleTimeZone(view: Snapshot) {
  * runtime owns persistence, locking, date policy, effect proof and recovery. */
 export class FilesystemOperonMutations {
   private readonly relocation: FilesystemOperonRelocation;
+  private readonly repeat: FilesystemOperonRepeatTransaction;
 
   constructor(private readonly reader: FilesystemOperonService, private readonly notes: GovernedNoteReplaceRuntime,
     private readonly now = Date.now) {
     this.relocation = new FilesystemOperonRelocation(notes);
+    this.repeat = new FilesystemOperonRepeatTransaction(notes);
   }
 
   async status(forceRefresh: boolean) {
@@ -245,6 +250,14 @@ export class FilesystemOperonMutations {
 
   updateRecurrence(input: unknown) {
     const params = parseToolInput(OperonUpdateRecurrenceSchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
+    if (params.changes.skipDate !== undefined) {
+      const skipDate = params.changes.skipDate;
+      if (params.scope !== "this-and-following" || Object.keys(params.changes).length !== 1 || !validDate(skipDate)) {
+        return unsupportedFilesystemMutation("A skip requires one valid local date and this-and-following scope.");
+      }
+      return this.execute("operon_update_recurrence", params, undefined, (view, content, timestamp, _path, task) =>
+        this.compileRecurrence(view, task!, content, timestamp, { skipDate }));
+    }
     const rule = params.changes.repeat;
     if (params.scope !== "this-and-following" || typeof rule !== "string" || !canonicalWeeklySchedule.test(rule) ||
         Object.keys(params.changes).length !== 1) {
@@ -428,8 +441,19 @@ export class FilesystemOperonMutations {
   private edit(action: WriteAction, params: Control & { operonId: string }, change: (view: Snapshot, task: OperonTask, timestamp: string) => ScheduledTaskEdit | Promise<ScheduledTaskEdit>,
     scheduleFieldOrder: string[] = []) {
     return this.execute(action, params, undefined, async (view, content, timestamp, _path, task) => {
-      ensureStandalone(view, task!, action === "operon_update_recurrence");
+      const recurringTransition = action === "operon_transition_task" &&
+        (task!.recurrence?.repeating || task!.recurrence?.seriesId || task!.recurrence?.occurrenceDate);
+      ensureStandalone(view, task!, action === "operon_update_recurrence" || Boolean(recurringTransition));
       const edit = await change(view, task!, timestamp);
+      if (recurringTransition) {
+        if (edit.checkbox !== "done" || typeof edit.fields.status !== "string" || task!.dates.completed ||
+            task!.dates.cancelled || (view.repeatPosition !== undefined && view.repeatPosition !== "above")) {
+          return unsupportedFilesystemMutation("Only scheduled recurring completion with the next occurrence above the completed task is covered.");
+        }
+        const nextId = randomInt(36 ** 7).toString(36).padStart(7, "0");
+        if (view.snapshot.tasks.some(row => row.operonId === nextId)) conflict("The new occurrence identity is already in use.");
+        return this.compileRecurrence(view, task!, content, timestamp, { doneStatus: edit.fields.status, nextId });
+      }
       if (edit.noChange) return { content, operonId: task!.operonId, noChange: true };
       const next = editTaskSource(content, task!, view.configuration, edit);
       if (next === content) return { content, operonId: task!.operonId, noChange: true };
@@ -439,6 +463,32 @@ export class FilesystemOperonMutations {
     }, scheduleFieldOrder);
   }
 
+  private async compileRecurrence(view: Snapshot, task: OperonTask, content: string, timestamp: string,
+    effect: Parameters<typeof compileRepeatProjection>[6]): Promise<MutationEdit> {
+    ensureStandalone(view, task, true);
+    const timeZone = scheduleTimeZone(view);
+    const registry = await this.notes.readForProjection(OPERON_REPEAT_REGISTRY_PATH).catch(error => {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, OPERON_REFUSAL_MESSAGES.operon_repeat_registry_missing,
+        { reasonCode: "operon_repeat_registry_missing" });
+    });
+    const projected = compileRepeatProjection(task, view.snapshot.tasks, view.configuration, content, registry.content, timestamp, effect);
+    const noChange = content === projected.content && registry.content === projected.registry;
+    return { content: projected.content, operonId: task.operonId, schedulingTimeZone: timeZone,
+      ...(noChange ? { noChange } : { recurrence: { registry, registryAfter: projected.registry, nextId: projected.nextId } }) };
+  }
+
+  private async applyRepeat(row: NonNullable<ReturnType<FilesystemOperonRepeatTransaction["find"]>>, params: Control, identity: string) {
+    if (row.payload.intent !== identity) conflict("This idempotency key is already bound to an Operon request.", "idempotency_key_reused");
+    if (!params.dryRun) this.requireUnscopedRecovery();
+    authorizePath(row.payload.before.path);
+    return this.repeat.apply(row, params, async () => {
+      const view = await this.reader.mutationSnapshot();
+      return view.mutationBinding === row.payload.binding && scheduleTimeZone(view) === row.payload.timeZone &&
+        (!row.payload.nextId || !view.snapshot.tasks.some(task => task.operonId === row.payload.nextId));
+    });
+  }
+
   private async execute(action: WriteAction, params: Control, explicitPath: string | undefined,
     compile: (view: Snapshot, content: string, timestamp: string, path: string, task?: OperonTask) => MutationEdit | Promise<MutationEdit>,
     scheduleFieldOrder: string[] = []) {
@@ -446,8 +496,12 @@ export class FilesystemOperonMutations {
     assertWriteAllowed({ operation: action, action: params.dryRun ? "dry_run" : "apply", allowInGuarded: true, allowInReadonly: params.dryRun });
     const internalKey = journalKey(params.idempotencyKey);
     const identity = operationDigest({ action, params, ...(scheduleFieldOrder.length > 1 ? { scheduleFieldOrder } : {}) });
+    const paired = action === "operon_transition_task" || action === "operon_update_recurrence" ? this.repeat.find(internalKey) : undefined;
+    if (paired) return this.applyRepeat(paired, params, identity);
     const existing = this.notes.findPlanByIdempotencyKey(internalKey);
-    if (existing && existing.idempotencyIdentity !== identity) conflict("This idempotency key is already bound to an Operon request.", "idempotency_key_reused");
+    if (existing?.projection?.proof.repeatPart || (existing && existing.idempotencyIdentity !== identity)) {
+      conflict("This idempotency key is already bound to an Operon request.", "idempotency_key_reused");
+    }
     let ref = existing && NOTE_REF + existing.operationId;
     if (!ref) {
       const view = await this.reader.mutationSnapshot();
@@ -472,6 +526,16 @@ export class FilesystemOperonMutations {
       const projected = parseOperonMarkdown(edit.content, path, view.configuration);
       if (projected.invalidFrontmatter || projected.tasks.filter(row => row.id === edit.operonId).length !== 1) {
         return unsupportedFilesystemMutation("The proposed task does not resolve to a unique indexed source.");
+      }
+      if (edit.recurrence && task && (action === "operon_transition_task" || action === "operon_update_recurrence")) {
+        if (!params.dryRun) this.requireUnscopedRecovery();
+        const nextId = edit.recurrence.nextId;
+        if (nextId && projected.tasks.filter(row => row.id === nextId).length !== 1) {
+          return unsupportedFilesystemMutation("The projected next occurrence does not resolve to one unique task.");
+        }
+        const row = await this.repeat.seal(internalKey, params, identity, action, view.mutationBinding, edit.schedulingTimeZone!,
+          stripOperonTaskProperties(task), source, edit.content, edit.recurrence.registry, edit.recurrence.registryAfter, nextId);
+        return this.applyRepeat(row, params, identity);
       }
       const receipt = await this.notes.plan({ path, nextContent: edit.content, idempotencyKey: internalKey,
         idempotencyIdentity: identity, expectedBeforeSha256: source.sha256, expectedBindingFingerprint: source.bindingFingerprint,
@@ -511,7 +575,7 @@ export class FilesystemOperonMutations {
   private requirePlan(ref: string) {
     const plan = this.notes.inspect(ref);
     if (plan.projection?.kind !== FILESYSTEM_OPERON_PROJECTION || plan.projection.proof.relocationPart ||
-        !this.notes.ownsFilesystemBinding(plan.bindingFingerprint)) {
+        plan.projection.proof.repeatPart || !this.notes.ownsFilesystemBinding(plan.bindingFingerprint)) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "The filesystem Operon recovery is unknown.");
     }
     return plan;
@@ -519,6 +583,7 @@ export class FilesystemOperonMutations {
 
   recoveryPaths(recoveryRef: string) {
     if (recoveryRef.startsWith(OPERON_RELOCATION_REF)) return this.relocation.paths(recoveryRef);
+    if (recoveryRef.startsWith(OPERON_REPEAT_REF)) return this.repeat.paths(recoveryRef);
     return [this.requirePlan(this.noteRef(recoveryRef)).path];
   }
 
@@ -533,13 +598,14 @@ export class FilesystemOperonMutations {
     if (params.kind) return unsupportedFilesystemMutation("Native task-workflow recoveries require Desktop.");
     const recoveries = this.notes.listPendingOperonPlans().filter(row => {
       const part = this.notes.inspect(row.planRef);
-      return !part.projection?.proof.relocationPart && this.notes.ownsFilesystemBinding(part.bindingFingerprint);
+      return !part.projection?.proof.relocationPart && !part.projection?.proof.repeatPart &&
+        this.notes.ownsFilesystemBinding(part.bindingFingerprint);
     }).map(row => ({
       recoveryRef: RECOVERY_REF + row.operationId, createdAt: row.createdAt,
       mutationKind: String(this.requirePlan(row.planRef).projection!.proof.action),
     }));
     return { ok: true, source: "filesystem", contractVersion: OPERON_CONTRACT_VERSION, stale: false,
-      recoveries: [...recoveries, ...this.relocation.pending()] };
+      recoveries: [...recoveries, ...this.relocation.pending(), ...this.repeat.pending()] };
   }
 
   async recoverMutation(input: unknown) {
@@ -550,6 +616,9 @@ export class FilesystemOperonMutations {
     if (params.recovery.kind !== "developer-api") return unsupportedFilesystemMutation("Native task-workflow recoveries require Desktop.");
     if (params.recoveryRef.startsWith(OPERON_RELOCATION_REF)) {
       return this.relocation.recover(params.recoveryRef, params, journalKey(params.idempotencyKey));
+    }
+    if (params.recoveryRef.startsWith(OPERON_REPEAT_REF)) {
+      return this.repeat.recover(params.recoveryRef, params, journalKey(params.idempotencyKey));
     }
     const ref = this.noteRef(params.recoveryRef);
     const sealed = this.requirePlan(ref);

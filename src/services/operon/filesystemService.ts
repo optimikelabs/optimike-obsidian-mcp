@@ -267,6 +267,8 @@ export class FilesystemOperonService {
     const recentDays = typeof recent === "number" && Number.isFinite(recent) ? Math.max(1, Math.min(7, Math.round(recent))) : 3;
     return { snapshot, configuration, provenance, invalidFrontmatter, sourceDigests, unsupportedSchedules, recentDays, legacyWithoutPipelines, cacheChangedDuringRead,
       periodicSettings: { ...settings, ...taskCreation },
+      repeatPosition: object(object(data?.automation).taskAutomationPolicy).newOccurrencePosition ??
+        object(data?.automation).newOccurrencePosition ?? settings.newOccurrencePosition,
       filePipelineRouting: Array.isArray(locations) && locations.length > 0,
       extraCreationRules: (taskCreation.assigneesRequired ?? settings.assigneesRequired) === true ||
         Boolean(taskCreation.defaultInlineTaskTemplateId ?? settings.defaultInlineTaskTemplateId) ||
