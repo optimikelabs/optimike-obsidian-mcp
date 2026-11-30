@@ -15,6 +15,7 @@
  * the closest by content wins. A version that is only the merge of two versions
  * already replayed adds nothing and is skipped.
  */
+import { parseDocument } from "yaml";
 import { counts, lineDistance, replayMerge, splitLines, merge3, type ReplayConflict } from "./merge3.js";
 import { anchoredCount, insertedPlaces, insertionIndex, linesOf, mapAnchored, normalizeText, placeCount, placeIntact, placeOfAnchored,
   totalCount, type Anchored, type MissingOccurrence, type Place } from "./serverContent.js";
@@ -101,6 +102,8 @@ export type Detection = {
   extraMerges?: Array<{ base: string; theirs: string }>;
   /** Server-written occurrences no longer at their place, to restore in the proposal. */
   serverMissing?: MissingOccurrence[];
+  /** Frontmatter lines written by the server and missing from the head, to restore by key. */
+  serverMissingFrontmatter?: Array<{ line: string; count: number }>;
   /** Conflict copies set aside by Sync, to merge into the proposal. */
   copyMerges?: Array<{ base: string; theirs: string }>;
   /** Lines that may legitimately occur several times (see detectOverwrites). */
@@ -633,7 +636,9 @@ function detectNormalized(input: DetectionInput): Detection {
     if (diverged.missingLines.length || diverged.revivedLines.length) findings.push(diverged);
   }
   const serverMissing: MissingOccurrence[] = [];
-  const watched = serverContentWatch(input, head, copies, isManaged, serverMissing);
+  const serverMissingFrontmatter: Array<{ line: string; count: number }> = [];
+  const watched = [...serverContentWatch(input, head, copies, isManaged, serverMissing),
+    ...frontmatterWatch(input, head, copies, isManaged, serverMissingFrontmatter)];
   findings.push(...restoredAfterDelete(input, group, isManaged));
   // Another reading of the same server line follows the server-content verdict: once the history proves a
   // person edited the line, that reading goes to the digest too. Anything else it cites stays an alert.
@@ -645,7 +650,7 @@ function detectNormalized(input: DetectionInput): Detection {
       f.missingLines.every(line => digestLines.has(line) && !alertLines.has(line))) f.severity = "digest";
   }
   findings.push(...watched);
-  return { findings, head, expected, conflicts, bases, trace, extraMerges, copyMerges, repeatable, serverMissing, publishedOperations: published };
+  return { findings, head, expected, conflicts, bases, trace, extraMerges, copyMerges, repeatable, serverMissing, serverMissingFrontmatter, publishedOperations: published };
 }
 
 /**
@@ -668,7 +673,9 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
   const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= input.unpublishedBeforeMs)
     .sort((a, b) => a.committedAtMs - b.committedAtMs);
   if (!writes.length) return [];
-  const content = (line: string) => Boolean(line.trim()) && line !== "---" && !isManaged(line);
+  // Frontmatter lines are followed by key, not by place (see frontmatterWatch).
+  const content = (line: string, index: number, lines: readonly string[]) => Boolean(line.trim()) && line !== "---" &&
+    !isManaged(line) && !inFrontmatter(lines, index);
   const servers = input.serverDevices;
   const versions = [...input.versions].sort((a, b) => a.uid - b.uid).filter(usable);
   const copyTexts = copies.flatMap(c => [c.localText, ...c.versions.filter(usable).slice(-1).map(v => v.text)])
@@ -689,7 +696,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
   // the result of a write, then the bytes the next write started from (others' changes), and so on to
   // the head. Places of the same run merge.
   type Tracked = { line: string; a: Anchored; place: Place; from: number; inserted: number; expected: number; held: number;
-    deficits: Array<{ writeId: string; n: number }>; released: boolean; writers: string[] };
+    deficits: Array<{ writeId: string; n: number }>; released: boolean; writers: string[]; unverifiable?: boolean };
   // A loss belongs to the write that inserted the line there (the latest one when several did): its
   // receipt is the one whose content went missing.
   const tracked: Tracked[] = [];
@@ -711,10 +718,24 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
         if (seen < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - seen });
         else if (seen > t.expected) heal(t, seen - t.expected);
         t.expected = seen;
+      } else {
+        // Both neighbours are gone from the bytes this write started from: count the line anywhere there.
+        const anywhere = totalCount(w.beforeText!, t.line);
+        if (anywhere < t.expected) {
+          t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - anywhere });
+          t.expected = anywhere;
+        }
       }
       // This write's own change at that place is governed.
       const next = seenAt ? mapAnchored(w.beforeText!, w.afterText!, seenAt, t.place) : mapAnchored(cur, w.afterText!, t.a, t.place);
-      if (!next) { t.released = true; continue; }
+      if (!next) {
+        // The place cannot be followed further. Only a governed removal of the line ends it quietly;
+        // otherwise its losses are still reported, or the place is reported as not verifiable.
+        const removed = totalCount(w.afterText!, t.line) < totalCount(w.beforeText!, t.line);
+        if (!removed && !t.deficits.some(d => d.n > 0) && t.expected > 0) t.unverifiable = true;
+        t.released = true;
+        continue;
+      }
       t.a = next;
       t.expected = anchoredCount(w.afterText!, next);
     }
@@ -735,7 +756,26 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
 
   const last = writes.at(-1)!;
   for (const t of tracked) {
-    if (t.released) continue;
+    if (t.released) {
+      // A place that could not be followed to the head: its losses so far, or a "not verifiable" finding.
+      if (t.unverifiable) {
+        finding(t.writers.at(-1)!, `place\u0000${t.line}`, () => ({ kind: "check_unverified", path: input.path, operationId: t.writers.at(-1)!,
+          missingLines: [], revivedLines: [], certainty: "unknown", severity: "alert", reason: "place_not_found" })).missingLines.push(t.line);
+        continue;
+      }
+      const lostEarlier = t.deficits.filter(d => d.n > 0);
+      const keyEarlier = valueKey(t.line);
+      if (!lostEarlier.length || (keyEarlier && !linesOf(last.afterText!).includes(t.line) &&
+        linesOf(last.afterText!).some(l => l !== t.line && valueKey(l) === keyEarlier))) continue;
+      const total = lostEarlier.reduce((n, d) => n + d.n, 0);
+      missingOut.push({ line: t.line, place: t.place, count: total, need: total, writeId: lostEarlier[0].writeId });
+      for (const d of lostEarlier) {
+        const f = finding(d.writeId, `alert\u0000${t.held > t.inserted}`, () => base(d.writeId,
+          t.held > t.inserted ? { reason: "ambiguous_occurrence" } : {}));
+        for (let n = 0; n < d.n; n++) f.missingLines.push(t.line);
+      }
+      continue;
+    }
     const line = t.line;
     const first = writes[t.from];
     // The place as the server last left it, for the repair and for reading other texts.
@@ -967,6 +1007,107 @@ function restoredAfterDelete(input: DetectionInput, group: HistoryVersion[], isM
 
 const RESTORE_WINDOW_MS = 60_000;
 
+/** Whether line `index` of `lines` is inside the leading frontmatter block. */
+function inFrontmatter(lines: readonly string[], index: number): boolean {
+  if (lines[0] !== "---" || index < 1) return false;
+  const end = lines.indexOf("---", 1);
+  return end > 0 && index < end;
+}
+
+/** Whether the leading frontmatter of `text` is not valid YAML (duplicated key, syntax error). */
+function invalidFrontmatter(text: string): boolean {
+  const lines = text.replace(/^\uFEFF/u, "").split(/\r?\n/u);
+  if (lines[0] !== "---") return false;
+  const end = lines.indexOf("---", 1);
+  if (end < 0) return false;
+  try {
+    return parseDocument(lines.slice(1, end).join("\n"), { uniqueKeys: true }).errors.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Frontmatter written by the server is checked by key and value, in any order: a plugin that sorts the
+ * keys moves lines without losing anything. Each frontmatter line a governed write added must still be
+ * in the frontmatter of the next write's starting bytes and of the head (or of a conflict copy), unless
+ * the server itself set that key to another value later. A loss is an alert.
+ */
+function frontmatterWatch(input: DetectionInput, head: HistoryVersion, copies: NonNullable<DetectionInput["conflictCopies"]>,
+  isManaged: (line: string) => boolean, missingOut: Array<{ line: string; count: number }>): Finding[] {
+  const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= input.unpublishedBeforeMs)
+    .sort((a, b) => a.committedAtMs - b.committedAtMs);
+  if (!writes.length) return [];
+  const fm = (text: string): string[] => {
+    const lines = linesOf(text);
+    if (lines[0] !== "---") return [];
+    const end = lines.indexOf("---", 1);
+    return end > 0 ? lines.slice(1, end).filter(l => l.trim() && !isManaged(l)) : [];
+  };
+  const count = (lines: readonly string[], line: string) => lines.reduce((n, l) => n + (l === line ? 1 : 0), 0);
+  type Tracked = { line: string; expected: number; writer: string; deficits: Array<{ writeId: string; n: number }> };
+  const tracked = new Map<string, Tracked>();
+  const heal = (t: Tracked, n: number) => {
+    for (let d = t.deficits.length - 1; d >= 0 && n > 0; d--) {
+      const take = Math.min(n, t.deficits[d].n);
+      t.deficits[d].n -= take;
+      n -= take;
+    }
+  };
+  for (const w of writes) {
+    const before = fm(w.beforeText!);
+    const after = fm(w.afterText!);
+    for (const t of tracked.values()) {
+      const seen = count(before, t.line);
+      if (seen < t.expected) t.deficits.push({ writeId: t.writer, n: t.expected - seen });
+      else if (seen > t.expected) heal(t, seen - t.expected);
+      t.expected = count(after, t.line);
+    }
+    for (const line of new Set(after)) {
+      if (count(after, line) <= count(before, line)) continue;
+      const t = tracked.get(line) ?? { line, expected: 0, writer: w.operationId, deficits: [] };
+      t.writer = w.operationId;
+      t.expected = count(after, line);
+      tracked.set(line, t);
+    }
+  }
+  const last = fm(writes.at(-1)!.afterText!);
+  const inHead = fm(head.text!);
+  const copyFms = copies.flatMap(c => [c.localText, ...c.versions.filter(usable).slice(-1).map(v => v.text)])
+    .filter((t): t is string => t !== null).map(fm);
+  const out: Finding[] = [];
+  const found = new Map<string, Finding>();
+  const finding = (writeId: string, reason: string | undefined) => {
+    const id = `${writeId}\u0000${reason ?? ""}`;
+    let f = found.get(id);
+    if (!f) {
+      f = { kind: "server_content_missing", path: input.path, operationId: writeId, lostDevice: [...input.serverDevices][0],
+        overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown",
+        severity: "alert", ...(reason ? { reason } : {}) };
+      found.set(id, f);
+      out.push(f);
+    }
+    return f;
+  };
+  for (const t of tracked.values()) {
+    const have = count(inHead, t.line);
+    if (have < t.expected) t.deficits.push({ writeId: t.writer, n: t.expected - have });
+    else heal(t, have - t.expected);
+    // The server set this key to another value later: superseded.
+    const key = valueKey(t.line);
+    if (key && !/^\s/u.test(t.line) && !last.includes(t.line) && last.some(l => l !== t.line && !/^\s/u.test(l) && valueKey(l) === key)) continue;
+    let open = t.deficits.reduce((n, d) => n + d.n, 0);
+    if (!open) continue;
+    const kept = Math.min(open, Math.max(0, ...copyFms.map(c => count(c, t.line) - have)));
+    for (let n = 0; n < kept; n++) finding(t.writer, "kept_in_conflict_copy").missingLines.push(t.line);
+    open -= kept;
+    if (!open) continue;
+    for (let n = 0; n < open; n++) finding(t.writer, undefined).missingLines.push(t.line);
+    missingOut.push({ line: t.line, count: open });
+  }
+  return out;
+}
+
 export type RepairProposal = {
   path: string;
   headUid: number;
@@ -986,6 +1127,11 @@ export function prepareRepair(original: DetectionInput, detection: Detection): R
   const proposal = prepareNormalized(normalizeInput(original), detection);
   const raw = original.versions.find(v => v.uid === proposal?.headUid)?.text;
   if (!proposal || !raw) return proposal;
+  // A proposal whose frontmatter is not valid YAML (a duplicated key, say) is not offered: the finding
+  // stays, without a repair. A head that was already invalid does not block it.
+  if (proposal.text && invalidFrontmatter(proposal.text) && !invalidFrontmatter(raw)) {
+    return { ...proposal, status: "unverified", text: "", unresolved: proposal.unresolved + 1 };
+  }
   let text = raw.includes("\r\n") ? proposal.text.replace(/\r?\n/gu, "\r\n") : proposal.text;
   if (raw.startsWith("\uFEFF") && !text.startsWith("\uFEFF")) text = "\uFEFF" + text;
   return { ...proposal, text };
@@ -1045,13 +1191,32 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
       return true;
     }).join("\n");
   }
+  // Frontmatter values the server wrote go back under their key (replacing the value that took their
+  // place), other frontmatter lines before the closing marker.
+  for (const m of detection.serverMissingFrontmatter ?? []) {
+    const lines = splitLines(text);
+    const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+    if (end < 0) { text = ["---", ...Array(m.count).fill(m.line), "---", ...lines].join("\n"); continue; }
+    const key = valueKey(m.line);
+    const at = key && !/^\s/u.test(m.line) ? lines.slice(1, end).findIndex(l => !/^\s/u.test(l) && valueKey(l) === key) : -1;
+    if (at >= 0) lines[at + 1] = m.line;
+    else lines.splice(end, 0, ...Array(m.count).fill(m.line));
+    text = lines.join("\n");
+  }
   // Server occurrences lost at their place go back there.
   for (const m of detection.serverMissing ?? []) {
     const lines = splitLines(text);
     // A proposal rebuilt by the replay may already hold the line elsewhere: do not add it twice.
     if (!serverOnly && !detection.repeatable?.has(m.line) && lines.includes(m.line)) continue;
     const at = insertionIndex(text, m.place);
-    if (at === undefined) { text = [...lines, ...Array(m.count).fill(m.line)].join("\n"); continue; }
+    if (at === undefined) {
+      // The place is gone: the lines go at the end, and the proposal needs a person to place them.
+      const end = lines.at(-1) === "" ? lines.length - 1 : lines.length;
+      lines.splice(end, 0, ...Array(m.count).fill(m.line));
+      text = lines.join("\n");
+      extraUnresolved++;
+      continue;
+    }
     const add = Math.max(0, Math.min(m.count, m.need - (placeCount(text, m.place) ?? 0)));
     if (add) { lines.splice(at, 0, ...Array(add).fill(m.line)); text = lines.join("\n"); }
   }

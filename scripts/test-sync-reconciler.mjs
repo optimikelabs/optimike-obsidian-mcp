@@ -498,6 +498,54 @@ const detect = (versions, ledger, extra = {}) => {
   assert.deepEqual(quiet(pre, ins(pre, "## B", R), ins(ins(pre, "## B", R), "## C", "Note de k.")), []);
 }
 
+// Fourth counter-review (v4). W11, W13: a person rewrote both neighbours of a server line before receiving
+// it, then the server wrote again in the note: the loss is an alert, never silence. W3: frontmatter keys
+// sorted by a plugin while the server set a value; W3b: sorted after receiving it (no loss). W10: the
+// place is gone, the proposal needs a person.
+{
+  const K = "phone-k";
+  const T = 14_000_000;
+  const J = (...xs) => xs.join("\n") + "\n";
+  const runW = (versions, ledger) => {
+    const input = { path: "note.md", versions, ledger, serverDevices: new Set([SERVER]), deltaMs: 12_000, unpublishedBeforeMs: Number.MAX_SAFE_INTEGER,
+      managedKeys: ["created_at", "updated_at"] };
+    const detection = detectOverwrites(input);
+    return { detection, repair: prepareRepair(input, detection) };
+  };
+  const alertOn = (d, line) => d.findings.some(f => (f.severity ?? "alert") === "alert" && f.missingLines.includes(line));
+  const b = J("# N", "", "## A", "alpha", "omega", "", "## C", "gamma");
+  const a1 = J("# N", "", "## A", "alpha", "Ligne S1.", "omega", "", "## C", "gamma");
+  const hk = J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", "gamma");
+  const a2 = J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", "Seconde serveur.", "gamma");
+  const w11 = runW([version(K, T, b), version(SERVER, T + 31_000, a1), version(K, T + 80_000, hk), version(SERVER, T + 101_000, a2)],
+    [write("w11a", b, a1, T + 30_000), write("w11b", hk, a2, T + 100_000)]);
+  assert.ok(alertOn(w11.detection, "Ligne S1."), "W11");
+  const p = J("# N", "", "## A", "para un", "para deux", "", "## C", "gamma");
+  const p1 = J("# N", "", "## A", "para un", "Ligne S1.", "para deux", "", "## C", "gamma");
+  const pk = J("# N", "", "## A", "Paragraphe réécrit par k.", "", "## C", "gamma");
+  const p2 = J("# N", "", "## A", "Paragraphe réécrit par k.", "", "## C", "Seconde serveur.", "gamma");
+  const w13 = runW([version(K, T, p), version(SERVER, T + 31_000, p1), version(K, T + 80_000, pk), version(SERVER, T + 101_000, p2)],
+    [write("w13a", p, p1, T + 30_000), write("w13b", pk, p2, T + 100_000)]);
+  assert.ok(alertOn(w13.detection, "Ligne S1."), "W13");
+  const fmBase = "---\nstatut: actif\npriorite: 2\ntags:\n  - projet\n---\n# N\n\n## B\nbeta\n";
+  const fmServer = fmBase.replace("statut: actif", "statut: clos");
+  const w3 = runW([version(K, T, fmBase), version(SERVER, T + 31_000, fmServer),
+    version(K, T + 80_000, "---\npriorite: 2\nstatut: actif\ntags:\n  - projet\n---\n# N\n\n## B\nbeta\n")], [write("w3", fmBase, fmServer, T + 30_000)]);
+  assert.ok(alertOn(w3.detection, "statut: clos"), "W3");
+  assert.equal(w3.repair.text.split("\n").filter(l => l.startsWith("statut:")).length, 1, "W3 repair has one statut key");
+  const w3b = runW([version(K, T, fmBase), version(SERVER, T + 31_000, fmServer),
+    version(K, T + 80_000, "---\npriorite: 2\nstatut: clos\ntags:\n  - projet\n---\n# N\n\n## B\nbeta\n")], [write("w3b", fmBase, fmServer, T + 30_000)]);
+  assert.deepEqual(w3b.detection.findings, [], "W3b");
+  const w10 = runW([version(K, T, b), version(SERVER, T + 31_000, a1), version(K, T + 80_000, hk)], [write("w10", b, a1, T + 30_000)]);
+  assert.ok(alertOn(w10.detection, "Ligne S1."), "W10");
+  assert.equal(w10.repair.status, "conflict", "W10 repair needs a person");
+  assert.ok(w10.repair.text.endsWith("Ligne S1.\n"), "W10 repair keeps a final newline");
+  // A repair whose frontmatter would carry a duplicated key is not offered.
+  const dup = runW([version(K, T, fmBase), version(SERVER, T + 31_000, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n")),
+    version(K, T + 80_000, fmBase)], [write("dup", fmBase, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n"), T + 30_000)]);
+  assert.ok(!dup.repair || dup.repair.status === "unverified" || dup.repair.text.split("\n").filter(l => l.startsWith("statut:")).length <= 1);
+}
+
 // banc-285, v2 run 6 cmp-1: a mangled merge moved the server's line under a duplicated "## B" heading.
 // It is between its neighbours, but no longer in its section: it is reported.
 {

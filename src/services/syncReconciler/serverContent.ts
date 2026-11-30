@@ -277,14 +277,15 @@ export type InsertedPlace = { place: Place; gap: number; anchors: Anchored; inse
  * Places where one governed write inserted content lines, with the number it inserted there and the
  * number its result holds there. Undefined when the two texts are too different to align.
  */
-export function insertedPlaces(beforeText: string, afterText: string, isContent: (line: string) => boolean): InsertedPlace[] | undefined {
+export function insertedPlaces(beforeText: string, afterText: string,
+  isContent: (line: string, index: number, lines: readonly string[]) => boolean): InsertedPlace[] | undefined {
   const after = linesOf(afterText);
   const map = alignment(beforeText, afterText);
   if (!map) return undefined;
   const kept = new Set(map.values());
   const out: InsertedPlace[] = [];
   after.forEach((line, index) => {
-    if (kept.has(index) || !isContent(line)) return;
+    if (kept.has(index) || !isContent(line, index, after)) return;
     const gap = skeleton(afterText, line).gapOfIndex.get(index) ?? 0;
     const same = out.find(p => p.place.line === line && p.gap === gap);
     if (same) { same.inserted++; return; }

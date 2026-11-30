@@ -694,9 +694,15 @@ detects both cases after the fact. It never applies a repair.
     of each server write, the bytes the next write started from (others'
     changes), and the head. When a neighbour changed, the run next to the other
     one is the place; when both changed, the unique neighbours found in the
-    server's bytes locate it again. A place that can no longer be located is
+    server's bytes locate it again. When the place is gone between two server
+    writes, the line is counted anywhere in the next write's starting bytes, and
+    a shortfall is a loss. A place that can no longer be located otherwise is
     reported as `check_unverified` with `reason: "place_not_found"`, never as
-    present.
+    present; only a governed write that removes the line ends it quietly.
+  - Frontmatter lines are checked by key and value, in any order: a plugin that
+    sorts the keys loses nothing. A frontmatter line the server wrote must stay
+    in the frontmatter of the next write's starting bytes and of the head (or a
+    conflict copy), unless the server set that key to another value later.
   - The expected number at a place is every occurrence the server's bytes hold
     there, not only the ones it inserted: a copy that was already there cannot
     stand in for a lost one. Between two server writes, the next write must
@@ -749,9 +755,15 @@ detects both cases after the fact. It never applies a repair.
 - **Proposal.** The rebuilt document with the head's managed dates. A line
   that is not repeatable appears once. Pending conflict copies are merged in.
   When only server content is missing, the proposal is the head with the lost
-  lines put back at their place. For a note deleted or moved right after a
-  server write, the proposal is the content the server last wrote, as a
-  `conflict`.
+  lines put back at their place; a frontmatter value goes back under its key,
+  replacing the value that took its place. When the place is gone, the lines
+  go at the end of the note and the proposal is a `conflict` (a person places
+  them). A proposal whose frontmatter would not be valid YAML (a duplicated
+  key) is not offered: the finding stays, as `unverified`, without a repair.
+  For a note deleted or moved right after a server write, the proposal is the
+  content the server last wrote, as a `conflict`. A task a person changed
+  while the server changed it too can appear twice in a proposal (both
+  versions): read it before applying.
 - **Cost.** Detection runs in a worker thread with a 60 s budget and a 512 MB
   heap, so a check never blocks the MCP event loop and a large note cannot
   exhaust the server's memory. Measured on a synthetic daily note: 0.4 s for

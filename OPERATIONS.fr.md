@@ -687,9 +687,19 @@ après coup. Il n'applique jamais de réparation.
     résultat de chaque écriture du serveur, les octets dont part l'écriture
     suivante (les changements des autres), puis la tête. Quand une voisine a
     changé, la série collée à l'autre est la place ; quand les deux ont changé,
-    les voisines uniques trouvées dans les octets du serveur la retrouvent. Une
-    place introuvable est signalée `check_unverified` avec
-    `reason: "place_not_found"`, jamais comme présente.
+    les voisines uniques trouvées dans les octets du serveur la retrouvent.
+    Quand la place disparaît entre deux écritures du serveur, la ligne est
+    comptée partout dans les octets dont part l'écriture suivante, et un manque
+    est une perte. Une place introuvable autrement est signalée
+    `check_unverified` avec `reason: "place_not_found"`, jamais comme
+    présente ; seule une écriture gouvernée qui retire la ligne y met fin sans
+    constat.
+  - Les lignes du frontmatter sont vérifiées par clé et par valeur, dans
+    n'importe quel ordre : un plugin qui trie les clés ne perd rien. Une ligne
+    de frontmatter écrite par le serveur doit rester dans le frontmatter des
+    octets dont part l'écriture suivante et dans celui de la tête (ou d'une
+    copie de conflit), sauf si le serveur a ensuite donné une autre valeur à
+    cette clé.
   - Le nombre attendu à une place est le nombre d'occurrences que les octets du
     serveur y contiennent, pas seulement celles qu'il a insérées : une copie
     déjà présente ne peut pas remplacer une occurrence perdue. Entre deux
@@ -748,9 +758,17 @@ après coup. Il n'applique jamais de réparation.
 - **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
   Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
   attente y sont fusionnées. Quand seul du contenu du serveur manque, la
-  proposition est la tête avec les lignes perdues remises à leur place. Pour
-  une note supprimée ou déplacée juste après une écriture du serveur, la
-  proposition est le dernier contenu écrit par le serveur, en `conflict`.
+  proposition est la tête avec les lignes perdues remises à leur place ; une
+  valeur de frontmatter revient sous sa clé, à la place de la valeur qui
+  l'avait remplacée. Quand la place a disparu, les lignes vont en fin de note
+  et la proposition est un `conflict` : une personne les place. Une
+  proposition dont le frontmatter ne serait pas un YAML valide (clé en double)
+  n'est pas proposée : le constat reste, en `unverified`, sans réparation.
+  Pour une note supprimée ou déplacée juste après une écriture du serveur, la
+  proposition est le dernier contenu écrit par le serveur, en `conflict`. Une
+  tâche qu'une personne a changée pendant que le serveur la changeait aussi
+  peut figurer deux fois dans une proposition (les deux versions) : la relire
+  avant de l'appliquer.
 - **Coût.** La détection tourne dans un worker avec un budget de 60 s et un tas
   de 512 Mo : un contrôle ne bloque jamais la boucle d'événements MCP, et une
   grosse note ne peut pas épuiser la mémoire du serveur. Mesuré sur une note
