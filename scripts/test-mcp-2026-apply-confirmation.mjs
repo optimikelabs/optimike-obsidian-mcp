@@ -52,7 +52,7 @@ const bridge = createServer(async (req, res) => {
       json(res, 200, {
         ok: true,
         contractVersion: 1,
-        plugin: { id: "obsidian-atomic-write-bridge", version: "0.8.4" },
+        plugin: { id: "obsidian-atomic-write-bridge", version: "0.10.1" },
         backend: {
           kind: "obsidian-vault-process",
           bindingFingerprint: binding,

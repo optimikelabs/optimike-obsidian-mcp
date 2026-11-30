@@ -33,8 +33,11 @@ protégées ; les exemples placés dans un bloc de code fenced restent du texte.
 
 ## Représentation du texte et protection des tâches
 
-Les fins de ligne LF, CRLF et mixtes sont supportées. Un CR nu ou un BOM UTF-8
-est refusé fail-closed avant le plan. Les offsets publics et les comptes de
+Les fins de ligne LF, CRLF et mixtes sont supportées. Un CR nu est refusé avant
+le plan. Le patch conserve un BOM UTF-8 existant et refuse d’en ajouter un.
+Le plan exige Atomic Write Bridge 0.10.1 ou plus récent. Une note avec BOM qui
+nécessite une date de création doit être datée dans Obsidian avant le plan.
+Les offsets publics et les comptes de
 caractères protégés utilisent des unités de code UTF-16 JavaScript ; les
 limites d’admission en octets utilisent des octets UTF-8.
 

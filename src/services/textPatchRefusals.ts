@@ -34,7 +34,7 @@ export const TEXT_PATCH_REFUSAL_MESSAGES = {
     "The note exceeds the text patch size limit. Use obsidian_note_replace_plan for this note.",
   // Also raised by the governed note replace runtime: keep these neutral.
   markdown_bom_unsupported:
-    "The note starts with a UTF-8 byte order mark, which governed writes do not support. Ask the vault owner to remove it.",
+    "This write would add a UTF-8 byte order mark. Use the existing note’s encoding and omit the new mark.",
   markdown_line_ending_unsupported:
     "The note uses bare carriage-return line endings, which governed writes do not support. Ask the vault owner to normalize them.",
 } as const;

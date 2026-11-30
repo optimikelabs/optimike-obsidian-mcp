@@ -224,6 +224,15 @@ assert.equal(capability(projectCapabilityManifest(input({ profile: "standard" })
 const standard = projectCapabilityManifest(input({ profile: "standard" }));
 assert.equal(capability(standard, "governed-note-write").state, "ready");
 assert.equal(capability(standard, "governed-frontmatter-write").state, "ready");
+const beforeBomSupport = projectCapabilityManifest(input({
+  profile: "standard",
+  atomicWrite: { state: "ready", value: { ...atomicReady, plugin: { ...atomicReady.plugin, version: "0.10.0" } } },
+}));
+for (const id of ["governed-note-write", "governed-frontmatter-write"]) {
+  assert.equal(capability(beforeBomSupport, id).reasonCode, "note_write_bridge_upgrade_required");
+  assert.equal(capability(beforeBomSupport, id).nextAction, "update_bridge_contract");
+}
+assert.equal(capability(beforeBomSupport, "governed-note-create").available, true);
 assert.equal(capability(standard, "governed-canvas-write").state, "hidden");
 assert.equal(capability(standard, "governed-canvas-write").available, true);
 assert.equal(capability(standard, "governed-canvas-write").authorized, true);

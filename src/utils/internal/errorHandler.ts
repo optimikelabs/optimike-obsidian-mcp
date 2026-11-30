@@ -492,6 +492,8 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "date_preparation_fdm_pending",
   "date_preparation_not_started",
   "note_replace_base_changed",
+  "note_write_bridge_upgrade_required",
+  "markdown_bom_base_projection_unsupported",
   "note_replace_date_preparation_required",
   "note_replace_date_preparation_locked",
   "effect_attempt_limit_reached",
@@ -740,6 +742,10 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
+  if (reasonCode === "note_write_bridge_upgrade_required")
+    return "Mettez à jour Atomic Write Bridge vers la version 0.10.1 ou plus récente avant de relancer le plan. Cette version vérifie les octets UTF-8 de la note, BOM compris.";
+  if (reasonCode === "markdown_bom_base_projection_unsupported")
+    return "Governed Base row patches do not support notes with a UTF-8 byte order mark.";
   if (reasonCode === "note_replace_base_changed")
     return "La note a changé depuis la lecture initiale. Relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
   if (reasonCode === "note_replace_date_preparation_required")

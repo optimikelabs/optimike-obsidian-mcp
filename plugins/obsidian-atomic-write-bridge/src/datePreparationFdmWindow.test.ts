@@ -45,7 +45,7 @@ function fixture(windowMs = 20_000, timeoutMs = 55_000) {
     }
   };
   const app: any = {
-    vault: { getAbstractFileByPath: () => file, read: async () => content },
+    vault: { getAbstractFileByPath: () => file, readBinary: async () => Uint8Array.from(Buffer.from(content, "utf8")).buffer },
     plugins: { getPlugin: (id: string) => id === "frontmatter-date-manager" ? fdm : undefined },
     workspace: { activeLeaf: null, getLeaf: () => ({ openFile: async () => undefined, detach() {} }), getActiveFile: () => file,
       setActiveLeaf(value: any) { this.activeLeaf = value; } },

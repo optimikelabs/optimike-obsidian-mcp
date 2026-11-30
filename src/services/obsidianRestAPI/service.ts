@@ -706,12 +706,14 @@ export class ObsidianRestApiService {
     filePath: string,
     format: "markdown" | "json" = "markdown",
     context: RequestContext,
+    options?: { preserveBom?: boolean },
   ): Promise<string | NoteJson> {
     return vaultMethods.getFileContent(
       this._request.bind(this),
       filePath,
       format,
       context,
+      options,
     );
   }
 

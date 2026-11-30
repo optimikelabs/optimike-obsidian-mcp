@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.23.2] - 2026-11-30
 
-Update the MCP server and Bridge bundle together. This release includes Bases Bridge 1.3.2, Atomic Write Bridge 0.10.0 and Operon Bridge 0.9.9. See the [English](docs/releases/3.23.2.md) and [French](docs/releases/3.23.2.fr.md) release notes.
+Update the MCP server and reinstall the Bridge bundle. This release includes Bases Bridge 1.3.2, Atomic Write Bridge 0.10.1 and Operon Bridge 0.9.9. See the [English](docs/releases/3.23.2.md) and [French](docs/releases/3.23.2.fr.md) release notes.
 
 ### Fixed
 
+- For notes with a UTF-8 BOM, live note reads now return the leading U+FEFF in `content` and a different `sha256` that includes those bytes. Re-read these notes before reusing a stored hash. Whole-note replacement accepts the BOM from the read, and governed text and frontmatter patches preserve it. Install Atomic Write Bridge 0.10.1 or later with the MCP server for these three write paths. (PR #284)
+- Governed note replacement and text and frontmatter patches preserve uniform CRLF in native YAML, including on notes without a BOM. (PR #284)
+- Governed note writes with an older Atomic Write Bridge report `note_write_bridge_upgrade_required` (PR #284).
 - Live JSON note reads and frontmatter key reads use the YAML from the same Local REST response when cached properties disagree. They signal affected keys with `metadataCacheStale` and require no additional REST request (#230, PR #232).
 - Whole-note replacement can now refuse edits that arrive between the caller's source read and plan creation. Pass the new `sha256` from `obsidian_read_note` as `expectedBeforeSha256` to `obsidian_note_replace_plan`. A stale base or required date preparation refuses without writing or sealing a plan. Apply still compares the sealed hash at the write boundary (#221, PR #223).
 - `bases_query` rejects unsupported request filter nodes before selecting rows and reports their position. A bare string yields `VALIDATION_ERROR`. Bases Bridge 1.3.2 applies property tables with the same operators as the headless scanner. Upgrade the Bridge to use property tables over REST (#211, PR #234).

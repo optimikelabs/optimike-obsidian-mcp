@@ -144,9 +144,10 @@ export function resolveModifiedTimeSettlement(
 
   const expectedLines = expectedContent.split("\n");
   const observedLines = observedContent.split("\n");
+  const opening = lineWithoutCarriageReturn(expectedLines[0] ?? "");
   if (
-    lineWithoutCarriageReturn(expectedLines[0] ?? "") !== "---" ||
-    lineWithoutCarriageReturn(observedLines[0] ?? "") !== "---"
+    !/^\uFEFF?---$/u.test(opening) ||
+    opening !== lineWithoutCarriageReturn(observedLines[0] ?? "")
   ) {
     return undefined;
   }

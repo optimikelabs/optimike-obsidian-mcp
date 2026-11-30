@@ -30,7 +30,7 @@ test("date preparation: a revoked attempt opens no leaf and runs no command; a l
   const fdm = { settings: { enableAutoUpdate: true, enableCreateTime: true, headerCreated: "création",
     headerUpdated: "modification", dateFormat: "yyyy-MM-dd'T'HH:mm" } };
   const app: any = {
-    vault: { getAbstractFileByPath: () => file, read: async () => content },
+    vault: { getAbstractFileByPath: () => file, readBinary: async () => Uint8Array.from(Buffer.from(content, "utf8")).buffer },
     plugins: { getPlugin: (id: string) => id === "frontmatter-date-manager" ? fdm : undefined },
     workspace: { activeLeaf: null, getLeaf: () => ({ openFile: async () => { opens++; }, detach() {} }), getActiveFile: () => file,
       setActiveLeaf(value: any) { this.activeLeaf = value; } },
@@ -115,7 +115,8 @@ test("notes/cas admits the token inside vault.process; revocation before the cal
     plugins: { plugins: { "obsidian-local-rest-api": { getPublicApi: () => api } }, getPlugin: () => null },
     vault: {
       getAbstractFileByPath: () => file,
-      read: async () => content,
+      read: async () => content.replace(/^\uFEFF/u, ""),
+      readBinary: async () => Uint8Array.from(Buffer.from(content, "utf8")).buffer,
       process: async (_file: unknown, fn: (value: string) => string) => {
         if (beforeCallback) { const hook = beforeCallback; beforeCallback = undefined; await hook(); }
         content = fn(content);
@@ -148,6 +149,21 @@ test("notes/cas admits the token inside vault.process; revocation before the cal
   const legacyCas = await cas(undefined, "avant\n");
   assert.equal(legacyCas.code, 200);
   assert.equal(LegacyCas.safeParse(legacyCas.payload).success, true);
+
+  // Desktop decodes Vault.read as text, while Vault.process sees the BOM.
+  content = "\uFEFFavant\r\n";
+  const bomRead = await invoke("POST", "/notes/read", { contractVersion: 1, path: "Note.md" });
+  assert.equal(bomRead.code, 200);
+  assert.equal(bomRead.payload.content, content);
+  assert.equal(bomRead.payload.sha256, sha256(content));
+  assert.equal(bomRead.payload.size, Buffer.byteLength(content));
+  const bomWrite = await invoke("POST", "/notes/cas", {
+    contractVersion: 1, path: "Note.md", bindingFingerprint: "b".repeat(64),
+    expectedSha256: bomRead.payload.sha256, nextContent: "avant\n",
+  });
+  assert.equal(bomWrite.code, 200);
+  assert.equal(bomWrite.payload.beforeSha256, bomRead.payload.sha256);
+  assert.equal(content, "avant\n");
 
   // The request is inside vault.process, before the callback: the revocation wins.
   const held = token();
