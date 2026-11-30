@@ -202,6 +202,9 @@ try {
         dims: 1024,
         max_tokens: 32768,
       }),
+      // The legacy reader skips null and malformed appends for the active model.
+      '"embedding_models:ollama#qwen": null',
+      '"embedding_models:ollama#qwen":',
     ].join(",\n"),
     "utf8",
   );
