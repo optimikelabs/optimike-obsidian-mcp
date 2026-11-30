@@ -9,6 +9,11 @@ import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 
 const rest = createServer((request, response) => {
   requests.push([request.method, request.url, request.headers.accept]);
+  if (request.headers.accept === 'text/markdown') {
+    response.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+    response.end(Buffer.from(rawMarkdown, 'utf8'));
+    return;
+  }
   response.writeHead(200, { 'Content-Type': 'application/vnd.olrapi.note+json' });
   response.end(JSON.stringify(restNote));
 }).listen(0, '127.0.0.1');
@@ -61,6 +66,7 @@ await client.connect(clientTransport);
 
 const requests = [];
 let restNote;
+let rawMarkdown;
 const filePath = 'Test.md';
 const yamlContent = [
   '---',
@@ -88,6 +94,7 @@ function serve(frontmatter, markdown = yamlContent) {
     stat: { ...stat, size: Buffer.byteLength(markdown) },
     tags: ['cached'],
   };
+  rawMarkdown = markdown;
   requests.length = 0;
 }
 
@@ -171,4 +178,18 @@ test('reading YAML template placeholders does not send collection keys to stderr
   assert.equal(result.value, 'draft');
   assert.deepEqual(result.metadataCacheStale, { keys: ['status', 'template'] });
   assert.equal(emitWarning.mock.callCount(), 0);
+});
+
+test('Markdown without optional stats preserves a corroborated BOM and original line endings', async () => {
+  serve(current);
+  rawMarkdown = '\uFEFF' + yamlContent;
+  restNote.stat.size = Buffer.byteLength(rawMarkdown);
+  const note = JSON.parse(await call('obsidian_read_note', { format: 'markdown' }));
+  assert.equal(note.content, rawMarkdown);
+  assert.equal(note.sha256, createHash('sha256').update(rawMarkdown, 'utf8').digest('hex'));
+  assert.equal(Object.hasOwn(note, 'stats'), false);
+  assert.deepEqual(requests, [
+    ['GET', '/vault/Test.md', 'application/vnd.olrapi.note+json'],
+    ['GET', '/vault/Test.md', 'text/markdown'],
+  ]);
 });

@@ -238,6 +238,7 @@ export const processObsidianReadNote = async (
             originalFilePath,
             "json",
             readContext,
+            { preserveBom: true },
           ) as Promise<NoteJson>,
         {
           operationName: "readFileWithRetry",
@@ -321,6 +322,7 @@ export const processObsidianReadNote = async (
                   effectiveFilePath,
                   "json",
                   fallbackContext,
+                  { preserveBom: true },
                 ) as Promise<NoteJson>,
               {
                 operationName: "readFileWithFallbackRetry",
@@ -377,18 +379,6 @@ export const processObsidianReadNote = async (
         // Re-throw errors from the initial read attempt that were not NOT_FOUND
         throw error;
       }
-    }
-
-    // Local REST's JSON projection can omit a UTF-8 BOM. Only fetch raw
-    // bytes when the size suggests it, and corroborate the JSON snapshot
-    // before combining its metadata with bytes from the second response.
-    const markdown = noteJson.content;
-    if (typeof markdown === "string" && noteJson.stat?.size === Buffer.byteLength(markdown, "utf8") + 3) {
-      const bytes = await obsidianService!.getFileBytes(effectiveFilePath, readContext);
-      if (!bytes.equals(Buffer.from("\uFEFF" + markdown, "utf8"))) {
-        throw new McpError(BaseErrorCode.CONFLICT, "The note bytes could not be reconciled with the metadata read.", readContext);
-      }
-      noteJson = { ...noteJson, content: bytes.toString("utf8") };
     }
 
     // --- Step 2: Format the Response ---
