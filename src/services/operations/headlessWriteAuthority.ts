@@ -1,10 +1,9 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { fork } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { HEADLESS_VAULT_LOCK_BUSY, operationDigest } from "./contract.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
 
@@ -22,7 +21,7 @@ function resolveStatePath(target: string): string {
 }
 
 /** Resolve existing ancestors before creating state so a configured junction
- * or symlink cannot place the journal (including before images) in the vault. */
+ * or symlink cannot place authority files in the vault. */
 export function filesystemJournalPath(vaultRoot: string, candidate: string, fallback?: string): string {
   const root = realpathSync.native(vaultRoot);
   const resolved = resolveStatePath(path.resolve(candidate));
@@ -32,90 +31,91 @@ export function filesystemJournalPath(vaultRoot: string, candidate: string, fall
   throw new Error("The headless governed journal must be outside the vault.");
 }
 
-export function filesystemLockDirectory(root: string, bindingFingerprint: string) {
-  // Anchor the lock to the physical vault, even when servers use different
-  // HOME, LOCALAPPDATA, cache paths or profiles. A readonly parent fails closed.
-  return filesystemJournalPath(root, path.join(path.dirname(root), ".optimike-lock-" + bindingFingerprint));
+/** Global within an OS user's state namespace, independently of MCP profiles. */
+export function defaultFilesystemAuthorityStateDirectory() {
+  return path.join(process.env.LOCALAPPDATA || process.env.XDG_STATE_HOME
+    || path.join(os.homedir(), ".local", "state"), "optimike-mcp", "headless");
 }
 
-const held = new AsyncLocalStorage<Map<string, { active: boolean; journal?: string }>>();
+export function filesystemLockDirectory(root: string, binding: string, sharedStateDirectory: string) {
+  return filesystemJournalPath(root, path.join(sharedStateDirectory, "locks", binding));
+}
 
-/** One kernel-owned SQLite lock per physical vault. The lock database is separate
- * from the journal so durable journal commits can run while the lock is held. */
-export class VaultWriteLock {
-  private readonly filename: string;
-  private readonly journal?: string;
+export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
+export type FilesystemWriteWorkerRequest = {
+  module: string;
+  input: unknown;
+  context: FilesystemWriteWorkerContext;
+  lockDirectory: string;
+  waitMs: number;
+};
+export type FilesystemWriteWorkerMessage =
+  | { kind: "locked" }
+  | { kind: "ok"; value: unknown }
+  | { kind: "failure"; code: BaseErrorCode; message: string; details?: Record<string, unknown> };
 
-  constructor(private readonly directory: string, journal?: string) {
-    if (journal) {
-      const canonicalJournal = resolveStatePath(path.resolve(journal));
-      this.journal = process.platform === "win32" ? canonicalJournal.toLowerCase() : canonicalJournal;
-    }
-    this.filename = path.join(directory, "vault.sqlite");
-  }
+const MAX_HOLD_MS = 60_000;
 
-  async run<T>(work: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const journal = this.journal;
-    const inherited = held.getStore()?.get(this.filename);
-    const mismatch = () => new McpError(BaseErrorCode.CONFLICT, "The vault already uses another write journal.",
-      { reasonCode: "headless_vault_journal_mismatch" });
-    if (inherited?.active) {
-      if (journal && inherited.journal !== journal) throw mismatch();
-      return work();
+class VaultWriteLock {
+  constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "module" | "input" | "waitMs">) {}
+
+  /** Trusted handlers run in an owned process and perform effects there. The
+   * kernel lock stays held until the handler finishes or its process exits. */
+  run<T>(handler: URL, input: unknown, { waitMs = 15_000, holdMs = MAX_HOLD_MS } = {}): Promise<T> {
+    if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 15_000
+      || !Number.isSafeInteger(holdMs) || holdMs < 1 || holdMs > MAX_HOLD_MS) {
+      return Promise.reject(new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write lock deadline."));
     }
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    if (path.relative(this.directory, realpathSync.native(this.directory))) {
-      throw new Error("The headless lock directory changed.");
-    }
-    try {
-      const entry = lstatSync(this.filename);
-      if (!entry.isFile() || entry.nlink !== 1) throw new Error("The headless lock is not an ordinary file.");
-    } catch (error) { if (!absent(error)) throw error; }
-    const db = new DatabaseSync(this.filename);
-    const owner = { active: true, journal };
-    try {
-      const deadline = performance.now() + waitMs;
-      const acquire = async () => {
-        for (;;) {
-          try { db.exec("BEGIN IMMEDIATE"); return; } catch (error) {
-            if (((error as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw error;
-            if (performance.now() >= deadline) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
-              "The headless vault lock is busy. No write was started.",
-              { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true });
-            await delay(25);
-          }
-        }
+    const request: FilesystemWriteWorkerRequest = { ...this.request, module: handler.href, input, waitMs };
+    return new Promise<T>((resolve, reject) => {
+      const child = fork(fileURLToPath(new URL("./headlessWriteAuthorityWorker.js", import.meta.url)), [], {
+        execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced",
+      });
+      let result: Exclude<FilesystemWriteWorkerMessage, { kind: "locked" }> | undefined;
+      let expired = false;
+      const expire = () => {
+        expired = true;
+        child.kill("SIGKILL");
       };
-      await acquire();
-      if (journal) {
-        const digest = operationDigest(journal);
-        const hasBinding = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='vault_journal_binding'").get();
-        if (!hasBinding) {
-          db.exec(`CREATE TABLE vault_journal_binding (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL)`);
-          db.prepare("INSERT INTO vault_journal_binding VALUES(1,?)").run(digest);
-          db.exec("COMMIT");
-          await acquire();
+      let deadline = setTimeout(expire, waitMs + 10_000);
+      child.on("message", (incoming: FilesystemWriteWorkerMessage) => {
+        if (expired) return;
+        if (incoming.kind === "locked") {
+          clearTimeout(deadline);
+          deadline = setTimeout(expire, holdMs);
+        } else {
+          result = incoming;
         }
-        if (db.prepare("SELECT digest FROM vault_journal_binding WHERE id=1").get()?.digest !== digest) {
-          throw mismatch();
+      });
+      // close follows exit, or a spawn failure where no process was created.
+      child.on("error", () => {});
+      child.once("close", () => {
+        clearTimeout(deadline);
+        if (expired) {
+          reject(new McpError(BaseErrorCode.TIMEOUT, "The filesystem write worker exceeded its deadline. Consult the operation journal before retrying.",
+            { reasonCode: "headless_vault_lock_expired", retryable: false }));
+        } else if (result?.kind === "ok") {
+          resolve(result.value as T);
+        } else if (result?.kind === "failure") {
+          reject(new McpError(result.code, result.message, result.details));
+        } else {
+          reject(new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem write worker stopped. Consult the operation journal before retrying.",
+            { reasonCode: "headless_vault_lock_worker_stopped", retryable: false }));
         }
-      }
-      const locks = new Map(held.getStore());
-      locks.set(this.filename, owner);
-      return await held.run(locks, work);
-    } finally {
-      owner.active = false;
-      db.close();
-    }
+      });
+      child.send(request, error => { if (error) child.kill("SIGKILL"); });
+    });
   }
 }
 
-/** Construction reads identity only. A consumer must opt in and call the lock explicitly. */
-export function createFilesystemWriteAuthority(vaultRoot: string, stateDirectory: string, overrideJournal?: string) {
+/** Construction reads identity only. All profiles must use the same local
+ * authority directory for a physical vault, even with separate profile state. */
+export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory()) {
   const root = realpathSync.native(vaultRoot);
   const binding = vaultIdentity(root);
-  const journal = filesystemJournalPath(root, overrideJournal ?? path.join(stateDirectory, binding + ".sqlite"));
-  const lock = new VaultWriteLock(filesystemLockDirectory(root, binding), journal);
+  const journal = filesystemJournalPath(root, path.join(sharedStateDirectory, binding + ".sqlite"));
+  const lockDirectory = filesystemLockDirectory(root, binding, sharedStateDirectory);
+  const lock = new VaultWriteLock({ context: { root, binding, journal }, lockDirectory });
   return { root, binding, journal, lock };
 }
 

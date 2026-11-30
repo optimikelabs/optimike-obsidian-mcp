@@ -97,6 +97,32 @@ HEADLESS_SERVER_VAULT=/chemin/vers/vault-dedie-ou-copie npm run snapshot:vault
 
 Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local rapide pour les tests serveur.
 
+### Primitives d'écriture filesystem
+
+La bibliothèque attend son premier consommateur gouverné. Pour chaque coffre
+physique, le verrou et le journal utilisent un dossier d'état local commun aux
+profils et extérieur au coffre. Le dossier par défaut est
+`optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou
+`~/.local/state`. Tous les processus qui gouvernent un même coffre doivent
+utiliser le même dossier d'autorité physique, même si leurs profils ont des
+dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
+Un consommateur qui fournit un dossier explicite doit le partager entre profils.
+
+Un processus dédié détient le verrou pendant 60 secondes au maximum. À
+l'échéance, le superviseur arrête ce processus et attend sa sortie. Si un effet
+a pu commencer, consulter le journal commun avant de relancer. Les effets
+restent dans le processus supervisé et doivent être précédés d'une preuve de
+récupération durable.
+Le verrou reste détenu si le système ne peut pas encore arrêter le processus.
+
+Le fichier SQLite est limité à 8 Mio, auxquels s'ajoute le fichier temporaire
+de rollback de SQLite. Une transaction purge les résultats définitifs de plus
+de 30 jours. Les réservations et tentatives en attente restent disponibles.
+Le journal refuse de nouvelles opérations à sa limite. Il conserve les
+empreintes, horodatages, états et codes de motif. Il exclut les chemins et le
+contenu des notes. Les données de récupération d'un futur consommateur
+nécessiteront un stockage protégé dédié.
+
 ## Fonctions filesystem
 
 Seulement après le palier `headless-guarded`, passer une copie ou un vault dédié en `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.

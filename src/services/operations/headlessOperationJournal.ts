@@ -2,23 +2,31 @@ import { lstatSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import { filesystemJournalPath, type FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
 import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from "./headlessWriteHistory.js";
 
-const foldedPath = (value: string) => normalizeVaultPathIdentity(value).toLowerCase();
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+const DIGEST = /^[a-f0-9]{64}$/u;
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
+
+function journalFull() {
+  return new McpError(BaseErrorCode.CONFLICT, "The headless operation journal reached its 8 MiB limit.",
+    { reasonCode: "headless_operation_journal_full", retryable: false });
+}
 
 export type HeadlessPhase = "planned" | "applying" | "committed" | "conflict" | "rejected" | "abandoned";
-export type HeadlessRow<T> = {
-  id: string; key: string; phase: HeadlessPhase; payload: T; reason?: string; createdAt: string; updatedAt: string;
+export type HeadlessRow = {
+  id: string; key: string; phase: HeadlessPhase; payload: HeadlessProof; reason?: string; createdAt: string; updatedAt: string;
   postflightVerified?: boolean;
 };
 
-/** Durable admission and per-path reservations shared by local filesystem operations. */
-export class HeadlessOperationJournal<T> {
+/** Durable admission and one pending reservation per physical vault. */
+export class HeadlessOperationJournal {
   constructor(private readonly authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">) {}
 
-  transaction<R>(work: (tx: HeadlessJournalTransaction<T>) => R): R {
+  transaction<R>(work: (tx: HeadlessJournalTransaction) => R): R {
     const { root, journal, binding } = this.authority;
     if (filesystemJournalPath(root, journal) !== journal) {
       throw new McpError(BaseErrorCode.CONFLICT, "The headless operation journal path changed.");
@@ -37,11 +45,11 @@ export class HeadlessOperationJournal<T> {
     }
     const db = new DatabaseSync(journal);
     try {
-      db.exec(`
-        PRAGMA busy_timeout = 5000;
-        PRAGMA synchronous = FULL;
-        BEGIN IMMEDIATE;
-      `);
+      db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;");
+      const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
+      const maximumPages = Math.floor(MAX_JOURNAL_BYTES / pageSize);
+      if (Number(db.prepare("PRAGMA page_count").get()?.page_count) > maximumPages) throw journalFull();
+      db.exec(`PRAGMA max_page_count = ${maximumPages}; BEGIN IMMEDIATE;`);
       try {
         db.exec(`
         CREATE TABLE IF NOT EXISTS headless_operation_journal_identity (
@@ -59,7 +67,7 @@ export class HeadlessOperationJournal<T> {
           UNIQUE(binding, operation_key)
         );
         CREATE TABLE IF NOT EXISTS headless_file_reservations (
-          binding TEXT NOT NULL, path TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(binding, path)
+          binding TEXT PRIMARY KEY, operation_id TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS headless_file_attempts (
           id TEXT PRIMARY KEY, pid INTEGER NOT NULL, token TEXT NOT NULL
@@ -73,15 +81,22 @@ export class HeadlessOperationJournal<T> {
         CREATE TABLE IF NOT EXISTS headless_file_postflight (
           id TEXT PRIMARY KEY, verified INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS headless_file_revision (
+          id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO headless_file_revision VALUES (1, 0);
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
         `);
-        const result = work(new HeadlessJournalTransaction<T>(db, binding));
+        const tx = new HeadlessJournalTransaction(db, binding);
+        tx.prune(Date.now());
+        const result = work(tx);
         db.exec("COMMIT");
         return result;
       } catch (error) {
-        db.exec("ROLLBACK");
+        if (db.isTransaction) db.exec("ROLLBACK");
+        if (((error as { errcode?: number }).errcode ?? 0) % 256 === 13) throw journalFull();
         throw error;
       }
     } finally {
@@ -90,15 +105,32 @@ export class HeadlessOperationJournal<T> {
   }
 }
 
-class HeadlessJournalTransaction<T> {
+class HeadlessJournalTransaction {
   constructor(private readonly db: DatabaseSync, private readonly binding: string) {}
 
   revision(): number {
-    return this.db.prepare("SELECT count(*) AS revision FROM headless_file_operations WHERE binding = ? AND phase IN ('committed', 'abandoned')")
-      .get(this.binding)!.revision as number;
+    return this.db.prepare("SELECT revision FROM headless_file_revision WHERE id=1").get()!.revision as number;
   }
 
-  read(value: string, byKey = false): HeadlessRow<T> | undefined {
+  prune(now: number): void {
+    this.db.exec("CREATE TEMP TABLE expired_operation_ids (id TEXT PRIMARY KEY)");
+    this.db.prepare(`
+      INSERT INTO expired_operation_ids
+      SELECT id FROM headless_file_operations AS operations
+      WHERE phase IN ('committed', 'conflict', 'rejected', 'abandoned') AND updated_at < ?
+        AND NOT EXISTS (SELECT 1 FROM headless_file_reservations WHERE operation_id = operations.id)
+        AND NOT EXISTS (SELECT 1 FROM headless_file_attempts WHERE id = operations.id)
+    `).run(new Date(now - RETENTION_MS).toISOString());
+    for (const table of ["headless_file_reasons", "headless_file_postflight", "headless_file_publications", "headless_file_operations"]) {
+      this.db.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM expired_operation_ids)`);
+    }
+    this.db.exec(`
+      DELETE FROM headless_write_history WHERE family='relocation' AND operation_id IN (SELECT id FROM expired_operation_ids);
+      DROP TABLE expired_operation_ids;
+    `);
+  }
+
+  read(value: string, byKey = false): HeadlessRow | undefined {
     const row = this.db.prepare(`
       SELECT id, operation_key, phase, payload, created_at, updated_at, reason, verified FROM headless_file_operations
       LEFT JOIN headless_file_reasons USING(id)
@@ -108,15 +140,23 @@ class HeadlessJournalTransaction<T> {
     if (!row) return undefined;
     return {
       id: row.id as string, key: row.operation_key as string, phase: row.phase as HeadlessPhase,
-      payload: JSON.parse(row.payload as string) as T, reason: row.reason as string | undefined,
+      payload: JSON.parse(row.payload as string) as HeadlessProof, reason: row.reason as string | undefined,
       createdAt: row.created_at as string, updatedAt: row.updated_at as string,
       postflightVerified: row.verified === null ? undefined : row.verified === 1,
     };
   }
 
-  insert(row: HeadlessRow<T>): HeadlessRow<T> {
+  insert(row: HeadlessRow): HeadlessRow {
+    const { planDigest, beforeHash, afterHash } = row.payload;
+    if (![row.id, row.key, planDigest, ...[beforeHash, afterHash].filter(value => value !== undefined)].every(value => typeof value === "string" && DIGEST.test(value))) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The headless operation journal accepts only opaque SHA-256 proofs.");
+    }
+    if (![row.createdAt, row.updatedAt].every(value => TIMESTAMP.test(value) && Number.isFinite(Date.parse(value)))) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless operation journal timestamp.");
+    }
+    const proof = { planDigest, beforeHash, afterHash };
     this.db.prepare("INSERT INTO headless_file_operations VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(row.id, this.binding, row.key, row.phase, JSON.stringify(row.payload), row.createdAt, row.updatedAt);
+      .run(row.id, this.binding, row.key, row.phase, JSON.stringify(proof), row.createdAt, row.updatedAt);
     return row;
   }
 
@@ -158,19 +198,24 @@ class HeadlessJournalTransaction<T> {
     }
   }
 
-  claim(row: HeadlessRow<T>, paths: readonly string[]): HeadlessRow<T> {
+  claim(row: HeadlessRow): HeadlessRow {
     this.ensureVaultAvailable();
-    const reserve = this.db.prepare("INSERT INTO headless_file_reservations VALUES (?, ?, ?)");
-    for (const target of new Set(paths.map(foldedPath))) reserve.run(this.binding, target, row.id);
+    this.db.prepare("INSERT INTO headless_file_reservations VALUES (?, ?)").run(this.binding, row.id);
     return this.settle(row, "applying");
   }
 
-  settle(row: HeadlessRow<T>, phase: HeadlessPhase, reason?: string): HeadlessRow<T> {
+  settle(row: HeadlessRow, phase: HeadlessPhase, reason?: string): HeadlessRow {
     const updatedAt = new Date().toISOString();
     const { changes } = this.db.prepare(
       "UPDATE headless_file_operations SET phase = ?, updated_at = ? WHERE binding = ? AND id = ? AND phase = ?",
     ).run(phase, updatedAt, this.binding, row.id, row.phase);
     if (changes !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The headless operation changed.");
+    if (phase === "committed" || phase === "abandoned") {
+      this.db.exec("UPDATE headless_file_revision SET revision=revision+1 WHERE id=1");
+    }
+    if (reason && !/^[a-z][a-z0-9_]{0,95}$/u.test(reason)) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless operation journal reason code.");
+    }
     if (reason) this.db.prepare("INSERT OR REPLACE INTO headless_file_reasons VALUES (?, ?)").run(row.id, reason);
     if (phase !== "applying") {
       this.db.prepare("DELETE FROM headless_file_reservations WHERE binding = ? AND operation_id = ?").run(this.binding, row.id);
