@@ -84,6 +84,7 @@ export type CapabilityReasonCode =
   | "bridge_probe_timed_out"
   | "bridge_lifecycle_not_ready"
   | "bridge_contract_incompatible"
+  | "note_write_bridge_upgrade_required"
   | "bridge_write_disabled"
   | "operon_not_present"
   | "operon_incompatible"

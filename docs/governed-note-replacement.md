@@ -121,8 +121,8 @@ expression. The Markdown body is passed to the Bridge exactly as supplied.
 A leading UTF-8 BOM is supported in the current note and included in the
 sealed before hash. Keep the leading BOM returned by the read in `nextContent`
 to preserve it, or omit it to remove it. Adding a BOM to a source that has none
-is refused. A BOM-bearing source that needs
-automatic date preparation must be dated in Obsidian and read again before
+is refused. A BOM-bearing source that needs automatic date preparation must
+be dated in Obsidian and read again before
 planning. Bare CR line endings still cause a refusal in either input.
 LF, CRLF, and mixed LF/CRLF remain supported.
 
