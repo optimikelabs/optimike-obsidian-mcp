@@ -99,19 +99,30 @@ function skeleton(text: string, line: string): Skeleton {
 
 /**
  * A place followed from text to text: the line indices of its two neighbours (-1 for the file start,
- * the line count for the file end). Its occurrences are the copies of the line between them.
+ * the line count for the file end), and the heading it sits under. Its occurrences are the copies of
+ * the line between the neighbours, still under that heading.
  */
-export type Anchored = { line: string; up: number; down: number };
+export type Anchored = { line: string; up: number; down: number; heading: string | null };
+
+const isHeading = (l: string) => /^#{1,6}\s/u.test(l);
+
+/** The nearest heading above line `index`, or null. */
+function headingAbove(lines: readonly string[], index: number): string | null {
+  for (let i = index - 1; i >= 0; i--) if (isHeading(lines[i])) return lines[i];
+  return null;
+}
 
 export function anchorsOfGap(text: string, line: string, gap: number): Anchored {
   const sk = skeleton(text, line);
-  return { line, up: sk.fullIdx[gap], down: sk.fullIdx[gap + 1] };
+  const up = sk.fullIdx[gap];
+  return { line, up, down: sk.fullIdx[gap + 1], heading: headingAbove(linesOf(text), up + 1) };
 }
 
+/** Occurrences between the neighbours; a merge that moved one under another heading does not count. */
 export function anchoredCount(text: string, a: Anchored): number {
   const lines = linesOf(text);
   let n = 0;
-  for (let i = a.up + 1; i < a.down; i++) if (lines[i] === a.line) n++;
+  for (let i = a.up + 1; i < a.down; i++) if (lines[i] === a.line && headingAbove(lines, i) === a.heading) n++;
   return n;
 }
 
@@ -144,22 +155,22 @@ export function mapAnchored(from: string, to: string, a: Anchored, fallback: Pla
   const map = alignment(from, to);
   const up = a.up < 0 ? -1 : map?.get(a.up);
   const down = a.down >= fromLines.length ? toLines.length : map?.get(a.down);
-  if (up !== undefined && down !== undefined && up < down) return { line: a.line, up, down };
+  if (up !== undefined && down !== undefined && up < down) return { line: a.line, up, down, heading: a.heading };
   if (up !== undefined) {
     let d = up + 1;
     while (d < toLines.length && !isAnchor(toLines[d], a.line)) d++;
-    return { line: a.line, up, down: d };
+    return { line: a.line, up, down: d, heading: a.heading };
   }
   if (down !== undefined) {
     let u = down - 1;
     while (u >= 0 && !isAnchor(toLines[u], a.line)) u--;
-    return { line: a.line, up: u, down };
+    return { line: a.line, up: u, down, heading: a.heading };
   }
   if (!fallback.unique) return undefined;
   const found = lookup(to, fallback);
   if (!found.gaps.length) return undefined;
   const g = found.gaps.reduce((best, x) => (found.sk.gaps[x] < found.sk.gaps[best] ? x : best), found.gaps[0]);
-  return anchorsOfGap(to, a.line, g);
+  return { ...anchorsOfGap(to, a.line, g), heading: a.heading };
 }
 
 const upAt = (sk: Skeleton, g: number, j: number) => (g - j >= 0 ? sk.full[g - j] : undefined);

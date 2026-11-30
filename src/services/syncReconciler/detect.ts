@@ -834,7 +834,13 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
   copyTexts: readonly string[], deltaMs: number, places: Place[],
 ): Array<{ line: string; place: Place; count: number; writeId: string; reason: string }> {
   if (!places.length) return [];
-  const uploaded = (w: LedgerWrite) => versions.find(v => servers.has(v.device) && v.text === w.afterText);
+  const uploadedOf = new Map<string, HistoryVersion | undefined>();
+  const uploaded = (w: LedgerWrite) => {
+    if (!uploadedOf.has(w.operationId)) {
+      uploadedOf.set(w.operationId, versions.find(v => servers.has(v.device) && v.text!.length === w.afterText!.length && v.text === w.afterText));
+    }
+    return uploadedOf.get(w.operationId);
+  };
   const people = versions.filter(v => !servers.has(v.device));
   const count = (text: string, p: Place) => placeCount(text, p) ?? 0;
   const losses = new Map<string, { line: string; place: Place; count: number; writeId: string; reason: string }>();

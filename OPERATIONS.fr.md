@@ -751,7 +751,7 @@ après coup. Il n'applique jamais de réparation.
   proposition est la tête avec les lignes perdues remises à leur place. Pour
   une note supprimée ou déplacée juste après une écriture du serveur, la
   proposition est le dernier contenu écrit par le serveur, en `conflict`.
-- **Coût.** La détection tourne dans un worker avec un budget de 20 s et un tas
+- **Coût.** La détection tourne dans un worker avec un budget de 60 s et un tas
   de 512 Mo : un contrôle ne bloque jamais la boucle d'événements MCP, et une
   grosse note ne peut pas épuiser la mémoire du serveur. Mesuré sur une note
   quotidienne synthétique :

@@ -498,6 +498,18 @@ const detect = (versions, ledger, extra = {}) => {
   assert.deepEqual(quiet(pre, ins(pre, "## B", R), ins(ins(pre, "## B", R), "## C", "Note de k.")), []);
 }
 
+// banc-285, v2 run 6 cmp-1: a mangled merge moved the server's line under a duplicated "## B" heading.
+// It is between its neighbours, but no longer in its section: it is reported.
+{
+  const T = 12_500_000;
+  const B = "# N\n\n## A\nalpha\n\n## B\nbeta\n\n## C\ngamma\n";
+  const after = B.replace("## A\n", "## A\nPose serveur.\n");
+  const head = "# N\n\n## A\nTour k.\nlpha\n\n## B\nTour l.\nPose serveur.\nalpha\n\n## B\nbeta\n\n## C\ngamma\n";
+  const h = [version(HUMAN, T, B), version(SERVER, T + 31_000, after), version(HUMAN, T + 90_000, head)];
+  const findings = detect(h, [write("mv", B, after, T + 30_000)]).detection.findings;
+  assert.ok(findings.some(f => f.kind === "server_content_missing" && f.missingLines.includes("Pose serveur.")));
+}
+
 // D5: a note deleted (or renamed) right after a server write and brought back by the server's upload
 // is reported in the digest; a rename that leaves a duplicate says so.
 {

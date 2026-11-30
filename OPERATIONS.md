@@ -752,7 +752,7 @@ detects both cases after the fact. It never applies a repair.
   lines put back at their place. For a note deleted or moved right after a
   server write, the proposal is the content the server last wrote, as a
   `conflict`.
-- **Cost.** Detection runs in a worker thread with a 20 s budget and a 512 MB
+- **Cost.** Detection runs in a worker thread with a 60 s budget and a 512 MB
   heap, so a check never blocks the MCP event loop and a large note cannot
   exhaust the server's memory. Measured on a synthetic daily note: 0.4 s for
   2,000 lines and 30 versions, 2.0 s for 100 versions, about 6 to 8 s for

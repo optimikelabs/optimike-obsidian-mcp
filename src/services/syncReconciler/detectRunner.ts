@@ -64,7 +64,7 @@ export class WorkerDetectionRunner implements DetectionRunner {
         cleanup();
         void worker.terminate();
         reject(new Error("Sync reconciliation exceeded its time budget."));
-      }, this.options.timeoutMs ?? 20_000);
+      }, this.options.timeoutMs ?? 60_000);
       const onMessage = (reply: WorkerReply) => {
         if (reply.id !== id) return;
         cleanup();
