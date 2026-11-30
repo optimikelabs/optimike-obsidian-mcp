@@ -3,7 +3,7 @@ import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { load } from "js-yaml";
 import { config } from "./../config/index.js";
-import { compileHeadlessBaseView, requiresObsidianBaseQuery } from "./headlessBaseView.js";
+import { compileHeadlessBaseView, requiresObsidianBaseQuery, type BaseViewRow } from "./headlessBaseView.js";
 import { MarkdownLinkResolver } from "./obsidianRestAPI/vaultCache/markdownLinkResolver.js";
 import { compileBaseQueryFilter } from "./baseQueryFilter.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
@@ -18,6 +18,7 @@ import type {
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { isLocalBaseProperty } from "./localBaseFilter.js";
+import { extractInlineTags } from "./markdownTags.js";
 import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
 import {
   createVaultExclusionMatcher,
@@ -82,7 +83,8 @@ export class LocalBasesService {
     config.obsidianVaultExcludePatterns,
   );
 
-  constructor(private readonly vaultCacheService: VaultCacheService) {}
+  constructor(private readonly vaultCacheService: VaultCacheService,
+    private readonly clock: () => Date = () => new Date()) {}
 
   private async listParsedBases(): Promise<ParsedBase[]> {
     await ensureCacheReady(this.vaultCacheService);
@@ -231,7 +233,7 @@ export class LocalBasesService {
 
   private async queryNamedView(
     baseId: string,
-    request: BaseQueryRequest & { view: string },
+    request: BaseQueryRequest & { view: string; host_note?: string },
     context: RequestContext,
   ): Promise<BaseQueryResponse> {
     if (request.filter !== undefined) return requiresObsidianBaseQuery("request_filter");
@@ -239,35 +241,89 @@ export class LocalBasesService {
     if (request.evaluate === false) return requiresObsidianBaseQuery("evaluate_false");
 
     const base = await this.getParsedBase(baseId, context);
-    const view = compileHeadlessBaseView(base.yaml, request.view);
+    const view = compileHeadlessBaseView(base.yaml, request.view, {
+      host: request.host_note !== undefined, clock: this.clock(),
+    });
     const entries = this.vaultCacheService.getEntriesByPrefix()
       .filter(entry => entry.path.toLowerCase().endsWith(".md"));
+    const byPath = new Map(entries.map(entry => [entry.path, entry]));
     const resolver = MarkdownLinkResolver.fromPaths(entries.map(entry => entry.path));
     const rows: Array<{ row: BaseQueryResponse["rows"][number]; sortKeys: unknown[] }> = [];
-    for (const entry of entries) {
+    let host: BaseViewRow | undefined;
+    function makeRow(entry: typeof entries[number], content?: ReturnType<typeof readMarkdownFrontmatter>,
+      outgoing?: ReadonlySet<string>): BaseViewRow {
       const relative = entry.path.replace(/^\//u, "");
-      const name = path.posix.basename(relative, path.posix.extname(relative));
-      const resolveLink = (link: string) => {
-        const target = resolver.resolve(entry.path, link);
-        if (target?.ambiguous) return requiresObsidianBaseQuery("ambiguous_link_target");
-        return target?.path ?? link;
+      let tags: string[] | undefined;
+      let steps = 4096;
+      const row: BaseViewRow = {
+        path: relative,
+        host,
+        mtime: () => entry.normalizationCollision ? refuseVaultPathCollision() : entry.mtime,
+        resolveLink: (link) => {
+          const target = resolver.resolve(entry.path, link);
+          if (target?.ambiguous) return requiresObsidianBaseQuery("ambiguous_link_target");
+          if (target && byPath.get(target.path)?.normalizationCollision) return refuseVaultPathCollision();
+          return target?.path ?? link;
+        },
+        file: (link) => {
+          const matched = byPath.get("/" + link.replace(/^\//u, ""));
+          if (!matched) return null;
+          if (matched.normalizationCollision) return refuseVaultPathCollision();
+          return matched.path === entry.path ? row
+            : host && "/" + host.path === matched.path ? host : makeRow(matched);
+        },
+        note: key => {
+          if (entry.normalizationCollision) return refuseVaultPathCollision();
+          if (!content) return requiresObsidianBaseQuery("file.properties");
+          return Object.hasOwn(content.frontmatter, key) ? content.frontmatter[key] : null;
+        },
+        hasProperty: key => {
+          if (entry.normalizationCollision) return refuseVaultPathCollision();
+          if (!content) return requiresObsidianBaseQuery("file.hasProperty");
+          return Object.hasOwn(content.frontmatter, key);
+        },
+        tags: () => {
+          if (entry.normalizationCollision) return refuseVaultPathCollision();
+          if (!content) return requiresObsidianBaseQuery("file.hasTag");
+          if (tags) return tags;
+          const raw = content.frontmatter.tags;
+          const propertyTags = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,\s]+/u) : [];
+          tags = [...propertyTags.filter((tag): tag is string => typeof tag === "string"), ...extractInlineTags(content.body)]
+            .map(tag => tag.replace(/^#/u, "").toLowerCase());
+          return tags;
+        },
+        outgoing: () => {
+          if (entry.normalizationCollision) return refuseVaultPathCollision();
+          return outgoing ?? requiresObsidianBaseQuery("file.hasLink");
+        },
+        spendFilterStep: () => {
+          if (--steps < 0) requiresObsidianBaseQuery("filter");
+        },
       };
+      return row;
+    }
+    const linksFor = (filePath: string) => view.usesLinks
+      ? this.vaultCacheService.readFilesystemOutgoingTargets(filePath, context) : undefined;
+    if (request.host_note !== undefined) {
+      const requested = request.host_note.replace(/^\//u, "");
+      const identity = "/" + normalizeVaultPathIdentity(requested);
+      const entry = byPath.get(identity);
+      if (entry?.normalizationCollision) return refuseVaultPathCollision();
+      const cached = entry && await this.vaultCacheService.getEntry(entry.path);
+      if (!entry || !cached) return requiresObsidianBaseQuery("this");
+      host = makeRow(entry, readMarkdownFrontmatter(cached.content), await linksFor(entry.path));
+    }
+    for (const entry of entries) {
       if (entry.normalizationCollision) {
-        const unavailable = () => refuseVaultPathCollision();
-        if (view.matches({ path: relative, note: unavailable, mtime: unavailable, resolveLink })) {
-          refuseVaultPathCollision();
-        }
+        if (view.matches(makeRow(entry))) refuseVaultPathCollision();
         continue;
       }
       const cached = await this.vaultCacheService.getEntry(entry.path);
       if (!cached) continue;
-      const { frontmatter } = readMarkdownFrontmatter(cached.content);
-      const input = {
-        path: relative,
-        mtime: () => entry.mtime,
-        note: (key: string) => Object.hasOwn(frontmatter, key) ? frontmatter[key] : null,
-        resolveLink,
-      };
+      const parsed = readMarkdownFrontmatter(cached.content);
+      const { frontmatter } = parsed;
+      const name = path.posix.basename(entry.path, path.posix.extname(entry.path));
+      const input = makeRow(entry, parsed, await linksFor(entry.path));
       if (!view.matches(input)) continue;
       rows.push({
         sortKeys: view.sortKeys(input),
@@ -297,7 +353,7 @@ export class LocalBasesService {
 
   async queryBase(
     baseId: string,
-    request: BaseQueryRequest & { property_only?: boolean },
+    request: BaseQueryRequest & { property_only?: boolean; host_note?: string },
     context: RequestContext,
   ): Promise<BaseQueryResponse & {
     pathNormalizationCollisions?: VaultPathCollision[];

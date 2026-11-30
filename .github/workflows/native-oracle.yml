@@ -36,3 +36,8 @@ jobs:
           node scripts/native-oracle/replay.mjs --base-expressions-probe
           --capture scripts/native-oracle/fixtures/base-expressions-1.15.1.json
           --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
+      - name: Replay Desktop metadata functions, clock and embedded Bases
+        run: >-
+          node scripts/native-oracle/replay.mjs --base-phase3-probe
+          --capture scripts/native-oracle/fixtures/base-phase3-1.15.1.json
+          --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-phase3.json

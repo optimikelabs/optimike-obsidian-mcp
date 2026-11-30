@@ -176,6 +176,9 @@ async function createTempVault() {
       "  - type: table",
       "    name: Unsupported",
       "    filters: 'file.hasTag(\"sample\")'",
+      "  - type: table",
+      "    name: Embedded",
+      "    filters: 'this.file.path == \"Root.md\" && type == \"smoke\"'",
       "",
     ].join("\n"),
     "utf8",
@@ -959,6 +962,19 @@ async function main() {
         ["/Projects/Headless.md", { score: -1 }],
       ]);
 
+      const hostArgs = { base_id: "Table.base", view: "Embedded" };
+      const embeddedView = await withTimeout(client.callTool({
+        name: "bases_query", arguments: { ...hostArgs, host_note: "Root.md" },
+      }), "headless embedded Base");
+      assert.equal(embeddedView.isError, false);
+      assert.deepEqual(jsonOf(embeddedView, "headless embedded Base").rows.map(row => row.file.path), ["/Projects/Headless.md"]);
+
+      const missingHost = await withTimeout(client.callTool({
+        name: "bases_query", arguments: hostArgs,
+      }), "headless Base without host context");
+      assert.equal(missingHost.isError, true);
+      assert.equal(jsonOf(missingHost, "headless Base without host context").error.details.feature, "this");
+
       const unsupportedView = await withTimeout(client.callTool({
         name: "bases_query",
         arguments: { base_id: "Table.base", view: "Unsupported" },
@@ -966,7 +982,7 @@ async function main() {
       assert.equal(unsupportedView.isError, true);
       const refusal = jsonOf(unsupportedView, "headless table refusal");
       assert.equal(refusal.error.details.reasonCode, "base_query_requires_obsidian");
-      assert.equal(refusal.error.details.feature, "file.hasTag");
+      assert.equal(refusal.error.details.feature, "file.hasSomething");
       assert.equal(refusal.error.details.retryable, false);
 
       for (const [regression, args] of [

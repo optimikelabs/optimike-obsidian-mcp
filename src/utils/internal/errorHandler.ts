@@ -287,6 +287,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   HEADLESS_LINK_COVERAGE_INCOMPLETE,
   BASE_FORMULA_ENGINE_REFUSAL,
   "base_query_requires_obsidian",
+  "base_query_host_not_supported",
   "base_query_unsupported_local_input",
   ...NOTE_NAME_REASON_CODES,
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
@@ -825,6 +826,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     reasonCode === "base_query_unsupported_local_input"
   )
     return "Unsupported local Base query sort. Use unprefixed frontmatter keys or file.path, file.name, file.ctime, file.mtime, file.size. Use a named table view with a saved formula sort to order by evaluated formulas.";
+  if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_host_not_supported")
+    return "host_note is available for a named headless Base view. The REST bridge does not accept an embed context.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

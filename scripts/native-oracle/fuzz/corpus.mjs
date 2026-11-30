@@ -38,6 +38,21 @@ function grammar(seed, version) {
     }, sort: [{ property: "formula.score", direction: pick(["ASC", "DESC"]) },
       { property: "file.name", direction: "ASC" }], columns: ["formula.score", "formula.copy", "formula.when"] },
   ] : [];
+  const phase3 = version >= 4 ? [
+    view("membership", "and", [
+      'file.inFolder("Generated")',
+      'file.hasLink("Ready") && file.hasProperty("rank") && file.hasTag(' + JSON.stringify(marker) + ')',
+    ]),
+    { ...view("list-methods", "and", ['file.inFolder("Generated")']), formulas: {
+      kept: 'list(note.labels).filter(value != ' + JSON.stringify(marker) + ' && index >= 0)',
+      any: 'list(note.labels).containsAny(' + JSON.stringify(marker) + ', "absent")',
+      empty: "formula.kept.isEmpty()",
+      day: 'date(note.when).format("YYYY-MM-DD")',
+      current: "now() >= today()",
+      target: 'link("Ready").asFile().asLink("Label")',
+    }, columns: ["formula.kept", "formula.any", "formula.empty", "formula.day", "formula.current", "formula.target"] },
+    { ...view("embedded", "and", ['file.inFolder("Generated")', "file.name == this.selection"]), host: "Host.md" },
+  ] : [];
   return {
     notes: [
       { path: "Subject.md", properties: [
@@ -86,8 +101,12 @@ function grammar(seed, version) {
           'ref: "[[Ready]]"',
           "when: 2026-02-0" + (index + 1) + "T01:00:00Z",
         ],
-        blocks: ["# Generated row"],
+        blocks: ["# Generated row", ...(version >= 4 ? ["#" + pick(["red", "blue", "green"])] : [])],
       })) : []),
+      ...(version >= 4 ? [{
+        path: "Host.md", properties: ["selection: Row " + pick([1, 2, 3, 4])],
+        blocks: ["![[Bases/embedded.base]]"],
+      }] : []),
     ],
     bases: [
       view("and", "and", ['file.ext == "md"', 'file.inFolder("Group")']),
@@ -99,13 +118,14 @@ function grammar(seed, version) {
       view("name", "and", ['file.name == ' + JSON.stringify(pick(["Subject", "subject", "Subject.md"]))]),
       view("context", "and", ['file.path == this.file.path']),
       ...expressions,
+      ...phase3,
     ],
   };
 }
 
 export function materialize(spec) {
   if (!spec || !Number.isInteger(spec.seed) || spec.seed < 0 || spec.seed > 0xffffffff ||
-      (spec.version !== undefined && spec.version !== 2 && spec.version !== 3) ||
+      (spec.version !== undefined && ![2, 3, 4].includes(spec.version)) ||
       Object.keys(spec).some((key) => key !== "seed" && key !== "omit" && key !== "version")) {
     throw new Error("Expected a generated corpus specification with an unsigned 32-bit seed");
   }
@@ -135,7 +155,7 @@ export function materialize(spec) {
       ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol);
   }
   const views = [];
-  for (const { path, type, clauses, formulas, columns, sort } of bases) {
+  for (const { path, type, clauses, formulas, columns, sort, host } of bases) {
     if (dropped.has(path)) continue;
     const filters = kept(path, "clause", clauses);
     const text = filters.length ? "filters:\n  " + type + ":\n" +
@@ -144,12 +164,12 @@ export function materialize(spec) {
       "views:\n  - type: table\n    name: Rows\n" +
       (sort ? "    sort: " + JSON.stringify(sort) + "\n" : "") +
       (columns ? "    order: " + JSON.stringify(columns) + "\n" : "");
-    views.push({ path, view: "Rows", ...(columns && { columns }), ...(sort && { ordered: true }) });
+    views.push({ path, view: "Rows", ...(columns && { columns }), ...(sort && { ordered: true }), ...(host && { host }) });
   }
   return {
     corpusId: "fuzz-v" + version + "-" + spec.seed,
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views })).digest("hex"),
-    files, bases: views, groups, ...(version === 3 && { utc: true }),
+    files, bases: views, groups, ...(version >= 3 && { utc: true }), ...(version >= 4 && { observeClock: true }),
   };
 }
 

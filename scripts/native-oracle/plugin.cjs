@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { Plugin, BasesView, apiVersion, getAllTags, NumberValue, BooleanValue, StringValue, NullValue } = require("obsidian");
+const { Plugin, BasesView, MarkdownRenderer, Component, apiVersion, getAllTags, NumberValue, BooleanValue, StringValue, NullValue, ListValue } = require("obsidian");
 
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
@@ -11,6 +11,7 @@ function observeValue(value) {
   if (value == null || value instanceof NullValue) return null;
   if (value instanceof NumberValue) return Number(value.toString());
   if (value instanceof BooleanValue) return value.isTruthy();
+  if (value instanceof ListValue) return Array.from({ length: value.length() }, (_, i) => observeValue(value.get(i)));
   if (value instanceof StringValue) return value.toString();
   if (value.date instanceof Date) return { date: value.date.toISOString() };
   const text = value.toString();
@@ -100,9 +101,10 @@ module.exports = class NativeOracle extends Plugin {
     const specification = JSON.parse(await vault.adapter.read(vault.configDir + "/native-oracle-input.json"));
     await this.waitForMetadata();
 
+    const clock = specification.observeClock ? new Date().toISOString() : undefined;
     const bases = [];
     for (const specificationEntry of specification.bases) {
-      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path, specificationEntry.columns, specificationEntry.ordered) });
+      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path, specificationEntry.columns, specificationEntry.ordered, specificationEntry.host) });
     }
     await this.waitForMetadata();
     const files = sort(vault.getFiles().map((file) => file.path));
@@ -128,6 +130,7 @@ module.exports = class NativeOracle extends Plugin {
     const rename = specification.rename && await this.renameProbe(specification.rename);
     await this.write({
       ...(rename && { rename }),
+      ...(clock && { clock }),
       schemaVersion: 2,
       status: "captured",
       obsidianVersion: apiVersion,
@@ -155,15 +158,22 @@ module.exports = class NativeOracle extends Plugin {
     return { from, to, dependent, before, after: await vault.read(note) };
   }
 
-  async readBase(path, columns, ordered) {
+  async readBase(path, columns, ordered, host) {
     if (!this.registered) return { status: "unavailable", reason: "view-registration-unavailable" };
-    const file = this.app.vault.getFileByPath(path);
+    const file = this.app.vault.getFileByPath(host ?? path);
     if (!file) return { status: "unavailable", reason: "base-file-not-in-vault" };
     const leaf = this.app.workspace.getLeaf("tab");
     this.views.clear();
     this.columns = columns;
+    const component = host ? new Component() : undefined;
     try {
-      await leaf.openFile(file);
+      if (component) {
+        component.load();
+        await MarkdownRenderer.render(this.app, await this.app.vault.read(file),
+          leaf.view.containerEl, file.path, component);
+      } else {
+        await leaf.openFile(file);
+      }
       const deadline = performance.now() + viewDeadlineMs;
       let updated = false;
       while (performance.now() < deadline) {
@@ -192,6 +202,7 @@ module.exports = class NativeOracle extends Plugin {
     } catch {
       return { status: "unavailable", reason: "base-open-failed" };
     } finally {
+      component?.unload();
       leaf.detach();
     }
   }

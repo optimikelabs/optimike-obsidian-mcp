@@ -452,8 +452,22 @@ Pagination follows the saved multi-key sort. Unsupported expressions,
 grouping, view limits, sort keys with mixed types, and query-time filters or sorts return
 `base_query_requires_obsidian` with the responsible `feature`. Ambiguous
 file identities return `path_normalization_collision` when they can affect
-the result. The [Desktop fixture](native-oracle.md#named-table-expressions)
-documents the cases verified against Obsidian.
+the result. A collision can affect a view even when its YAML filters are
+supported. Headless refuses to arbitrarily choose the disk file that supplies
+a row or its properties.
+
+Named views can also use `file.hasLink`, `file.hasTag`, `file.hasProperty`,
+`list`, `filter` with `value` and `index`, `containsAny`, `isEmpty`,
+`today` and `now`. The clock is sampled once per query. Date `format` accepts
+numeric tokens `YYYY YY MM DD HH mm ss SSS` and bracketed literals. Link
+conversions support `file(path)`, `asFile()` and `asLink()` for cached
+Markdown. `file.hasLink` requires complete outgoing coverage from the
+filesystem link index. The query can name the embed source with
+`host_note` to bind `this`. The host must be a cached Markdown note.
+Without a host, `feature: "this"` identifies the refusal. The REST bridge
+has a separate query contract. Direct YAML aliases are resolved within
+a bounded budget. Desktop ignores `<<` at the Base and view levels.
+See the [Desktop fixture](native-oracle.md#metadata-functions-and-embedded-bases).
 
 `bases_get_schema` reads Base metadata and formula definitions. Its local
 projection exposes mapping-valued filters. In headless, `bases_query` with

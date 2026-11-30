@@ -69,6 +69,21 @@ node scripts/native-oracle/replay.mjs --base-expressions-probe \
   --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
 ```
 
+## Metadata functions and embedded Bases
+
+The phase 3 capture records native list and file functions, dates and the binding of an embedded Base to its Markdown host. It also checks a direct YAML alias and ignored root and view merges without path collisions.
+
+[base-phase3-1.15.1.json](../scripts/native-oracle/fixtures/base-phase3-1.15.1.json)
+
+```bash
+node scripts/native-oracle/capture.mjs --base-phase3-probe --out ~/tmp/base-phase3.json
+node scripts/native-oracle/replay.mjs --base-phase3-probe \
+  --capture ~/tmp/base-phase3.json \
+  --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-phase3.json
+```
+
+The mixed `sort-types` view and `sort-subset` both sort `note.value` ascending. Desktop puts `-2` before `false` in the full table and reverses those same two rows in the subset. A fixed ordering of value types would change native results. Both mixed-type views in the earlier fixture and the subset refuse explicitly.
+
 ## Verified observations and remaining inference
 
 The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, records these **verified Desktop observations** for this sample.

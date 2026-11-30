@@ -816,17 +816,10 @@ export class VaultCacheService {
 
   public async readFilesystemNoteLinks(filePath: string, limit: number, context: RequestContext, requireComplete = false): Promise<FilesystemNoteLinksResponse> {
     const vaultRoot = getVaultRoot();
-    const links = this.markdownLinks;
-    if (!links || !vaultRoot) {
+    if (!vaultRoot) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Shared filesystem link index is unavailable.", context);
     }
-    return this.readFilesystemSnapshot(filePath, context, (matched, mtime) => {
-      if (this.linkIndexRun || !this.verifyFilesystemIndex(false)) {
-        this.scheduleFilesystemLinkIndex();
-        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The headless link index is building. Retry later.", {
-          ...context, reasonCode: "headless_link_index_building", retryable: true,
-        });
-      }
+    return this.readFilesystemLinksSnapshot(filePath, context, (links, matched, mtime) => {
       const indexCoverage = links.readIndexCoverage(matched);
       if (requireComplete && indexCoverage) throw incompleteHeadlessLinkCoverageError(indexCoverage);
       return {
@@ -848,6 +841,28 @@ export class VaultCacheService {
         ...links.read(matched, limit),
         indexCoverage,
       };
+    });
+  }
+
+  public readFilesystemOutgoingTargets(filePath: string, context: RequestContext): Promise<Set<string> | undefined> {
+    if (!this.markdownLinks) return Promise.resolve(undefined);
+    return this.readFilesystemLinksSnapshot(filePath, context, (links, matched) => links.resolvedOutgoingTargets(matched));
+  }
+
+  private readFilesystemLinksSnapshot<T>(filePath: string, context: RequestContext,
+    read: (links: MarkdownLinkIndex, matched: string, mtime: number) => T): Promise<T> {
+    const links = this.markdownLinks;
+    if (!links) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Shared filesystem link index is unavailable.", context);
+    }
+    return this.readFilesystemSnapshot(filePath, context, (matched, mtime) => {
+      if (this.linkIndexRun || !this.verifyFilesystemIndex(false)) {
+        this.scheduleFilesystemLinkIndex();
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The headless link index is building. Retry later.", {
+          ...context, reasonCode: "headless_link_index_building", retryable: true,
+        });
+      }
+      return read(links, matched, mtime);
     }, () => this.assertFilesystemLinkCacheReady(context));
   }
 

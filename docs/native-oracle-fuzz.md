@@ -32,9 +32,9 @@ Use `--capture-only` to inspect the raw campaign before reduction. To reuse alre
 node scripts/native-oracle/fuzz/mutate.mjs \
   --dist /path/to/headless/dist \
   --selector-dist /path/to/selector/dist \
-  --seed 1729 --seed 2718 --seed 31415 --out ~/tmp/oracle-mutations.json
+  --seed 1729 --seed 2718 --seed 31415 --seed 16180 --out ~/tmp/oracle-mutations.json
 ```
 
 The runner makes one targeted edit at a time to disposable copies of the compiled headless code. It compares the Desktop replay against the same unmodified builds. A mutant is killed if it adds or alters a difference, refusal or coverage result. A mutant that only removes a baseline difference is reported separately. Invalid edits, missing patch sites and runtime errors are reported outside the score. The score applies to the targeted edits and chosen seeds.
 
-CI builds the branch and replays the committed native captures for seeds 1729, 2718 and 31415. It checks the complete baseline reports and the generator/capture identity. CI does not start Desktop. A change in exposed headless surfaces or legitimate parity improvements changes the baseline. Review the differences before updating it. The pinned report digests apply to a case-sensitive Linux vault. A default case-insensitive Windows volume folds the synthetic Group and group directories together, so its inventory report has a different digest.
+CI builds the branch and replays the committed native captures for seeds 1729, 2718, 31415 and 16180. It checks the complete baseline reports and the generator/capture identity. CI does not start Desktop. A change in exposed headless surfaces or legitimate parity improvements changes the baseline. Review the differences before updating it. The pinned report digests apply to a case-sensitive Linux vault. A default case-insensitive Windows volume folds the synthetic Group and group directories together, so its inventory report has a different digest.

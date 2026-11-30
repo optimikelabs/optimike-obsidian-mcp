@@ -57,6 +57,21 @@ node scripts/native-oracle/replay.mjs --base-expressions-probe \
   --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-expressions.json
 ```
 
+## Fonctions de métadonnées et Bases intégrées
+
+La capture de phase 3 observe les fonctions de liste et de fichier, les dates et le contexte d’une Base intégrée à une note Markdown. Elle vérifie aussi un alias YAML direct et les fusions ignorées aux niveaux Base et vue dans un coffre sans collision de chemin.
+
+[base-phase3-1.15.1.json](../scripts/native-oracle/fixtures/base-phase3-1.15.1.json)
+
+```bash
+node scripts/native-oracle/capture.mjs --base-phase3-probe --out ~/tmp/base-phase3.json
+node scripts/native-oracle/replay.mjs --base-phase3-probe \
+  --capture ~/tmp/base-phase3.json \
+  --allow-exceptions scripts/native-oracle/fixtures/allowed-exceptions-base-phase3.json
+```
+
+Les vues `sort-types` et `sort-subset` trient toutes deux `note.value` en ordre croissant. Desktop place `-2` avant `false` dans la table complète et inverse ces mêmes lignes dans le sous-ensemble. Un ordre fixe entre types changerait le résultat natif. Les deux vues à types mixtes de la fixture précédente et le sous-ensemble sont refusés explicitement.
+
 ## Observations vérifiées et inférences
 
 La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.

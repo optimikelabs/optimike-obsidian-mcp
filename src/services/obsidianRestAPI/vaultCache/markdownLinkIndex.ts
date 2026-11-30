@@ -66,6 +66,7 @@ export class MarkdownLinkIndex {
   private readonly sourceHashes;
   private readonly currentSource;
   private readonly limitedSource;
+  private readonly distinctOutgoingPaths;
   private readonly unboundedSources;
   private readonly retryTime;
   private readonly candidatesDelete;
@@ -187,6 +188,7 @@ export class MarkdownLinkIndex {
       LEFT JOIN markdown_link_files AS indexed ON indexed.path = file.path
     `);
     this.currentSource = db.prepare("SELECT 1 FROM file_cache WHERE path = ? AND hash = ?");
+    this.distinctOutgoingPaths = db.prepare("SELECT DISTINCT link_path FROM markdown_link_refs WHERE source = ?");
     this.limitedSource = db.prepare("SELECT limit_reason FROM markdown_link_files WHERE path = ? AND complete = 0");
     this.unboundedSources = db.prepare("SELECT path FROM markdown_link_files WHERE possible_anywhere = 1");
     this.retryTime = db.prepare(`
@@ -266,6 +268,17 @@ export class MarkdownLinkIndex {
     this.db.exec("DELETE FROM markdown_link_excluded_targets");
     const insert = this.db.prepare("INSERT INTO markdown_link_excluded_targets VALUES (?, ?, ?)");
     for (const filePath of paths) insert.run(filePath, filePath.toLowerCase(), basenameKey(filePath));
+  }
+
+  resolvedOutgoingTargets(filePath: string): Set<string> | undefined {
+    if (this.limitedSource.get(filePath)) return undefined;
+    const targets = new Set<string>();
+    for (const row of this.distinctOutgoingPaths.iterate(filePath)) {
+      const target = this.resolver.resolve(filePath, row.link_path as string);
+      if (target?.ambiguous) return undefined;
+      if (target) targets.add(target.path.slice(1));
+    }
+    return targets;
   }
 
   readIndexCoverage(filePath: string): FilesystemNoteLinksResponse["indexCoverage"] {

@@ -468,8 +468,22 @@ la forme `{ "date": "<horodatage ISO>" }`. Le tri multiclés précède la
 pagination. Les expressions, regroupements, limites de vue, clés de tri à types mixtes, filtres et tris
 de requête non pris en charge renvoient `base_query_requires_obsidian` avec
 la `feature` en cause. Une ambiguïté de chemin qui peut changer le résultat
-renvoie `path_normalization_collision`. Le [banc Desktop](native-oracle.fr.md#expressions-de-tables-nommées)
-détaille les cas vérifiés dans Obsidian.
+renvoie `path_normalization_collision` même si les filtres YAML sont pris
+en charge. Le moteur refuse de choisir arbitrairement quel fichier fournit
+une ligne et ses propriétés.
+
+Une vue nommée accepte aussi `file.hasLink`, `file.hasTag`, `file.hasProperty`,
+`list`, `filter` avec `value` et `index`, `containsAny`, `isEmpty`,
+`today` et `now`. L’horloge est lue une fois par requête. `format` accepte
+les jetons de date numériques `YYYY YY MM DD HH mm ss SSS` et les littéraux
+entre crochets. `file(path)`, `asFile()` et `asLink()` convertissent
+les liens vers les notes Markdown du cache. `file.hasLink` exige que
+l’index couvre tous les liens sortants de la note. Indiquez la note Markdown
+hôte dans `host_note` pour résoudre `this`. En l’absence de note hôte,
+`feature: "this"` indique la cause du refus. Le bridge REST suit son propre
+contrat de requête. Les alias YAML directs sont résolus dans un budget borné.
+Desktop ignore `<<` aux niveaux Base et vue.
+Voir la [capture Desktop](native-oracle.fr.md#fonctions-de-métadonnées-et-bases-intégrées).
 
 `bases_get_schema` lit les métadonnées et les définitions des formules. Sa
 projection locale expose les filtres représentés par un objet YAML.

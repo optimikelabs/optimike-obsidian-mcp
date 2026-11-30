@@ -42,6 +42,8 @@ export const BasesQueryInputSchema = z
       .min(1)
       .optional()
       .describe("Nom de la vue de la Base. En headless, indique une vue de type table. Le parcours property_only ignore la vue."),
+    host_note: z.string().min(1).optional()
+      .describe("Chemin de la note hôte pour résoudre this dans une vue nommée sans REST."),
     filter: z
       .record(z.unknown())
       .optional()
@@ -102,11 +104,17 @@ export async function processBasesQuery(
     params: {
       ...params,
       filter: params.filter ? "<payload>" : undefined,
+      host_note: params.host_note ? "<path>" : undefined,
       sort: params.sort ? params.sort.length : undefined,
     },
   });
 
   if (obsidianService) {
+    if (params.host_note !== undefined) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The REST bridge does not accept a host note.", {
+        reasonCode: "base_query_host_not_supported",
+      });
+    }
     const filter = compileBaseQueryFilter(params.filter, true);
     logger.debug("Querying base via REST bridge", context);
     const { filterVersion, ...result } = await obsidianService.queryBase(
@@ -125,7 +133,7 @@ export async function processBasesQuery(
     logger.debug("Querying base via local fallback", context);
     return localBasesService.queryBase(
       params.base_id,
-      { ...payload, property_only: params.property_only },
+      { ...payload, property_only: params.property_only, host_note: params.host_note },
       context,
     );
   }

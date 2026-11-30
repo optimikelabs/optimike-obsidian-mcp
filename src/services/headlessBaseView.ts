@@ -1,14 +1,25 @@
 import path from "node:path";
-import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
+import { isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 
 type RecordValue = Record<string, unknown>;
-type Row = {
+export type BaseViewRow = {
   path: string;
   mtime: () => number;
   note: (key: string) => unknown;
   resolveLink: (linkPath: string) => string;
+  file: (linkPath: string) => BaseViewRow | null;
+  hasProperty: (key: string) => boolean;
+  tags: () => readonly string[];
+  outgoing: () => ReadonlySet<string>;
+  host?: BaseViewRow;
+  element?: { value: unknown; index: number };
+  spendFilterStep: () => void;
 };
+type Row = BaseViewRow;
+class FileValue {
+  constructor(readonly row: Row) {}
+}
 type Expression = (row: Row) => unknown;
 type SortableRow = { row: { file: { path: string; name: string } }; sortKeys: unknown[] };
 type Token = { text: string; kind: "string" | "number" | "name" | "operator" };
@@ -120,6 +131,9 @@ function scalar(value: unknown): value is string | number | boolean {
 }
 
 function equal(left: unknown, right: unknown): boolean {
+  if (left instanceof FileValue && right instanceof FileValue) return left.row.path === right.row.path;
+  if (left instanceof FileValue && isLinkValue(right)) return "/" + left.row.path === right.path;
+  if (isLinkValue(left) && right instanceof FileValue) return left.path === "/" + right.row.path;
   if (isLinkValue(left) && isLinkValue(right)) return left.path === right.path && left.fragment === right.fragment;
   if (isLinkValue(left) && typeof right === "string") return left.raw === right;
   if (typeof left === "string" && isLinkValue(right)) return left === right.raw;
@@ -143,6 +157,7 @@ function typed(value: unknown): string {
   if (value === null) return "null";
   if (value instanceof Date) return "date";
   if (isLinkValue(value)) return "link";
+  if (value instanceof FileValue) return "file";
   if (Array.isArray(value)) return "list";
   return typeof value;
 }
@@ -165,13 +180,90 @@ function dateValue(value: unknown): Date | null {
   return Number.isFinite(+date) ? date : null;
 }
 
-function applyMethod(name: string, value: unknown, argument: unknown): unknown {
-  if (isFormulaError(value)) return value;
-  if (isFormulaError(argument)) return argument;
-  if (name === "isType") return typed(value) === argument || isLinkValue(value) && argument === "string";
-  if (name === "startsWith") return typeof value === "string" && typeof argument === "string" && value.startsWith(argument);
+const dateTokens = /\[[^\]]*\]|YYYY|YY|MM|DD|HH|mm|ss|SSS|[^A-Za-z\[\]]+/gy;
+function formatDate(date: Date, format: unknown): string {
+  if (typeof format !== "string" || format.length > 128) return requiresObsidianBaseQuery("format");
+  const pad = (n: number, length = 2) => String(n).padStart(length, "0");
+  const fields: Record<string, string> = {
+    YYYY: pad(date.getFullYear(), 4), YY: pad(date.getFullYear() % 100),
+    MM: pad(date.getMonth() + 1), DD: pad(date.getDate()), HH: pad(date.getHours()),
+    mm: pad(date.getMinutes()), ss: pad(date.getSeconds()), SSS: pad(date.getMilliseconds(), 3),
+  };
+  let result = "";
+  dateTokens.lastIndex = 0;
+  while (dateTokens.lastIndex < format.length) {
+    const match = dateTokens.exec(format);
+    if (!match) return requiresObsidianBaseQuery("format");
+    const token = match[0];
+    result += fields[token] ?? (token.startsWith("[") ? token.slice(1, -1) : token);
+  }
+  return result;
+}
+
+function contains(value: unknown, argument: unknown): boolean {
   if (Array.isArray(value)) return value.some(item => equal(item, argument));
   return typeof value === "string" && typeof argument === "string" && value.includes(argument);
+}
+
+const methodArity: Record<string, readonly [number, number?]> = {
+  isType: [1], startsWith: [1], contains: [1], containsAny: [1, 32],
+  isEmpty: [0], filter: [1], format: [1], asFile: [0], asLink: [0, 1],
+  inFolder: [1], hasLink: [1], hasTag: [1, 32], hasProperty: [1],
+};
+
+function applyMethod(name: string, value: unknown, args: unknown[], row: Row): unknown {
+  if (isFormulaError(value)) return value;
+  const [argument] = args;
+  const error = args.find(isFormulaError);
+  if (error) return error;
+  if (name === "isType") return typed(value) === argument || isLinkValue(value) && argument === "string";
+  if (name === "isEmpty") {
+    if (value == null) return true;
+    if (Array.isArray(value) || typeof value === "string") return value.length === 0;
+    if (isRecord(value) && !(value instanceof Date) && !(value instanceof FileValue)) return Object.keys(value).length === 0;
+    const type = typed(value);
+    return new FormulaError('Cannot find function "isEmpty" on type ' + type[0]!.toUpperCase() + type.slice(1));
+  }
+  if (value == null) return null;
+  if (name === "startsWith") return typeof value === "string" && typeof argument === "string" && value.startsWith(argument);
+  if (name === "contains") return contains(value, argument);
+  if (name === "containsAny") return args.some(item => contains(value, item));
+  if (name === "format" && value instanceof Date) return formatDate(value, argument);
+  if (name === "asFile" && isLinkValue(value)) return fileObject(row.file(value.path));
+  if (!(value instanceof FileValue)) return requiresObsidianBaseQuery(name);
+  const file = value.row;
+  switch (name) {
+    case "inFolder":
+      return typeof argument === "string" && (argument === "" || file.path.startsWith(argument.replace(/\/$/u, "") + "/"));
+    case "asLink":
+      return new LinkValue("/" + file.path, "", file.path, typeof argument === "string" ? argument : undefined);
+    case "hasProperty":
+      return typeof argument === "string" && file.hasProperty(argument);
+    case "hasTag":
+      return args.some(tag => {
+        if (typeof tag !== "string") return false;
+        const wanted = tag.replace(/^#/u, "").toLowerCase();
+        return file.tags().some(t => t === wanted || t.startsWith(wanted + "/"));
+      });
+    case "hasLink": {
+      const target = argument instanceof FileValue ? argument.row
+        : isLinkValue(argument) ? row.file(argument.path)
+        : typeof argument === "string" ? file.file(file.resolveLink(argument)) : null;
+      return target !== null && file.outgoing().has(target.path);
+    }
+    default:
+      return requiresObsidianBaseQuery(name);
+  }
+}
+
+function fileObject(row: Row | null): FileValue | null {
+  return row ? new FileValue(row) : null;
+}
+
+function dottedValue(value: unknown, field: string): unknown {
+  if (value == null || isFormulaError(value)) return value;
+  if (value instanceof FileValue) return fileValue(value.row, field);
+  return isRecord(value) ? own(value, field) : requiresObsidianBaseQuery(field);
 }
 
 function precedence(op?: string): number {
@@ -189,7 +281,8 @@ function precedence(op?: string): number {
 class Parser {
   private offset = 0;
 
-  constructor(private readonly tokens: Token[], private readonly formula: (key: string) => Expression) {}
+  constructor(private readonly tokens: Token[], private readonly formula: (key: string) => Expression,
+    private readonly needs: { hasHost: boolean; usesLinks: boolean }, private readonly clock: Date) {}
 
   parse(): Expression {
     const result = this.binary();
@@ -249,13 +342,34 @@ class Parser {
         return value == null || isFormulaError(value) ? value : new FormulaError("Unable to negate " + String(value));
       };
     }
+    let receiverIsFile = this.peek()?.text === "file" && this.tokens[this.offset + 1]?.text === ".";
     let expression = this.atom();
     while (this.match(".")) {
       const method = this.named();
-      if (!["isType", "startsWith", "contains"].includes(method)) return requiresObsidianBaseQuery(method);
-      const [argument] = this.arguments(method, 1);
       const receiver = expression;
-      expression = row => applyMethod(method, receiver(row), argument!(row));
+      const feature = receiverIsFile ? "file." + method : method;
+      if (this.peek()?.text !== "(") {
+        if (receiverIsFile && !files.has(method)) return requiresObsidianBaseQuery(feature);
+        receiverIsFile = false;
+        expression = row => dottedValue(receiver(row), method);
+        continue;
+      }
+      const arity = own(methodArity, method) as readonly [number, number?] | null;
+      if (!arity) return requiresObsidianBaseQuery(feature);
+      receiverIsFile = false;
+      if (method === "hasLink") this.needs.usesLinks = true;
+      const args = this.arguments(method, ...arity);
+      expression = method === "filter"
+        ? row => {
+          const list = receiver(row);
+          if (list == null || isFormulaError(list)) return list;
+          if (!Array.isArray(list)) return requiresObsidianBaseQuery("filter");
+          return list.filter((value, index) => {
+            row.spendFilterStep();
+            return truth(args[0]!({ ...row, element: { value, index } }));
+          });
+        }
+        : row => applyMethod(method, receiver(row), args.map(arg => arg(row)), row);
     }
     return expression;
   }
@@ -276,6 +390,14 @@ class Parser {
       this.expect(")");
       return value;
     }
+    if (this.match("[")) {
+      const items: Expression[] = [];
+      if (!this.match("]")) {
+        do items.push(this.binary()); while (this.match(","));
+        this.expect("]");
+      }
+      return row => items.map(item => item(row));
+    }
     const token = this.take();
     const word = token.text;
     if (token.kind === "string") {
@@ -286,23 +408,37 @@ class Parser {
     if (token.kind !== "name") return requiresObsidianBaseQuery("expression_syntax");
     if (word === "true" || word === "false") return () => word === "true";
     if (word === "null") return () => null;
-    if (word === "this") return requiresObsidianBaseQuery("this");
-    if (["file", "note", "formula"].includes(word) && [".", "["].includes(this.peek()?.text ?? "")) {
-      const key = this.match(".") ? this.named() : this.bracketKey();
-      if (word === "formula") return this.formula(key);
-      if (word === "note") return row => noteValue(row, key);
-      if (key === "inFolder") {
-        const [folder] = this.arguments("file.inFolder", 1);
-        return row => {
-          const name = folder!(row);
-          return typeof name === "string" && (name === "" || row.path.startsWith(name.replace(/\/$/u, "") + "/"));
-        };
-      }
-      if (!files.has(key)) return requiresObsidianBaseQuery("file." + key);
-      return row => fileValue(row, key);
+    if (word === "this") {
+      if (!this.needs.hasHost) return requiresObsidianBaseQuery("this");
+      if (this.peek()?.text !== ".") return row => fileObject(row.host ?? null);
+      this.expect(".");
+      const property = this.named();
+      return property === "file" ? row => fileObject(row.host ?? null)
+        : row => row.host ? noteValue(row.host, property) : requiresObsidianBaseQuery("this");
     }
-    if (this.peek()?.text !== "(") return row => noteValue(row, word);
-    if (!["if", "number", "date", "link"].includes(word)) return requiresObsidianBaseQuery(word);
+    if (word === "file" && this.peek()?.text !== "(") {
+      if (this.peek()?.text === "[") {
+        const field = this.bracketKey();
+        if (!files.has(field)) return requiresObsidianBaseQuery("file." + field);
+        return row => fileValue(row, field);
+      }
+      return row => new FileValue(row);
+    }
+    if (["note", "formula"].includes(word) && [".", "["].includes(this.peek()?.text ?? "")) {
+      const key = this.match(".") ? this.named() : this.bracketKey();
+      return word === "formula" ? this.formula(key) : row => noteValue(row, key);
+    }
+    if (this.peek()?.text !== "(") {
+      return row => row.element && (word === "value" || word === "index")
+        ? row.element[word] : noteValue(row, word);
+    }
+    if (word === "today" || word === "now") {
+      this.arguments(word, 0);
+      const date = new Date(this.clock);
+      if (word === "today") date.setHours(0, 0, 0, 0);
+      return () => date;
+    }
+    if (!["if", "number", "date", "link", "list", "file"].includes(word)) return requiresObsidianBaseQuery(word);
     if (word === "if") {
       const args = this.arguments(word, 2, 3);
       return row => truth(args[0]!(row)) ? args[1]!(row) : args[2]?.(row) ?? null;
@@ -311,10 +447,21 @@ class Parser {
     const argument = args[0]!;
     if (word === "number") return row => numberValue(argument(row));
     if (word === "date") return row => dateValue(argument(row));
+    if (word === "list") return row => {
+      const value = argument(row);
+      return value == null || isFormulaError(value) || Array.isArray(value) ? value : [value];
+    };
+    if (word === "file") return row => {
+      const value = argument(row);
+      if (value instanceof FileValue) return value;
+      return fileObject(isLinkValue(value) ? row.file(value.path)
+        : typeof value === "string" ? row.file(value) ?? row.file(row.resolveLink(value)) : null);
+    };
     return row => {
       const value = argument(row);
       const display = args[1]?.(row);
       if (args.length === 2 && typeof display !== "string") return null;
+      if (value instanceof FileValue) return new LinkValue("/" + value.row.path, "", value.row.path, display as string | undefined);
       if (isLinkValue(value)) return linkValue(row, value.toString(), display as string | undefined);
       return typeof value === "string" ? linkValue(row, value, display as string | undefined) : null;
     };
@@ -352,17 +499,27 @@ function parseBase(yaml: string): RecordValue {
   const doc = parseDocument(yaml, { merge: false, uniqueKeys: true });
   if (doc.errors.length || doc.warnings.length) return requiresObsidianBaseQuery("base_yaml");
   visit(doc, (_key, node) => {
-    if (isAlias(node) || ((isMap(node) || isSeq(node) || isScalar(node)) && (node.anchor || node.tag))) {
+    if ((isMap(node) || isSeq(node) || isScalar(node)) && node.tag) {
       requiresObsidianBaseQuery("base_structure");
     }
-    if (isPair(node) && (!isScalar(node.key) || typeof node.key.value !== "string" || node.key.value === "<<")) {
+    if (isPair(node) && (!isScalar(node.key) || typeof node.key.value !== "string")) {
       requiresObsidianBaseQuery("base_structure");
     }
   });
-  const parsed: unknown = doc.toJS({ maxAliasCount: 0 });
-  if (!isRecord(parsed)) return requiresObsidianBaseQuery("base_structure");
-  const unsupported = Object.keys(parsed).find(key => !rootKeys.has(key));
-  if (unsupported) return requiresObsidianBaseQuery("base_structure");
+  let parsed: unknown;
+  try {
+    // Desktop resolves direct aliases and treats << as an unrecognized key.
+    parsed = doc.toJS({ maxAliasCount: 32 });
+  } catch {
+    return requiresObsidianBaseQuery("base_structure");
+  }
+  if (!isRecord(parsed) || !isMap(doc.contents)) return requiresObsidianBaseQuery("base_structure");
+  for (const { key, value } of doc.contents.items) {
+    if (!isScalar(key) || typeof key.value !== "string" || rootKeys.has(key.value)) continue;
+    if (key.value !== "<<" && !((isScalar(value) || isMap(value) || isSeq(value)) && value.anchor)) {
+      return requiresObsidianBaseQuery("base_structure");
+    }
+  }
   return parsed;
 }
 
@@ -376,21 +533,22 @@ function compareSort(a: unknown, b: unknown): number {
   return collator.compare(String(a), String(b));
 }
 
-export function compileHeadlessBaseView(yaml: string, viewName: string) {
+export function compileHeadlessBaseView(yaml: string, viewName: string, options: { host: boolean; clock: Date }) {
   const base = parseBase(yaml);
   if (!Array.isArray(base.views)) return requiresObsidianBaseQuery("base_view");
   const matches = base.views.filter(view => isRecord(view) && view.name === viewName) as RecordValue[];
   if (matches.length !== 1) return requiresObsidianBaseQuery("base_view");
   const view = matches[0]!;
   if (view.type !== "table") return requiresObsidianBaseQuery("view_type");
-  const unsupported = Object.keys(view).find(key => !viewKeys.has(key));
+  const unsupported = Object.keys(view).find(key => key !== "<<" && !viewKeys.has(key));
   if (unsupported) return requiresObsidianBaseQuery(["groupBy", "limit", "summaries"].includes(unsupported) ? unsupported : "view_structure");
   const formulas = Object.hasOwn(base, "formulas") ? base.formulas : {};
   if (!isRecord(formulas) || Object.keys(formulas).length > 64) return requiresObsidianBaseQuery("formulas");
   const compiled = new Map<string, Expression>();
   const visiting = new Set<string>();
   const formulaCache = new WeakMap<Row, Map<string, unknown>>();
-  const expression = (source: string) => new Parser(tokenize(source), formula).parse();
+  const needs = { hasHost: options.host, usesLinks: false };
+  const expression = (source: string) => new Parser(tokenize(source), formula, needs, options.clock).parse();
   function formula(key: string): Expression {
     const existing = compiled.get(key);
     if (existing) return existing;
@@ -442,10 +600,12 @@ export function compileHeadlessBaseView(yaml: string, viewName: string) {
   function serialize(value: unknown): unknown {
     if (value instanceof Date) return { date: value.toISOString() };
     if (isLinkValue(value)) return value.toString();
+    if (value instanceof FileValue) return value.row.path;
     if (Array.isArray(value)) return value.map(serialize);
     return value;
   }
   return {
+    usesLinks: needs.usesLinks,
     matches: (row: Row) => predicates.every(predicate => truth(predicate(row))),
     values: (row: Row) => Object.fromEntries(projections.map(([key, get]) => [key, serialize(get(row))])),
     computed: (row: Row) => Object.fromEntries(formulaKeys.map(key => [key, serialize(formula(key)(row))])),

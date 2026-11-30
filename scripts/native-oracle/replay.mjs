@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { basePhase3Probe } from "./base-phase3-probe.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -111,7 +112,7 @@ function projectLinks(result) {
   };
 }
 
-async function collect(dist, work, adapterFile, selectorDist, { bases, files, readViewsOnly }) {
+async function collect(dist, work, adapterFile, selectorDist, { bases, files, readViewsOnly, clock }) {
   const diskNotes = Object.keys(files).filter(markdown);
   const entry = (path) => pathToFileURL(join(dist, path)).href;
   const identityModule = join(dist, "services/vaultPathIdentity.js");
@@ -200,13 +201,13 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files, re
       }
     }
 
-    const baseService = new LocalBasesService(cache);
+    const baseService = new LocalBasesService(cache, clock ? () => new Date(clock) : undefined);
     const queries = [];
     const baseProperties = {};
-    for (const { path, view, columns, ordered } of bases) {
+    for (const { path, view, columns, ordered, host } of bases) {
       let query;
       try {
-        const result = await baseService.queryBase(path, { view, limit: 500 }, context);
+        const result = await baseService.queryBase(path, { view, limit: 500, ...(host && { host_note: host }) }, context);
         query = { status: "selected", paths: sorted(result.rows.map((row) => relative(row.file.path))) };
         if (columns) {
           query.rows = result.rows.map(row => ({
@@ -259,12 +260,13 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files, re
   }
 }
 
-export function validateCapture(capture, { corpusId, corpusDigest, bases, files } = defaultCorpus) {
+export function validateCapture(capture, { corpusId, corpusDigest, bases, files, observeClock } = defaultCorpus) {
   assert.equal(capture.status, "captured");
   assert.equal(capture.schemaVersion, 2);
   assert.equal(capture.corpus, corpusId);
   assert.equal(capture.corpusDigest, corpusDigest);
   assert.equal(capture.obsidianVersion, pinnedVersion);
+  if (observeClock) assert.equal(new Date(capture.clock).toISOString(), capture.clock);
   assert.equal(capture.artifact?.sha256, pinnedDigest);
   assert.match(capture.filesystem, /^[a-z0-9]+$/u);
   // This corpus includes an NFD spelling and a path with a non-breaking space.
@@ -279,8 +281,8 @@ export function validateCapture(capture, { corpusId, corpusDigest, bases, files 
     }
   }
   assert.equal(capture.notes["Probe.md"].resolved["Ready.md"], 1, "Capture did not resolve its readiness probe");
-  assert.deepEqual(capture.bases.map(({ path, view, columns, ordered }) => ({
-    path, view, ...(columns && { columns }), ...(ordered && { ordered }),
+  assert.deepEqual(capture.bases.map(({ path, view, columns, ordered, host }) => ({
+    path, view, ...(columns && { columns }), ...(ordered && { ordered }), ...(host && { host }),
   })), bases);
   for (const base of capture.bases) {
     if (base.status === "observed") {
@@ -407,6 +409,7 @@ async function replay() {
     dist: { type: "string", default: join(repo, "dist") },
     input: { type: "string" },
     "path-spaces-probe": { type: "boolean" },
+    "base-phase3-probe": { type: "boolean" },
     "base-expressions-probe": { type: "boolean" },
     selector: { type: "string" },
     "selector-dist": { type: "string" },
@@ -443,10 +446,11 @@ async function replay() {
 
 export async function runReplay(values) {
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
-  if ([values["base-expressions-probe"], values["path-spaces-probe"], values.input].filter(Boolean).length > 1) {
+  if ([values["base-expressions-probe"], values["path-spaces-probe"], values["base-phase3-probe"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
-  const corpus = values["base-expressions-probe"] ? baseExpressionsProbe
+  const corpus = values["base-phase3-probe"] ? basePhase3Probe
+    : values["base-expressions-probe"] ? baseExpressionsProbe
     : values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
   validateCapture(native, corpus);
@@ -467,7 +471,7 @@ export async function runReplay(values) {
     await cp(dist, stage, { recursive: true });
     await copyFile(join(dirname(dist), "package.json"), join(work, "package.json"));
     await symlink(join(dirname(dist), "node_modules"), join(work, "node_modules"), "junction");
-    await writeFile(join(work, "corpus.json"), JSON.stringify(corpus));
+    await writeFile(join(work, "corpus.json"), JSON.stringify({ ...corpus, ...(corpus.observeClock && { clock: native.clock }) }));
     const args = [script, "--collect", stage, work, values.selector ? resolve(values.selector) : ""];
     if (values["selector-dist"]) args.push(resolve(values["selector-dist"]));
     const child = spawnSync(process.execPath, args, {

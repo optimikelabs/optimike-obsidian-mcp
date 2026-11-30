@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { files } from "./corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
+import { basePhase3Probe } from "./base-phase3-probe.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
@@ -218,4 +219,16 @@ test("an allowed query refusal requires the recorded unsupported feature", () =>
   verifyExceptions(report, allow);
   report.refusals[0].feature = "sort";
   assert.throws(() => verifyExceptions(report, allow), /local-bases-query/u);
+});
+
+
+test("the Desktop mixed sort changes the order of the same rows when the population changes", () => {
+  const supplemental = JSON.parse(readFileSync(new URL("./fixtures/base-phase3-1.15.1.json", import.meta.url), "utf8"));
+  const original = JSON.parse(readFileSync(new URL("./fixtures/base-expressions-1.15.1.json", import.meta.url), "utf8"));
+  validateCapture(supplemental, basePhase3Probe);
+  const subset = supplemental.bases.find(view => view.path === "Bases/sort-subset.base").rows;
+  const paths = new Set(subset.map(row => row.path));
+  const full = original.bases.find(view => view.path === "Bases/sort-types.base").rows.filter(row => paths.has(row.path));
+  assert.equal(subset.length, 2);
+  assert.deepEqual(full, subset.toReversed());
 });

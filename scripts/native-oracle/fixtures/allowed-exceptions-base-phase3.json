@@ -1,0 +1,10 @@
+[
+  {
+    "kind": "refusal",
+    "surface": "local-bases-query",
+    "scopes": ["Bases/sort-subset.base#Rows"],
+    "reason": "base_query_requires_obsidian",
+    "feature": "sort_mixed_types",
+    "rationale": "Desktop reverses these two rows when the other mixed-type rows are absent."
+  }
+]

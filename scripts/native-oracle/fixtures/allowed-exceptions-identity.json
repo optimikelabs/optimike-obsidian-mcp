@@ -14,22 +14,12 @@
     "scopes": [
       "Bases/path-ne-nfd.base#Rows",
       "Bases/path-not-nfd.base#Rows",
-      "Bases/ext-bare.base#Rows"
+      "Bases/ext-bare.base#Rows",
+      "Bases/merge-root.base#Rows",
+      "Bases/merge-view.base#Rows"
     ],
     "reason": "path_normalization_collision",
     "rationale": "The selection could include a note with conflicting disk spellings."
-  },
-  {
-    "kind": "refusal",
-    "surface": "local-bases-query",
-    "scopes": [
-      "Bases/merge-root.base#Rows",
-      "Bases/merge-view.base#Rows",
-      "Bases/anchor-view.base#Rows"
-    ],
-    "reason": "base_query_requires_obsidian",
-    "feature": "base_structure",
-    "rationale": "The named-view evaluator refuses YAML anchors, aliases, and merge keys."
   },
   {
     "kind": "refusal",
