@@ -30,6 +30,20 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,**/screenshots/**,**/*screensh
 SEMANTIC_SEARCH_PREWARM=false
 ```
 
+### Optional Sync evidence
+
+Configure `OBSIDIAN_SYNC_HEARTBEAT_FILE` with the absolute path to a local
+producer's JSON receipt outside the vault. In a headless mode,
+`obsidian_runtime_status.headlessRead` then reports evidence from the last pull.
+Version 2 and 3 receipts must be bound to the configured vault. The observation
+uses the pull start for the age bound (180 seconds for `current`) and treats a
+heartbeat older than 600 seconds as `stalled`. A pull in progress preserves the
+last successful pull. An unreadable, invalid or slow receipt reports `unknown`.
+
+Leaving the variable unset omits the observation. Live and hybrid modes ignore
+it. This setting only adds diagnostic fields to runtime status. Existing write
+policy, tool availability and HTTP readiness keep their current contracts.
+
 ## Validation
 
 ```bash
