@@ -1398,6 +1398,8 @@ try {
     const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH, format: "json" });
     assert.deepEqual(Buffer.from(read.payload.content.content, "utf8"), expectedBytes, variant);
     assert.equal(read.payload.sha256, sha256(expectedBytes), variant);
+    const casBefore = fake.casRequests;
+    const writesBefore = fake.successfulWrites;
     const idempotencyKey = "strict-source-" + variant;
     const nextContent = INITIAL_CONTENT.replace("before", "après");
     const plan = await call(session, "obsidian_note_replace_plan", {
@@ -1413,8 +1415,8 @@ try {
       completionMode: "verified",
     });
     assertTerminal(apply.payload);
-    assert.equal(fake.casRequests, 1, variant);
-    assert.equal(fake.successfulWrites, 1, variant);
+    assert.equal(fake.casRequests - casBefore, 1, variant);
+    assert.equal(fake.successfulWrites - writesBefore, 1, variant);
     const after = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
     assert.equal(after.payload.sha256, sha256(nextContent), variant);
     assert.deepEqual(Buffer.from(after.payload.content, "utf8"), Buffer.from(nextContent, "utf8"), variant);
