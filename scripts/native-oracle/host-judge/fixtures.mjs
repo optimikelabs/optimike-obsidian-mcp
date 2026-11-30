@@ -28,10 +28,11 @@ export const taskFile = [
   "- [x] Late completion {{operonId:: jgdone1}} {{status:: Judge.Done}} {{dateDue:: 2026-11-29}} {{dateStarted:: 2026-11-29}} {{datetimeStart:: 2026-11-29T23:55:00}}",
   "- [-] Cancelled {{operonId:: jgcanc1}} {{status:: Judge.Cancelled}} {{dateDue:: 2026-12-01}}",
   "- [ ] No Operon ID",
+  "- [/] Unsupported custom checkbox {{operonId:: jgslash}}",
   "",
 ].join("\n");
 const linksFiles = {
-  "Link source.md": '---\nreference: "[[Judge twin#Heading]]"\n---\n[[Judge twin]]\n[[Judge twin#Heading|Explicit label]]\n![[Judge twin#Heading]]\n[[Judge missing]]\n',
+  "Link source.md": '---\nreference: "[[Judge twin#Heading]]"\n---\n[[Judge twin]]\n[[Judge twin#Heading|Explicit label]]\n![[Judge twin#Heading]]\n[[Judge missing]]\n[[judge twin]]\n[[JUDGE TWIN#heading]]\n[[Judge twin#heading]]\n',
   "A/Judge twin.md": "# Heading\n",
   "Much longer folder/Judge twin.md": "# Heading\n",
 };
@@ -53,7 +54,7 @@ export function syntheticBaseCase(entry) {
 }
 
 export const syntheticLinkCase = { property: "link", type: "reference", operator: "resolve",
-  valueShape: "ambiguous basename, heading, alias, embed and missing target", files: linksFiles };
+  valueShape: "ambiguous basename, case-folded target, heading, alias, embed and missing target", files: linksFiles };
 export const syntheticReadCase = { property: "frontmatter", type: "mapping", operator: "read",
   valueShape: "integer, ISO date, list, boolean, quoted numeric text", files: { "Typed.md": typedFile } };
 export const syntheticTaskCase = { property: "task", type: "record", operator: "query",

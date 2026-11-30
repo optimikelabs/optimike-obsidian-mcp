@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareSample, makeSample } from "./cases.mjs";
+import { compareSample as compareAtDate, makeSample } from "./cases.mjs";
 import { basesCases, linksNote, linkTarget, prefix, taskNote, typedNote } from "./fixtures.mjs";
 import { safeRelativePath } from "../snapshot-input.mjs";
 import { summarize } from "./verdict.mjs";
 
+const compareSample = (sample, native, mcp, date = "2026-11-30") => compareAtDate(sample, native, mcp, date);
 const anchor = "banc-acceptation/Aurore.md";
 const vaultTasks = "banc-acceptation/Echeances.md";
 const sample = makeSample({
@@ -36,7 +37,7 @@ const native = {
     [typedNote]: { ...emptyNote(), frontmatter: expectedProperty },
     [linksNote]: { ...emptyNote(), links: [expectedLink], resolved: { [linkTarget]: 1 }, unresolved: { Missing: 1 } },
     [linkTarget]: emptyNote(),
-    [taskNote]: { ...emptyNote(), tasks: [" ", "x", "-", " "].map((task, line) => ({ line, task })) },
+    [taskNote]: { ...emptyNote(), tasks: [" ", "x", "-", " ", "/"].map((task, line) => ({ line, task })) },
   },
   bases: sample.bases.map(({ path, view, entry }) => ({
     path, view, status: "observed", paths: entry ? entry.expected.map((row) => prefix + row) : [anchor],
@@ -126,4 +127,29 @@ test("snapshot path guard excludes hidden and escaping paths", () => {
     assert.equal(safeRelativePath(path), false);
   }
   assert.equal(safeRelativePath("Group/Café.md"), true);
+});
+
+test("the exact named-view refusal expires at the start of its UTC expiry date", () => {
+  const observation = (date) => compareSample(sample, native, baseline(), date).find(({ id }) => id === "view-vault");
+  assert.equal(observation("2026-12-13").status, "expected-refusal");
+  assert.equal(observation("2026-12-13").expiresOn, "2026-12-14");
+  assert.equal(observation("2026-12-14").status, "divergence");
+  assert.equal(observation("2026-12-14").reason, "expected-refusal-expired");
+});
+
+test("native view failure reasons and the retry survive redaction", () => {
+  for (const reason of ["view-did-not-settle", "desktop-view-error", "view-emitted-no-data", "base-open-failed"]) {
+    const unavailable = { ...native.bases[0], status: "unavailable", reason, attempts: 2,
+      firstReason: "view-emitted-no-data", message: "PRIVATE" };
+    const check = find("view-vault", baseline(), { ...native, bases: [unavailable, ...native.bases.slice(1)] });
+    assert.deepEqual(check, { id: "view-vault", status: "refusal", side: "native", reason,
+      attempts: 2, firstReason: "view-emitted-no-data" });
+  }
+});
+
+test("an unsupported slash checkbox is excluded by the native projection", () => {
+  const changed = { ...baseline(), "operon-fixed": taskReply(...fixedTasks, task("jgslash", "open")) };
+  const check = find("operon-fixed", changed);
+  assert.equal(check.status, "divergence");
+  assert.deepEqual(check.fixture.changedFields, ["membership"]);
 });

@@ -24,7 +24,9 @@ credentials are needed. The existing bench continues to run Sync.
 - Obsidian runs against a private copy in the existing unprivileged bubblewrap
   and Xvfb isolation, with an empty profile and new network and PID namespaces.
   The native Bases observer substitutes its row-capture type for the first
-  table view while preserving filters. It compares row membership.
+  table view while preserving filters. It compares row membership. Settle,
+  open, render and no-data failures get one retry in the same sandbox. A
+  second failure preserves both reason codes without publishing UI text.
 - Another copy is mounted read-only into a network-disabled container using the
   running server's image ID. The MCP SDK uses the operational and tasks
   catalogs over stdio, with a fresh cache and read-only mode. HTTP auth,
@@ -32,7 +34,8 @@ credentials are needed. The existing bench continues to run Sync.
   this comparison.
 - Each cycle samples vault reads and runs a fixed synthetic corpus. It uses
   typed JSON frontmatter, explicit aliases, heading links, embeds, a missing
-  target, an ambiguous basename and backlinks. It runs a vault view and two
+  target, an ambiguous basename and backlinks. It varies the case of both the
+  target and the heading. It runs a vault view and two
   synthetic Bases views natively, then compares the synthetic memberships
   against equivalent explicit property scans over MCP.
 - Operon reads compare persisted workflow labels, open/done/cancelled checkbox
@@ -40,11 +43,15 @@ credentials are needed. The existing bench continues to run Sync.
   recurrence fields. A second query selects a synthetic due date. The
   expectation comes from Obsidian's Markdown checkbox metadata and inline
   fields. Plugin workflow configuration, saved filters and recurrence
-  generation are outside this comparison.
+  generation are outside this comparison. The slash marker [/] is exercised
+  as an exclusion. The deployed Operon reader recognizes [ ], [x], [X] and [-]
+  and exposes no status mapping for slash. The judge flags unexpected admission.
 - Empty matches do not count towards the coverage floor. When native observes
   a case, a missing response, malformed response or server error is a
   divergence. Only the exact named-view errors listed in verdict.mjs are
-  accepted, with a reason and adoption date. A native refusal is reported
+  accepted, with a reason, an adoption date, and a UTC expiry. The three
+  allowances expire at the start of 2026-12-14 and then become divergences.
+  A native refusal is reported
   once by call and makes the cycle incomplete. A vault-view mismatch carries
   no fixture from an unrelated synthetic case.
 
@@ -53,19 +60,27 @@ ordinary invocations (for example, with a systemd timer and a flock in its
 service). The publisher atomically moves a version-2 JSON verdict into
 /data/state/juge/dernier.json with up to 672 dated verdicts in the same directory.
 The exit statuses are 0 (pass, documented refusals allowed), 1 (execution
-error), 2 (divergence), and 3 (incomplete or below the coverage floor).
+error), 2 (divergence), and 3 (incomplete or below the coverage floor). The
+publisher carries the streak of consecutive incomplete verdicts atomically in
+incompleteStreak, capped at two. The bench probe reports the first fresh
+incomplete without an alarm, alarms on the second and alerts immediately on
+divergence, execution error or stale state.
 Use --cycles for foreground qualification and --out-dir to preserve copies of
 redacted verdicts. Deploy the oracle directory with git archive to preserve the
 Git blob bytes on Windows-to-Linux installations.
 
-To rerun the six independent review faults, the unchanged control and the
-numeric gt inversion, provide the original review fixtures to the runner:
+To rerun the review faults, the unchanged control and the numeric gt inversion,
+provide the original fixture directories to the runner. The optional second
+directory adds the ten faults from the second review. The row-order fault is
+replayed and reported as outside the row-membership comparison. The default
+is one foreground worker. A dedicated bench can run up to three with --jobs:
 
     node host-judge/fault-regression.mjs --deb /path/to/obsidian.deb \
       --xvfb-root /home/operator/tmp/path/to/xvfb \
-      --review-faults /path/to/review/fautes --out-dir /path/to/new-output
+      --review-faults /path/to/review/fautes \
+      --second-review-faults /path/to/second-review/fautes --out-dir /path/to/new-output
 
 The runner checks the affected comparison and exit status for each fault. The
 fault bindings target only named files in the disposable MCP container. Fault
 runs do not publish into /data/state/juge. The runner checks the running
-server's identity and the four affected file hashes before and after the replay.
+server's identity and all affected file hashes before and after the replay.

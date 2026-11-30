@@ -4,10 +4,23 @@ import { basesCases } from "./fixtures.mjs";
 // error, or the same error from a different call, must fail the cycle.
 export const expectedRefusals = Object.freeze(Object.fromEntries(
   ["view-vault", ...basesCases.map(({ id }) => "view-" + id)].map((id) => [id, Object.freeze({
-    code: "base_query_requires_obsidian", mcpCode: "SERVICE_UNAVAILABLE", since: "2026-11-30",
+    code: "base_query_requires_obsidian", mcpCode: "SERVICE_UNAVAILABLE", since: "2026-11-30", expiresOn: "2026-12-14",
     rationale: "The deployed headless image implements only explicit property scans.",
   })]),
 ));
+
+// The exception expires at the start of expiresOn (UTC).
+export function refusalActive(exception, utcDate) {
+  return exception.since <= utcDate && utcDate < exception.expiresOn;
+}
+
+export function incompleteStreak(current, previous) {
+  if (current.status !== "incomplete") return 0;
+  const consecutive = previous?.schemaVersion === current.schemaVersion &&
+    previous.faultInjection === false && previous.status === "incomplete" &&
+    Number.isFinite(Date.parse(previous.recordedAt)) && previous.recordedAt < current.recordedAt;
+  return consecutive ? 2 : 1;
+}
 
 export const minimumComparisons = 9;
 const exits = { pass: 0, error: 1, divergence: 2, incomplete: 3 };

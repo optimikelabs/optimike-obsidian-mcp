@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { basesCases, linksNote, linkTarget, prefix, realBase, syntheticBaseCase, syntheticFiles,
   syntheticLinkCase, syntheticReadCase, syntheticTaskCase, taskNote, typedNote } from "./fixtures.mjs";
-import { expectedRefusals } from "./verdict.mjs";
+import { expectedRefusals, refusalActive } from "./verdict.mjs";
 
 const anchor = "banc-acceptation/Aurore.md";
 const vaultTasks = "banc-acceptation/Echeances.md";
@@ -100,7 +100,8 @@ function frontmatterCase(expected, actual) {
 
 const checkedReasons = new Set([
   "base_query_requires_obsidian", "base_row_selection_requires_desktop", "snapshot-view-not-first-table",
-  "view-registration-unavailable", "base-file-not-in-vault", "view-data-unavailable", "view-open-failed",
+  "view-registration-unavailable", "base-file-not-in-vault",
+  "view-did-not-settle", "desktop-view-error", "view-emitted-no-data", "base-open-failed",
   "path_normalization_collision", "operon_filesystem_configuration_invalid", "operon-snapshot-partial",
   "SERVICE_UNAVAILABLE", "VALIDATION_ERROR", "NOT_FOUND", "CONFLICT", "INTERNAL_ERROR",
   "transport-error", "invalid-reply", "native-frontmatter-missing", "native-note-missing",
@@ -108,6 +109,7 @@ const checkedReasons = new Set([
 ]);
 const safeReason = (reason) => checkedReasons.has(reason) ? reason : "unclassified";
 const taskSort = (tasks) => [...tasks].sort((a, b) => a.id.localeCompare(b.id));
+// Compare only the markers recognized by the persisted Operon reader.
 const checkbox = { " ": "open", x: "done", X: "done", "-": "cancelled" };
 
 function nativeTasks(note, text) {
@@ -140,9 +142,12 @@ function basePaths(result) {
   return sorted(result.rows.map((row) => relative(row.file.path)));
 }
 
-export function compareSample(sample, native, mcp) {
+export function compareSample(sample, native, mcp, utcDate = new Date().toISOString().slice(0, 10)) {
   const checks = [];
-  const refuse = (id, reason) => checks.push({ id, status: "refusal", side: "native", reason: safeReason(reason) });
+  const refuse = (id, reason, view) => checks.push({
+    id, status: "refusal", side: "native", reason: safeReason(reason),
+    ...(view?.attempts === 2 && { attempts: 2, firstReason: safeReason(view.firstReason) }),
+  });
   const diverge = (id, reason, fixture) => checks.push({
     id, status: "divergence", ...(reason && { reason }), ...(fixture && { fixture }),
   });
@@ -156,8 +161,12 @@ export function compareSample(sample, native, mcp) {
     if (response?.refused !== undefined) {
       const expected = Object.hasOwn(expectedRefusals, id) ? expectedRefusals[id] : undefined;
       if (expected?.code === response.refused && expected.mcpCode === response.code) {
-        checks.push({ id, status: "expected-refusal", reason: expected.code, mcpCode: expected.mcpCode,
-          since: expected.since, rationale: expected.rationale });
+        if (refusalActive(expected, utcDate)) {
+          checks.push({ id, status: "expected-refusal", reason: expected.code, mcpCode: expected.mcpCode,
+            since: expected.since, expiresOn: expected.expiresOn, rationale: expected.rationale });
+        } else {
+          diverge(id, utcDate >= expected.expiresOn ? "expected-refusal-expired" : "expected-refusal-not-yet-active", fixture);
+        }
       } else {
         const reason = response.code && response.code !== "SERVICE_UNAVAILABLE" ? response.code : response.refused;
         diverge(id, safeReason(reason), fixture);
@@ -208,8 +217,8 @@ export function compareSample(sample, native, mcp) {
     const scan = "scan-" + name;
     const expected = native.bases.find((item) => item.path === path && item.view === view);
     if (expected?.status !== "observed" || !Array.isArray(expected.paths)) {
-      refuse(id, expected?.reason ?? "native-view-missing");
-      if (entry) refuse(scan, expected?.reason ?? "native-view-missing");
+      refuse(id, expected?.reason ?? "native-view-missing", expected);
+      if (entry) refuse(scan, expected?.reason ?? "native-view-missing", expected);
       continue;
     }
     const fixture = entry && syntheticBaseCase(entry);

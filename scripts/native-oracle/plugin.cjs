@@ -4,6 +4,9 @@ const { Plugin, BasesView, apiVersion, getAllTags, parseYaml } = require("obsidi
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
 const viewDeadlineMs = 2_000;
+const retryableViewReasons = new Set([
+  "view-did-not-settle", "desktop-view-error", "view-emitted-no-data", "base-open-failed",
+]);
 const sort = (items) => [...items].sort();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -85,7 +88,9 @@ module.exports = class NativeOracle extends Plugin {
 
     const bases = [];
     for (const specificationEntry of specification.bases) {
-      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path, specification.probe && specificationEntry.view) });
+      const { path, view } = specificationEntry;
+      const observed = specification.probe ? await this.readSnapshotBase(path, view) : await this.readBase(path);
+      bases.push({ ...specificationEntry, ...observed });
     }
     await this.waitForMetadata();
     const files = sort(vault.getFiles().map((file) => file.path));
@@ -142,6 +147,12 @@ module.exports = class NativeOracle extends Plugin {
     return dependents
       ? { from, to, notes: Object.fromEntries(dependents.map((path, index) => [path, { before: before[index], after: after[index] }])) }
       : { from, to, dependent, before: before[0], after: after[0] };
+  }
+
+  async readSnapshotBase(path, view) {
+    const first = await this.readBase(path, view);
+    if (first.status !== "unavailable" || !retryableViewReasons.has(first.reason)) return first;
+    return { ...await this.readBase(path, view), attempts: 2, firstReason: first.reason };
   }
 
   async readBase(path, expectedFirstView) {

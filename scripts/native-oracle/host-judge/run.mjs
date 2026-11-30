@@ -22,6 +22,7 @@ const cycles = Number(values.cycles);
 const faultTargets = new Set([
   "baseQueryFilter.js", "readMarkdownFrontmatter.js",
   "obsidianRestAPI/vaultCache/markdownLinkResolver.js", "operon/filesystemFormat.js",
+  "operon/contract.js", "obsidianRestAPI/vaultCache/markdownLinkReferences.js", "localBasesService.js",
 ]);
 if (!values.deb || !Number.isInteger(cycles) || cycles < 1 || cycles > 10 ||
     (values["fault-file"] && (!values["out-dir"] || cycles !== 1 || !faultTargets.has(values["fault-target"])))) {
@@ -114,7 +115,7 @@ async function cycle(offset) {
       const { results, resources } = JSON.parse(await compose("replay", work, env, override));
       metrics.mcp = { seconds: (performance.now() - replayStart) / 1000, ...resources };
       stage = "compare";
-      checks = compareSample(sample, native, results);
+      checks = compareSample(sample, native, results, startedAt.slice(0, 10));
     } catch (error) {
       errorStage = stage;
       // Controlled stage and numeric exit information only. Child stderr or error
@@ -128,10 +129,10 @@ async function cycle(offset) {
       metrics: { ...metrics, elapsedSeconds: (performance.now() - start) / 1000 },
     };
     await writeFile(join(work, "verdict.json"), json(report), { mode: 0o600 });
+    if (env && !values["fault-file"]) report = JSON.parse(await compose("publish", work, env));
     if (values["out-dir"]) {
       await writeFile(join(values["out-dir"], startedAt.replaceAll(":", "-") + "-" + runId + ".json"), json(report), { flag: "wx" });
     }
-    if (env && !values["fault-file"]) await compose("publish", work, env);
   } finally {
     await rm(work, { recursive: true, force: true });
   }
