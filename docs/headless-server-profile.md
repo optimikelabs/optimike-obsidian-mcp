@@ -141,8 +141,15 @@ configure `forceAfterMs` after the cooperative deadline, up to 30 minutes from
 acquisition. This only applies after a durable before-write record exists. The
 lock stays held until the OS stops the worker. Commands are fixed, single-file
 Markdown replacement and recovery. They cannot run handlers, subprocesses or
-plugins. Recovery can explicitly finish or abandon an operation after checking
-the observed digest. A different file digest leaves recovery pending for review.
+plugins. Recovery can explicitly finish or abandon a non-terminal operation after
+checking the observed digest. A divergent file is preserved and the operation
+closes in conflict. A detected edit before rename removes the stage and
+records `aborted_external_change`. The comparison is best effort across the
+filesystem boundary between verification and rename. On Windows, host exit
+can stop the worker as a forced interruption. When an adapter activates this
+authority it runs `recoverOnStartup()` under the lock. A new replacement also
+reconciles an inherited reservation. Recovery keeps a verified published file,
+abandons an intact original, or closes an external edit in conflict.
 
 The 8 MiB metadata journal purges terminal records after 30 days and retains
 pending reservations. It excludes paths and bodies. A separate local SQLite
@@ -150,7 +157,9 @@ file holds the pending vault-relative path and before/after images, capped at
 2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
 The reservation and images are committed before staging or replacing the note.
 Settlement clears the images. Pending evidence is retained until verified
-recovery. Keep the directory private and outside synchronization.
+recovery. Keep the directory private and outside synchronization. Known OneDrive,
+Dropbox, Google Drive and iCloud locations are refused. Operators must check
+custom roots used by other sync clients.
 
 Exclusion covers one OS user and state namespace. Windows and WSL cannot
 coordinate writes to the same vault with this primitive. WSL refuses standard

@@ -218,9 +218,14 @@ class HeadlessJournalTransaction {
     return reserved;
   }
 
-  finishWrite(row: HeadlessRow, phase: "committed" | "abandoned"): HeadlessRow {
+  pending(): string | undefined {
+    return this.db.prepare("SELECT operation_id FROM headless_file_reservations WHERE binding=?")
+      .get(this.binding)?.operation_id as string | undefined;
+  }
+
+  finishWrite(row: HeadlessRow, phase: "committed" | "abandoned" | "conflict", reason?: string): HeadlessRow {
     this.db.prepare("DELETE FROM headless_file_settlement_reserve WHERE id=?").run(row.id);
-    const result = this.settle(row, phase);
+    const result = this.settle(row, phase, reason);
     this.db.prepare("DELETE FROM recovery.before_write WHERE id=?").run(row.id);
     return result;
   }

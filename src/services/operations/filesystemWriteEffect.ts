@@ -4,7 +4,7 @@ import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite } from "./headlessOperationJournal.js";
+import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -17,20 +17,27 @@ function changed() {
 
 async function observe(target: string) {
   const stat = await lstat(target);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_RECOVERY_NOTE_BYTES) throw changed();
+  if (!stat.isFile() || stat.nlink !== 1) throw changed();
   const file = await open(target, "r");
   try {
     const entry = await file.stat();
     if (entry.ino !== stat.ino || entry.dev !== stat.dev || entry.nlink !== 1 || !entry.isFile()) throw changed();
-    const buffer = Buffer.alloc(MAX_RECOVERY_NOTE_BYTES + 1);
+    const keep = entry.size <= MAX_RECOVERY_NOTE_BYTES;
+    const buffer = Buffer.alloc(keep ? entry.size + 1 : 64 * 1024);
+    const hash = createHash("sha256");
     let bytesRead = 0;
-    while (bytesRead < buffer.length) {
-      const result = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+    for (;;) {
+      const offset = keep ? bytesRead : 0;
+      const available = keep ? buffer.length - offset : buffer.length;
+      const result = await file.read(buffer, offset, available, bytesRead);
       if (result.bytesRead === 0) break;
       bytesRead += result.bytesRead;
+      if (bytesRead > entry.size) throw changed();
+      hash.update(buffer.subarray(offset, offset + result.bytesRead));
     }
-    if (bytesRead > MAX_RECOVERY_NOTE_BYTES || bytesRead !== entry.size) throw changed();
-    return { bytes: buffer.subarray(0, bytesRead), mode: entry.mode & 0o777 };
+    const after = await file.stat();
+    if (bytesRead !== entry.size || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs) throw changed();
+    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777 };
   } finally {
     await file.close();
   }
@@ -63,86 +70,159 @@ async function replace(target: string, stage: string, picked: Uint8Array, mode: 
   }
 }
 
-/** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */
-export async function executeFilesystemWrite(
-  context: FilesystemWriteWorkerContext,
-  command: FilesystemWriteCommand,
-  control: { cancelled: () => boolean; prepared: () => void },
-): Promise<FilesystemWriteResult> {
-  if ((command.kind !== "replace" && command.kind !== "recover") || !validDigest.test(command.operationId)) {
-    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
-  }
-  const journal = new HeadlessOperationJournal(context);
-  const row = journal.transaction(tx => tx.read(command.operationId), true);
-  if (!row) throw new McpError(BaseErrorCode.NOT_FOUND, "The headless write plan is unavailable.");
-  const finish = (phase: "committed" | "abandoned", applying: typeof row) => {
-    journal.transaction(tx => tx.finishWrite(applying, phase), true);
-    return { operationId: row.id, phase };
-  };
-  if (row.phase === "committed" || row.phase === "abandoned") return { operationId: row.id, phase: row.phase };
-  if (control.cancelled()) throw overdue();
 
-  let image: BeforeWrite;
-  let applying = row;
-  let from: string;
-  let desired: Uint8Array;
-  let phase: "committed" | "abandoned" = "committed";
-  if (command.kind === "replace") {
-    if (row.phase !== "planned" || !(command.bytes instanceof Uint8Array)
-      || command.bytes.byteLength > MAX_RECOVERY_NOTE_BYTES || !command.relativePath.toLowerCase().endsWith(".md")
-      || command.relativePath.length > 1024) throw changed();
-    const afterHash = digest(command.bytes);
-    if (row.payload.planDigest !== operationDigest(["replace", command.relativePath, command.expectedBefore, afterHash])) throw changed();
-    const target = await resolveUniqueVaultDiskPath(context.root, command.relativePath);
-    const current = await observe(target);
-    from = digest(current.bytes);
-    if (from !== command.expectedBefore) throw changed();
-    if (control.cancelled()) throw overdue();
-    image = { id: row.id, relativePath: command.relativePath, stageName: ".optimike-" + randomUUID() + ".tmp",
-      before: current.bytes, after: command.bytes, mode: current.mode };
-    applying = journal.transaction(tx => tx.prepareWrite(row, image), true);
-    desired = image.after;
-  } else {
-    if (row.phase !== "applying" || (command.disposition !== "finish" && command.disposition !== "abandon")) throw changed();
-    const saved = journal.transaction(tx => tx.beforeWrite(row.id), true);
-    if (!saved || !/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(saved.stageName)
-      || saved.before.byteLength > MAX_RECOVERY_NOTE_BYTES || saved.after.byteLength > MAX_RECOVERY_NOTE_BYTES
-      || row.payload.planDigest !== operationDigest(["replace", saved.relativePath, digest(saved.before), digest(saved.after)])) {
-      throw changed();
-    }
-    image = saved;
-    phase = command.disposition === "abandon" ? "abandoned" : "committed";
-    desired = phase === "abandoned" ? image.before : image.after;
-    from = command.expectedCurrent;
-    if (from !== digest(image.before) && from !== digest(image.after)) throw changed();
+const externalReason = "aborted_external_change";
+type Control = { cancelled: () => boolean; prepared: () => void };
+type Observation = Awaited<ReturnType<typeof observe>>;
+
+async function currentFile(root: string, relative: string): Promise<{ target: string; state: Observation } | undefined> {
+  try {
+    const target = await resolveUniqueVaultDiskPath(root, relative);
+    return { target, state: await observe(target) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT"
+      || (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) return undefined;
+    throw error;
   }
-  control.prepared();
-  const target = await resolveUniqueVaultDiskPath(context.root, image.relativePath);
+}
+
+function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
+  phase: Exclude<FilesystemWriteResult["phase"], "idle">, reason?: string): FilesystemWriteResult {
+  journal.transaction(tx => tx.finishWrite(row, phase, reason), true);
+  return { operationId: row.id, phase, ...(reason ? { reason } : {}) };
+}
+
+async function stageFor(root: string, image: BeforeWrite) {
+  const relativeParent = path.posix.dirname(image.relativePath);
+  const parent = relativeParent === "." ? root : await resolveUniqueVaultDiskPath(root, relativeParent);
+  return path.join(parent, image.stageName);
+}
+
+function isFileChange(error: unknown) {
+  return error instanceof McpError && error.details?.reasonCode === "headless_operation_file_changed";
+}
+
+async function finishEffect(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
+  image: BeforeWrite, target: string, from: string, desired: Uint8Array, phase: "committed" | "abandoned", control: Control,
+  isReplacement: boolean,
+): Promise<FilesystemWriteResult> {
   const stage = path.join(path.dirname(target), image.stageName);
   const verify = async (expected: string) => {
-    if (await resolveUniqueVaultDiskPath(context.root, image.relativePath) !== target
-      || digest((await observe(target)).bytes) !== expected) throw changed();
+    const current = await currentFile(context.root, image.relativePath);
+    if (!current || current.target !== target || current.state.digest !== expected) throw changed();
   };
   const cancel = async () => {
     if (!control.cancelled()) return;
-    if (command.kind === "replace") {
-      await verify(from);
-      await clearStage(stage);
-      finish("abandoned", applying);
-    } else {
-      await clearStage(stage);
-    }
+    await clearStage(stage);
+    if (isReplacement) settle(journal, row, "abandoned");
     throw overdue();
   };
-  await verify(from);
-  await cancel();
-  if (command.kind === "recover") await clearStage(stage);
-  const desiredHash = digest(desired);
-  if (from !== desiredHash) {
-    await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); });
+  try {
+    await verify(from);
+    await cancel();
+    if (!isReplacement) await clearStage(stage);
+    const desiredHash = digest(desired);
+    if (from !== desiredHash) {
+      await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); });
+    }
+    await verify(desiredHash);
+    return settle(journal, row, phase);
+  } catch (error) {
+    if (isFileChange(error)) {
+      // Only remove this operation's ordinary staging entry. A replaced
+      // parent must never redirect cleanup outside the physical vault.
+      await clearStage(await stageFor(context.root, image));
+      settle(journal, row, "conflict", externalReason);
+      throw new McpError(BaseErrorCode.CONFLICT, error instanceof Error ? error.message : "The file changed.",
+        { reasonCode: "headless_operation_file_changed", outcome: externalReason, retryable: false });
+    }
+    throw error;
   }
-  // The replacement is already at its commit point. An overdue signal cannot
-  // turn a published and verified result into a failed reply.
-  await verify(desiredHash);
-  return finish(phase, applying);
+}
+
+async function resolvePending(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
+  control: Control, expected?: string | null, disposition?: "abandon" | "finish",
+): Promise<FilesystemWriteResult> {
+  const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
+  if (!image || !/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(image.stageName)
+    || image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES
+    || row.payload.planDigest !== operationDigest(["replace", image.relativePath, digest(image.before), digest(image.after)])) {
+    throw changed();
+  }
+  const current = await currentFile(context.root, image.relativePath);
+  const from = current ? current.state.digest : null;
+  if (expected !== undefined && expected !== from) throw changed();
+  control.prepared();
+  if (!current || (from !== digest(image.before) && from !== digest(image.after))) {
+    try { await clearStage(await stageFor(context.root, image)); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT"
+        && !(error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) throw error;
+    }
+    return settle(journal, row, "conflict", externalReason);
+  }
+  // Automatic restart settles the observed state. It never writes note bytes:
+  // before means publication did not happen, after means it did.
+  const phase = disposition === "finish" || (disposition === undefined && from === digest(image.after))
+    ? "committed" : "abandoned";
+  const desired = phase === "committed" ? image.after : image.before;
+  return finishEffect(context, journal, row, image, current.target, from!, desired, phase, control, false);
+}
+
+/** Fixed commands only. Effects cannot call a subprocess, a plugin or an external handler. */
+export async function executeFilesystemWrite(
+  context: FilesystemWriteWorkerContext, command: FilesystemWriteCommand, control: Control,
+): Promise<FilesystemWriteResult> {
+  if ((command.kind !== "replace" && command.kind !== "recover" && command.kind !== "startup-recover") || !validDigest.test(command.operationId)) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
+  }
+  const journal = new HeadlessOperationJournal(context);
+  const { row, pending } = journal.transaction(tx => {
+    const pendingId = tx.pending();
+    return { row: tx.read(command.operationId), pending: pendingId ? tx.read(pendingId) : undefined };
+  }, true);
+  if (control.cancelled()) throw overdue();
+  if (command.kind === "startup-recover") {
+    return pending ? resolvePending(context, journal, pending, control) : { operationId: command.operationId, phase: "idle" };
+  }
+  if (!row) throw new McpError(BaseErrorCode.NOT_FOUND, "The headless write plan is unavailable.");
+
+  // An inherited reservation can only be inspected after the old owner has
+  // released the kernel lock. A new plan first reconciles that reservation.
+  if (command.kind === "replace" && pending && pending.id !== row.id) {
+    await resolvePending(context, journal, pending, control);
+  }
+  if (row.phase === "committed" || row.phase === "abandoned" || row.phase === "conflict") {
+    return { operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) };
+  }
+  if (row.phase === "applying") {
+    if (command.kind !== "recover") return resolvePending(context, journal, row, control);
+    if (command.disposition !== "finish" && command.disposition !== "abandon") throw changed();
+    return resolvePending(context, journal, row, control, command.expectedCurrent, command.disposition);
+  }
+  const plan = command.kind === "replace" ? command : command.plan;
+  if (row.phase !== "planned" || !plan || !(plan.bytes instanceof Uint8Array)
+    || plan.bytes.byteLength > MAX_RECOVERY_NOTE_BYTES || !plan.relativePath.toLowerCase().endsWith(".md")
+    || plan.relativePath.length > 1024) throw changed();
+  const afterHash = digest(plan.bytes);
+  if (row.payload.planDigest !== operationDigest(["replace", plan.relativePath, plan.expectedBefore, afterHash])) throw changed();
+  const current = await currentFile(context.root, plan.relativePath);
+  const from = current ? current.state.digest : null;
+  if (command.kind === "recover" && command.expectedCurrent !== from) throw changed();
+  if (from !== plan.expectedBefore || !current) {
+    if (command.kind === "recover") return settle(journal, row, "conflict", externalReason);
+    throw changed();
+  }
+  if (command.kind === "recover" && command.disposition === "abandon") return settle(journal, row, "abandoned");
+  if (!current.state.bytes) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The original note exceeds the 2 MiB recovery limit.",
+      { reasonCode: "headless_before_image_capacity", retryable: false });
+  }
+  if (control.cancelled()) throw overdue();
+  const image = { id: row.id, relativePath: plan.relativePath, stageName: ".optimike-" + randomUUID() + ".tmp",
+    before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
+  const applying = journal.transaction(tx => tx.prepareWrite(row, image), true);
+  control.prepared();
+  return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true);
 }

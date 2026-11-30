@@ -1,5 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { fork, spawn } from "node:child_process";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -28,6 +30,9 @@ try {
   const note = path.join(root, "Original.md");
   await writeFile(note, "# Original\n");
   const authority = createFilesystemWriteAuthority(root);
+  assert.throws(() => createFilesystemWriteAuthority(root, path.join(scratch, "OneDrive - Fixture", "state")),
+    /outside known synchronization roots/u);
+
   const lockPath = filesystemLockDirectory(authority.root, authority.binding, state);
   if (!process.argv.includes("--effects-only")) {
     const client = new Client({ name: "dormant-headless-authority-fixture", version: "1" });
@@ -221,8 +226,14 @@ try {
       const source = Buffer.from(loaded.source).toString("utf8");
       const anchor = "await checkpoint();";
       if (!source.includes(anchor)) throw new Error("Missing staged effect boundary");
-      return { ...loaded, source: source.replace(anchor,
-        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); " + anchor) };
+      let injected = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); ";
+      if (process.env.HEADLESS_FIXTURE_EXTERNAL) {
+        injected = '(await import("node:fs")).writeFileSync(target, "# External edit" + String.fromCharCode(10)); ';
+      } else if (process.env.HEADLESS_FIXTURE_MARKER) {
+        injected = '(await import("node:fs")).writeFileSync(process.env.HEADLESS_FIXTURE_MARKER, stage); '
+          + 'await new Promise(resolve => setTimeout(resolve, 2000)); ';
+      }
+      return { ...loaded, source: source.replace(anchor, injected + anchor) };
     }
   `);
   await writeFile(preload, 'import { register } from "node:module"; register("./stall-before-publication.mjs", import.meta.url);');
@@ -245,6 +256,110 @@ try {
     expectedCurrent: hash(originalBytes) })).phase, "committed");
   await assert.rejects(access(path.join(root, stopped.stageName)), { code: "ENOENT" }, "forced recovery cleans the stale stage");
   assert.deepEqual(await readFile(note), replacement);
+
+  const externalBytes = Buffer.from("# External edit\n");
+  const externalPlan = { ...plan, id: hash("external plan"), key: hash("external key") };
+  writes.transaction(tx => tx.insert(externalPlan));
+  await writeFile(note, originalBytes);
+  const fixtureOptions = [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
+  process.env.NODE_OPTIONS = fixtureOptions;
+  process.env.HEADLESS_FIXTURE_EXTERNAL = "1";
+  try {
+    await assert.rejects(second.lock.run({ ...command, operationId: externalPlan.id }), error =>
+      error.details?.outcome === "aborted_external_change", "pre-rename comparison must preserve the intervening edit");
+  } finally {
+    delete process.env.HEADLESS_FIXTURE_EXTERNAL;
+    if (options === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = options;
+  }
+  assert.deepEqual(await readFile(note), externalBytes);
+  assert.equal(writes.transaction(tx => tx.read(externalPlan.id)).reason, "aborted_external_change");
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
+  assert.ok(!(await readdir(root)).some(name => name.startsWith(".optimike-")), "an external edit must not leave a stage");
+
+  const interruptedPlan = { ...plan, id: hash("interrupted plan"), key: hash("interrupted key") };
+  writes.transaction(tx => tx.insert(interruptedPlan));
+  await writeFile(note, originalBytes);
+  await assert.rejects(executeFilesystemWrite(authority, { ...command, operationId: interruptedPlan.id }, {
+    cancelled: () => false, prepared: () => { throw processCrash; },
+  }), error => error === processCrash);
+  const interrupted = writes.transaction(tx => tx.beforeWrite(interruptedPlan.id), true);
+  await writeFile(path.join(root, interrupted.stageName), replacement);
+  await writeFile(note, externalBytes);
+  const abandonedConflict = await second.lock.run({ kind: "recover", operationId: interruptedPlan.id,
+    expectedCurrent: hash(externalBytes), disposition: "abandon" });
+  assert.equal(abandonedConflict.reason, "aborted_external_change");
+  assert.deepEqual(await readFile(note), externalBytes);
+  await assert.rejects(access(path.join(root, interrupted.stageName)), { code: "ENOENT" });
+
+  async function waitForMarker(marker, child) {
+    for (let i = 0; i < 250; i++) {
+      const stage = await readFile(marker, "utf8").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (stage) return stage;
+      if (child.exitCode !== null) throw new Error("Fixture process exited before staging");
+      await delay(20);
+    }
+    throw new Error("Fixture worker did not stage its write");
+  }
+
+  const orphanPlan = { ...plan, id: hash("parent death plan"), key: hash("parent death key") };
+  writes.transaction(tx => tx.insert(orphanPlan));
+  await writeFile(note, originalBytes);
+  const parentScript = path.join(scratch, "synthetic-parent.mjs");
+  const authorityModule = new URL("../dist/services/operations/headlessWriteAuthority.js", import.meta.url).href;
+  await writeFile(parentScript, `
+    import { createFilesystemWriteAuthority } from ${JSON.stringify(authorityModule)};
+    const authority = createFilesystemWriteAuthority(${JSON.stringify(root)});
+    await authority.lock.run({ ...${JSON.stringify({ ...command, bytes: undefined, operationId: orphanPlan.id })},
+      bytes: Buffer.from(${JSON.stringify([...replacement])}) });
+  `);
+  const parentMarker = path.join(scratch, "parent-stage");
+  const supervisor = spawn(process.execPath, [parentScript], { stdio: "ignore",
+    env: { ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_MARKER: parentMarker } });
+  const supervisorExited = once(supervisor, "close");
+  let orphanStage;
+  try {
+    orphanStage = await waitForMarker(parentMarker, supervisor);
+  } finally {
+    supervisor.kill("SIGKILL");
+    await supervisorExited;
+  }
+  assert.deepEqual(await readFile(note), originalBytes);
+  const startup = await second.lock.recoverOnStartup();
+  assert.ok(["abandoned", "idle"].includes(startup.phase), "restart reconciles a parent death automatically");
+  assert.equal(writes.transaction(tx => tx.read(orphanPlan.id)).phase, "abandoned");
+  await assert.rejects(access(orphanStage), { code: "ENOENT" });
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
+
+  const disconnectPlan = { ...plan, id: hash("disconnect plan"), key: hash("disconnect key") };
+  writes.transaction(tx => tx.insert(disconnectPlan));
+  const disconnectedMarker = path.join(scratch, "disconnect-stage");
+  const child = fork(new URL("../dist/services/operations/headlessWriteAuthorityWorker.js", import.meta.url), [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced",
+    env: { ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_MARKER: disconnectedMarker },
+  });
+  const childExited = once(child, "exit");
+  let disconnectedStage;
+  try {
+    child.send({ ...fixtureRequest, command: { ...command, operationId: disconnectPlan.id }, holdMs: 20000 });
+    disconnectedStage = await waitForMarker(disconnectedMarker, child);
+  } finally {
+    if (child.connected) child.disconnect();
+    await childExited;
+  }
+  assert.equal(writes.transaction(tx => tx.read(disconnectPlan.id)).phase, "abandoned",
+    "IPC disconnect must cancel the worker at the next clean boundary");
+  assert.deepEqual(await readFile(note), originalBytes);
+  await assert.rejects(access(disconnectedStage), { code: "ENOENT" });
+
+  const stillPlanned = { ...plan, id: hash("planned abandon"), key: hash("planned abandon key") };
+  writes.transaction(tx => tx.insert(stillPlanned));
+  const plannedAbandon = await second.lock.run({ kind: "recover", operationId: stillPlanned.id,
+    expectedCurrent: hash(originalBytes), disposition: "abandon", plan: command });
+  assert.equal(plannedAbandon.phase, "abandoned");
+  await writeFile(note, replacement);
 
   assert.ok((await readdir(lockPath)).includes("vault.sqlite"), "the physical vault lock must live in shared state");
   assert.ok(!(await readdir(scratch)).some(name => name.startsWith(".optimike-lock-")));
@@ -289,12 +404,13 @@ try {
   journal.transaction(tx => { tx.insert(pending); tx.claim(pending); });
   const fixtureDb = new DatabaseSync(authority.journal);
   try {
+    const revision = journal.transaction(tx => tx.revision());
     const aged = new Date(Date.now() - 31 * 86400_000).toISOString();
     fixtureDb.prepare("UPDATE headless_file_operations SET updated_at=?").run(aged);
     journal.transaction(tx => {
       assert.equal(tx.read(row.id), undefined, "terminal history expires after 30 days");
       assert.equal(tx.read(pending.id).phase, "applying", "recovery state survives retention");
-      assert.equal(tx.revision(), 6, "purge does not rewind the operation revision");
+      assert.equal(tx.revision(), revision, "purge does not rewind the operation revision");
       assert.throws(() => tx.ensureVaultAvailable(), { code: "CONFLICT" });
     });
     assert.equal(fixtureDb.prepare("SELECT count(*) AS n FROM headless_write_history WHERE operation_id=?").get(row.id).n, 0);

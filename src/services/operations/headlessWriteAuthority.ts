@@ -43,10 +43,12 @@ export function filesystemLockDirectory(root: string, binding: string, sharedSta
 }
 
 export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
+type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
 export type FilesystemWriteCommand =
-  | { kind: "replace"; operationId: string; relativePath: string; expectedBefore: string; bytes: Uint8Array }
-  | { kind: "recover"; operationId: string; expectedCurrent: string; disposition: "abandon" | "finish" };
-export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" };
+  | { kind: "startup-recover"; operationId: string }
+  | { kind: "replace"; operationId: string } & Replacement
+  | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement };
+export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" | "conflict" | "idle"; reason?: string };
 export type FilesystemWriteWorkerRequest = {
   command: FilesystemWriteCommand;
   context: FilesystemWriteWorkerContext;
@@ -69,6 +71,10 @@ export function overdue() {
 
 class VaultWriteLock {
   constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "command" | "waitMs" | "holdMs">) {}
+
+  recoverOnStartup(): Promise<FilesystemWriteResult> {
+    return this.run({ kind: "startup-recover", operationId: "0".repeat(64) });
+  }
 
   run(command: FilesystemWriteCommand, options: { waitMs?: number; holdMs?: number; forceAfterMs?: number } = {}): Promise<FilesystemWriteResult> {
     const { waitMs = 15_000, holdMs = MAX_HOLD_MS, forceAfterMs } = options;
@@ -128,8 +134,8 @@ export function superviseFilesystemWrite(
         try {
           if (prepared) {
             const row = new HeadlessOperationJournal(request.context).transaction(tx => tx.read(request.command.operationId));
-            if (row?.phase === "committed" || row?.phase === "abandoned") {
-              resolve({ operationId: row.id, phase: row.phase });
+            if (row?.phase === "committed" || row?.phase === "abandoned" || row?.phase === "conflict") {
+              resolve({ operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) });
               return;
             }
           }
@@ -151,6 +157,16 @@ export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDir
   }
   const binding = vaultIdentity(root);
   const journal = filesystemJournalPath(root, path.join(sharedStateDirectory, binding + ".sqlite"));
+  const pathParts = path.dirname(journal).split(path.sep);
+  const knownRoots = [process.env.OneDrive, process.env.OneDriveCommercial, process.env.OneDriveConsumer];
+  if (pathParts.some(part => /^(?:onedrive(?: - .+)?|dropbox(?: \(.+\))?|google drive|icloud drive|iclouddrive)$/iu.test(part))
+    || knownRoots.some(folder => {
+      if (!folder || !path.isAbsolute(folder)) return false;
+      const relative = path.relative(resolveStatePath(folder), journal);
+      return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+    })) {
+    throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "The headless recovery directory must be outside known synchronization roots.");
+  }
   const lockDirectory = filesystemLockDirectory(root, binding, sharedStateDirectory);
   const lock = new VaultWriteLock({ context: { root, binding, journal }, lockDirectory });
   return { root, binding, journal, lock };

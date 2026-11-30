@@ -145,8 +145,15 @@ après la prise du verrou. L'arrêt forcé exige un reçu préalable durable. Le
 verrou reste détenu jusqu'à l'arrêt effectif du processus. Les commandes du
 worker couvrent le remplacement d'une note Markdown et sa reprise. Elles
 n'exécutent aucun handler, plugin ni sous-processus. Après vérification de
-l'empreinte observée, la reprise peut terminer ou abandonner l'opération.
-Une empreinte inattendue laisse l'opération en attente pour examen.
+l'empreinte observée, la reprise peut terminer ou abandonner une opération en
+cours. Une édition externe est préservée et l'opération se termine en conflit.
+Si elle est détectée avant le renommage, le worker retire le fichier temporaire
+et enregistre `aborted_external_change`. Le bref intervalle entre vérification
+et renommage reste sujet aux écritures externes. Sous Windows, la sortie du
+serveur peut arrêter le worker de force. À l'activation, l'adaptateur appelle
+`recoverOnStartup()` sous verrou. Un nouveau remplacement traite aussi une
+réservation héritée. La reprise conserve le fichier publié et vérifié,
+abandonne si l'original est intact ou clôt en conflit après une édition externe.
 
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
 après 30 jours et conserve les réservations en attente. Il exclut les chemins
@@ -155,7 +162,10 @@ et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
 fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
 les images sont enregistrées avant la préparation du fichier temporaire ou
 le remplacement. La validation ou l'abandon vérifié efface les images.
-Conserver ce répertoire privé et hors synchronisation.
+Le dossier sauvegarde doit rester privé et hors synchronisation. Les chemins
+connus de OneDrive, Dropbox, Google Drive et iCloud sont refusés. Les racines
+personnalisées d'autres clients de synchronisation doivent être vérifiées par
+l'opérateur.
 
 L'exclusion s'applique à un seul utilisateur et espace d'état OS. Elle ne
 couvre pas deux écritures depuis Windows et WSL. WSL refuse les montages
