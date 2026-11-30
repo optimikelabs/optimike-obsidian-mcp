@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { captureBootstrap, desktopLaunch, desktopProfile, displayLaunch, sandboxArgs, withCaptureWorkspace } from "./capture.mjs";
 import { files } from "./corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
@@ -44,6 +46,170 @@ test("lab commands refuse before creating scratch state or output without opt-in
     assert.deepEqual(readdirSync(work), ["keep.txt"], command);
     assert.equal(readFileSync(join(work, "keep.txt"), "utf8"), "untouched", command);
   }
+});
+
+function temporaryDirectory(t) {
+  const work = mkdtempSync(join(realpathSync(tmpdir()), "native-oracle-isolation-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  return work;
+}
+
+function replayCommand(work, args, vault) {
+  const env = { ...process.env, OBSIDIAN_NATIVE_ORACLE_ENABLED: "true" };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "OBSIDIAN_VAULT") delete env[key];
+  }
+  if (vault !== undefined) env.OBSIDIAN_VAULT = vault;
+  const script = fileURLToPath(new URL("./replay.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: work, env, encoding: "utf8", timeout: 15_000, windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  return result.stderr.trim();
+}
+
+test("replay refuses a vault declared by the shell before staging or reporting", (t) => {
+  const work = temporaryDirectory(t);
+  const decoy = join(work, "decoy");
+  mkdirSync(decoy);
+  writeFileSync(join(decoy, "private.md"), "synthetic decoy");
+  assert.match(replayCommand(work, ["--scratch", join(work, "scratch"), "--out", join(work, "report.json")], decoy),
+    /^Unset OBSIDIAN_VAULT/u);
+  assert.deepEqual(readdirSync(work), ["decoy"]);
+  assert.equal(readFileSync(join(decoy, "private.md"), "utf8"), "synthetic decoy");
+});
+
+test("collector verifies its vault and its exact generated files before importing the runtime", (t) => {
+  const work = temporaryDirectory(t);
+  const vault = join(work, "vault");
+  const dist = join(work, "dist");
+  const runtime = join(dist, "services", "obsidianRestAPI", "vaultCache", "service.js");
+  mkdirSync(dirname(runtime), { recursive: true });
+  writeFileSync(runtime, 'throw Object.assign(new Error("runtime probe"), { code: "RUNTIME_PROBE" });');
+  writeFileSync(join(work, "corpus.json"), JSON.stringify({ kind: "default" }));
+  for (const [path, content] of Object.entries(files)) {
+    const target = join(vault, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+
+  const args = ["--collect", dist, work];
+  const errorFile = join(work, "error.json");
+  assert.match(replayCommand(work, args, join(work, "decoy")), /requires the synthetic vault/u);
+  const otherCwd = join(work, "other-cwd");
+  mkdirSync(otherCwd);
+  assert.match(replayCommand(otherCwd, args, vault), /requires the synthetic vault/u);
+  const request = join(work, "corpus.json");
+  writeFileSync(request, '{"kind":"arbitrary"}');
+  assert.match(replayCommand(work, args, vault), /Unrecognized synthetic replay corpus/u);
+  writeFileSync(request, '{"kind":"default"}');
+  const elsewhere = join(work, "redirected");
+  renameSync(vault, elsewhere);
+  symlinkSync(elsewhere, vault, "junction");
+  assert.match(replayCommand(work, args, vault), /requires the synthetic vault/u);
+  rmSync(vault);
+  renameSync(elsewhere, vault);
+
+  const folder = join(vault, "unexpected");
+  mkdirSync(folder);
+  assert.match(replayCommand(work, args, vault), /does not match the synthetic corpus/u);
+  rmSync(folder, { recursive: true });
+  const extra = join(vault, "unexpected.md");
+  writeFileSync(extra, "outside corpus");
+  assert.match(replayCommand(work, args, vault), /does not match the synthetic corpus/u);
+  rmSync(extra);
+  const [path, content] = Object.entries(files)[0];
+  const note = join(vault, path);
+  rmSync(note);
+  symlinkSync(otherCwd, note, "junction");
+  assert.match(replayCommand(work, args, vault), /does not match the synthetic corpus/u);
+  rmSync(note);
+  writeFileSync(note, content + "changed");
+  assert.match(replayCommand(work, args, vault), /does not match the synthetic corpus/u);
+  rmSync(note);
+  assert.match(replayCommand(work, args, vault), /does not match the synthetic corpus/u);
+  assert.ok(!readdirSync(work).includes("error.json"), "the runtime has not been imported");
+
+  writeFileSync(note, content);
+  assert.equal(replayCommand(work, args, vault), "");
+  assert.equal(JSON.parse(readFileSync(errorFile, "utf8")), "RUNTIME_PROBE");
+
+  // Exercise the parent's staging and environment too, with a seed whose paths
+  // differ by folder case and whose contents include BOM and CRLF.
+  writeFileSync(join(work, "package.json"), '{"type":"commonjs"}');
+  mkdirSync(join(work, "node_modules"));
+  const fixture = (name) => fileURLToPath(new URL("./fixtures/fuzz/seed-1729." + name + ".json", import.meta.url));
+  const scratch = join(work, "scratch");
+  assert.match(replayCommand(work, [
+    "--input", fixture("input"), "--capture", fixture("native"), "--scratch", scratch, "--dist", dist,
+  ]), /Headless synthetic replay failed: "RUNTIME_PROBE"/u);
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("capture mounts one disposable writable directory and unshares the network", () => {
+  const work = "/scratch/native-oracle-test";
+  for (const portable of [undefined, "/scratch/xvfb"]) {
+    const args = sandboxArgs(work, portable);
+    assert.ok(args.includes("--unshare-net") && !args.includes("--share-net"), "network namespace must be private");
+    assert.ok(args.includes("--die-with-parent"));
+    const writableMounts = args.flatMap((arg, index) =>
+      ["--bind", "--bind-try", "--dev-bind", "--dev-bind-try"].includes(arg) ? [args.slice(index + 1, index + 3)] : []);
+    assert.deepEqual(writableMounts, [[work, "/work"]]);
+    const readOnlyMounts = args.flatMap((arg, index) =>
+      ["--ro-bind", "--ro-bind-try"].includes(arg) ? [args.slice(index + 1, index + 3)] : []);
+    assert.deepEqual(readOnlyMounts, [
+      ["/usr", "/usr"], ["/usr/bin", "/run/system-bin"], ["/etc/fonts", "/etc/fonts"],
+      ["/etc/ld.so.cache", "/etc/ld.so.cache"],
+      [dirname(fileURLToPath(import.meta.url)), "/oracle"],
+      ...(portable ? [[portable, "/display"]] : []),
+    ]);
+    assert.ok(args.some((arg, index) => arg === "--tmpfs" && args[index + 1] === "/tmp"));
+    assert.deepEqual(displayLaunch(Boolean(portable)).args.filter((arg, index, list) =>
+      arg === "-nolisten" || list[index - 1] === "-nolisten"), ["-nolisten", "tcp"]);
+  }
+});
+
+test("capture starts Desktop with a disposable home and profile and pipe-only debugging", () => {
+  const profile = desktopProfile();
+  assert.deepEqual(Object.values(profile.vaults).map(({ path, open }) => ({ path, open })),
+    [{ path: "/work/vault", open: true }]);
+  assert.equal(profile.updateDisabled, true);
+  const { args, options } = desktopLaunch("11");
+  assert.equal(options.env.HOME, "/work/home");
+  assert.equal(options.env.XDG_CONFIG_HOME, "/work/profile");
+  assert.deepEqual(args.filter((arg) => arg.startsWith("--user-data-dir")), ["--user-data-dir=/work/profile/obsidian"]);
+  assert.deepEqual(args.filter((arg) => arg.startsWith("--remote-debugging-")), ["--remote-debugging-pipe"]);
+  assert.deepEqual(options.stdio.slice(3), ["pipe", "pipe"]);
+});
+
+test("capture bootstrap enables the plugin only in the synthetic vault", async () => {
+  const activate = async (path) => {
+    let enabled = false;
+    const window = { app: {
+      vault: { adapter: { getBasePath: () => path } },
+      plugins: {
+        getPlugin: () => enabled,
+        setEnable: async () => {},
+        enablePlugin: async () => { enabled = true; },
+      },
+    } };
+    return [await runInNewContext(captureBootstrap, { window }), enabled];
+  };
+  assert.deepEqual(await activate("/other/vault"), [false, false]);
+  assert.deepEqual(await activate("/work/vault"), [true, true]);
+});
+
+test("capture removes its workspace on success and on a failed launch", async (t) => {
+  const root = temporaryDirectory(t);
+  const provision = (work) => writeFileSync(join(work, "profile.json"), "{}");
+  await withCaptureWorkspace(root, provision);
+  assert.deepEqual(readdirSync(root), []);
+  await assert.rejects(withCaptureWorkspace(root, (work) => {
+    provision(work);
+    throw new Error("launch failed");
+  }), /launch failed/u);
+  assert.deepEqual(readdirSync(root), []);
 });
 
 test("the harness projects Desktop aliases and rejects a selector that collapses figure spaces", () => {
