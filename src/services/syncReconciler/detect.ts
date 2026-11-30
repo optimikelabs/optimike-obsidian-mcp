@@ -723,7 +723,94 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       reported.add(key);
     }
   }
+  for (const loss of mergedInsertions(writes, versions, servers, head.text!, [...places.entries()].filter(([key]) => !reported.has(key)))) {
+    const fKey = `${loss.writeId}\u0000ambiguous`;
+    let f = out.get(fKey);
+    if (!f) {
+      f = { kind: "server_content_missing", path: input.path, operationId: loss.writeId, lostDevice: [...servers][0],
+        overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown",
+        severity: "alert", reason: "ambiguous_occurrence" };
+      out.set(fKey, f);
+    }
+    for (let n = 0; n < loss.count; n++) f.missingLines.push(loss.line);
+    reported.add(loss.key);
+  }
   return [...out.values()];
+}
+
+/**
+ * A Sync merge keeps a single copy of the same line inserted at the same place by two writers. When
+ * a server write meets a person's identical insertion, one of the two disappears, and no version shows
+ * it. The server's journal still proves it, at the places where the server inserted that line:
+ * - the server copy merged a person's version before the next write (its bytes differ from the last
+ *   write's result): that place must hold the last write's count plus what the person added since the
+ *   bytes the server last synced;
+ * - the server uploaded its result over a person's version it never received: the uploaded version
+ *   must hold the server's count plus what the person added since those bytes.
+ * The bytes the server last synced are the base of the earliest write of an unbroken chain of writes
+ * that started from the previous write's exact result, that previous result never uploaded as is.
+ * The lost occurrence may be the person's or the server's (identical text at the same place). When only
+ * the person inserted at that place, the shortfall counts unless a later version restored it.
+ */
+function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], servers: ReadonlySet<string>, headText: string,
+  places: Array<[string, Occurrence]>): Array<{ key: string; line: string; count: number; writeId: string }> {
+  if (!places.length) return [];
+  const uploaded = (w: LedgerWrite) => versions.find(v => servers.has(v.device) && v.text === w.afterText);
+  const people = versions.filter(v => !servers.has(v.device));
+  const count = (text: string, o: Occurrence) => slotCount(text, o) ?? 0;
+  const losses = new Map<string, { key: string; line: string; count: number; writeId: string }>();
+  // Two readings of one write may see the same loss (keep the larger); different writes add up.
+  const record = (key: string, o: Occurrence, n: number, writeId: string) => {
+    const id = `${writeId}\u0000${key}`;
+    if (n > (losses.get(id)?.count ?? 0)) losses.set(id, { key, line: o.line, count: n, writeId });
+  };
+  for (let k = 0; k < writes.length; k++) {
+    const w = writes[k];
+    const next = writes[k + 1];
+    const published = uploaded(w);
+    if (!published && next && next.beforeText === w.afterText) continue; // the chain goes on
+    let j = k;
+    while (j > 0 && writes[j].beforeText === writes[j - 1].afterText && !uploaded(writes[j - 1])) j--;
+    const synced = writes[j].beforeText!;
+    // A person's version the server had not received: it adds occurrences to the synced bytes.
+    const added = (r: HistoryVersion, o: Occurrence) => Math.max(0, count(r.text!, o) - count(synced, o));
+    const lostAt = (o: Occurrence, r: HistoryVersion, result: string) => {
+      const mine = count(w.afterText!, o) - count(synced, o);
+      const theirs = added(r, o);
+      const lost = Math.min(theirs, count(w.afterText!, o) + theirs - count(result, o));
+      if (lost <= 0) return 0;
+      // Both inserted the line here: the merge kept one copy, at most the smaller insertion is lost.
+      if (mine > 0) return Math.min(mine, lost);
+      // Only the person inserted here and the server's result replaced it: lost unless a later version
+      // restored it (beyond what later server writes added at that place).
+      const later = writes.slice(k + 1).reduce((n, x) => n + Math.max(0, count(x.afterText!, o) - count(x.beforeText!, o)), 0);
+      return count(headText, o) - later >= count(result, o) + theirs ? 0 : lost;
+    };
+    if (published) {
+      const remote = people.filter(v => v.uid < published.uid && v.ts >= writes[j].committedAtMs).at(-1);
+      if (remote) {
+        for (const [key, o] of places) {
+          const lost = lostAt(o, remote, published.text!);
+          if (lost > 0) record(key, o, lost, w.operationId);
+        }
+      }
+    }
+    // The server copy merged a person's version: the next write started from other bytes than this result.
+    const merged = next && next.beforeText !== w.afterText ? { text: next.beforeText!, at: next.committedAtMs }
+      : !next && !published ? (() => {
+        const v = versions.find(x => servers.has(x.device) && x.ts > w.committedAtMs);
+        return v ? { text: v.text!, at: v.ts } : undefined;
+      })() : undefined;
+    if (!merged) continue;
+    const remote = people.filter(v => v.ts <= merged.at && v.ts >= writes[j].committedAtMs && (!published || v.uid < published.uid) &&
+      places.every(([, o]) => count(v.text!, o) <= count(merged.text, o))).at(-1);
+    if (!remote) continue;
+    for (const [key, o] of places) {
+      const lost = lostAt(o, remote, merged.text);
+      if (lost > 0) record(key, o, lost, w.operationId);
+    }
+  }
+  return [...losses.values()];
 }
 
 export type RepairProposal = {

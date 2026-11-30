@@ -688,6 +688,15 @@ après coup. Il n'applique jamais de réparation.
     endroit a perdu des occurrences qu'aucune écriture gouvernée n'a retirées.
     La perte est signalée avec `reason: "ambiguous_occurrence"` : l'occurrence
     perdue peut être celle d'une personne.
+  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au
+    même endroit par deux auteurs, et aucune version ne montre l'autre. Le
+    journal du serveur le prouve tout de même. Quand la copie du serveur a
+    fusionné la version d'une personne avant l'écriture suivante, ou quand le
+    serveur a envoyé son résultat par-dessus une version qu'il n'avait pas
+    reçue, cet endroit doit contenir les occurrences du serveur plus les
+    nouvelles occurrences de la personne. Un manque est signalé avec la même
+    raison. Quand seule la personne a inséré à cet endroit, le manque est
+    signalé sauf si une version ultérieure l'a rétabli.
   - Une disparition est signalée `server_content_missing`, avec
     `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
     voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers

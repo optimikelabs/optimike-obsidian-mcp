@@ -694,6 +694,14 @@ detects both cases after the fact. It never applies a repair.
     proves a loss when, between two of its writes, that place lost occurrences
     that no governed write removed. This is reported with
     `reason: "ambiguous_occurrence"`; the lost occurrence may be a person's.
+  - A Sync merge keeps a single copy of the same line inserted at the same
+    place by two writers, and no version shows the other copy. The server's
+    journal still proves it. When the server copy merged a person's version
+    before the next write, or when the server uploaded its result over a
+    person's version it never received, that place must hold the server's
+    occurrences plus the person's new ones. A shortfall is reported with the
+    same reason. When only the person inserted there, the shortfall is
+    reported unless a later version restored it.
   - A disappearance is reported as `server_content_missing`, with
     `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
     it intended?" The write's receipt moves to `content_missing` and links to

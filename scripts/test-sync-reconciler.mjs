@@ -391,6 +391,43 @@ const detect = (versions, ledger, extra = {}) => {
     h.push(version(HUMAN, t + 80_000, after.replace(/\r\n/g, "\n").replace("﻿", "").replace("10:01", "10:02")));
     assert.deepEqual(detect(h, [write("v8b", crlf, after, t + 30_000)], { managedKeys: ["updated_at"] }).detection.findings, []);
   }
+  // Live course 6: a Sync merge keeps one copy of the same line inserted at the same place by the server
+  // and by a person. No version shows the loss; the server's journal does.
+  const ambiguous = d => d.detection.findings.filter(f => f.reason === "ambiguous_occurrence").flatMap(f => f.missingLines);
+  {
+    // The server copy merged the person's version before the next write (the write itself never uploaded).
+    const S = at(B, "## C", "- À relire");
+    const w1 = at(S, "## C", "- À relire");
+    const mine = at(at(S, "## C", "- À relire"), "alpha", "Note de k.");
+    const merged = at(w1, "alpha", "Note de k.");
+    const w2 = at(merged, "## A", "Pose serveur 2.");
+    const h = [version(HUMAN, t, S), version(HUMAN, t + 35_000, mine), version(SERVER, t + 61_000, w2)];
+    assert.deepEqual(ambiguous(detect(h, [write("m1", S, w1, t + 30_000), write("m2", merged, w2, t + 60_000)])), ["- À relire"]);
+  }
+  {
+    // Two writes in a row never uploaded on their own; the second result is uploaded over the person's version.
+    const S = at(B, "## C", "- À relire");
+    const w1 = at(S, "## C", "- À relire");
+    const w2 = at(w1, "## C", "- À relire");
+    const h = [version(HUMAN, t, S), version(HUMAN, t + 62_000, at(S, "## C", "- À relire")), version(SERVER, t + 64_000, w2)];
+    assert.deepEqual(ambiguous(detect(h, [write("c1", S, w1, t + 30_000), write("c2", w1, w2, t + 63_000)])), ["- À relire"]);
+    // Witness: the person's version already held the server's first write; nothing is lost.
+    const h2 = [version(HUMAN, t, S), version(SERVER, t + 31_000, w1), version(HUMAN, t + 62_000, w1), version(SERVER, t + 64_000, w2)];
+    assert.deepEqual(ambiguous(detect(h2, [write("c1", S, w1, t + 30_000), write("c2", w1, w2, t + 63_000)])), []);
+  }
+  {
+    // Course 5: the server's upload replaced a person's occurrence it never received; a later version
+    // that restores it clears the finding.
+    const B0 = at(B, "## B", "- À relire");
+    const S = at(B0, "## C", "- À relire");
+    const w = at(S, "## B", "- À relire");
+    const theirs = at(S, "## C", "- À relire");
+    const h = [version(HUMAN, t, B0), version(SERVER, t + 31_000, S), version(HUMAN, t + 63_500, theirs), version(SERVER, t + 64_000, w)];
+    const ledger = [write("u0", B0, S, t + 30_000), write("u1", S, w, t + 63_000)];
+    assert.deepEqual(ambiguous(detect(h, ledger)), ["- À relire"]);
+    h.push(version(HUMAN, t + 90_000, at(w, "## C", "- À relire")));
+    assert.deepEqual(ambiguous(detect(h, ledger)), []);
+  }
 }
 
 // A history too large for one check keeps the newest versions and says so (never silent).
