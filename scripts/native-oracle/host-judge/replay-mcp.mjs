@@ -41,7 +41,7 @@ for (const profile of ["operational", "tasks"]) {
             break;
           }
           results[id] = output.isError
-            ? { refused: data?.error?.details?.reasonCode ?? data?.error?.code ?? "unclassified" }
+            ? { refused: data?.error?.details?.reasonCode ?? data?.error?.code ?? "unclassified", code: data?.error?.code }
             : { data };
           if (!output.isError || data?.error?.details?.retryable !== true) break;
           await new Promise((resolve) => setTimeout(resolve, 100));

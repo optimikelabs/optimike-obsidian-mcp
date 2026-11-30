@@ -155,9 +155,13 @@ export function compareSample(sample, native, mcp) {
     const response = mcp[id];
     if (response?.refused !== undefined) {
       const expected = Object.hasOwn(expectedRefusals, id) ? expectedRefusals[id] : undefined;
-      if (expected?.code === response.refused) {
-        checks.push({ id, status: "expected-refusal", reason: expected.code, since: expected.since, rationale: expected.rationale });
-      } else diverge(id, safeReason(response.refused), fixture);
+      if (expected?.code === response.refused && expected.mcpCode === response.code) {
+        checks.push({ id, status: "expected-refusal", reason: expected.code, mcpCode: expected.mcpCode,
+          since: expected.since, rationale: expected.rationale });
+      } else {
+        const reason = response.code && response.code !== "SERVICE_UNAVAILABLE" ? response.code : response.refused;
+        diverge(id, safeReason(reason), fixture);
+      }
       return;
     }
     if (response?.error !== undefined) return diverge(id, safeReason(response.error), fixture);

@@ -4,7 +4,7 @@ import { basesCases } from "./fixtures.mjs";
 // error, or the same error from a different call, must fail the cycle.
 export const expectedRefusals = Object.freeze(Object.fromEntries(
   ["view-vault", ...basesCases.map(({ id }) => "view-" + id)].map((id) => [id, Object.freeze({
-    code: "base_query_requires_obsidian", since: "2026-11-30",
+    code: "base_query_requires_obsidian", mcpCode: "SERVICE_UNAVAILABLE", since: "2026-11-30",
     rationale: "The deployed headless image implements only explicit property scans.",
   })]),
 ));

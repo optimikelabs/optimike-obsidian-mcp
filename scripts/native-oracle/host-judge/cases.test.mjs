@@ -16,7 +16,7 @@ const emptyNote = () => ({ frontmatter: {}, resolved: {}, unresolved: {}, links:
 const expectedLink = { link: "Judge twin|literal", original: "[[Judge twin|label]]", displayText: "label" };
 const expectedProperty = { score: 20 };
 const rows = (...paths) => ({ data: { total: paths.length, rows: paths.map((path) => ({ file: { path } })) } });
-const refusal = { refused: "base_query_requires_obsidian" };
+const refusal = { refused: "base_query_requires_obsidian", code: "SERVICE_UNAVAILABLE" };
 const read = (fm = {}) => ({ data: { content: { frontmatter: fm } } });
 const task = (operonId, checkbox, status = null, due = null, started = null, datetimeStart = null, repeating = false) => ({
   operonId, checkbox, status, dates: { due, started, datetimeStart },
@@ -75,6 +75,10 @@ test("server errors and vanished replies diverge when native computed the reques
   delete mcp["scan-score"];
   assert.equal(find("scan-score", mcp).reason, "missing-mcp-result");
   assert.equal(find("view-vault", { ...baseline(), "view-vault": { refused: "NOT_FOUND" } }).status, "divergence");
+  const wrongOuterCode = { ...refusal, code: "INTERNAL_ERROR" };
+  const check = find("view-vault", { ...baseline(), "view-vault": wrongOuterCode });
+  assert.equal(check.status, "divergence");
+  assert.equal(check.reason, "INTERNAL_ERROR");
 });
 
 test("a native refusal is emitted once when both sides cannot observe the view", () => {
