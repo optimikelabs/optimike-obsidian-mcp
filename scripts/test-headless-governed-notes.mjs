@@ -947,6 +947,12 @@ async function checkUpstreamDurability() {
     assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream", "Wrong replica");
     await publish("ok", now - 1, now);
     assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream", "Status only reads the recorded observation");
+    const writer = new DatabaseSync(journalPath);
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      await runtime.scanUpstreamDurability();
+      assert.equal(runtime.upstreamDurabilitySummary().recentEvictions, 0);
+    } finally { writer.close(); }
     await runtime.scanUpstreamDurability();
     const lostStatus = await patches.status(lost.planRef);
     assert.equal(lostStatus.durability, "evicted_upstream");

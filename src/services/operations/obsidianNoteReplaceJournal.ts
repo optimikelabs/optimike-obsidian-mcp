@@ -771,14 +771,20 @@ export class ObsidianNoteReplaceJournal {
   }
 
   upstreamDurabilityQueue(binding: string, pull: { startedAt: string; completedAt: string }): DurabilityImage[] {
-    return this.db.prepare(`SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
-      i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
-      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
-      FROM obsidian_upstream_images i JOIN obsidian_note_replace_plans p USING(operation_id)
-      LEFT JOIN obsidian_upstream_observations o USING(operation_id)
+    // Select the batch before reading any note images or extracting JSON.
+    return this.db.prepare(`WITH candidates AS MATERIALIZED (
+      SELECT i.operation_id, coalesce(o.checked_pass_at, '') AS last_checked, i.sequence
+      FROM obsidian_upstream_images i LEFT JOIN obsidian_upstream_observations o USING(operation_id)
       WHERE i.binding = ? AND i.committed_at < ? AND i.committed_at >= ?
         AND coalesce(o.checked_pass_at, '') < ? AND o.evicted_at IS NULL
-      ORDER BY coalesce(o.checked_pass_at, ''), i.sequence LIMIT 8`)
+      ORDER BY last_checked, i.sequence LIMIT 8
+    )
+    SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
+      i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
+      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
+      FROM candidates c JOIN obsidian_upstream_images i USING(operation_id)
+      JOIN obsidian_note_replace_plans p USING(operation_id)
+      ORDER BY c.last_checked, c.sequence`)
       .all(binding, pull.startedAt, new Date(this.now() - DURABILITY_WINDOW_MS).toISOString(), pull.completedAt) as DurabilityImage[];
   }
 
@@ -806,19 +812,28 @@ export class ObsidianNoteReplaceJournal {
 
   recordUpstreamDurability(id: string, pull: string, status: OperationDurability, observed: boolean) {
     const present = status === "present_after_sync_pass";
-    this.db.prepare(`INSERT INTO obsidian_upstream_observations
-      SELECT operation_id, ?, ?, ?, ?, ? FROM obsidian_upstream_images WHERE operation_id = ?
-      ON CONFLICT(operation_id) DO UPDATE SET
-        checked_pass_at = excluded.checked_pass_at,
-        status = CASE WHEN ? THEN excluded.status ELSE obsidian_upstream_observations.status END,
-        evidence_pass_at = coalesce(excluded.evidence_pass_at, obsidian_upstream_observations.evidence_pass_at),
-        present_passes = obsidian_upstream_observations.present_passes + excluded.present_passes,
-        evicted_at = excluded.evicted_at
-      WHERE excluded.checked_pass_at > obsidian_upstream_observations.checked_pass_at
-        AND obsidian_upstream_observations.evicted_at IS NULL`).run(
-      pull, status, observed ? pull : null, present ? 1 : 0,
-      status === "evicted_upstream" ? new Date(this.now()).toISOString() : null, id, observed ? 1 : 0,
-    );
+    // Monitoring must yield when another process owns the WAL writer slot.
+    // The normal journal timeout remains in place for governed operations.
+    this.db.exec("PRAGMA busy_timeout=0");
+    try {
+      this.db.prepare(`INSERT INTO obsidian_upstream_observations
+        SELECT operation_id, ?, ?, ?, ?, ? FROM obsidian_upstream_images WHERE operation_id = ?
+        ON CONFLICT(operation_id) DO UPDATE SET
+          checked_pass_at = excluded.checked_pass_at,
+          status = CASE WHEN ? THEN excluded.status ELSE obsidian_upstream_observations.status END,
+          evidence_pass_at = coalesce(excluded.evidence_pass_at, obsidian_upstream_observations.evidence_pass_at),
+          present_passes = obsidian_upstream_observations.present_passes + excluded.present_passes,
+          evicted_at = excluded.evicted_at
+        WHERE excluded.checked_pass_at > obsidian_upstream_observations.checked_pass_at
+          AND obsidian_upstream_observations.evicted_at IS NULL`).run(
+        pull, status, observed ? pull : null, present ? 1 : 0,
+        status === "evicted_upstream" ? new Date(this.now()).toISOString() : null, id, observed ? 1 : 0,
+      );
+    } catch (error) {
+      if (!isTransientSqliteContention(error)) throw error;
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout=${this.sqliteBusyTimeoutMs}`);
+    }
   }
 
   countRecentUpstreamEvictions(binding: string, cutoff: string): number {
