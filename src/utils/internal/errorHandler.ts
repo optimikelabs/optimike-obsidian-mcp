@@ -725,7 +725,7 @@ function safeDiagnosticFields(
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "headless_entry_changed")
-    return "The vault entry changed during a direct filesystem read.";
+    return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")
     return "Direct note reads require UTF-8 Markdown without NUL bytes.";
   if (reasonCode === "headless_note_too_large")

@@ -68,6 +68,16 @@ async function observe<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
+async function retryChangedEntry<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await observe(read);
+  } catch (error) {
+    if (!(error instanceof McpError) || error.details?.reasonCode !== ENTRY_CHANGED) throw error;
+    await delay(25);
+    return observe(read);
+  }
+}
+
 async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
   const [canonical, stat] = await Promise.all([realpath(entry), lstat(entry, { bigint: true })]);
   const relative = path.relative(root, canonical);
@@ -153,14 +163,8 @@ class HeadlessVaultReader {
     return { root, entry, diskPath };
   }
 
-  async readNote(requested: string): Promise<FileSnapshot> {
-    try {
-      return await observe(() => this.readSnapshot(requested));
-    } catch (error) {
-      if (!(error instanceof McpError) || error.details?.reasonCode !== ENTRY_CHANGED) throw error;
-      await delay(25);
-      return observe(() => this.readSnapshot(requested));
-    }
+  readNote(requested: string): Promise<FileSnapshot> {
+    return retryChangedEntry(() => this.readSnapshot(requested));
   }
 
   private async readSnapshot(requested: string): Promise<FileSnapshot> {
@@ -218,7 +222,7 @@ class HeadlessVaultReader {
   }
 
   listDirectory(requested: string): Promise<{ entries: string[]; omittedAmbiguousEntries: number }> {
-    return observe(async () => {
+    return retryChangedEntry(async () => {
       const { root, entry, diskPath } = await this.target(requested, true);
       const before = await checkedStat(root, entry);
       if (!before.isDirectory()) throw missing();

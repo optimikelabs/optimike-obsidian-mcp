@@ -1,7 +1,8 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, open, readFile, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import fs, { link, mkdir, mkdtemp, open, readFile, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { mock } from "node:test";
@@ -251,6 +252,60 @@ try {
     assert.equal(changesLeft, 1, "at most one retry for an ongoing edit");
   } finally {
     patchedRead.mock.restore();
+  }
+
+  // Publish a note by rename after a child directory has been enumerated.
+  // The recursive result must contain the new snapshot or fail as a whole.
+  const { ObsidianListNotesInputSchema, processObsidianListNotes } =
+    await import("../dist/mcp-server/tools/obsidianListNotesTool/logic.js");
+  const listRoot = path.join(vault, "List");
+  const hot = path.join(listRoot, "Hot");
+  await mkdir(hot, { recursive: true });
+  await writeFile(path.join(listRoot, "Stable.md"), "Stable");
+  await writeFile(path.join(hot, "Original.md"), "Original");
+  const args = ObsidianListNotesInputSchema.parse({ dirPath: "List", recursionDepth: 1 });
+  const readDirectory = fs.readdir;
+  let rootListings = 0;
+  let childListings = 0;
+  let publications = 1;
+  let removeChild = false;
+  const patchedList = mock.method(fs, "readdir", async function (directory, options) {
+    if (options?.withFileTypes && path.relative(listRoot, directory) === "") rootListings++;
+    if (options?.withFileTypes && path.relative(hot, directory) === "") {
+      childListings++;
+      if (removeChild) await rm(hot, { recursive: true });
+    }
+    const result = await readDirectory(directory, options);
+    if (options?.withFileTypes && path.relative(hot, directory) === "" && publications > 0) {
+      publications--;
+      const incoming = path.join(hot, ".incoming");
+      await writeFile(incoming, "Synced");
+      await rename(incoming, path.join(hot, `Synced${childListings}.md`));
+      const timestamp = new Date(childListings * 1_000_000);
+      await utimes(hot, timestamp, timestamp);
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    const recovered = await processObsidianListNotes(args, {});
+    assert.ok(recovered.entries.some(({ path }) => path === "List/Hot/Synced1.md"));
+    assert.equal(rootListings, 1, "retry only the directory that changed");
+    assert.equal(childListings, 2);
+
+    publications = 3;
+    await assert.rejects(processObsidianListNotes(args, {}), {
+      code: "CONFLICT", details: { reasonCode: "headless_entry_changed" },
+    });
+    assert.equal(publications, 1, "persistent changes fail after two directory attempts");
+
+    publications = 0;
+    removeChild = true;
+    await assert.rejects(processObsidianListNotes(args, {}), { code: "NOT_FOUND" },
+      "a vanished child must not produce a partial successful listing");
+  } finally {
+    patchedList.mock.restore();
+    syncBuiltinESMExports();
   }
 
   console.log("PASS: optional direct headless reads, byte identity, inventory safety, and unchanged write surface.");

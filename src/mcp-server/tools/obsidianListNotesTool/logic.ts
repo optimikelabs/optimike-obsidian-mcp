@@ -217,6 +217,7 @@ function flattenTree(
  * @param {ObsidianListNotesInput} params - The original validated input parameters, including filters and max depth.
  * @param {RequestContext} context - The request context for logging.
  * @param listDirectory - Provides names with trailing slashes for directories.
+ * @param skipMissingDirectories - Keeps the existing REST behavior when a directory disappears.
  * @returns {Promise<FileTreeNode[]>} A promise that resolves to an array of file tree nodes.
  */
 async function buildFileTree(
@@ -225,6 +226,7 @@ async function buildFileTree(
   params: ObsidianListNotesInput,
   context: RequestContext,
   listDirectory: (path: string, context: RequestContext) => Promise<string[]>,
+  skipMissingDirectories = true,
 ): Promise<FileTreeNode[]> {
   const { recursionDepth, fileExtensionFilter, nameRegexFilter } = params;
 
@@ -237,7 +239,7 @@ async function buildFileTree(
   try {
     fileNames = await listDirectory(dirPath, context);
   } catch (error) {
-    if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
+    if (skipMissingDirectories && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
         `Directory not found during recursive list: ${dirPath}. Skipping.`,
         context,
@@ -284,6 +286,7 @@ async function buildFileTree(
         params,
         context,
         listDirectory,
+        skipMissingDirectories,
       );
     }
 
@@ -351,6 +354,7 @@ export const processObsidianListNotes = async (
             omittedAmbiguousEntries += result.omittedAmbiguousEntries;
             return result.entries;
           },
+          false,
         );
       } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {

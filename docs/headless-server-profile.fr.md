@@ -27,9 +27,10 @@ recherche, Tasks et Bases gardent leurs sources actuelles.
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
 ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
 puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
-un conflit. Utiliser alors le chemin avec sa casse exacte. Les listes incluent
-les dossiers vides et ignorent les liens symboliques, les entrées cachées et
-les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
+un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
+partagé choisit silencieusement la première correspondance dans son index.
+Les listes incluent les dossiers vides et ignorent les liens symboliques,
+les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
 collision de normalisation dans les dossiers parcourus, avant les filtres de
 réponse et la pagination.
 
@@ -45,7 +46,9 @@ qui ont plusieurs liens physiques. Ces fichiers peuvent apparaître dans les
 listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
 renvoie un conflit si le changement persiste. Un fichier partiellement écrit
 peut sembler stable si l'écriture marque une pause. Les listes récursives
-observent chaque dossier séparément.
+réessaient aussi une fois par dossier qui change. Un deuxième changement
+détecté fait échouer toute la liste avec un conflit. Les dossiers sont
+observés séparément pendant le parcours.
 
 Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
 écriture l'ignorent.
