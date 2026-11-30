@@ -425,6 +425,9 @@ const detect = (versions, ledger, extra = {}) => {
     const h = [version(HUMAN, t, B0), version(SERVER, t + 31_000, S), version(HUMAN, t + 63_500, theirs), version(SERVER, t + 64_000, w)];
     const ledger = [write("u0", B0, S, t + 30_000), write("u1", S, w, t + 63_000)];
     assert.deepEqual(ambiguous(detect(h, ledger)), ["- À relire"]);
+    // Course 7: the person's version kept in a conflict copy is presented, not lost.
+    const copy = { path: "note (Conflicted copy mcp-server 202611301735).md", versions: [], localText: theirs };
+    assert.deepEqual(ambiguous(detect(h, ledger, { conflictCopies: [copy] })), []);
     h.push(version(HUMAN, t + 90_000, at(w, "## C", "- À relire")));
     assert.deepEqual(ambiguous(detect(h, ledger)), []);
   }

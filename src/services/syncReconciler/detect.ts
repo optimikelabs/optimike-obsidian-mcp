@@ -723,7 +723,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       reported.add(key);
     }
   }
-  for (const loss of mergedInsertions(writes, versions, servers, head.text!, [...places.entries()].filter(([key]) => !reported.has(key)))) {
+  for (const loss of mergedInsertions(writes, versions, servers, head.text!, targets.slice(1), [...places.entries()].filter(([key]) => !reported.has(key)))) {
     const fKey = `${loss.writeId}\u0000ambiguous`;
     let f = out.get(fKey);
     if (!f) {
@@ -753,6 +753,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
  * the person inserted at that place, the shortfall counts unless a later version restored it.
  */
 function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], servers: ReadonlySet<string>, headText: string,
+  copyTexts: readonly string[],
   places: Array<[string, Occurrence]>): Array<{ key: string; line: string; count: number; writeId: string }> {
   if (!places.length) return [];
   const uploaded = (w: LedgerWrite) => versions.find(v => servers.has(v.device) && v.text === w.afterText);
@@ -777,7 +778,9 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     const lostAt = (o: Occurrence, r: HistoryVersion, result: string) => {
       const mine = count(w.afterText!, o) - count(synced, o);
       const theirs = added(r, o);
-      const lost = Math.min(theirs, count(w.afterText!, o) + theirs - count(result, o));
+      // An occurrence kept in a conflict copy is presented, not lost.
+      const kept = Math.max(0, ...copyTexts.map(t => count(t, o) - count(result, o)));
+      const lost = Math.min(theirs, count(w.afterText!, o) + theirs - count(result, o) - kept);
       if (lost <= 0) return 0;
       // Both inserted the line here: the merge kept one copy, at most the smaller insertion is lost.
       if (mine > 0) return Math.min(mine, lost);

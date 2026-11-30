@@ -695,8 +695,9 @@ après coup. Il n'applique jamais de réparation.
     serveur a envoyé son résultat par-dessus une version qu'il n'avait pas
     reçue, cet endroit doit contenir les occurrences du serveur plus les
     nouvelles occurrences de la personne. Un manque est signalé avec la même
-    raison. Quand seule la personne a inséré à cet endroit, le manque est
-    signalé sauf si une version ultérieure l'a rétabli.
+    raison, sauf si une copie de conflit garde l'occurrence. Quand seule la
+    personne a inséré à cet endroit, le manque est signalé sauf si une
+    version ultérieure l'a rétabli.
   - Une disparition est signalée `server_content_missing`, avec
     `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
     voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers

@@ -700,8 +700,9 @@ detects both cases after the fact. It never applies a repair.
     before the next write, or when the server uploaded its result over a
     person's version it never received, that place must hold the server's
     occurrences plus the person's new ones. A shortfall is reported with the
-    same reason. When only the person inserted there, the shortfall is
-    reported unless a later version restored it.
+    same reason, unless a conflict copy keeps the occurrence. When only the
+    person inserted there, the shortfall is reported unless a later version
+    restored it.
   - A disappearance is reported as `server_content_missing`, with
     `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
     it intended?" The write's receipt moves to `content_missing` and links to
