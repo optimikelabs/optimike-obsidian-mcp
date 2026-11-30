@@ -9,7 +9,7 @@ import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
-import { assertHeadlessSyncWriteAllowed, isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
+import { assertHeadlessSyncWriteAllowed } from "../upstreamSyncEvidence.js";
 import {
   FILESYSTEM_AUTHORITY, filesystemIdentity as identity, filesystemJournalPath, filesystemLockDirectory,
   vaultIdentity, VaultWriteLock,
@@ -22,7 +22,7 @@ import { createPolicyDigest, type NoteCreateApply, type NoteCreatePolicy } from 
 import type { AtomicWriteReadRequest, AtomicWriteCasRequest, AtomicWriteReadResponse, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import { compileFrontmatterPatch, type FrontmatterJsonValue } from "../frontmatterPatchCompiler.js";
-import { isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
+import { UPSTREAM_SYNC_WRITE_BLOCKED, isHeadlessVaultLockBusy, isSyncWriteRefusal, operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";

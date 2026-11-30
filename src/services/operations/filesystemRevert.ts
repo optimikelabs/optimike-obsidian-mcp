@@ -1,10 +1,10 @@
-import { isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
 import { z } from "zod/v3";
 import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX, canRevertBaseRow } from "../headlessBaseRowsPatch.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { assertWriteAllowed } from "../writePolicy.js";
-import { FILESYSTEM_REVERT_PLAN_PREFIX as PREFIX, HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest, type OperationReceipt, type OperationOutcome } from "./contract.js";
+import { FILESYSTEM_REVERT_PLAN_PREFIX as PREFIX, HEADLESS_VAULT_LOCK_BUSY, UPSTREAM_SYNC_WRITE_BLOCKED,
+  isHeadlessVaultLockBusy, isSyncWriteRefusal, operationDigest, type OperationReceipt, type OperationOutcome } from "./contract.js";
 import { FILESYSTEM_AUTHORITY, type FilesystemNoteBackend } from "./filesystemNoteBackend.js";
 import { ObsidianNoteReplaceConcurrencyError, displacedFilesystemEdit, replacedConcurrentEdit, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
 

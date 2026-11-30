@@ -5,10 +5,15 @@ import type { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refus
 
 export const OPERATION_RUNTIME_CONTRACT_VERSION = 1 as const;
 export const HEADLESS_VAULT_LOCK_BUSY = "headless_vault_lock_busy";
+export const UPSTREAM_SYNC_WRITE_BLOCKED = "upstream_sync_write_blocked";
 export const FILESYSTEM_REVERT_PLAN_PREFIX = "obsidian-operation-revert:v1:";
 
 export function isHeadlessVaultLockBusy(error: unknown) {
   return error instanceof McpError && error.details?.reasonCode === HEADLESS_VAULT_LOCK_BUSY;
+}
+
+export function isSyncWriteRefusal(error: unknown) {
+  return error instanceof McpError && error.details?.reasonCode === UPSTREAM_SYNC_WRITE_BLOCKED;
 }
 
 export type ConcurrentEditReplacement = { sha256: string; observedAt: string; modifiedAt?: string };
@@ -56,7 +61,7 @@ export type OperationReceipt = {
   postflight: {
     source?: "filesystem-reread";
     reason?: "modified_time_settlement" | "headless_atomic_exchange_unavailable" | "headless_displaced_edit"
-      | "path_normalization_collision" | "upstream_sync_write_blocked"
+      | "path_normalization_collision" | typeof UPSTREAM_SYNC_WRITE_BLOCKED
       | typeof HEADLESS_VAULT_LOCK_BUSY | typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
     retryable?: true;
     checkAfter?: string;

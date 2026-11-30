@@ -7,6 +7,7 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 import { syncVaultBinding } from "./syncVaultBinding.js";
 import { vaultTimeZone } from "./vaultTimeZone.js";
+import { UPSTREAM_SYNC_WRITE_BLOCKED } from "./operations/contract.js";
 
 const timestamp = z.string().datetime({ precision: 3 }).refine(
   value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
@@ -118,11 +119,6 @@ export async function readUpstreamSync(requireClientBinding = false, vaultRoot =
 }
 
 export const SYNC_CONFLICT_LIMIT = 100;
-export const UPSTREAM_SYNC_WRITE_BLOCKED = "upstream_sync_write_blocked";
-
-export function isSyncWriteRefusal(error: unknown) {
-  return error instanceof McpError && error.details?.reasonCode === UPSTREAM_SYNC_WRITE_BLOCKED;
-}
 
 export function isSyncConflictPath(relative: string): boolean {
   return !/[:\\\x00-\x1f]/u.test(relative) &&

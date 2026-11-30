@@ -1,4 +1,3 @@
-import { isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
 import { z } from "zod/v3";
 import { load } from "js-yaml";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -9,7 +8,7 @@ import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_CO
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCreateHash, observeCreateContent, validateCreatePolicy, validateNoteCreate,
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
-import { HEADLESS_VAULT_LOCK_BUSY, isHeadlessVaultLockBusy, operationDigest } from "./contract.js";
+import { HEADLESS_VAULT_LOCK_BUSY, UPSTREAM_SYNC_WRITE_BLOCKED, isHeadlessVaultLockBusy, isSyncWriteRefusal, operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";

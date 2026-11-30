@@ -1,4 +1,3 @@
-import { isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import { createHash } from "node:crypto";
@@ -18,7 +17,9 @@ import { OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED } from "../operon/refusalCod
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   HEADLESS_VAULT_LOCK_BUSY,
+  UPSTREAM_SYNC_WRITE_BLOCKED,
   isHeadlessVaultLockBusy,
+  isSyncWriteRefusal,
   operationDigest,
   type OperationAdapter,
   type OperationOutcome,
