@@ -34,7 +34,7 @@ export type OperationProof = {
 
 export type OperationDurability = "pending_upstream" | "present_after_sync_pass" | "degraded_after_sync_pass" | "evicted_upstream" | "unknown";
 
-export type UpstreamDurabilitySummary = { recentEvictions: number; windowSeconds: number };
+export type UpstreamDurabilitySummary = { recentEvictions: number; recentDegradations: number; windowSeconds: number };
 
 export type OperationReceipt = {
   contractVersion: typeof OPERATION_RUNTIME_CONTRACT_VERSION;
@@ -47,6 +47,8 @@ export type OperationReceipt = {
   outcome: OperationOutcome | null;
   durability?: OperationDurability;
   durabilityObservation?: { checkedPassAt: string; evidencePassAt: string | null; presentPasses: number };
+  durabilityMonitoringEndsAt?: string;
+  durabilityReason?: string;
   backend: {
     kind: string;
     bindingFingerprint?: string;

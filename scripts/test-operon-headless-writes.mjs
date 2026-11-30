@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { syncReplicaBinding, syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { compileToolProfileNames } from "../dist/mcp-server/toolProfiles.js";
@@ -24,6 +26,12 @@ const racePath = "Race.md";
 const interruptedPath = "Interrupted.md";
 const changedAfterCrashPath = "Changed after crash.md";
 const phonePath = "Phone.md";
+const syncPath = "Synced tasks.md";
+const firstTaskLine = before.split("\n").find(line => line.includes("operonId:: target1"));
+const secondTaskLine = firstTaskLine.replace("target1", "syncc01").replace("Check bytes", "Second task");
+const syncBefore = before.replace("target1", "syncb01") + secondTaskLine + "\n";
+const syncHeartbeat = path.join(root, "sync-heartbeat.json");
+const syncClock = path.join(root, "sync-clock.txt");
 const statuses = [
   { id: "work_open", label: "Open" }, { id: "work_active", label: "Active" },
   { id: "work_done", label: "Done", isFinished: true }, { id: "work_cancelled", label: "Cancelled", isCancelled: true },
@@ -43,6 +51,7 @@ const beforeSources = new Map([
   ["Timed inline.md", before.replace("target1", "timed02").replace(" {{datetimeCreated", " {{datetimeStart:: 2026-04-02T09:00}} {{datetimeCreated")],
   [racePath, before.replace("target1", "race001")],
   [phonePath, before.replace("target1", "phone01")],
+  [syncPath, syncBefore],
   [interruptedPath, before.replace("target1", "crash01")],
   [changedAfterCrashPath, before.replace("target1", "crash02")],
   ["Changed settings.md", before.replace("target1", "crash03")],
@@ -83,6 +92,16 @@ const logs = await mkdtemp(path.join(logsParent, "operon-write-fixture-"));
 async function start(mode = "headless-filesystem", profile = "tasks", options = {}) {
   const client = new Client({ name: "operon-filesystem-write-fixture", version: "1" });
   let bootstrap = `Date.now = () => ${options.instant ?? instant};\n`;
+  if (options.scanSyncOnStatus) bootstrap += `
+    import { readFileSync } from 'node:fs';
+    import { GovernedNoteReplaceRuntime } from ${JSON.stringify(runtimeModule)};
+    Date.now = () => Number(readFileSync(${JSON.stringify(syncClock)}, 'utf8'));
+    const status = GovernedNoteReplaceRuntime.prototype.status;
+    GovernedNoteReplaceRuntime.prototype.status = async function (...args) {
+      await this.scanUpstreamDurability();
+      return status.apply(this, args);
+    };
+  `;
   if (options.cacheSkew) bootstrap += `
     import { VaultCacheService } from ${JSON.stringify(cacheModule)};
     const originalGetEntry = VaultCacheService.prototype.getEntry;
@@ -123,6 +142,7 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
       OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(state, "cache.sqlite"),
       MCP_HEADLESS_GOVERNED_JOURNAL_PATH: path.join(state, "governed.sqlite"),
       OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_BASE_URL: "http://127.0.0.1:9", OBSIDIAN_API_KEY: "",
+      ...(options.scanSyncOnStatus ? { OBSIDIAN_SYNC_HEARTBEAT_FILE: syncHeartbeat } : {}),
       MCP_TRANSPORT_TYPE: "stdio", MCP_TOOL_PROFILE: profile, MCP_WRITE_MODE: options.writeMode ?? "full",
       OPERON_MUTATIONS_ENABLED: "true", MCP_VAULT_INSTRUCTIONS: options.instructions ?? "off",
       MCP_LOG_LEVEL: "error", LOGS_DIR: logs, SEMANTIC_SEARCH_PREWARM: "false",
@@ -203,6 +223,32 @@ try {
     assert.equal(error.reason, "headless_atomic_exchange_unavailable");
     await bytes(textPath, before);
   } else {
+    await writeFile(syncClock, String(instant));
+    const syncClient = await start("headless-filesystem", "tasks", { scanSyncOnStatus: true });
+    const input = payload(await task(syncClient, "syncb01"), "sync-task-b", { intent: "complete" });
+    const applied = await call(syncClient, "operon_transition_task", input);
+    assert.equal(applied.status, "applied");
+    assert.equal(applied.after.checkbox, "done");
+    const syncPeerBytes = syncBefore.replace(secondTaskLine, secondTaskLine
+      .replace("[ ]", "[x]").replace("Work.Open", "Work.Done"));
+    await writeFile(path.join(vault, syncPath), syncPeerBytes);
+    const clock = instant + 10;
+    await writeFile(syncClock, String(clock));
+    const at = ms => new Date(ms).toISOString();
+    await writeFile(syncHeartbeat, JSON.stringify({
+      version: 2, vaultBinding: await syncVaultBinding(vault), replicaBinding: await syncReplicaBinding(vault),
+      state: "ok", heartbeatAt: at(clock), lastSuccessfulPull: { startedAt: at(clock - 1), completedAt: at(clock) },
+    }));
+    assert.equal((await call(syncClient, "operon_transition_task", input)).status, "already-applied");
+    const durability = new DatabaseSync(path.join(state, "governed.sqlite"), { readOnly: true });
+    try {
+      const observed = durability.prepare("SELECT status FROM obsidian_upstream_observations WHERE operation_id = ?")
+        .get(applied.operationId);
+      assert.equal(observed?.status, "evicted_upstream", "Completing task C cannot certify task B");
+    } finally { durability.close(); }
+    await bytes(syncPath, syncPeerBytes);
+    await syncClient.close();
+
     const full = await start("headless-filesystem", "full", { cacheSkew: true });
     const paths = await profile(full, "full", "headless-filesystem");
     assert.ok(paths.includes("operon_update_recurrence"));

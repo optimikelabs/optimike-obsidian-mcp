@@ -92,7 +92,7 @@ export class FilesystemRevert {
       requestDigest: operationDigest({ identity, before: afterSha256, after: sealed.afterSha256,
         policy: sealed.policyDigest, binding: sealed.bindingFingerprint }),
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity,
-        proof: { restoreAbsence, restoresAfterDivergence, restoreDisplaced,
+        proof: { restoreAbsence, restoresAfterDivergence, restoreDisplaced, revertsOperationId: source.operationId,
           displacedEditVerified: restoreDisplaced } },
     });
     return this.receipt(row);
@@ -111,7 +111,7 @@ export class FilesystemRevert {
     }
     if (row.status === "committed") {
       await this.backend.clearRevertWitness(row);
-      return { ...this.receipt(row), ...this.journal.durabilityStatus(row.operationId) };
+      return { ...this.receipt(row), ...this.journal.durabilityStatus(row.operationId, row.filesystem?.durabilitySkippedReason) };
     }
     return this.receipt(row);
   }

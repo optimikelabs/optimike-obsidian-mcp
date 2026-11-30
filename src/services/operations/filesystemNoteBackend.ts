@@ -339,7 +339,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     const handle = await open(filename, "r");
     try {
       const stat = await handle.stat({ bigint: true });
-      if (!stat.isFile() || identity(stat) !== identity(entry) || stat.size > maxBytes) throw conflict("The note is too large or changed identity.");
+      if (!stat.isFile() || identity(stat) !== identity(entry)) throw conflict("The note changed identity.");
+      if (stat.size > maxBytes) {
+        if (maxBytes === DURABILITY_IMAGE_BYTES) throw new RangeError("size_budget");
+        throw conflict("The note is too large.");
+      }
       let bytes: Buffer;
       if (maxBytes === DURABILITY_IMAGE_BYTES) {
         const { buffer, bytesRead } = await handle.read({ buffer: Buffer.alloc(maxBytes + 1) });

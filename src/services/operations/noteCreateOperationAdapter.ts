@@ -254,7 +254,7 @@ export class NoteCreateOperationAdapter {
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,
       ...(row.filesystem ? { backend: { kind: "headless-filesystem", bindingFingerprint: row.bindingFingerprint } } : {}),
       beforeProof: { kind: "observed-path-absence", digest: row.beforeSha256 },
-      ...(row.filesystem && row.status === "committed" ? this.journal.durabilityStatus(row.operationId) : {}),
+      ...(row.filesystem && row.status === "committed" ? this.journal.durabilityStatus(row.operationId, row.filesystem?.durabilitySkippedReason) : {}),
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       ...(row.filesystem && postflight === "verified" ? { postflightSource: "filesystem-reread" } : {}),
       ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true } : {}),

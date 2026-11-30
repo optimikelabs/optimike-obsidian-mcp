@@ -219,33 +219,52 @@ reversion after an earlier observation accurately reported presence.
 | `evicted_upstream` | A successful pass was followed by evidence of a reversion at the observed path. The receipt retains this observation. |
 | `unknown` | Evidence is unavailable or inconclusive. A missing path is unknown because the note could have been renamed or deleted. |
 
-`durabilityObservation` gives the last attempted pass timestamp, the pass that
-supplied the current evidence, and the cumulative number of observed passes
-that reported presence. Transient read failures or exhausted comparison budgets
-preserve the last evidence. After the observation window these fields describe
-history and can become stale. A successful pass and local presence establish
-neither upload to the remote service, convergence across replicas, nor note
-integrity. A human can intentionally restore old text. The monitor cannot
-attribute a reversion to Sync or certify unrelated edits.
+`durabilityObservation` gives the last evaluated pass, the pass that supplied
+the evidence, and the cumulative number of observed passes that reported
+presence. A transient read failure preserves the previous evidence and can be
+retried. `durabilityReason` distinguishes a missing path, inconclusive effect,
+budget limits and a governed rollback (`reverted_by_server`). After
+`durabilityMonitoringEndsAt`, an observation other than a retained eviction
+becomes `unknown` with reason `observation_window_expired`. The recorded pass
+timestamps remain available as history.
 
-For a replacement the effect is the changed Markdown segments and changed
-non-managed frontmatter properties. For a creation, surviving distinct body
-lines can establish presence despite later edits. The monitor compares fragment
-counts and bounded surrounding context. It can miss movement or repeated
-fragments elsewhere, formatting-only differences and changes not represented
-by the tracked effect. A later sealed write can supersede the original when its
-before image still contains the original effect, including after a human edit.
-Move and trash still use a separate journal.
+Never make an automatic decision based on `present_after_sync_pass`. It
+describes the local copy after the recorded pass. Evidence of remote upload,
+agreement between copies and note integrity would require separate checks. A
+human can intentionally restore old text. The monitor records the reversion
+without attributing it to a device or to Sync.
 
-The monitor checks up to eight images per batch, yields between comparisons and
-bounds the amount of input before tokenizing. It tracks only writes whose
-combined before and published images fit within 64 KiB. The private journal
-retains up to the newest 512 tracked images (at most 32 MiB of additional
-published content), subject to normal journal retention, 30 days by default.
-The monitor writes observation metadata only. Older receipts from the first
-experimental implementation have no observation in the new format.
-`/statusz` and `/readyz` report `upstreamDurability.recentEvictions` for retained
-observations first recorded in the preceding 24 hours, and `windowSeconds`.
+For replacements, the monitor compares changed Markdown lines in their
+surrounding context and uses a bounded word comparison within edited lines.
+For example, a check mark must belong to the edited task line, and an inserted
+word must appear in its local sentence. Changed non-managed frontmatter
+properties are also tracked. For creations, the body must retain meaningful
+lines written at creation. Headings, blanks, rules, comments and known empty
+template placeholders cannot establish presence on their own. Arbitrary
+template prose is indistinguishable from authored prose in the finished Markdown.
+Repeated or moved context can make a comparison inconclusive.
+
+Successive sealed writes are evaluated against their recorded before images,
+including when a human edited the note between them. This lets a later write
+that still carries the effect supersede its predecessor and lets each receipt
+report loss when a stale version omits the chain. A governed rollback is
+recorded as an explicit cancellation. Moves and trash use a separate journal.
+
+The monitor checks at most eight operations per batch, yields between
+comparisons, samples the heartbeat at the start and end of the batch, and
+persists small metadata rows in one SQLite transaction on a worker. Its limits
+include 256 KiB for the combined before and published images, 256 KiB for the
+current note and separate comparison budgets. Exceeding a limit produces
+`unknown` with a reason such as `size_budget`, `diff_budget`,
+`frontmatter_budget` or `lineage_budget`.
+
+The private journal keeps up to 512 ordinary tracked images, with up to
+128 MiB of additional published bytes. Once observed, an eviction and its
+published content are kept outside that limit until the plan's normal
+retention expires (30 days from commit by default). Older experimental
+receipts may have no tracked evidence. `/statusz` and `/readyz` report
+`upstreamDurability.recentEvictions`, `recentDegradations` and `windowSeconds`.
+The counts include retained first detections within the preceding 24 hours.
 
 ### Recover an evicted edit
 

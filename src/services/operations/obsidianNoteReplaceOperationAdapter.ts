@@ -959,7 +959,7 @@ export class ObsidianNoteReplaceOperationAdapter
       }
     }
     return { ...receipt(this.profile, plan),
-      ...(plan.filesystem && plan.status === "committed" ? this.journal.durabilityStatus(plan.operationId) : {}) };
+      ...(plan.filesystem && plan.status === "committed" ? this.journal.durabilityStatus(plan.operationId, plan.filesystem?.durabilitySkippedReason) : {}) };
   }
 
   async recover(

@@ -97,6 +97,7 @@ export type ObsidianNoteReplacePlan = {
     stagedSha256?: string;
     stagedContent?: string;
     durabilityManagedKeys?: readonly string[];
+    durabilitySkippedReason?: "size_budget";
     publicationConfirmed?: true;
     localStage?: true;
     localStageMode?: "exchange" | "legacy";
@@ -266,7 +267,7 @@ const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
-export const DURABILITY_IMAGE_BYTES = 64 * 1024;
+export const DURABILITY_IMAGE_BYTES = 256 * 1024;
 export const DURABILITY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type DurabilityImage = {
@@ -278,6 +279,7 @@ export type DurabilityImage = {
   before: string | null;
   written: string;
   managedKeys: string;
+  reverts: string | null;
 };
 
 export const NOTE_REPLACE_TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -348,7 +350,7 @@ export class ObsidianNoteReplaceJournal {
   private closed = false;
 
   constructor(
-    databasePath: string,
+    readonly databasePath: string,
     private readonly options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
@@ -430,9 +432,21 @@ export class ObsidianNoteReplaceJournal {
           CREATE INDEX IF NOT EXISTS obsidian_upstream_path ON obsidian_upstream_images(binding, path, sequence);
           CREATE TABLE IF NOT EXISTS obsidian_upstream_observations (
             operation_id TEXT PRIMARY KEY, checked_pass_at TEXT NOT NULL, status TEXT NOT NULL,
-            evidence_pass_at TEXT, present_passes INTEGER NOT NULL, evicted_at TEXT
+            evidence_pass_at TEXT, present_passes INTEGER NOT NULL, evicted_at TEXT, reason TEXT, degraded_at TEXT
           ) STRICT;
         `);
+        if (this.options.trackUpstreamDurability) {
+          for (const column of ["reason", "degraded_at"] as const) {
+            const hasColumn = () => this.db.prepare("PRAGMA table_info(obsidian_upstream_observations)").all()
+              .some(entry => entry.name === column);
+            if (hasColumn()) continue;
+            try {
+              this.db.exec(`ALTER TABLE obsidian_upstream_observations ADD COLUMN ${column} TEXT`);
+            } catch (error) {
+              if (!hasColumn()) throw error;
+            }
+          }
+        }
         this.db.exec(`
           CREATE TABLE IF NOT EXISTS operon_filesystem_recovery_keys (
             idempotency_key TEXT PRIMARY KEY,
@@ -781,65 +795,58 @@ export class ObsidianNoteReplaceJournal {
     )
     SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
       i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
-      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
+      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before,
+      json_extract(p.payload_json, '$.projection.proof.revertsOperationId') AS reverts
       FROM candidates c JOIN obsidian_upstream_images i USING(operation_id)
       JOIN obsidian_note_replace_plans p USING(operation_id)
       ORDER BY c.last_checked, c.sequence`)
       .all(binding, pull.startedAt, new Date(this.now() - DURABILITY_WINDOW_MS).toISOString(), pull.completedAt) as DurabilityImage[];
   }
 
-  laterFilesystemImages(binding: string, image: DurabilityImage): DurabilityImage[] {
-    return this.db.prepare(`SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
+  relatedFilesystemImages(binding: string, image: DurabilityImage, earlier: boolean): DurabilityImage[] {
+    const order = earlier ? "DESC" : "ASC";
+    const operator = earlier ? "<" : ">";
+    return this.db.prepare(`WITH candidates AS MATERIALIZED (
+      SELECT operation_id FROM obsidian_upstream_images
+      WHERE binding = ? AND path = ? AND sequence ${operator} ? ORDER BY sequence ${order} LIMIT 9
+    )
+    SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
       i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
-      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
-      FROM obsidian_upstream_images i JOIN obsidian_note_replace_plans p USING(operation_id)
-      WHERE i.binding = ? AND i.path = ? AND i.sequence > ?
-      ORDER BY i.sequence LIMIT 9`).all(binding, image.path, image.sequence) as DurabilityImage[];
+      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before,
+      json_extract(p.payload_json, '$.projection.proof.revertsOperationId') AS reverts
+      FROM candidates c JOIN obsidian_upstream_images i USING(operation_id)
+      JOIN obsidian_note_replace_plans p USING(operation_id)
+      ORDER BY i.sequence ${order}`).all(binding, image.path, image.sequence) as DurabilityImage[];
   }
 
-  durabilityStatus(operationId: string): Pick<OperationReceipt, "durability" | "durabilityObservation"> {
+  durabilityStatus(operationId: string, skippedReason?: string):
+    Pick<OperationReceipt, "durability" | "durabilityObservation" | "durabilityMonitoringEndsAt" | "durabilityReason"> {
     const row = this.options.trackUpstreamDurability ? this.db.prepare(`
-      SELECT i.operation_id, o.checked_pass_at, o.status, o.evidence_pass_at, o.present_passes
+      SELECT i.operation_id, i.committed_at, o.checked_pass_at, o.status, o.evidence_pass_at, o.present_passes, o.reason
       FROM obsidian_upstream_images i LEFT JOIN obsidian_upstream_observations o USING(operation_id)
       WHERE i.operation_id = ?`).get(operationId) : undefined;
-    if (!row) return { durability: "unknown" };
-    if (!row.checked_pass_at) return { durability: "pending_upstream" };
-    return { durability: row.status as OperationDurability, durabilityObservation: {
-      checkedPassAt: String(row.checked_pass_at), evidencePassAt: row.evidence_pass_at as string | null,
-      presentPasses: Number(row.present_passes),
-    } };
+    if (!row) return { durability: "unknown", ...(skippedReason ? { durabilityReason: skippedReason } : {}) };
+    const endsAt = Date.parse(String(row.committed_at)) + DURABILITY_WINDOW_MS;
+    const expired = this.now() >= endsAt && row.status !== "evicted_upstream";
+    return {
+      durability: expired ? "unknown" : (row.status as OperationDurability | null) ?? "pending_upstream",
+      durabilityMonitoringEndsAt: new Date(endsAt).toISOString(),
+      ...(expired ? { durabilityReason: "observation_window_expired" } :
+        typeof row.reason === "string" ? { durabilityReason: row.reason } : {}),
+      ...(row.checked_pass_at ? { durabilityObservation: {
+        checkedPassAt: String(row.checked_pass_at), evidencePassAt: row.evidence_pass_at as string | null,
+        presentPasses: Number(row.present_passes),
+      } } : {}),
+    };
   }
 
-  recordUpstreamDurability(id: string, pull: string, status: OperationDurability, observed: boolean) {
-    const present = status === "present_after_sync_pass";
-    // Monitoring must yield when another process owns the WAL writer slot.
-    // The normal journal timeout remains in place for governed operations.
-    this.db.exec("PRAGMA busy_timeout=0");
-    try {
-      this.db.prepare(`INSERT INTO obsidian_upstream_observations
-        SELECT operation_id, ?, ?, ?, ?, ? FROM obsidian_upstream_images WHERE operation_id = ?
-        ON CONFLICT(operation_id) DO UPDATE SET
-          checked_pass_at = excluded.checked_pass_at,
-          status = CASE WHEN ? THEN excluded.status ELSE obsidian_upstream_observations.status END,
-          evidence_pass_at = coalesce(excluded.evidence_pass_at, obsidian_upstream_observations.evidence_pass_at),
-          present_passes = obsidian_upstream_observations.present_passes + excluded.present_passes,
-          evicted_at = excluded.evicted_at
-        WHERE excluded.checked_pass_at > obsidian_upstream_observations.checked_pass_at
-          AND obsidian_upstream_observations.evicted_at IS NULL`).run(
-        pull, status, observed ? pull : null, present ? 1 : 0,
-        status === "evicted_upstream" ? new Date(this.now()).toISOString() : null, id, observed ? 1 : 0,
-      );
-    } catch (error) {
-      if (!isTransientSqliteContention(error)) throw error;
-    } finally {
-      this.db.exec(`PRAGMA busy_timeout=${this.sqliteBusyTimeoutMs}`);
-    }
-  }
-
-  countRecentUpstreamEvictions(binding: string, cutoff: string): number {
-    const row = this.db.prepare(`SELECT count(*) AS count FROM obsidian_upstream_observations o
-      JOIN obsidian_upstream_images i USING(operation_id) WHERE i.binding = ? AND o.evicted_at >= ?`).get(binding, cutoff);
-    return Number(row?.count ?? 0);
+  recentUpstreamObservations(binding: string, cutoff: string) {
+    const row = this.db.prepare(`SELECT
+      count(*) FILTER (WHERE o.evicted_at >= ?) AS evictions,
+      count(*) FILTER (WHERE o.degraded_at >= ?) AS degradations
+      FROM obsidian_upstream_observations o JOIN obsidian_upstream_images i USING(operation_id)
+      WHERE i.binding = ?`).get(cutoff, cutoff, binding);
+    return { recentEvictions: Number(row?.evictions ?? 0), recentDegradations: Number(row?.degradations ?? 0) };
   }
 
   private readPlan(operationId: string): ObsidianNoteReplacePlan | undefined {
@@ -1340,9 +1347,11 @@ export class ObsidianNoteReplaceJournal {
     }
     const nowMs = this.now();
     const stage = current.filesystem;
-    const retainUpstreamImage = this.options.trackUpstreamDurability && next === "committed" &&
-      stage?.stagedContent !== undefined && stage.stagedSha256 &&
-      Buffer.byteLength(stage.beforeContent ?? "") + Buffer.byteLength(stage.stagedContent) <= DURABILITY_IMAGE_BYTES;
+    const upstreamCommit = this.options.trackUpstreamDurability && next === "committed" &&
+      stage?.stagedSha256 && (stage.stagedContent !== undefined || current.projection?.proof.restoreAbsence === true);
+    const upstreamWithinBudget = upstreamCommit && Buffer.byteLength(stage?.beforeContent ?? "") +
+      Buffer.byteLength(stage?.stagedContent ?? "") <= DURABILITY_IMAGE_BYTES;
+    const retainUpstreamImage = upstreamCommit && upstreamWithinBudget;
     const updated: ObsidianNoteReplacePlan = {
       ...current,
       status: next,
@@ -1383,6 +1392,7 @@ export class ObsidianNoteReplaceJournal {
       ...(effectProof ? { effectProof } : {}),
       ...(current.filesystem ? { filesystem: { ...current.filesystem, ...filesystemUpdate,
         ...(STABLE_TERMINAL.has(next) ? { durabilityManagedKeys: undefined } : {}),
+        ...(upstreamCommit && !upstreamWithinBudget ? { durabilitySkippedReason: "size_budget" as const } : {}),
         ...(STABLE_TERMINAL.has(next) && current.filesystem.divergentObservation === undefined && filesystemUpdate?.divergentObservation === undefined && !current.filesystem.exchangeRollback
           ? { stagedContent: undefined } : {}) } } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
@@ -1400,10 +1410,13 @@ export class ObsidianNoteReplaceJournal {
             (operation_id, binding, path, committed_at, before_hash, after_hash, written, managed_keys)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(operationId, current.bindingFingerprint,
             stage!.stagedDiskPath ?? current.path, updated.updatedAt, current.beforeSha256, stage!.stagedSha256!,
-            stage!.stagedContent!, JSON.stringify(stage!.durabilityManagedKeys ?? []));
+            stage!.stagedContent ?? "", JSON.stringify(stage!.durabilityManagedKeys ?? []));
           // Cap private evidence at 512 images (at most 32 MiB of published bytes).
-          this.db.exec(`DELETE FROM obsidian_upstream_images WHERE sequence <=
-            (SELECT sequence FROM obsidian_upstream_images ORDER BY sequence DESC LIMIT 1 OFFSET 512);
+          this.db.exec(`DELETE FROM obsidian_upstream_images WHERE operation_id IN (
+            SELECT i.operation_id FROM obsidian_upstream_images i
+            LEFT JOIN obsidian_upstream_observations o USING(operation_id)
+            WHERE o.evicted_at IS NULL ORDER BY i.sequence DESC LIMIT -1 OFFSET 512
+          );
             DELETE FROM obsidian_upstream_observations WHERE operation_id NOT IN
               (SELECT operation_id FROM obsidian_upstream_images);`);
         }

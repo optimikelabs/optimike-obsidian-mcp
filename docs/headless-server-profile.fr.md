@@ -220,33 +220,52 @@ peut montrer la perte d’un effet précédemment observé.
 | `evicted_upstream` | Le retour à un état antérieur a laissé des preuves sur le chemin observé après une passe réussie. Le reçu conserve cette observation. |
 | `unknown` | La preuve manque ou reste ambiguë. Un chemin absent peut correspondre à un renommage ou à une suppression. |
 
-`durabilityObservation` donne la date de la dernière passe examinée, la date de
-la passe qui fournit la preuve courante et le nombre cumulé d’observations de
-présence. Un échec de lecture temporaire ou un budget dépassé conserve la
-dernière preuve. Après la fenêtre, les informations deviennent historiques.
-La présence locale ne prouve ni l’envoi vers Sync, ni l’accord des copies,
-ni l’intégrité de la note. Un auteur peut rétablir volontairement un ancien
-texte. Le contrôle ne peut pas attribuer le changement à Sync.
+`durabilityObservation` donne la date de la dernière passe évaluée, celle de
+la passe qui a fourni la preuve et le nombre cumulé d’observations de présence.
+Un échec temporaire de lecture conserve la preuve précédente et permet une
+nouvelle tentative. `durabilityReason` précise entre autres un chemin absent,
+un effet ambigu, une limite dépassée ou une annulation gouvernée
+(`reverted_by_server`). Après `durabilityMonitoringEndsAt`, le statut devient
+`unknown` avec le motif `observation_window_expired`, sauf pour une éviction
+déjà consignée. Les dates des observations restent consultables.
 
-Pour un remplacement, l’effet couvre les segments Markdown et les propriétés
-non gérées qui ont changé. Pour une création, les lignes distinctes encore
-présentes peuvent établir la survie malgré une édition partielle. Le contrôle
-compte les fragments et compare leur contexte dans des limites fixes. Il peut
-manquer un déplacement ou une répétition ailleurs, une modification de mise en
-forme seule ou une édition hors de l’effet suivi. Une écriture scellée
-ultérieure peut remplacer l’effet si sa version de départ le contient encore,
-y compris après une retouche humaine. Les déplacements et mises à la corbeille
-relèvent d’un autre journal.
+Ne prenez aucune décision automatique à partir de `present_after_sync_pass`.
+Ce statut décrit la copie locale après la passe indiquée. L’envoi vers Sync,
+l’accord des copies et l’intégrité de la note exigeraient des vérifications
+distinctes. Un auteur peut rétablir volontairement un texte ancien. Le contrôle
+consigne le retour observé sans l’attribuer à un appareil ni à Sync.
 
-Le contrôle traite au plus huit images à la fois et cède la main entre les
-comparaisons. Seules les écritures dont les deux images tiennent ensemble dans
-64 Kio sont suivies. Le journal privé conserve au plus les 512 images les plus
-récentes (32 Mio de contenu publié supplémentaire au maximum) dans la limite
-de sa rétention normale, 30 jours par défaut. Une passe écrit uniquement les
-métadonnées d’observation. Les reçus de la première version expérimentale
-restent sans observation dans ce nouveau format. `/statusz` et `/readyz`
-comptent les évictions encore conservées et détectées pour la première fois au
-cours des 24 dernières heures dans `upstreamDurability.recentEvictions`.
+Pour un remplacement, le contrôle compare les lignes Markdown modifiées dans
+leur contexte et les mots modifiés dans leur ligne. Une case cochée doit
+appartenir à la tâche visée et un mot inséré doit rester dans sa phrase.
+Les propriétés non gérées modifiées sont aussi suivies. Pour une création,
+le corps doit garder des lignes significatives écrites à la création. Les
+titres, lignes vides, séparateurs, commentaires et champs vides de modèle
+reconnus sont insuffisants. Le Markdown final ne révèle pas l’origine d’un
+paragraphe arbitraire issu d’un modèle. Un contexte déplacé ou répété peut
+rendre la comparaison ambiguë.
+
+Les écritures scellées successives sont évaluées à partir de leurs versions de
+départ, même si une retouche humaine s’est intercalée. Chaque reçu peut ainsi
+signaler la perte de son effet lorsque la version reçue omet la chaîne. Une
+annulation gouvernée est identifiable. Les déplacements et mises à la
+corbeille relèvent d’un autre journal.
+
+Un lot traite au plus huit opérations, cède la boucle entre les comparaisons,
+lit le heartbeat avant et après le lot et enregistre les métadonnées dans une
+seule transaction SQLite sur un thread dédié. Le contrôle limite à 256 Kio
+les images avant et publiée réunies, et à 256 Kio la note actuelle. Le
+dépassement d’un budget produit `unknown` avec un motif tel que
+`size_budget`, `diff_budget`, `frontmatter_budget` ou `lineage_budget`.
+
+Le journal privé conserve au plus 512 images ordinaires et jusqu’à 128 Mio
+supplémentaires de contenu publié. Une éviction constatée et son contenu
+publié sont conservés hors plafond jusqu’à l’expiration normale du plan
+(30 jours après le commit par défaut). Les anciens reçus expérimentaux
+peuvent être dépourvus de preuve suivie. `/statusz` et `/readyz` exposent
+`upstreamDurability.recentEvictions`, `recentDegradations` et `windowSeconds`.
+Les compteurs portent sur les premières détections conservées des 24
+dernières heures.
 
 Pour restaurer, utilisez la [requête SQL en lecture seule](headless-server-profile.md#recover-an-evicted-edit)
 et comparez les images avant, publiée et actuelle. Réintégrez seulement

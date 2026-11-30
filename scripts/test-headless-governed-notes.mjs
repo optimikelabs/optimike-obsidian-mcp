@@ -986,7 +986,7 @@ async function checkUpstreamDurability() {
     app.get("/statusz", handlers.statusHandler);
     for (const endpoint of ["/readyz", "/statusz"]) {
       const body = await (await app.request(endpoint)).json();
-      assert.deepEqual(body.upstreamDurability, { recentEvictions: 2, windowSeconds: 86400 });
+      assert.deepEqual(body.upstreamDurability, { recentEvictions: 2, recentDegradations: 0, windowSeconds: 86400 });
       assert.ok(!JSON.stringify(body).includes(lost.operationId));
     }
 
@@ -1051,16 +1051,86 @@ async function checkUpstreamDurability() {
       const previous = (await runtime.statusPublicDirectPlan(direct.planRef)).durabilityObservation;
       assert.equal(previous.presentPasses, 2);
 
-      await writeFile(path.join(vault, managed), written + "New phone work.\r\n".repeat(10000));
+      await writeFile(path.join(vault, managed), written + "New phone work.\r\n".repeat(20000));
       now += 5;
       await publish("ok", now - 1, now);
       for (let batch = 0; batch < 3; batch++) await runtime.scanUpstreamDurability();
       const oversized = await runtime.statusPublicDirectPlan(direct.planRef);
-      assert.equal(oversized.durability, "present_after_sync_pass");
+      assert.equal(oversized.durability, "unknown");
+      assert.equal(oversized.durabilityReason, "size_budget");
       assert.equal(oversized.durabilityObservation.evidencePassAt, previous.evidencePassAt);
       assert.equal(oversized.durabilityObservation.checkedPassAt, at(now));
       assert.equal(runtime.upstreamDurabilitySummary().recentEvictions, 2);
+      assert.equal(runtime.upstreamDurabilitySummary().recentDegradations, 2);
     } finally { readonly.close(); }
+
+    const taskPath = "Archive/Tasks.md";
+    const tasks = "- [ ] Task A\n- [ ] Task B\n- [ ] Task C\n";
+    await writeFile(path.join(vault, taskPath), tasks);
+    const taskPlan = await runtime.planPublicDirect({ path: taskPath, expectedBeforeSha256: sha256(tasks),
+      nextContent: tasks.replace(" ] Task B", "x] Task B"), idempotencyKey: "task-anchor" });
+    assert.equal((await runtime.applyPublicDirectPlan(taskPlan.planRef, "task-anchor")).outcome, "committed");
+    await writeFile(path.join(vault, taskPath), tasks.replace(" ] Task C", "x] Task C"));
+    const phrasePath = "Archive/Phrase.md";
+    const phrase = "We will ship on Friday.\nDo not leave the door open.\n";
+    await writeFile(path.join(vault, phrasePath), phrase);
+    const negation = await replace(phrasePath, "We will ship", "We will not ship", "negation");
+    await writeFile(path.join(vault, phrasePath), phrase + "Do not forget.\n");
+    const repeatedPath = "Archive/Repeated.md";
+    const repeated = "Intro. Voir annexe.\n\nSection two.\n\nSection three.\n";
+    await writeFile(path.join(vault, repeatedPath), repeated);
+    const repeatedPhrase = await replace(repeatedPath, "Section two.", "Section two. Voir annexe.", "repeated");
+    await writeFile(path.join(vault, repeatedPath), repeated.replace("Section three.", "Section three. Voir annexe."));
+
+    const template = "## Contexte\n\n## Décisions\n\n## Actions\n\n";
+    const meeting = await runtime.noteCreate.plan({ path: "Archive/Meeting.md", idempotencyKey: "same-template",
+      content: template + "- Server decision: ship v2.\n" });
+    assert.equal((await runtime.noteCreate.apply(meeting.planRef, "same-template")).outcome, "committed");
+    await writeFile(path.join(vault, "Archive/Meeting.md"), template + "- Phone decision.\n");
+
+    const anchor = "Ancre de course.";
+    const base = "# Série\n\nPATCH-M-00-2\nEDIT-C-00-2\nPATCH-M-01-2\nEDIT-C-01-2\nPATCH-M-02-2\nEDIT-C-02-2\n" + anchor + "\n";
+    const affected = [];
+    for (const [i, count] of [2, 2, 1, 4].entries()) {
+      const name = `Archive/Serie-${i}.md`;
+      const disk = path.join(vault, name);
+      await writeFile(disk, base);
+      for (let j = 0; j < count; j++) {
+        affected.push(await replace(name, anchor, `PATCH-M-0${j + 3}-${i}\n${anchor}`, `race-${i}-${j}`));
+      }
+      await writeFile(disk, i === 1 ? base : base.replace(anchor, `EDIT-C-03-${i}\n${anchor}`));
+    }
+    const previousEvictions = runtime.upstreamDurabilitySummary().recentEvictions;
+    now += 5;
+    await publish("ok", now - 1, now);
+    for (let batch = 0; batch < 5; batch++) await runtime.scanUpstreamDurability();
+    for (const source of [...affected, negation, repeatedPhrase]) {
+      assert.equal((await patches.status(source.planRef)).durability, "evicted_upstream", source.target.logicalRef);
+    }
+    assert.equal((await runtime.statusPublicDirectPlan(taskPlan.planRef)).durability, "evicted_upstream");
+    assert.equal((await runtime.noteCreate.status(meeting.planRef)).durability, "evicted_upstream");
+    assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - previousEvictions, 13);
+
+    const evidence = new DatabaseSync(journalPath);
+    try {
+      // Seed ordinary history, then cross the real trim threshold through a
+      // governed commit. The actual evicted images were observed above.
+      const insert = evidence.prepare(`INSERT INTO obsidian_upstream_images
+        (operation_id, binding, path, committed_at, before_hash, after_hash, written, managed_keys)
+        VALUES (?, ?, 'Seed.md', ?, '', '', '', '[]')`);
+      evidence.exec("BEGIN IMMEDIATE");
+      for (let i = 0; i < 513; i++) insert.run(`synthetic-history-${i}`, vaultBinding, at(now));
+      evidence.exec("COMMIT");
+      const name = "Archive/Churn.md";
+      await writeFile(path.join(vault, name), "Before rotation.\n");
+      await replace(name, "Before rotation.", "After rotation.", "advance-image-rotation");
+      const retained = evidence.prepare(`SELECT i.written FROM obsidian_upstream_images i
+        JOIN obsidian_upstream_observations o USING (operation_id)
+        WHERE i.operation_id = ? AND o.status = 'evicted_upstream'`).get(affected[0].operationId);
+      assert.match(retained.written, /PATCH-M-03-0/);
+      assert.equal((await patches.status(affected[0].planRef)).durability, "evicted_upstream");
+      assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - previousEvictions, 13);
+    } finally { evidence.close(); }
   } finally {
     runtime?.close();
     Date.now = realNow;
