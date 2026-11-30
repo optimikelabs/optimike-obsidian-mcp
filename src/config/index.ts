@@ -125,6 +125,8 @@ const EnvSchema = z
     OAUTH_JWKS_URI: z.string().url().optional(),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
+    OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
+      .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
     OBSIDIAN_BASE_URL: z.string().url().default("http://127.0.0.1:27123"),
     OBSIDIAN_VERIFY_SSL: z
@@ -545,6 +547,8 @@ export const config = {
   oauthJwksUri: env.OAUTH_JWKS_URI,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
+  obsidianHeadlessNoteStatProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
+    env.OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE,
   obsidianBaseUrl: env.OBSIDIAN_BASE_URL,
   obsidianVerifySsl: env.OBSIDIAN_VERIFY_SSL,
   obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,

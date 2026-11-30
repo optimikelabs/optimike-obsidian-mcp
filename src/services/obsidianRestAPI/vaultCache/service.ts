@@ -48,6 +48,9 @@ export interface CacheIndexEntry {
 }
 
 type CacheRow = CacheIndexEntry & { content: string };
+type FilesystemNoteObservation = CacheRow & {
+  ctimeSource: "filesystem-reported-birthtime" | "filesystem-change-time";
+};
 type CacheRefreshSource = "rest" | "filesystem";
 type CacheReadinessStatus = "empty" | "building" | "ready" | "error";
 export type CacheUpdateResult =
@@ -540,11 +543,28 @@ export class VaultCacheService {
     }
   }
 
+  public async observeCachedFilesystemNote(filePath: string, context: RequestContext) {
+    const normalized = normalizedCacheFilePath(filePath);
+    if (!normalized || !this.acceptsEventPath(normalized, false)) return undefined;
+    try {
+      return await this.readCacheRow(normalized, "filesystem", context, true);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async readCacheRow(
+    filePath: string, source: "filesystem", context: RequestContext, observeBirthtime: true,
+  ): Promise<FilesystemNoteObservation>;
+  private async readCacheRow(
+    filePath: string, source: CacheRefreshSource, context: RequestContext,
+  ): Promise<CacheRow>;
   private async readCacheRow(
     filePath: string,
     source: CacheRefreshSource,
     context: RequestContext,
-  ): Promise<CacheRow> {
+    observeBirthtime = false,
+  ): Promise<CacheRow | FilesystemNoteObservation> {
     if (source === "filesystem") {
       const root = getVaultRoot();
       if (!root) throw new Error("filesystem_unavailable");
@@ -579,6 +599,7 @@ export class VaultCacheService {
           fs.stat(absolutePath),
         ]);
         if (
+          (observeBirthtime && (before.ctimeMs !== after.ctimeMs || after.ctimeMs !== current.ctimeMs)) ||
           before.ino !== current.ino ||
           before.dev !== current.dev ||
           before.mtimeMs !== after.mtimeMs ||
@@ -588,13 +609,20 @@ export class VaultCacheService {
         ) {
           throw new Error("read_changed");
         }
-        return {
+        const row: CacheRow = {
           path: filePath,
           ctime: Math.round(after.ctimeMs),
           mtime: Math.round(after.mtimeMs),
           size: after.size,
           hash: computeContentHash(content),
           content,
+        };
+        if (!observeBirthtime) return row;
+        const hasBirthtime = Number.isFinite(after.birthtimeMs) && after.birthtimeMs > 0;
+        return {
+          ...row,
+          ctime: hasBirthtime ? Math.round(after.birthtimeMs) : row.ctime,
+          ctimeSource: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
         };
       } finally {
         await handle.close();
