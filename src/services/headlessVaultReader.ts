@@ -227,7 +227,17 @@ class HeadlessVaultReader {
       const before = await checkedStat(root, entry);
       if (!before.isDirectory()) throw missing();
       const children = await readdir(entry, { withFileTypes: true });
-      if (!sameVersion(before, await checkedStat(root, entry))) throw changed();
+      // Directory metadata alone cannot confirm that the membership is stable.
+      const confirmation = await readdir(entry, { withFileTypes: true });
+      const after = await checkedStat(root, entry);
+      if (!sameVersion(before, after) || children.length !== confirmation.length) throw changed();
+      const observed = new Map(children.map(child => [child.name, child]));
+      for (const child of confirmation) {
+        const previous = observed.get(child.name);
+        if (!previous || previous.isDirectory() !== child.isDirectory() ||
+            previous.isFile() !== child.isFile()) throw changed();
+        observed.delete(child.name);
+      }
       const collisions = findSiblingPathCollisions(children.map(child => child.name));
       let omittedAmbiguousEntries = 0;
       const entries = children.flatMap(child => {

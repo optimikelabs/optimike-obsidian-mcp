@@ -10,7 +10,8 @@ import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-direct-read-"));
+// Windows can expose TMP under an 8.3 alias while the reader uses realpath.
+const scratch = await fs.realpath(await mkdtemp(path.join(os.tmpdir(), "headless-direct-read-")));
 try {
   const vault = path.join(scratch, "vault");
   await mkdir(vault);
@@ -264,6 +265,15 @@ try {
   await writeFile(path.join(listRoot, "Stable.md"), "Stable");
   await writeFile(path.join(hot, "Original.md"), "Original");
   const args = ObsidianListNotesInputSchema.parse({ dirPath: "List", recursionDepth: 1 });
+  // Keep the observed directory metadata fixed so the regression exercises
+  // membership verification even when stat does not reveal the publication.
+  const statEntry = fs.lstat;
+  let hotStat;
+  const patchedStat = mock.method(fs, "lstat", async function (entry, options) {
+    const stat = await statEntry(entry, options);
+    if (options?.bigint && path.relative(hot, entry) === "") return hotStat ??= stat;
+    return stat;
+  });
   const readDirectory = fs.readdir;
   let rootListings = 0;
   let childListings = 0;
@@ -281,19 +291,18 @@ try {
       const incoming = path.join(hot, ".incoming");
       await writeFile(incoming, "Synced");
       await rename(incoming, path.join(hot, `Synced${childListings}.md`));
-      const timestamp = new Date(childListings * 1_000_000);
-      await utimes(hot, timestamp, timestamp);
     }
     return result;
   });
   syncBuiltinESMExports();
   try {
     const recovered = await processObsidianListNotes(args, {});
+    assert.equal(publications, 0, "the race fixture must publish inside the enumerated child");
     assert.ok(recovered.entries.some(({ path }) => path === "List/Hot/Synced1.md"));
-    assert.equal(rootListings, 1, "retry only the directory that changed");
-    assert.equal(childListings, 2);
+    assert.equal(rootListings, 2, "one scan and one verification, with no retry for the stable parent");
+    assert.equal(childListings, 4, "one retry for the changed child");
 
-    publications = 3;
+    publications = 5;
     await assert.rejects(processObsidianListNotes(args, {}), {
       code: "CONFLICT", details: { reasonCode: "headless_entry_changed" },
     });
@@ -305,6 +314,7 @@ try {
       "a vanished child must not produce a partial successful listing");
   } finally {
     patchedList.mock.restore();
+    patchedStat.mock.restore();
     syncBuiltinESMExports();
   }
 
