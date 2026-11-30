@@ -666,15 +666,35 @@ après coup. Il n'applique jamais de réparation.
     une autre note du dossier.
   - Les valeurs gérées par Frontmatter Date Manager ne sont pas du contenu. Leur
     présence indique tout de même quelle version un appareil avait.
+- **Contenu écrit par le serveur.** Le serveur vérifie aussi la note contre les
+  octets exacts de ses propres écritures, pas seulement contre l'historique
+  Sync.
+  - Une ligne qu'il a ajoutée, et qu'il n'a jamais retirée lui-même, doit
+    rester dans la note ou dans une copie de conflit.
+  - Pour une ligne répétable, le nombre d'occurrences ne doit pas baisser entre
+    le résultat d'une écriture serveur et les octets dont part l'écriture
+    suivante, ni dans la tête.
+  - Une disparition est signalée `server_content_missing`, avec
+    `certainty: "intent_unknown"`. Sa gravité est basse : « une ligne ajoutée
+    par l'agent a disparu : voulu ? ».
+  - Ce signal part aussi quand une personne a supprimé la ligne exprès : une
+    alerte de trop coûte un clic, une perte silencieuse casse la promesse. Le
+    contenu écrit par des personnes garde la règle de la fenêtre et reste
+    silencieux après une suppression volontaire.
+- **Copie du serveur.** Quand la copie du serveur reste différente de la tête
+  Sync, elle est comparée aussi et signalée `local_copy_diverged`. La stratégie
+  `conflict` ne converge pas toujours.
 - **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
   Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
-  attente y sont fusionnées.
+  attente y sont fusionnées. Pour une note supprimée ou déplacée juste après
+  une écriture du serveur, la proposition est le dernier contenu écrit par le
+  serveur, en `conflict`.
 - **Coût.** La détection tourne dans un worker avec un budget de 20 s : un
   contrôle ne bloque jamais la boucle d'événements MCP. Mesuré sur une note
   quotidienne synthétique :
-  - 0,3 s pour 2 000 lignes et 30 versions ;
-  - 1,4 s pour 100 versions ;
-  - 4 à 7 s environ pour 5 000 lignes.
+  - 0,4 s pour 2 000 lignes et 30 versions ;
+  - 1,0 s pour 100 versions ;
+  - 5 à 6 s environ pour 5 000 lignes.
 - **Exposition.** `/statusz` donne `syncReconciler`. Une écriture gouvernée
   validée donne `upstreamReconciliation.state` : `awaiting_upload`, `uploaded`,
   `overwritten` ou `never_published`, avec son `proposalId`.
@@ -706,17 +726,28 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
 ```
 
-Limites : l'historique seul ne peut pas trancher ces cas.
+Limites : pour le contenu écrit par des personnes, le serveur ne voit que
+l'historique Sync et sa propre copie.
 
-- Une modification perdue avant tout envoi. Par exemple, deux appareils
-  insèrent la même ligne au même endroit à quelques millisecondes d'écart, et
-  Sync les fusionne en une seule occurrence avant que l'un d'eux ne l'envoie.
-- Une suppression volontaire envoyée dans la fenêtre après réception de la
-  ligne. Elle est signalée comme perte : fausse alerte à écarter.
-- Un appareil resté hors ligne plus longtemps que la fenêtre, qui envoie ensuite
-  une fusion périmée. Elle est prise pour un geste volontaire.
-- Un appareil qui efface ou retape sa propre ligne. Dans la fenêtre, ce geste
+- Une modification perdue sur l'appareil d'une personne avant tout envoi
+  n'existe dans aucune version. Par exemple, deux personnes insèrent la même
+  ligne au même endroit à quelques millisecondes d'écart. Ou bien un client en
+  mode `conflict` remplace une modification locale non envoyée par une version
+  téléchargée.
+- Le serveur ne peut pas observer l'appareil d'une personne dont la copie
+  locale diverge de la tête Sync, alors que la tête et la copie du serveur sont
+  justes.
+- L'appareil d'une personne resté hors ligne plus longtemps que la fenêtre peut
+  envoyer une fusion périmée qui perd la ligne d'une autre personne. La perte
+  est prise pour un geste volontaire. Si la ligne perdue avait été écrite par
+  le serveur, elle est signalée.
+- Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
+- Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre
+  après réception, est signalée comme perte (fausse alerte).
+
+Par conception, une suppression volontaire du contenu du serveur est toujours
+signalée, avec une gravité basse.
 
 Une valeur modifiée plusieurs fois sur une même ligne peut aussi donner de
 fausses alertes. Enfin, la proposition peut replacer une ligne restaurée dans

@@ -96,8 +96,26 @@ const detect = (versions, ledger, extra = {}) => {
   const h1 = insertAfter(start, "Dernière section.", "Ajout humain.");
   const { detection, repair } = detect([version(HUMAN, t, start), version(SERVER, t + 100_000, s1), version(HUMAN, t + 100_500, h1)],
     [write("op-1d", start, s1, t + 99_000)]);
-  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["- [ ] Relire"]);
+  assert.ok(detection.findings.every(f => f.missingLines.every(line => line === "- [ ] Relire")));
+  // The replay sees it, and so does the check of the server's own written bytes.
+  assert.ok(detection.findings.some(f => f.kind === "server_content_missing" && f.certainty === "intent_unknown"));
   assert.equal(repair.text.split("\n").filter(line => line === "- [ ] Relire").length, 2);
+}
+
+// Content written by the server that disappeared without trace of the server's intent is reported,
+// even long after its upload (U8 becomes a low-severity alert, U9 is no longer silent). A line the
+// server removed itself is not.
+{
+  const t = 1_750_000;
+  const s1 = insertAfter(base, "Ancre.", "Ligne de l'agent.");
+  const history = [version(HUMAN, t, base), version(SERVER, t + 100_000, s1)];
+  history.push(version(HUMAN, t + 120_000, base));
+  const silentDrop = detect(history, [write("op-1k", base, s1, t + 99_000)]);
+  assert.deepEqual(silentDrop.detection.findings.map(f => [f.kind, f.certainty, f.missingLines]),
+    [["server_content_missing", "intent_unknown", ["Ligne de l'agent."]]]);
+  const own = detect([version(HUMAN, t, base), version(SERVER, t + 100_000, s1), version(SERVER, t + 200_000, base)],
+    [write("op-1k", base, s1, t + 99_000), write("op-1l", s1, base, t + 199_000)]);
+  assert.deepEqual(own.detection.findings, []);
 }
 
 // A value its author replaced later is not lost; only the last value overwritten is.
@@ -134,6 +152,20 @@ const detect = (versions, ledger, extra = {}) => {
   const unknown = detect(history, [write("op-1i", base, s1, t + 99_500)]).detection.findings;
   assert.deepEqual(unknown.map(f => [f.kind, f.certainty, f.missingLines]), [["deleted_after_server_write", "unknown", ["Écriture serveur."]]]);
   assert.deepEqual(detect(history, [write("op-1i", base, s1, t + 99_500)], { siblingTexts: [s1] }).detection.findings, []);
+  // The finding is exposed with a proposal: the content the server last wrote.
+  const { repair } = detect(history, [write("op-1i", base, s1, t + 99_500)]);
+  assert.equal(repair.status, "conflict");
+  assert.equal(repair.text, s1);
+}
+
+// The server's own copy that stays different from the Sync head is compared too.
+{
+  const t = 1_960_000;
+  const h1 = insertAfter(base, "Ancre.", "Décision humaine.");
+  const history = [version(HUMAN, t, base), version(HUMAN, t + 100_000, h1)];
+  const { detection } = detect(history, [], { localText: base });
+  assert.deepEqual(detection.findings.map(f => [f.kind, f.missingLines]), [["local_copy_diverged", ["Décision humaine."]]]);
+  assert.deepEqual(detect(history, [], { localText: h1 }).detection.findings, []);
 }
 
 // A conflict copy whose edit removed a line still in the note is presented for a person to settle.

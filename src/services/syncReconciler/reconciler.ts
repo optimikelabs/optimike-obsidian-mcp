@@ -266,6 +266,7 @@ export class SyncReconciler {
         serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: now - this.graceMs,
         managedKeys: await this.managedKeys(),
         ...(last?.deleted ? { siblingTexts: await this.siblingTexts(row.path) } : {}),
+        localText: await readFile(path.join(this.options.vaultRoot, row.path), "utf8").catch(() => null),
       };
       const detection = await this.runner.run(input);
       const head = detection.head;

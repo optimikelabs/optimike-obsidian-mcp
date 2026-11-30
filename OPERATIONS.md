@@ -676,11 +676,29 @@ detects both cases after the fact. It never applies a repair.
     a server write is reported as `unknown`, unless the written lines exist in
     another note of the folder. Frontmatter Date Manager values are not
     content, but their presence still shows which version a device had.
+- **Content written by the server.** The server also checks the note against
+  the exact bytes of its own writes, not only against the Sync history.
+  - A line it added and never removed itself must still be in the note or a
+    conflict copy.
+  - For a repeatable line, the count must not drop between one server write's
+    result and the bytes the next write started from, or the head.
+  - A disappearance is reported as `server_content_missing`, with
+    `certainty: "intent_unknown"`. It is low severity: "a line added by the
+    agent disappeared: was it intended?"
+  - This also fires when a person deleted the line on purpose: one extra alert
+    costs a click, while a silent loss breaks the promise. Content written by
+    people keeps the time-window rule and stays silent after a deliberate
+    deletion.
+- **Server copy.** When the server's own copy stays different from the Sync
+  head, it is compared too and reported as `local_copy_diverged`. The
+  `conflict` strategy does not always converge.
 - **Proposal.** The rebuilt document with the head's managed dates. A line
   that is not repeatable appears once. Pending conflict copies are merged in.
+  For a note deleted or moved right after a server write, the proposal is the
+  content the server last wrote, as a `conflict`.
 - **Cost.** Detection runs in a worker thread with a 20 s budget, so a check
-  never blocks the MCP event loop. Measured on a synthetic daily note: 0.3 s
-  for 2,000 lines and 30 versions, 1.4 s for 100 versions, about 4 to 7 s for
+  never blocks the MCP event loop. Measured on a synthetic daily note: 0.4 s
+  for 2,000 lines and 30 versions, 1.0 s for 100 versions, about 5 to 6 s for
   5,000 lines.
 - **Exposure.** `/statusz` reports `syncReconciler`. A committed governed write
   reports `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
@@ -710,17 +728,25 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
 ```
 
-Limits. The history alone cannot settle these cases:
+Limits. For content written by people, the server sees only the Sync history
+and its own copy:
 
-- An edit lost before any upload. For example, two devices insert the same
-  line at the same place within milliseconds, and Sync merges both into one
-  occurrence before either uploads.
-- A deliberate deletion uploaded within the window after receiving the line.
-  It is reported as a loss, a false alert to dismiss.
-- A device offline longer than the window that then uploads a stale merge. It
-  is taken as deliberate.
+- An edit lost on a person's device before any upload is in no version. For
+  example, two people insert the same line at the same place within
+  milliseconds, or a client in `conflict` mode replaces an unsent local edit
+  with a downloaded version.
+- The server cannot observe a person's device whose local copy diverges from
+  the Sync head, while the head and the server copy are right.
+- A person's device offline longer than the window may upload a stale merge
+  that drops another person's line. The drop is taken as deliberate. If the
+  dropped line was written by the server, it is reported.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
+- A deliberate deletion of a person's line within the window after receiving
+  it is reported as a loss (a false alert).
+
+By design, a deliberate deletion of server content is always reported, with
+low severity.
 
 Values changed several times on one line can also yield false alerts, and the
 proposal may place a restored line in another section than the original.
