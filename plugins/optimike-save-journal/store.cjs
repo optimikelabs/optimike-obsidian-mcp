@@ -1,0 +1,148 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const { DatabaseSync } = require("node:sqlite");
+const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
+
+const DAY_MS = 86_400_000;
+const DB_NAME = "journal.sqlite";
+
+function openDurable(filename) {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;");
+    if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "delete") {
+      throw new Error("Expected SQLite rollback journal mode");
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function transaction(db, run) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = run();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    // SQLite can already have rolled back on disk-full or I/O errors.
+    try { db.exec("ROLLBACK"); } catch { /* preserve the original error */ }
+    throw error;
+  }
+}
+
+function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
+  root = validateLocation(root, vault, syncRoots);
+  const vaultId = vaultIdFor(vault);
+  let directory = validateLocation(path.join(root, vaultId), vault, syncRoots);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  directory = validateLocation(directory, vault, syncRoots);
+  const { retentionDays, maxBytes } = settings ?? settingsFor(root);
+  const device = openDurable(safeFile(root, "device.sqlite"));
+  let db;
+  try {
+    device.exec(`
+      CREATE TABLE IF NOT EXISTS device (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1),
+        id TEXT NOT NULL, seq INTEGER NOT NULL
+      );`);
+    device.prepare("INSERT OR IGNORE INTO device VALUES (1, ?, 0)").run(randomUUID());
+    const nextSequence = device.prepare("UPDATE device SET seq = seq + 1 WHERE slot = 1 RETURNING id, seq");
+
+    db = openDurable(safeFile(directory, DB_NAME));
+    db.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA foreign_keys = ON;");
+    const pageSize = db.prepare("PRAGMA page_size").get().page_size;
+    const maxPages = Math.floor(maxBytes / pageSize);
+    const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS heads (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS entries (
+        seq INTEGER PRIMARY KEY, deviceId TEXT NOT NULL, vaultId TEXT NOT NULL,
+        path TEXT NOT NULL, fromPath TEXT, savedAt TEXT NOT NULL, capturedMs INTEGER NOT NULL,
+        sha256 TEXT REFERENCES blobs(sha256), size INTEGER, previousSha256 TEXT,
+        origin TEXT NOT NULL CHECK (origin IN ('editor-save','external')),
+        event TEXT NOT NULL CHECK (event IN ('modify','create','rename','delete'))
+      );
+      CREATE INDEX IF NOT EXISTS entries_path_time ON entries(path, capturedMs);
+      CREATE INDEX IF NOT EXISTS entries_time ON entries(capturedMs);
+      CREATE INDEX IF NOT EXISTS entries_blob ON entries(sha256);
+      CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
+    `);
+    const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
+    const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
+    const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
+    const blobSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
+    const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
+    const addEntry = db.prepare(`INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const expire = db.prepare("DELETE FROM entries WHERE capturedMs <= ?");
+    const collect = db.prepare(`DELETE FROM blobs WHERE
+      NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
+      AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.previousSha256 = blobs.sha256)`);
+
+    function prune() {
+      const purged = transaction(db, () => {
+        const { changes } = expire.run(now() - retentionDays * DAY_MS);
+        if (changes) collect.run();
+        return changes;
+      });
+      if (purged || limit > maxPages) {
+        db.exec("PRAGMA incremental_vacuum");
+        db.prepare("PRAGMA max_page_count = " + maxPages).get();
+      }
+    }
+
+    function append(input) {
+      const { event, origin, observedMs, bytes, skipIfSame } = input;
+      const name = notePath(input.path);
+      const fromPath = event === "rename" ? notePath(input.fromPath) : null;
+      if ((!isNote(name) && !isNote(fromPath)) ||
+          (bytes == null && event !== "delete")) {
+        throw new Error("Capture does not contain Markdown bytes");
+      }
+      const digest = bytes == null ? null : sha256(bytes);
+      try {
+        return transaction(db, () => {
+          const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? null;
+          if (skipIfSame && digest && previousSha256 === digest &&
+              db.prepare("SELECT 1 FROM entries WHERE path = ? AND sha256 = ? ORDER BY seq DESC LIMIT 1").get(name, digest)) {
+            return null;
+          }
+          if (db.prepare("PRAGMA page_count").get().page_count > maxPages) {
+            throw new Error("Journal capacity is below the retained data size");
+          }
+          const existing = event === "delete" && previousSha256 ? blobSize.get(previousSha256) : null;
+          const hash = digest ?? (existing ? previousSha256 : null);
+          const size = bytes?.byteLength ?? existing?.size ?? null;
+          if (digest) writeBlob.run(digest, bytes);
+          const { seq, id: deviceId } = nextSequence.get();
+          const savedAt = new Date(observedMs).toISOString();
+          addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
+            hash, size, previousSha256, origin, event);
+          if (event === "delete") clearHead.run(name);
+          else {
+            if (fromPath !== null) clearHead.run(fromPath);
+            setHead.run(name, hash);
+          }
+          return { deviceId, vaultId, seq, path: name, savedAt, sha256: hash, size,
+            previousSha256, origin, event, ...(fromPath !== null ? { fromPath } : {}) };
+        });
+      } catch (error) {
+        if (error.errcode === 13) throw new Error("Journal is full; retained versions were preserved", { cause: error });
+        throw error;
+      }
+    }
+
+    prune();
+    return { append, prune, directory, close() { try { db.close(); } finally { device.close(); } } };
+  } catch (error) {
+    db?.close();
+    device.close();
+    throw error;
+  }
+}
+
+module.exports = { DB_NAME, openJournal };

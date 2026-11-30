@@ -1,0 +1,188 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, copyFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { join, relative, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+
+const pluginId = "optimike-save-journal";
+const plugin = fileURLToPath(new URL("../", import.meta.url));
+
+async function jwrite(path, value) {
+  await writeFile(path, JSON.stringify(value));
+}
+
+async function cdpSession(url, signal) {
+  const socket = new WebSocket(url);
+  await once(socket, "open", { signal });
+  let id = 0;
+  const pending = new Map();
+  const events = new EventTarget();
+  socket.addEventListener("message", ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id) {
+      const pair = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) pair?.reject(new Error(message.error.message));
+      else pair?.resolve(message.result);
+    } else {
+      events.dispatchEvent(new CustomEvent(message.method, { detail: message.params }));
+    }
+  });
+  function disconnect(reason) {
+    for (const { reject } of pending.values()) reject(reason);
+    pending.clear();
+  }
+  socket.addEventListener("close", () => disconnect(new Error("Desktop debugging socket closed")), { once: true });
+  signal.addEventListener("abort", () => {
+    disconnect(signal.reason);
+    socket.close();
+  }, { once: true });
+  function send(method, params = {}, sessionId) {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject });
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  }
+  return { send, events, close: () => socket.close() };
+}
+
+export async function desktop(executable, run, { install = true, settings, syncedLocation = false } = {}) {
+  const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
+  const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
+  const profile = join(lab, "profile");
+  const vault = join(lab, "vault");
+  const local = join(lab, "local");
+  const appData = join(lab, "roaming");
+  const pluginDir = join(vault, ".obsidian", "plugins", pluginId);
+  const signal = AbortSignal.timeout(45_000);
+  let child;
+  let cdp;
+  let done;
+  try {
+    await Promise.all([profile, local, appData, pluginDir].map(dir => mkdir(dir, { recursive: true })));
+    if (install) {
+      for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "paths.cjs", "worker.cjs"]) {
+        await copyFile(join(plugin, name), join(pluginDir, name));
+      }
+    }
+    if (settings) {
+      const dir = join(local, pluginId);
+      await mkdir(dir);
+      await jwrite(join(dir, "settings.json"), settings);
+    }
+    await writeFile(join(vault, "Example.md"), "Initial\n");
+    await jwrite(join(vault, ".obsidian", "community-plugins.json"), install ? [pluginId] : []);
+    await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
+    await jwrite(join(profile, "obsidian.json"), {
+      vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: Date.now(), open: true } },
+      updateDisabled: true,
+    });
+    child = spawn(resolve(executable), [
+      "--user-data-dir=" + profile,
+      "--remote-debugging-address=127.0.0.1",
+      "--remote-debugging-port=0",
+      "--disable-gpu",
+    ], {
+      cwd: parent, windowsHide: true,
+      env: { ...process.env, APPDATA: appData, LOCALAPPDATA: local, ...(syncedLocation ? { OneDrive: local } : {}) },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    done = once(child, "close").catch(() => []);
+    const endpoint = new Promise((resolve, reject) => {
+      const stderr = createInterface({ input: child.stderr });
+      stderr.on("line", line => {
+        const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:[\d]+\/devtools\/browser\/[\w-]+)/.exec(line);
+        if (match) resolve(match[1]);
+      });
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      done.then(() => reject(new Error("Isolated Desktop exited before exposing its port")));
+    });
+    cdp = await cdpSession(await endpoint, signal);
+    const target = new Promise((resolve, reject) => {
+      cdp.events.addEventListener("Target.targetInfoChanged", event => pick(event.detail.targetInfo));
+      cdp.events.addEventListener("Target.targetCreated", event => pick(event.detail.targetInfo));
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      function pick(info) {
+        if (info.type === "page" && /app\.html|index\.html|^app:\/\//.test(info.url) && !info.url.includes("starter")) resolve(info);
+      }
+    });
+    await cdp.send("Target.setDiscoverTargets", { discover: true });
+    const { targetId } = await target;
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    async function evaluate(fn, arg) {
+      const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
+        expression: `(${fn})(${JSON.stringify(arg) ?? "undefined"})`, awaitPromise: true, returnByValue: true,
+      }, sessionId);
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    }
+    let context = 0;
+    cdp.events.addEventListener("Runtime.executionContextCreated", () => { context++; });
+    await cdp.send("Runtime.enable", {}, sessionId);
+    async function afterNavigation(fn) {
+      while (true) {
+        const before = context;
+        try {
+          return await evaluate(fn);
+        } catch (error) {
+          if (!/context was destroyed|Cannot find.*context/i.test(error.message)) throw error;
+          if (context === before) {
+            await once(cdp.events, "Runtime.executionContextCreated", { signal });
+          }
+        }
+      }
+    }
+    const identity = await afterNavigation(async () => {
+      await new Promise(resolve => {
+        function check() {
+          if (window.app?.workspace?.layoutReady) resolve();
+          else requestAnimationFrame(check);
+        }
+        check();
+      });
+      const electron = window.require("electron");
+      return {
+        version: app.version ?? electron.remote.app.getVersion(),
+        vault: app.vault.adapter.getBasePath(),
+        profile: electron.remote.app.getPath("userData"),
+        local: process.env.LOCALAPPDATA,
+        sqlite: (() => { try { window.require("node:sqlite"); return true; } catch { return false; } })(),
+      };
+    });
+    for (const [actual, expected] of [[identity.vault, vault], [identity.profile, profile], [identity.local, local]]) {
+      if (!actual || await realpath(actual) !== await realpath(expected)) throw new Error("Desktop isolation check failed");
+    }
+    if (install) {
+      await evaluate(async id => {
+        if (!app.plugins.isEnabled()) await app.plugins.setEnable(true);
+        if (!app.plugins.manifests[id]) await app.plugins.loadManifests();
+        if (!app.plugins.plugins[id]) await app.plugins.loadPlugin(id);
+        if (!app.plugins.plugins[id]) throw new Error("Isolated plugin failed to load");
+      }, pluginId);
+    }
+    await run({ identity, vault, local, evaluate, send: (method, params) => cdp.send(method, params, sessionId) });
+    if (install) {
+      await evaluate(async id => {
+        const worker = app.plugins.plugins[id]?.worker;
+        const stopped = worker?.connected ? new Promise(resolve => worker.once("disconnect", resolve)) : null;
+        await app.plugins.disablePlugin(id);
+        await stopped;
+      }, pluginId);
+    }
+    await cdp.send("Browser.close").catch(() => {});
+  } finally {
+    cdp?.close();
+    if (child && child.exitCode === null) child.kill();
+    if (done) await done;
+    // Delete only the fresh fixture created by this invocation.
+    const realLab = await realpath(lab);
+    const subpath = relative(parent, realLab);
+    if (!isAbsolute(subpath) && /^save-journal-desktop-[A-Za-z0-9]+$/.test(subpath)) {
+      await rm(realLab, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+}

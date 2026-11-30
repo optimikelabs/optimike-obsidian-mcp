@@ -1,0 +1,190 @@
+const { AsyncLocalStorage } = require("node:async_hooks");
+const { open } = require("node:fs/promises");
+const path = require("node:path");
+const { inside, isNote, notePath } = require("./paths.cjs");
+
+const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
+
+async function readSnapshot(filename, reserve) {
+  const file = await open(filename, "r");
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!before.isFile() || before.size > BigInt(MAX_CAPTURE_BYTES)) {
+      throw new Error("Cannot snapshot this Markdown file within the capture limit");
+    }
+    reserve(Number(before.size));
+    const bytes = Buffer.allocUnsafe(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const after = await file.stat({ bigint: true });
+    if (offset !== bytes.length || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+        before.ctimeNs !== after.ctimeNs) {
+      throw new Error("Markdown changed during snapshot");
+    }
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
+function installNativeCapture(vault, markdownPrototype, capture) {
+  const adapter = vault.adapter;
+  const nativeFs = adapter.fsPromises;
+  if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
+      typeof markdownPrototype.save !== "function" || typeof markdownPrototype.getViewData !== "function") {
+    return null;
+  }
+
+  const editor = new AsyncLocalStorage();
+  const operation = new AsyncLocalStorage();
+  const restore = [];
+  function replace(target, key, replacement) {
+    const own = Object.getOwnPropertyDescriptor(target, key);
+    target[key] = replacement;
+    restore.unshift(() => {
+      if (target[key] !== replacement) return;
+      if (own) Object.defineProperty(target, key, own);
+      else delete target[key];
+    });
+  }
+
+  function uninstall() {
+    for (const restoreOne of restore) restoreOne();
+  }
+
+  try {
+    const save = markdownPrototype.save;
+    const getViewData = markdownPrototype.getViewData;
+    const modify = vault.modify;
+    replace(markdownPrototype, "save", function (...args) {
+      if (this.app.vault !== vault || !this.file) return save.apply(this, args);
+      return editor.run({ view: this, file: this.file, reading: true }, () => {
+        try {
+          return save.apply(this, args);
+        } finally {
+          editor.getStore().reading = false;
+        }
+      });
+    });
+    replace(markdownPrototype, "getViewData", function (...args) {
+      const data = getViewData.apply(this, args);
+      const token = editor.getStore();
+      if (token?.reading && token.view === this) token.data = data;
+      return data;
+    });
+    replace(vault, "modify", function (file, data, ...args) {
+      const token = editor.getStore();
+      if (token?.file !== file || token.data !== data || token.used) {
+        return modify.call(this, file, data, ...args);
+      }
+      token.used = true;
+      return operation.run({ editorPath: file.path, editorData: data }, () => modify.call(this, file, data, ...args));
+    });
+
+    // Scope interception to this Desktop adapter. Node's shared fs APIs stay untouched.
+    const fs = Object.create(nativeFs);
+    const vaultPath = adapter.getBasePath();
+    fs.writeFile = async function (filename, data, options) {
+      const relative = typeof filename === "string" && inside(vaultPath, filename)
+        ? path.relative(vaultPath, filename).split(path.sep).join("/") : null;
+      const scope = operation.getStore();
+      const tracked = isNote(relative) && scope && scope.path === relative &&
+        ((typeof data === "string" && (options === "utf8" || options === undefined)) ||
+          (ArrayBuffer.isView(data) && data.BYTES_PER_ELEMENT === 1));
+      const size = tracked ? typeof data === "string" ? Buffer.byteLength(data) : data.byteLength : 0;
+      // Strings are immutable; copy mutable bytes before Obsidian yields to I/O.
+      const bytes = tracked && size <= MAX_CAPTURE_BYTES
+        ? typeof data === "string" ? data : Buffer.from(data)
+        : null;
+      const result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
+      if (tracked) {
+        if (bytes === null) capture.failed("Markdown save exceeds the capture limit");
+        else {
+          scope.written = true;
+          capture.submit({
+            path: relative,
+            origin: scope.editorData === data ? "editor-save" : "external",
+            event: scope.event,
+            observedMs: Date.now(),
+          }, bytes);
+        }
+      }
+      return result;
+    };
+    replace(adapter, "fsPromises", fs);
+
+    for (const method of ["write", "writeBinary", "process"]) {
+      const original = adapter[method];
+      if (typeof original !== "function") continue;
+      replace(adapter, method, function (name, ...args) {
+        if (!isNote(name)) return original.call(this, name, ...args);
+        const context = operation.getStore();
+        const editorData = context?.editorPath === name && method === "write" && context.editorData === args[0]
+          ? context.editorData : undefined;
+        const event = Object.hasOwn(adapter.files, name) || editorData !== undefined ? "modify" : "create";
+        return operation.run({ path: name, event, editorData }, () => original.call(this, name, ...args));
+      });
+    }
+
+    for (const method of ["remove", "trashLocal", "trashSystem"]) {
+      const original = adapter[method];
+      if (typeof original !== "function") continue;
+      replace(adapter, method, function (name, ...args) {
+        if (!isNote(name)) return original.call(this, name, ...args);
+        // Open the file before deletion. The promise may still be read from its open handle.
+        const snapshot = capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+        return operation.run({ path: name, deleted: snapshot }, async () => {
+          try {
+            return await original.call(this, name, ...args);
+          } finally {
+            if (!snapshot.consumed) snapshot.release();
+          }
+        });
+      });
+    }
+  } catch (error) {
+    uninstall();
+    throw error;
+  }
+
+  return { uninstall, duringEvent: name => {
+    const scope = operation.getStore();
+    return scope?.path === name ? scope : undefined;
+  } };
+}
+
+function observeVault(vault, TFile, capture, native) {
+  const adapter = vault.adapter;
+  function observe(event, file, oldName) {
+    const name = file.path;
+    if (!(file instanceof TFile) || (!isNote(name) && !isNote(oldName))) return;
+    try {
+      const observedMs = Date.now();
+      const scope = native?.duringEvent(name);
+      const bytes = event === "delete" ? scope?.deleted ?? null
+        : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+      capture.submit({
+        path: notePath(name),
+        origin: "external",
+        event,
+        observedMs,
+        ...(oldName !== undefined ? { fromPath: notePath(oldName) } : {}),
+        // Read anyway: direct external writes may have replaced the bytes during native reconciliation.
+        skipIfSame: !!scope?.written && scope.event === event,
+      }, bytes);
+    } catch (error) {
+      capture.failed(error.message);
+    }
+  }
+
+  return [
+    ...["create", "modify", "delete"].map(event => vault.on(event, file => observe(event, file))),
+    vault.on("rename", (file, oldName) => observe("rename", file, oldName)),
+  ];
+}
+
+module.exports = { MAX_CAPTURE_BYTES, installNativeCapture, observeVault };
