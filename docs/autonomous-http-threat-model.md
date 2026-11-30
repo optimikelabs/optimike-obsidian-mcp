@@ -46,7 +46,7 @@ Example policy (replace the sample digest and paths before use).
 }
 ~~~
 
-An enrolled reader supplies `readFolders` and omits `writeFolders` and `operations`. Path grants are exact, vault-relative folder names and may include subfolders. Generate and enroll bearer digests with local credential tooling. Keep credentials outside the vault.
+An enrolled reader supplies `readFolders` and omits `writeFolders` and `operations`. Path grants are exact, vault-relative folder names and may include subfolders. A write folder must also be covered by the client’s read grant because sealed operations inspect their targets. Generate and enroll bearer digests with local credential tooling. Keep credentials outside the vault.
 
 Stop the server before operator actions. Using its vault and policy configuration, run `npm run autonomous:http -- status`, `npm run autonomous:http -- resume`, or `npm run autonomous:http -- restore <snapshot-id> <new-absolute-directory>`. If an interrupted process left a lock, verify that its recorded PID no longer owns the state before retiring that exact lock. Restore verifies each file digest and writes only into a new directory outside the vault and state store. Inspect the recovered copy offline before replacing a working vault. Do not reuse unreconciled write receipts after promotion. Keep Sync and the server stopped throughout promotion.
 

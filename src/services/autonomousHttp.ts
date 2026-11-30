@@ -115,6 +115,10 @@ async function readPolicy() {
       new Set(policy.clients.map(client => client.tokenSha256)).size !== policy.clients.length) {
     throw new Error("Autonomous HTTP requires distinct client identities and token hashes.");
   }
+  if (policy.clients.some(client => client.writeFolders.some(writeFolder =>
+    !client.readFolders.some(readFolder => writeFolder === readFolder || writeFolder.startsWith(readFolder + "/"))))) {
+    throw new Error("Autonomous HTTP write folders must also be covered by read grants.");
+  }
   const state = await realpath(policy.stateDirectory);
   const stateInfo = await lstat(state);
   if (inside(vault, state) || inside(state, vault) || !stateInfo.isDirectory() ||
