@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { access, link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -28,32 +29,34 @@ try {
   await writeFile(note, "# Original\n");
   const authority = createFilesystemWriteAuthority(root);
   const lockPath = filesystemLockDirectory(authority.root, authority.binding, state);
-  const client = new Client({ name: "dormant-headless-authority-fixture", version: "1" });
-  try {
-    await client.connect(new StdioClientTransport({
-      command: process.execPath,
-      args: ["dist/index.js"],
-      env: {
-        ...process.env,
-        OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
-        OBSIDIAN_VAULT: root,
-        OBSIDIAN_ENABLE_CACHE: "false",
-        OBSIDIAN_CACHE_SOURCE: "filesystem",
-        OBSIDIAN_API_KEY: "",
-        OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
-        MCP_TRANSPORT_TYPE: "stdio",
-        MCP_PROTOCOL_MODE: "legacy",
-        MCP_WRITE_MODE: "guarded",
-        MCP_TOOL_PROFILE: "full",
-        MCP_LOG_LEVEL: "error",
-        SEMANTIC_SEARCH_PREWARM: "false",
-        MCP_STATE_DIR: profileOne,
-      },
-    }));
-    const tools = (await client.listTools()).tools.map(entry => entry.name);
-    assert.ok(tools.includes("obsidian_update_note"), "the existing guarded filesystem tool remains registered");
-  } finally {
-    await client.close();
+  if (!process.argv.includes("--effects-only")) {
+    const client = new Client({ name: "dormant-headless-authority-fixture", version: "1" });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: ["dist/index.js"],
+        env: {
+          ...process.env,
+          OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
+          OBSIDIAN_VAULT: root,
+          OBSIDIAN_ENABLE_CACHE: "false",
+          OBSIDIAN_CACHE_SOURCE: "filesystem",
+          OBSIDIAN_API_KEY: "",
+          OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
+          MCP_TRANSPORT_TYPE: "stdio",
+          MCP_PROTOCOL_MODE: "legacy",
+          MCP_WRITE_MODE: "guarded",
+          MCP_TOOL_PROFILE: "full",
+          MCP_LOG_LEVEL: "error",
+          SEMANTIC_SEARCH_PREWARM: "false",
+          MCP_STATE_DIR: profileOne,
+        },
+      }));
+      const tools = (await client.listTools()).tools.map(entry => entry.name);
+      assert.ok(tools.includes("obsidian_update_note"), "the existing guarded filesystem tool remains registered");
+    } finally {
+      await client.close();
+    }
   }
   await assert.rejects(access(lockPath), { code: "ENOENT" }, "default server startup must not start a vault write lock");
   const stateFiles = await readdir(state, { recursive: true }).catch(error => {
@@ -150,6 +153,15 @@ try {
   const image = writes.transaction(tx => tx.beforeWrite(plan.id), true);
   assert.equal(image.relativePath, "Original.md");
   assert.deepEqual(Buffer.from(image.before), originalBytes);
+  await writeFile(note, replacement);
+  const imageDb = new DatabaseSync(path.join(state, "recovery", authority.binding, "images.sqlite"));
+  try {
+    imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(Buffer.from("mismatched backup"), plan.id);
+    await assert.rejects(second.lock.run({ kind: "recover", operationId: plan.id, disposition: "abandon",
+      expectedCurrent: hash(replacement) }), error => error.details?.reasonCode === "headless_operation_file_changed",
+    "recovery must reject an image that does not match the sealed plan");
+    imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(originalBytes, plan.id);
+  } finally { imageDb.close(); }
   const staleStage = path.join(root, image.stageName);
   await writeFile(staleStage, "partial temporary replacement");
   // Simulate process loss after atomic publication but before settlement.
@@ -196,6 +208,42 @@ try {
   }), error => error === processCrash);
   assert.equal((await authority.lock.run({ kind: "recover", operationId: finishPlan.id, disposition: "finish",
     expectedCurrent: hash(originalBytes) })).phase, "committed", "verified recovery can finish a prepared replacement");
+  assert.deepEqual(await readFile(note), replacement);
+
+  // Pause the real worker after fsync of the stage, before its atomic rename.
+  // This preload is scoped to the synthetic fixture and never used by runtime.
+  const loader = path.join(scratch, "stall-before-publication.mjs");
+  const preload = path.join(scratch, "register-stall.mjs");
+  await writeFile(loader, `
+    export async function load(url, context, next) {
+      const loaded = await next(url, context);
+      if (!url.endsWith("/filesystemWriteEffect.js")) return loaded;
+      const source = Buffer.from(loaded.source).toString("utf8");
+      const anchor = "await checkpoint();";
+      if (!source.includes(anchor)) throw new Error("Missing staged effect boundary");
+      return { ...loaded, source: source.replace(anchor,
+        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); " + anchor) };
+    }
+  `);
+  await writeFile(preload, 'import { register } from "node:module"; register("./stall-before-publication.mjs", import.meta.url);');
+  const forcePlan = { ...plan, id: "9".repeat(64), key: "0".repeat(64) };
+  await writeFile(note, originalBytes);
+  writes.transaction(tx => tx.insert(forcePlan));
+  const options = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [options, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
+  try {
+    await assert.rejects(second.lock.run({ ...command, operationId: forcePlan.id }, { holdMs: 2500, forceAfterMs: 4000 }),
+      error => error.details?.reasonCode === "headless_vault_lock_worker_stopped");
+  } finally {
+    if (options === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = options;
+  }
+  assert.deepEqual(await readFile(note), originalBytes, "a forced stop during staging leaves the original intact");
+  const stopped = writes.transaction(tx => tx.beforeWrite(forcePlan.id), true);
+  assert.deepEqual(await readFile(path.join(root, stopped.stageName)), replacement, "force stopped before publishing the stage");
+  assert.equal((await second.lock.run({ kind: "recover", operationId: forcePlan.id, disposition: "finish",
+    expectedCurrent: hash(originalBytes) })).phase, "committed");
+  await assert.rejects(access(path.join(root, stopped.stageName)), { code: "ENOENT" }, "forced recovery cleans the stale stage");
   assert.deepEqual(await readFile(note), replacement);
 
   assert.ok((await readdir(lockPath)).includes("vault.sqlite"), "the physical vault lock must live in shared state");
@@ -246,7 +294,7 @@ try {
     journal.transaction(tx => {
       assert.equal(tx.read(row.id), undefined, "terminal history expires after 30 days");
       assert.equal(tx.read(pending.id).phase, "applying", "recovery state survives retention");
-      assert.equal(tx.revision(), 5, "purge does not rewind the operation revision");
+      assert.equal(tx.revision(), 6, "purge does not rewind the operation revision");
       assert.throws(() => tx.ensureVaultAvailable(), { code: "CONFLICT" });
     });
     assert.equal(fixtureDb.prepare("SELECT count(*) AS n FROM headless_write_history WHERE operation_id=?").get(row.id).n, 0);

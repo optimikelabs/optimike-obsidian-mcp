@@ -18,6 +18,7 @@ const cases = [
   ["no-lost-result-reconciliation", supervisor, "if (prepared) {", "if (false) {", /Check the operation journal before retrying/u],
   ["allow-arbitrary-command", effect, 'if ((command.kind !== "replace"', 'if (command.kind === "arbitrary-handler") return { operationId: command.operationId, phase: "committed" }; if ((command.kind !== "replace"', /worker only accepts fixed commands/u],
   ["no-before-image", effect, "tx.prepareWrite(row, image)", "tx.claim(row)", /reading 'relativePath'/u],
+  ["accept-corrupt-image", effect, /row\.payload\.planDigest !== operationDigest\(\["replace", saved\.relativePath, digest\(saved\.before\), digest\(saved\.after\)\]\)/u, "false", /recovery must reject an image that does not match the sealed plan/u],
   ["unverified-abandon", effect, "const verify = async (expected) => {", 'const verify = async (expected) => { if (command.kind === "recover") return;', /Missing expected rejection/u],
   ["orphan-stage", effect, "await clearStage(stage);", "await Promise.resolve();", /cooperation cleans the staged file/u],
   ["grow-over-eight-mib", journal, "PRAGMA max_page_count = ${maximumPages};", "PRAGMA busy_timeout = 5000;", /journal growth must stop at 8 MiB/u],
@@ -36,7 +37,7 @@ for (const [name, file, before, after, expected, focus] of selected) {
   let result;
   try {
     writeFileSync(target, changed, "utf8");
-    const args = ["scripts/test-headless-filesystem-authority.mjs"];
+    const args = ["scripts/test-headless-filesystem-authority.mjs", "--effects-only"];
     if (focus) args.push(focus);
     result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 180_000 });
   } finally {

@@ -105,7 +105,11 @@ export async function executeFilesystemWrite(
   } else {
     if (row.phase !== "applying" || (command.disposition !== "finish" && command.disposition !== "abandon")) throw changed();
     const saved = journal.transaction(tx => tx.beforeWrite(row.id), true);
-    if (!saved) throw changed();
+    if (!saved || !/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(saved.stageName)
+      || saved.before.byteLength > MAX_RECOVERY_NOTE_BYTES || saved.after.byteLength > MAX_RECOVERY_NOTE_BYTES
+      || row.payload.planDigest !== operationDigest(["replace", saved.relativePath, digest(saved.before), digest(saved.after)])) {
+      throw changed();
+    }
     image = saved;
     phase = command.disposition === "abandon" ? "abandoned" : "committed";
     desired = phase === "abandoned" ? image.before : image.after;
