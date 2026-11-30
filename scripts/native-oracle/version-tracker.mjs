@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { pinnedDigest } from "./corpus.mjs";
@@ -17,7 +17,7 @@ const shell = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" };
 
 function execute(program, args, capture = false) {
   const result = spawnSync(program, args, { env: shell, encoding: "utf8", stdio: capture ? "pipe" : "inherit", timeout: 150_000 });
-  if (result.status !== 0) throw new Error("Oracle command failed: " + program);
+  if (result.status !== 0) throw new Error("Oracle command failed: " + basename(program));
   return result.stdout;
 }
 
@@ -128,11 +128,11 @@ function behavior(record) {
     bases: Object.fromEntries((bases ?? []).map(view => [view.path, view])), rename,
     ...(plugin && { basesBridge: plugin }),
     ...(operon && { operon: { ...operonData,
-      ...(cases && { cases: Object.fromEntries(cases.map(row => [row.name, normalizeNewId(row)])) }),
+      ...(cases?.length && { cases: Object.fromEntries(cases.map(row => [row.name, normalizeNewId(row)])) }),
       ...(create && { create: normalizeNewId(create) }),
-      ...(periodic && { periodic: periodic.map(row => ({ ...row, ...(row.sources && { sources: row.sources.map(normalizeNewId) }) })) }),
-      ...(creates && { creates: Object.fromEntries(creates.map(row => [row.id, normalizeNewId(row)])) }),
-      ...(filters && { filters: Object.fromEntries(filters.map(row => [row.id, { ...row, ...(row.ids && { ids: [...row.ids].sort() }) }])) }),
+      ...(periodic?.length && { periodic: periodic.map(row => ({ ...row, ...(row.sources && { sources: row.sources.map(normalizeNewId) }) })) }),
+      ...(creates?.length && { creates: Object.fromEntries(creates.map(row => [row.id, normalizeNewId(row)])) }),
+      ...(filters?.length && { filters: Object.fromEntries(filters.map(row => [row.id, { ...row, ...(row.ids && { ids: [...row.ids].sort() }) }])) }),
     } }),
   };
 }
@@ -203,18 +203,34 @@ async function main() {
         ...(values["xvfb-root"] ? ["--xvfb-root", values["xvfb-root"]] : []), ...extra, ...args]);
       return JSON.parse(await readFile(capture, "utf8"));
     };
-    const before = archives ? await observe("before", baseline, archives)
+    const collectionGaps = record => record ? [
+      ...(record.operon?.status === "unavailable" ? [record.operon.reason] : []),
+      ...(record.bases ?? []).filter(view => ["view-emitted-no-data", "view-did-not-settle", "base-open-failed"].includes(view.reason))
+        .map(view => view.path),
+    ] : ["native-capture-failed"];
+    const tryCapture = async (phase, target, pkg) => {
+      try { return await observe(phase, target, pkg); }
+      catch { console.error("Native capture did not complete for " + name + " (" + phase + ")."); }
+    };
+    const captureWithRetry = async (phase, target, pkg) => {
+      const first = await tryCapture(phase, target, pkg);
+      if (!collectionGaps(first).length) return first;
+      const retry = await tryCapture(phase + "-retry", target, pkg);
+      return retry && collectionGaps(retry).length <= collectionGaps(first).length ? retry : first;
+    };
+    const before = archives ? await captureWithRetry("before", baseline, archives)
       : JSON.parse(await readFile(join(oracle, "fixtures", recorded[name]), "utf8"));
-    if (before.obsidianVersion !== baseline.obsidian || (name.startsWith("operon-") && before.operon?.version !== baseline.operon)) {
+    if (before && (before.obsidianVersion !== baseline.obsidian ||
+        (name.startsWith("operon-") && before.operon?.status !== "unavailable" && before.operon?.version !== baseline.operon))) {
       throw new Error("The recorded baseline does not match the approved versions");
     }
-    const collectionGaps = record => [
-      ...(record.operon?.status === "unavailable" ? [record.operon.reason] : []),
-      ...(record.bases ?? []).filter(view => ["view-emitted-no-data", "view-did-not-settle", "base-open-failed"].includes(view.reason)).map(view => view.path),
-    ];
-    let after = await observe("after", candidate, changedArchives);
-    if (collectionGaps(after).length) after = await observe("retry", candidate, changedArchives);
+    const after = await captureWithRetry("after", candidate, changedArchives);
     const gaps = { before: collectionGaps(before), after: collectionGaps(after) };
+    if (!before || !after) {
+      report.results.push({ case: name, gaps, changes: [], unconfirmed: [] });
+      await save();
+      continue;
+    }
     const changes = compareCaptures(before, after);
     const uncertain = change => (change.path[0] === "bases" && [...gaps.before, ...gaps.after].includes(change.path[1])) ||
       (change.path[0] === "operon" && [before, after].some(record => record.operon?.status === "unavailable"));

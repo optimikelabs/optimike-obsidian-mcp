@@ -38,6 +38,8 @@ test("reports filter membership changes without counting asset digests or tie or
   const before = await capture("operon-scheduling-utc.json");
   const after = structuredClone(before);
   after.operon.artifactDigest = "different";
+  before.operon.creates = [];
+  delete after.operon.creates;
   const filter = after.operon.filters.find(row => row.ids.length > 1);
   filter.ids.reverse();
   assert.deepEqual(compareCaptures(before, after), []);
