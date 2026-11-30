@@ -866,8 +866,8 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       }
       // A person's version right after the server's, from a device that uploaded nothing since: nothing
       // proves it received the server's line. If it changed the neighbours of a place where the server
-      // inserted the line and holds no more of it than the server's version plus its own additions, an
-      // identical insertion may have collapsed.
+      // inserted the line, holds the line there while its previous version did not, and holds no more of it
+      // than the server's version, an identical insertion may have collapsed.
       const after = people.filter(v => v.uid > published.uid && v.ts <= published.ts + deltaMs &&
         !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid));
       for (const v of after) {
@@ -877,7 +877,8 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
         for (const p of places) {
           if (mine(p) <= 0 || !placeIntact(published.text!, p) || placeIntact(v.text!, p)) continue;
           const theirs = count(v.text!, p) - count(own.text!, p);
-          if (theirs <= 0) continue;
+          // Holding more than the server's version means the person received it and added their own.
+          if (theirs <= 0 || count(v.text!, p) > count(published.text!, p)) continue;
           const want = count(published.text!, p) + theirs;
           const have = count(headText, p) + kept(p, headText);
           const lost = Math.min(mine(p), theirs, want - have);

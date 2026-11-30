@@ -233,6 +233,17 @@ function lookup(text: string, place: Place): { gaps: number[]; sk: Skeleton; exa
 export function placeCount(text: string, place: Place): number | undefined {
   const found = lookup(text, place);
   if (found.exact) return Math.min(...found.gaps.map(g => found.sk.gaps[g]));
+  // Lines inserted between the two neighbours split the place: when both are still there, in order,
+  // every occurrence between them counts.
+  if (place.upOnly && place.downOnly) {
+    const ups = matching(found.sk, place.up.slice(0, place.upOnly), []);
+    const downs = matching(found.sk, [], place.down.slice(0, place.downOnly));
+    if (ups.length === 1 && downs.length === 1 && ups[0] <= downs[0]) {
+      let n = 0;
+      for (let g = ups[0]; g <= downs[0]; g++) n += found.sk.gaps[g];
+      return n;
+    }
+  }
   if (!found.side?.length) return undefined;
   return Math.max(...found.side.map(gs => Math.min(...gs.map(g => found.sk.gaps[g]))));
 }

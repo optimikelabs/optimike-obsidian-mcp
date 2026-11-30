@@ -711,8 +711,8 @@ detects both cases after the fact. It never applies a repair.
     version before the next write, or when the server uploaded its result over
     a version it never received. When a person's version uploaded within the
     window after the server's (reception not proven) changed the neighbours of
-    the server's line and holds no more of it than both insertions would, the
-    finding carries `reason: "reception_not_proven"`. The bytes cannot tell
+    the server's line, and holds that line there (its previous version did not)
+    but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
     this from a person adding a line next to the server's right after
     receiving it, so some of these are false alerts.
   - A value the server itself set differently in a later write (same property,

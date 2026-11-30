@@ -706,8 +706,9 @@ après coup. Il n'applique jamais de réparation.
     d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
     résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
     d'une personne envoyée dans la fenêtre après celle du serveur (réception
-    non prouvée) a changé les voisines de la ligne du serveur et n'en contient
-    pas plus que les deux insertions réunies, le constat porte
+    non prouvée) a changé les voisines de la ligne du serveur et contient cette
+    ligne à cet endroit (sa version précédente ne la contenait pas), mais pas
+    plus que la version du serveur, le constat porte
     `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
     d'une personne qui ajoute une ligne à côté de celle du serveur juste après
     l'avoir reçue : une partie de ces constats sont de fausses alertes.

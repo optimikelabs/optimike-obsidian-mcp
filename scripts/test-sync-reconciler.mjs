@@ -482,6 +482,10 @@ const detect = (versions, ledger, extra = {}) => {
     ["N8c", withMeeting, withMeeting.replace(meeting, meeting + " (salle B)"), ins(withMeeting, "## C", "Note de k."), meeting + " (salle B)"],
   ];
   for (const [id, base, after, head, line, late] of cases) assert.ok(alerts(race(base, after, head, late), line), id);
+  // Witness (v3 fin/debut without loss): the person's line and its own copy follow the server's; both
+  // copies survive, split by the person's line.
+  const split = race(B, B + R + "\n", B + R + "\nNote de k.\n" + R + "\n").findings.filter(f => f.kind === "server_content_missing");
+  assert.deepEqual(split, []);
   // Witnesses: the person received the server's version (outside the window) and edited elsewhere, or
   // added a line next to the server's: nothing is lost.
   const quiet = (base, after, head) => {
