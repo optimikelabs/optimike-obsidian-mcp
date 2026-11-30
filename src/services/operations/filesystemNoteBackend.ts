@@ -9,7 +9,7 @@ import { isDeepStrictEqual, TextDecoder } from "node:util";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { requestContextService } from "../../utils/index.js";
+import { logger, requestContextService } from "../../utils/index.js";
 import { VaultFileService } from "../vaultFileService.js";
 import { isVaultPathCollision, normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "../vaultPathIdentity.js";
 import { nativeNotePath, nativeVaultFilePath } from "../nativeNoteMoveContract.js";
@@ -180,6 +180,10 @@ export class PathLocks {
   }
 }
 
+export type PublishedFilesystemWrite = {
+  operationId: string; path: string; beforeSha256: string; afterSha256: string; beforeText: string | null; afterText: string;
+};
+
 export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBackend {
   private readonly root: string;
   private readonly bindingFingerprint: string;
@@ -187,6 +191,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   private readonly locks: PathLocks;
   private readonly removedDirectory: string;
   private readonly context = requestContextService.createRequestContext({ operation: "HeadlessGovernedNote" });
+  private publishedListener?: (write: PublishedFilesystemWrite) => void;
 
   constructor(vaultRoot: string, journalPath: string, private readonly journal: ObsidianNoteReplaceJournal,
     private readonly now = Date.now, private readonly afterPublish?: () => void,
@@ -197,6 +202,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     this.writer = new VaultFileService(this.root);
     this.locks = new PathLocks(filesystemLockDirectory(this.root, this.bindingFingerprint));
     this.removedDirectory = filesystemJournalPath(this.root, journalPath + ".removed");
+  }
+
+  /** Observe each verified publication, for example to reconcile it with Sync. Errors never affect the write. */
+  setPublishedListener(listener: ((write: PublishedFilesystemWrite) => void) | undefined): void {
+    this.publishedListener = listener;
   }
 
   private assertVault() {
@@ -907,6 +917,12 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       await syncDirectory(path.dirname(target));
       this.afterPublish?.();
       if (!await this.verifyPublicationAndSettleRestore(plan)) throw new Error("The headless postflight could not verify the published file.");
+      try {
+        this.publishedListener?.({ operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
+          afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content });
+      } catch (error) {
+        logger.warning("The publication listener failed.", { ...this.context, error: String(error) });
+      }
       return { sha256, size: Buffer.byteLength(content, "utf8") };
     });
   }

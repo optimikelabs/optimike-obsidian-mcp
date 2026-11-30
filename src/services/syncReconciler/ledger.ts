@@ -1,0 +1,176 @@
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
+
+/** Largest note body kept for unpublished-write repairs. Larger writes keep hashes only. */
+export const LEDGER_TEXT_LIMIT = 1024 * 1024;
+
+export type WatchRow = {
+  path: string;
+  untilMs: number;
+  nextCheckMs: number;
+  step: number;
+  lastCheckedMs: number | null;
+  lastHeadUid: number | null;
+  lastHeadSha256: string | null;
+  lastLocalStamp: string | null;
+  lastError: string | null;
+};
+
+export type ProposalRow = {
+  id: string;
+  path: string;
+  headUid: number;
+  headSha256: string | null;
+  status: RepairProposal["status"];
+  state: "open" | "superseded" | "cleared";
+  text: string;
+  findings: Finding[];
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export type OperationReconciliation = {
+  state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published";
+  checkedAt?: string;
+  proposalId?: string;
+};
+
+/** Private reconciler state, stored next to the governed journal (outside the vault). */
+export class SyncReconcilerLedger {
+  private readonly db: DatabaseSync;
+
+  constructor(filename: string) {
+    mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(filename);
+    this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_writes (
+        operation_id TEXT PRIMARY KEY, path TEXT NOT NULL, before_sha256 TEXT NOT NULL, after_sha256 TEXT NOT NULL,
+        before_text TEXT, after_text TEXT, committed_at_ms INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'awaiting_upload', checked_at_ms INTEGER, proposal_id TEXT
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_sync_reconciler_writes_path ON sync_reconciler_writes(path, committed_at_ms);
+      CREATE TABLE IF NOT EXISTS sync_reconciler_watch (
+        path TEXT PRIMARY KEY, until_ms INTEGER NOT NULL, next_check_ms INTEGER NOT NULL, step INTEGER NOT NULL,
+        last_checked_ms INTEGER, last_head_uid INTEGER, last_head_sha256 TEXT, last_local_stamp TEXT, last_error TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_proposals (
+        id TEXT PRIMARY KEY, path TEXT NOT NULL, head_uid INTEGER NOT NULL, head_sha256 TEXT,
+        status TEXT NOT NULL, state TEXT NOT NULL, text TEXT NOT NULL, findings_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_sync_reconciler_proposals_open ON sync_reconciler_proposals(state, path);
+    `);
+    for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
+      if (!existsSync(file)) continue;
+      try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
+    }
+  }
+
+  close(): void { this.db.close(); }
+
+  recordWrite(write: LedgerWrite): void {
+    const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
+    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_writes
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs);
+  }
+
+  writesFor(notePath: string): LedgerWrite[] {
+    return this.db.prepare(`SELECT * FROM sync_reconciler_writes WHERE path = ? ORDER BY committed_at_ms`).all(notePath).map(row => ({
+      operationId: String(row.operation_id), path: String(row.path),
+      beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
+      beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
+      committedAtMs: Number(row.committed_at_ms),
+    }));
+  }
+
+  setOperationState(operationId: string, state: OperationReconciliation["state"], checkedAtMs: number, proposalId?: string): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET state = ?, checked_at_ms = ?, proposal_id = ? WHERE operation_id = ?`)
+      .run(state, checkedAtMs, proposalId ?? null, operationId);
+  }
+
+  operation(operationId: string): OperationReconciliation | undefined {
+    const row = this.db.prepare(`SELECT state, checked_at_ms, proposal_id FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    if (!row) return undefined;
+    return {
+      state: row.state as OperationReconciliation["state"],
+      ...(row.checked_at_ms === null ? {} : { checkedAt: new Date(Number(row.checked_at_ms)).toISOString() }),
+      ...(row.proposal_id === null ? {} : { proposalId: String(row.proposal_id) }),
+    };
+  }
+
+  watch(notePath: string, untilMs: number, nextCheckMs: number): void {
+    this.db.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step) VALUES (?, ?, ?, 0)
+      ON CONFLICT(path) DO UPDATE SET until_ms = max(until_ms, excluded.until_ms), next_check_ms = min(next_check_ms, excluded.next_check_ms), step = 0`)
+      .run(notePath, untilMs, nextCheckMs);
+  }
+
+  watched(): WatchRow[] {
+    return this.db.prepare(`SELECT * FROM sync_reconciler_watch ORDER BY next_check_ms`).all().map(row => ({
+      path: String(row.path), untilMs: Number(row.until_ms), nextCheckMs: Number(row.next_check_ms), step: Number(row.step),
+      lastCheckedMs: row.last_checked_ms === null ? null : Number(row.last_checked_ms),
+      lastHeadUid: row.last_head_uid === null ? null : Number(row.last_head_uid),
+      lastHeadSha256: row.last_head_sha256 as string | null,
+      lastLocalStamp: row.last_local_stamp as string | null,
+      lastError: row.last_error as string | null,
+    }));
+  }
+
+  updateWatch(row: WatchRow): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
+      last_head_sha256 = ?, last_local_stamp = ?, last_error = ? WHERE path = ?`)
+      .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError, row.path);
+  }
+
+  unwatch(notePath: string): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
+  }
+
+  openProposal(notePath: string): ProposalRow | undefined {
+    return this.proposals({ path: notePath, state: "open" })[0];
+  }
+
+  proposals(filter: { path?: string; state?: ProposalRow["state"] } = {}): ProposalRow[] {
+    const rows = this.db.prepare(`SELECT * FROM sync_reconciler_proposals
+      WHERE (? IS NULL OR path = ?) AND (? IS NULL OR state = ?) ORDER BY created_at_ms DESC LIMIT 500`)
+      .all(filter.path ?? null, filter.path ?? null, filter.state ?? null, filter.state ?? null);
+    return rows.map(row => ({
+      id: String(row.id), path: String(row.path), headUid: Number(row.head_uid), headSha256: row.head_sha256 as string | null,
+      status: row.status as ProposalRow["status"], state: row.state as ProposalRow["state"], text: String(row.text),
+      findings: JSON.parse(String(row.findings_json)) as Finding[],
+      createdAtMs: Number(row.created_at_ms), updatedAtMs: Number(row.updated_at_ms),
+    }));
+  }
+
+  insertProposal(row: ProposalRow): void {
+    this.db.prepare(`INSERT INTO sync_reconciler_proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs);
+  }
+
+  settleProposals(notePath: string, state: "superseded" | "cleared", nowMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ? WHERE path = ? AND state = 'open'`)
+      .run(state, nowMs, notePath);
+  }
+
+  counts(): { watchedPaths: number; openProposals: number; openConflicts: number; trackedWrites: number } {
+    const one = (sql: string) => Number(this.db.prepare(sql).get()!.n);
+    return {
+      watchedPaths: one(`SELECT count(*) AS n FROM sync_reconciler_watch`),
+      openProposals: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'proposed'`),
+      openConflicts: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'conflict'`),
+      trackedWrites: one(`SELECT count(*) AS n FROM sync_reconciler_writes`),
+    };
+  }
+
+  /** Forget writes no longer watched, keeping open proposals. */
+  prune(olderThanMs: number): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
+      .run(olderThanMs);
+    this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?`).run(olderThanMs);
+  }
+}

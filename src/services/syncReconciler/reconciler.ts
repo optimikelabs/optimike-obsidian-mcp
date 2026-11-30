@@ -1,0 +1,284 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
+import { detectOverwrites, prepareRepair, type DetectionInput, type Finding, type HistoryVersion, type LedgerWrite } from "./detect.js";
+import type { HistorySource } from "./historyClient.js";
+import { SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
+
+export type SyncReconcilerOptions = {
+  vaultRoot: string;
+  ledger: SyncReconcilerLedger;
+  history: HistorySource;
+  /** Sync device names used by this server's own Sync client. */
+  serverDevices: string[];
+  /** Window during which another device may not have received a version yet. */
+  deltaMs?: number;
+  /** Age after which a write absent from every version counts as never published. */
+  unpublishedGraceMs?: number;
+  /** Delays of the checks scheduled after each write, then repeated with the last one. */
+  scheduleMs?: number[];
+  /** How long a written path stays watched after its last write. */
+  watchMs?: number;
+  /** How often local changes of watched paths are polled. */
+  pollMs?: number;
+  /** History older than the first tracked write minus this margin is ignored. */
+  historyMarginMs?: number;
+  now?: () => number;
+};
+
+export type SyncReconcilerStatus = {
+  enabled: true;
+  historyClient: ReturnType<HistorySource["state"]>;
+  serverDevices: string[];
+  deltaSeconds: number;
+  watchedPaths: number;
+  trackedWrites: number;
+  openProposals: number;
+  openConflicts: number;
+  checks: number;
+  failedChecks: number;
+  lastCheckAt: string | null;
+  lastError: string | null;
+  applyPolicy: "never_automatic";
+};
+
+export type CheckOutcome = {
+  path: string;
+  headUid: number | null;
+  findings: Finding[];
+  proposalId?: string;
+  proposalStatus?: ProposalRow["status"];
+  error?: string;
+};
+
+const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000, 6 * 3_600_000];
+const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+
+/**
+ * Watches the notes this server wrote through governed operations and reads
+ * their Sync history to find overwrites in both directions. A finding produces
+ * a repair proposal (three-way merge) or a conflict. Nothing is ever applied.
+ */
+export class SyncReconciler {
+  private readonly deltaMs: number;
+  private readonly graceMs: number;
+  private readonly schedule: number[];
+  private readonly watchMs: number;
+  private readonly pollMs: number;
+  private readonly marginMs: number;
+  private readonly now: () => number;
+  private readonly servers: Set<string>;
+  private timer?: NodeJS.Timeout;
+  private busy?: Promise<unknown>;
+  private checks = 0;
+  private failedChecks = 0;
+  private lastCheckAt: number | null = null;
+  private lastError: string | null = null;
+
+  constructor(private readonly options: SyncReconcilerOptions) {
+    this.deltaMs = options.deltaMs ?? 12_000;
+    this.graceMs = options.unpublishedGraceMs ?? 60_000;
+    this.schedule = options.scheduleMs?.length ? options.scheduleMs : DEFAULT_SCHEDULE;
+    this.watchMs = options.watchMs ?? 24 * 3_600_000;
+    this.pollMs = options.pollMs ?? 2_000;
+    this.marginMs = options.historyMarginMs ?? 10 * 60_000;
+    this.now = options.now ?? Date.now;
+    this.servers = new Set(options.serverDevices);
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => { void this.tick(); }, this.pollMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.options.history.close();
+  }
+
+  /** Called once a governed write is published on the local disk. */
+  recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
+    const at = write.committedAtMs ?? this.now();
+    this.options.ledger.recordWrite({ ...write, committedAtMs: at });
+    this.options.ledger.watch(write.path, at + this.watchMs, at + this.schedule[0]);
+  }
+
+  operation(operationId: string): OperationReconciliation | undefined {
+    return this.options.ledger.operation(operationId);
+  }
+
+  proposals(state: ProposalRow["state"] | undefined = "open"): ProposalRow[] {
+    return this.options.ledger.proposals(state ? { state } : {});
+  }
+
+  watched(): WatchRow[] {
+    return this.options.ledger.watched();
+  }
+
+  status(): SyncReconcilerStatus {
+    return {
+      enabled: true,
+      historyClient: this.options.history.state(),
+      serverDevices: [...this.servers],
+      deltaSeconds: this.deltaMs / 1000,
+      ...this.options.ledger.counts(),
+      checks: this.checks,
+      failedChecks: this.failedChecks,
+      lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
+      lastError: this.lastError,
+      applyPolicy: "never_automatic",
+    };
+  }
+
+  /** Check every watched path now, after any check already running. */
+  async checkAll(): Promise<CheckOutcome[]> {
+    return this.exclusive(async () => {
+      const results: CheckOutcome[] = [];
+      for (const row of this.options.ledger.watched()) results.push(await this.check(row));
+      return results;
+    });
+  }
+
+  async tick(): Promise<void> {
+    if (this.busy) return;
+    await this.exclusive(async () => {
+      const now = this.now();
+      for (const row of this.options.ledger.watched()) {
+        if (row.untilMs < now && row.nextCheckMs > row.untilMs) { this.options.ledger.unwatch(row.path); continue; }
+        const stamp = await this.localStamp(row.path);
+        const changed = row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= 2_000;
+        if (row.nextCheckMs <= now || changed) await this.check(row, stamp);
+      }
+      this.options.ledger.prune(now - this.watchMs - 7 * 24 * 3_600_000);
+    });
+  }
+
+  private async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    while (this.busy) await this.busy.catch(() => undefined);
+    const running = work();
+    this.busy = running;
+    try { return await running; } finally { if (this.busy === running) this.busy = undefined; }
+  }
+
+  private async localStamp(notePath: string): Promise<string | null> {
+    try {
+      const info = await stat(path.join(this.options.vaultRoot, notePath), { bigint: true });
+      return `${info.ino}:${info.mtimeNs}:${info.size}`;
+    } catch { return null; }
+  }
+
+  /** Date keys that Frontmatter Date Manager rewrites on every save in this vault. */
+  private async managedKeys(): Promise<string[]> {
+    try {
+      const raw = JSON.parse(await readFile(path.join(this.options.vaultRoot, ".obsidian/plugins/frontmatter-date-manager/data.json"), "utf8")) as Record<string, unknown>;
+      const keys = [raw.headerCreated ?? "created", raw.headerUpdated ?? "updated",
+        ...(raw.enableLastViewed ? [raw.headerLastViewed ?? "viewed"] : []), ...(raw.headerUpdateCount ? [raw.headerUpdateCount] : [])];
+      return keys.filter((key): key is string => typeof key === "string" && key.trim().length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private async conflictCopies(notePath: string, since: number) {
+    const directory = path.posix.dirname(notePath);
+    const stem = path.posix.basename(notePath, ".md");
+    let names: string[] = [];
+    try { names = await readdir(path.join(this.options.vaultRoot, directory)); } catch { return []; }
+    const copies = [];
+    for (const name of names) {
+      const relative = directory === "." ? name : `${directory}/${name}`;
+      if (!name.startsWith(`${stem} (Conflicted copy `) || !isSyncConflictPath(relative)) continue;
+      let localText: string | null = null;
+      try { localText = await readFile(path.join(this.options.vaultRoot, relative), "utf8"); } catch { /* removed meanwhile */ }
+      const { versions } = await this.options.history.list(relative, since);
+      copies.push({ path: relative, versions, localText });
+    }
+    return copies;
+  }
+
+  /** Run detection for one path and record its proposal and operation states. */
+  async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
+    const now = this.now();
+    const ledger = this.options.ledger.writesFor(row.path);
+    const since = (ledger[0]?.committedAtMs ?? now) - this.marginMs;
+    const step = Math.min(row.step + 1, this.schedule.length - 1);
+    const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
+    try {
+      const { versions } = await this.options.history.list(row.path, since);
+      const input: DetectionInput = {
+        path: row.path, versions, conflictCopies: await this.conflictCopies(row.path, since), ledger,
+        serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: now - this.graceMs,
+        managedKeys: await this.managedKeys(),
+      };
+      const detection = detectOverwrites(input);
+      const head = detection.head;
+      const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings };
+      const open = this.options.ledger.openProposal(row.path);
+      let proposal: ProposalRow | undefined;
+      if (!detection.findings.length) {
+        if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
+      } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings)) {
+        proposal = open;
+      } else {
+        const prepared = prepareRepair(input, detection);
+        if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
+        if (prepared) {
+          proposal = {
+            id: randomUUID(), path: row.path, headUid: prepared.headUid, headSha256: prepared.headSha256,
+            status: prepared.status, state: "open", text: prepared.text, findings: detection.findings,
+            createdAtMs: now, updatedAtMs: now,
+          };
+          this.options.ledger.insertProposal(proposal);
+        }
+      }
+      if (proposal) Object.assign(outcome, { proposalId: proposal.id, proposalStatus: proposal.status });
+      this.recordOperations(ledger, detection.publishedOperations, detection.findings, versions, now, proposal?.id);
+      const settled = head?.uid === row.lastHeadUid;
+      this.options.ledger.updateWatch({
+        ...row, lastCheckedMs: now, lastHeadUid: head?.uid ?? null, lastHeadSha256: head?.sha256 ?? null,
+        lastLocalStamp: localStamp, lastError: null,
+        // A moving head is checked again soon; a quiet one backs off.
+        step: settled ? step : Math.min(row.step, 1),
+        nextCheckMs: now + this.schedule[settled ? step : Math.min(row.step, 1)],
+      });
+      this.checks++;
+      this.lastCheckAt = now;
+      this.lastError = null;
+      return outcome;
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error).slice(0, 300);
+      this.failedChecks++;
+      this.lastError = message;
+      this.options.ledger.updateWatch({ ...row, lastError: message, nextCheckMs: now + this.schedule[0] });
+      return { path: row.path, headUid: null, findings: [], error: message };
+    }
+  }
+
+  private recordOperations(ledger: LedgerWrite[], published: Set<string>, findings: Finding[], versions: HistoryVersion[], now: number, proposalId?: string) {
+    const lostServerShas = new Set(findings.filter(f => f.lostUid !== undefined && f.lostDevice && this.servers.has(f.lostDevice))
+      .map(f => versions.find(v => v.uid === f.lostUid)?.sha256).filter(Boolean));
+    const never = new Set(findings.filter(f => f.kind === "server_write_never_published").map(f => f.operationId));
+    const overwroteOthers = findings.some(f => f.kind === "server_overwrote_other");
+    for (const write of ledger) {
+      let state: OperationReconciliation["state"] = published.has(write.operationId) ? "uploaded" : "awaiting_upload";
+      if (never.has(write.operationId)) state = "never_published";
+      else if (lostServerShas.has(write.afterSha256)) state = "overwritten";
+      const involved = state === "never_published" || state === "overwritten" ||
+        (overwroteOthers && findings.some(f => f.kind === "server_overwrote_other" &&
+          versions.find(v => v.uid === f.overwriterUid)?.sha256 === write.afterSha256));
+      this.options.ledger.setOperationState(write.operationId, state, now, involved ? proposalId : undefined);
+    }
+  }
+}
+
+function sameFindings(left: Finding[], right: Finding[]): boolean {
+  const key = (items: Finding[]) => items.map(f => `${f.kind}:${f.path}:${f.lostUid}:${f.overwriterUid}:${f.operationId}:${[...f.missingLines].sort().join("\n")}:${[...f.revivedLines].sort().join("\n")}`).sort().join("\u0001");
+  return key(left) === key(right);
+}
+
+export function contentSha256(text: string): string {
+  return sha256(text);
+}

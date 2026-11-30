@@ -793,6 +793,13 @@ export async function startHttpTransport(
   app.use("/statusz", authMiddleware);
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
   app.get("/statusz", observability.statusHandler);
+  for (const route of ["/sync-reconciler", "/sync-reconciler/check"]) {
+    app.use(route, preAuthRateLimitMiddleware);
+    app.use(route, authMiddleware);
+    app.use(route, authenticatedIdentityRateLimitMiddleware);
+  }
+  app.get("/sync-reconciler", observability.syncReconcilerHandler);
+  app.post("/sync-reconciler/check", observability.syncReconcilerCheckHandler);
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
   app.use(externalHandoffEndpoint, preAuthRateLimitMiddleware);

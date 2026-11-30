@@ -619,6 +619,66 @@ Configurez le lecteur MCP avec `OBSIDIAN_SYNC_HEARTBEAT_FILE`,
 [profil serveur](docs/headless-server-profile.fr.md#preuve-de-synchronisation-amont)
 et le [mode service du producteur](docs/semantic-index-producer.fr.md#mode-service).
 
+### Réconciliateur d'écrasements Sync (expérimental)
+
+Un envoi Obsidian Sync ne porte aucune version parente. Quand deux appareils
+envoient la même note à quelques secondes d'intervalle, le dernier envoi peut
+remplacer le précédent sans fusion ni copie de conflit. Une écriture gouvernée
+de ce serveur peut effacer la modification d'une personne, et un autre appareil
+peut effacer une écriture gouvernée. Le réconciliateur détecte les deux cas
+après coup. Il n'applique jamais de réparation.
+
+- **Journal.** Chaque publication gouvernée vérifiée note les octets remplacés
+  (base) et les octets publiés dans `<journal gouverné>.sync-reconciler.sqlite`,
+  hors du coffre. Au-delà de 1 Mio, seules les empreintes sont gardées.
+- **Historique.** Après chaque écriture, le réconciliateur relit l'historique
+  Sync de la note à intervalles croissants (15 s, 45 s, 2 min, 5 min, 15 min,
+  1 h, puis 6 h) et à chaque changement du fichier local. Une note reste
+  surveillée `MCP_SYNC_RECONCILER_WATCH_HOURS` heures (24 par défaut).
+- **Détection.** La base d'une version du serveur vient du journal. Celle d'une
+  version d'un autre appareil est déduite : une version arrivée sur Sync plus de
+  `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) avant est supposée reçue. Une
+  version plus récente que cette base, dont les ajouts manquent ou dont les
+  suppressions reviennent, a été écrasée. Une ligne gardée dans une copie de
+  conflit compte comme présentée. Les clés de Frontmatter Date Manager ne sont
+  pas du contenu. Une note supprimée ou déplacée n'est pas jugée.
+- **Proposition.** Fusion à trois versions de la tête avec chaque version
+  écrasée. Quand les deux côtés ont inséré des lignes au même endroit, les deux
+  sont gardées. Tout autre recouvrement donne un `conflict` avec marqueurs diff3.
+- **Exposition.** `/statusz` donne `syncReconciler`. Une écriture gouvernée
+  validée donne `upstreamReconciliation.state` : `awaiting_upload`, `uploaded`,
+  `overwritten` ou `never_published`, avec son `proposalId`.
+  `GET /sync-reconciler` liste les notes surveillées et les propositions
+  ouvertes, avec le texte proposé et `expectedBeforeSha256`.
+  `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
+  Les deux routes utilisent l'authentification de `/statusz`. Pour appliquer
+  une proposition, passez vous-même par un plan gouverné lié à cette empreinte.
+
+L'API d'historique est interne au client propriétaire `obsidian-headless`.
+L'adaptateur (`scripts/obsidian-sync-history-adapter.mjs`) charge le client
+installé seulement si sa version et son SHA-256 sont qualifiés (0.0.14). Il
+arrête le client avant toute synchronisation de fichier et refuse les envois.
+Toute autre version donne `historyClient.state: "refused"`, et aucun contrôle
+ne tourne. Le lecteur doit être un appareil Sync distinct : lancez
+`ob sync-setup` pour un dossier vide hors du coffre, sous un `HOME` séparé. Le
+client garde une liaison par coffre distant et par `HOME` ; partager le `HOME`
+du serveur délie le serveur.
+
+```bash
+MCP_SYNC_RECONCILER=true
+MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
+MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
+MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
+MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
+```
+
+Limites : une modification écrasée sur un appareil avant son envoi n'est dans
+aucun historique. Une suppression volontaire envoyée dans la fenêtre après
+réception de la ligne supprimée est signalée comme perte (fausse alerte à
+écarter). Un appareil resté hors ligne plus longtemps que la fenêtre, qui
+envoie ensuite une fusion périmée, est pris pour un geste volontaire. Les
+modifications à l'intérieur d'une ligne sont comparées ligne entière.
+
 ## Mode dégradé
 
 Si Obsidian REST n’est plus joignable mais que le cache partagé est chaud, le backend peut encore servir des opérations de lecture seule pour :

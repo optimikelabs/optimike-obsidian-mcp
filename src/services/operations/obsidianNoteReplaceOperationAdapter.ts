@@ -34,6 +34,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
+import { operationReconciliation } from "../syncReconciler/index.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
@@ -543,6 +544,11 @@ function planDigest(
 
 export type SettlementCompletionMode = "deferred" | "verified";
 
+function upstreamReconciliation(operationId: string): Pick<OperationReceipt, "upstreamReconciliation"> {
+  const state = operationReconciliation(operationId);
+  return state ? { upstreamReconciliation: state } : {};
+}
+
 function receipt(
   profile: AtomicResourceProfile,
   plan: ObsidianNoteReplacePlan,
@@ -660,6 +666,7 @@ function receipt(
     },
     ...(concurrentEdit ? { replacesConcurrentEdit: concurrentEdit } : {}),
     ...(plan.filesystem?.restoredByPlanRef ? { restoredByPlanRef: plan.filesystem.restoredByPlanRef } : {}),
+    ...(plan.filesystem && plan.status === "committed" ? upstreamReconciliation(plan.operationId) : {}),
     admittedAt: plan.createdAt,
     updatedAt: plan.updatedAt,
     ...(terminal ? { terminalAt: plan.updatedAt } : {}),

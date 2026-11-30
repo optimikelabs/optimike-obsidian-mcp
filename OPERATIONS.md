@@ -636,6 +636,62 @@ See the [headless profile](docs/headless-server-profile.md#upstream-sync-evidenc
 for upstream states and the [producer guide](docs/semantic-index-producer.md#service-mode)
 for index freshness.
 
+### Sync overwrite reconciler (experimental)
+
+An Obsidian Sync upload carries no parent version. When two devices upload the
+same note within seconds, the later upload can replace the earlier one without
+a merge or a conflict copy. A governed write from this server can erase a
+person's edit, and another device can erase a governed write. The reconciler
+detects both cases after the fact. It never applies a repair.
+
+- **Ledger.** Each verified governed publication records the replaced bytes
+  (base) and the published bytes in `<governed journal>.sync-reconciler.sqlite`,
+  outside the vault. Writes larger than 1 MiB keep hashes only.
+- **History.** After each write, the reconciler reads the note's Sync version
+  history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, 1 h, then
+  6 h) and whenever the local file changes. A watched note stays watched for
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h by default).
+- **Detection.** The base of a server version comes from the ledger. The base
+  of another device's version is inferred: a version that reached Sync more than
+  `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) earlier is assumed received. A
+  version newer than that base whose additions are missing, or whose deletions
+  are back, was overwritten. Lines kept in a conflict copy count as presented.
+  Frontmatter Date Manager keys are not content. A deleted or moved note is not
+  judged.
+- **Proposal.** A three-way merge of the head with each overwritten version.
+  When both sides inserted lines at the same place, both are kept. Any other
+  overlapping change is a `conflict` with diff3 markers.
+- **Exposure.** `/statusz` reports `syncReconciler`. A committed governed write
+  reports `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
+  `overwritten` or `never_published`, with its `proposalId`.
+  `GET /sync-reconciler` lists watched notes and open proposals, including the
+  proposed text and `expectedBeforeSha256`. `POST /sync-reconciler/check`
+  checks every watched note now. Both routes use `/statusz` authentication.
+  Apply a proposal yourself through a governed plan bound to that hash.
+
+The history API is internal to the proprietary `obsidian-headless` client. The
+adapter (`scripts/obsidian-sync-history-adapter.mjs`) loads the installed client
+only if its version and SHA-256 are qualified (0.0.14). It stops the client
+before any file sync and refuses pushes. Any other client release reports
+`historyClient.state: "refused"`, and no check runs. The reader needs its own
+Sync device: run `ob sync-setup` for an empty directory outside the vault,
+under a separate `HOME`. The client keeps one link per remote vault and `HOME`,
+so sharing the server's `HOME` unlinks the server.
+
+```bash
+MCP_SYNC_RECONCILER=true
+MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
+MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
+MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
+MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
+```
+
+Limits: an edit overwritten on a device before it uploaded it is in no
+history. A deliberate deletion uploaded within the window after it received
+the deleted line is reported as a loss (a false alert to dismiss). A device
+that stays offline longer than the window and then uploads a stale merge is
+taken as deliberate. Edits inside one line are compared as whole lines.
+
 ## Degraded Mode
 
 If Obsidian REST is unavailable but the shared cache is warm, the backend can still serve read-only operations for:

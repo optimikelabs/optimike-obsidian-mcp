@@ -1,0 +1,230 @@
+// Sync reconciler: overwrite detection from Sync history, repair preparation,
+// proposal lifecycle and refusal of an unqualified Sync client.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+await import("./test-support/isolated-state.mjs");
+const fixtureVault = mkdtempSync(path.join(os.tmpdir(), "optimike-reconciler-vault-"));
+process.on("exit", () => rmSync(fixtureVault, { recursive: true, force: true }));
+process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
+process.env.OBSIDIAN_VAULT = fixtureVault;
+const { merge3 } = await import("../dist/services/syncReconciler/merge3.js");
+const { detectOverwrites, prepareRepair } = await import("../dist/services/syncReconciler/detect.js");
+const { SyncReconcilerLedger } = await import("../dist/services/syncReconciler/ledger.js");
+const { SyncReconciler } = await import("../dist/services/syncReconciler/reconciler.js");
+
+const sha = text => createHash("sha256").update(text).digest("hex");
+const SERVER = "mcp-server";
+const HUMAN = "phone";
+let uid = 100;
+const version = (device, ts, text) => ({ uid: uid++, device, ts, deleted: false, sha256: text === null ? null : sha(text), text });
+const base = "Titre\n\nPremière section.\n\nAncre.\n\nDernière section.\n";
+const insertAfter = (text, anchor, line) => text.replace(`${anchor}\n`, `${anchor}\n${line}\n`);
+const write = (operationId, before, after, committedAtMs) => ({
+  operationId, path: "note.md", beforeSha256: sha(before), afterSha256: sha(after), beforeText: before, afterText: after, committedAtMs,
+});
+const detect = (versions, ledger, extra = {}) => {
+  const input = { path: "note.md", versions, ledger, serverDevices: new Set([SERVER]), deltaMs: 12_000,
+    unpublishedBeforeMs: Number.MAX_SAFE_INTEGER, ...extra };
+  const detection = detectOverwrites(input);
+  return { input, detection, repair: prepareRepair(input, detection) };
+};
+
+// Three-way merge: two insertions at the same place keep both; overlapping edits stay a conflict.
+{
+  const ours = insertAfter(base, "Ancre.", "Ligne du serveur.");
+  const theirs = insertAfter(base, "Ancre.", "Ligne de l'humain.");
+  const merged = merge3(ours, base, theirs);
+  assert.equal(merged.unresolved, 0);
+  assert.ok(merged.insertionRuleUsed);
+  assert.ok(merged.text.includes("Ligne du serveur.\nLigne de l'humain.\n"));
+  const conflict = merge3(base.replace("Ancre.", "Ancre A."), base, base.replace("Ancre.", "Ancre B."));
+  assert.equal(conflict.unresolved, 1);
+  assert.match(conflict.text, /^<<<<<<< current$/mu);
+  assert.equal(merge3(base, base, insertAfter(base, "Titre", "x")).text, insertAfter(base, "Titre", "x"));
+}
+
+// The server's upload replaces a human version it never received: exact ledger base.
+{
+  const t = 1_000_000;
+  const v0 = version(HUMAN, t, base);
+  const human = insertAfter(base, "Ancre.", "Ajout humain.");
+  const v1 = version(HUMAN, t + 20_000, human);
+  const server = insertAfter(base, "Première section.", "Ajout serveur.");
+  const v2 = version(SERVER, t + 20_100, server);
+  const { detection, repair } = detect([v0, v1, v2], [write("op-1", base, server, t + 15_000)]);
+  assert.equal(detection.findings.length, 1);
+  assert.equal(detection.findings[0].kind, "server_overwrote_other");
+  assert.deepEqual(detection.findings[0].missingLines, ["Ajout humain."]);
+  assert.equal(repair.status, "proposed");
+  assert.ok(repair.text.includes("Ajout humain.") && repair.text.includes("Ajout serveur."));
+  assert.ok(detection.publishedOperations.has("op-1"));
+}
+
+// The ledger base tells a deliberate server deletion of a line received 5 s earlier from a loss.
+{
+  const t = 1_500_000;
+  const v0 = version(HUMAN, t, base);
+  const human = insertAfter(base, "Ancre.", "À retirer.");
+  const v1 = version(HUMAN, t + 20_000, human);
+  const v2 = version(SERVER, t + 25_000, base);
+  const { detection } = detect([v0, v1, v2], [write("op-1b", human, base, t + 24_000)]);
+  assert.deepEqual(detection.findings, []);
+  assert.equal(detection.bases.get(v2.uid).uid, v1.uid);
+}
+
+// Another device overwrites a published server write.
+{
+  const t = 2_000_000;
+  const v0 = version(SERVER, t, base);
+  const server = insertAfter(base, "Ancre.", "Ajout serveur.");
+  const v1 = version(SERVER, t + 30_000, server);
+  const v2 = version(HUMAN, t + 30_050, insertAfter(base, "Ancre.", "Ajout humain."));
+  const { detection, repair } = detect([v0, v1, v2], [write("op-2", base, server, t + 29_000)]);
+  assert.equal(detection.findings[0].kind, "other_overwrote_server");
+  assert.equal(detection.findings[0].operationId, "op-2");
+  assert.equal(repair.status, "proposed");
+  assert.ok(repair.text.includes("Ajout humain.\nAjout serveur.\n") || repair.text.includes("Ajout serveur.\nAjout humain.\n"));
+}
+
+// Deliberate edits received long before are not losses, including a repeated task label.
+{
+  const t = 3_000_000;
+  const start = `${base}- [ ] Relire\n- [ ] Tâche A\n- [ ] Tâche B\n`;
+  const v0 = version(HUMAN, t, start);
+  const server = start.replace("- [ ] Tâche A\n", "- [ ] Tâche A\n- [ ] Relire\n");
+  const v1 = version(SERVER, t + 5_000, server);
+  const human = server.replace("- [ ] Tâche B", "- [x] Tâche B");
+  const v2 = version(HUMAN, t + 40_000, human);
+  const withoutLine = human.replace("Dernière section.\n", "");
+  const v3 = version(HUMAN, t + 80_000, withoutLine);
+  const { detection, repair } = detect([v0, v1, v2, v3], [write("op-3", start, server, t + 4_000)]);
+  assert.deepEqual(detection.findings, []);
+  assert.equal(repair, undefined);
+}
+
+// A server write that reached no version is reported and replayed from the ledger.
+{
+  const t = 4_000_000;
+  const v0 = version(HUMAN, t, base);
+  const server = insertAfter(base, "Ancre.", "Jamais envoyé.");
+  const v1 = version(HUMAN, t + 60_000, insertAfter(base, "Titre", "Humain plus tard."));
+  const { detection, repair } = detect([v0, v1], [write("op-4", base, server, t + 1_000)]);
+  assert.deepEqual(detection.findings.map(f => [f.kind, f.operationId]), [["server_write_never_published", "op-4"]]);
+  assert.ok(repair.text.includes("Jamais envoyé.") && repair.text.includes("Humain plus tard."));
+  // Too recent to judge: the Sync client may not have uploaded it yet.
+  assert.deepEqual(detect([v0, v1], [write("op-4", base, server, t + 1_000)], { unpublishedBeforeMs: t }).detection.findings, []);
+}
+
+// Managed date values are not edits: an overwritten updated_at is no loss, and a repair keeps the head's value.
+{
+  const t = 4_500_000;
+  const dated = (stamp, body) => `---\nupdated_at: ${stamp}\n---\n${body}`;
+  const v0 = version(HUMAN, t, dated("10:00", base));
+  const server = dated("10:01", insertAfter(base, "Ancre.", "Ajout serveur."));
+  const v1 = version(SERVER, t + 30_000, server);
+  const human = dated("10:02", insertAfter(base, "Titre", "Ajout humain."));
+  const v2 = version(HUMAN, t + 30_050, human);
+  const managed = { managedKeys: ["updated_at", "created_at"] };
+  const { detection, repair } = detect([v0, v1, v2], [write("op-4b", v0.text, server, t + 29_000)], managed);
+  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["Ajout serveur."]);
+  assert.equal(repair.status, "proposed");
+  assert.ok(repair.text.startsWith("---\nupdated_at: 10:02\n---\n") && repair.text.includes("Ajout serveur."));
+  const onlyDates = version(HUMAN, t + 31_000, dated("10:03", insertAfter(base, "Ancre.", "Ajout serveur.")));
+  assert.deepEqual(detect([v0, v1, onlyDates], [write("op-4b", v0.text, server, t + 29_000)], managed).detection.findings, []);
+}
+
+// A note deleted or moved upstream is a deliberate act: no finding.
+{
+  const t = 5_000_000;
+  const v0 = version(SERVER, t, insertAfter(base, "Ancre.", "Ajout serveur."));
+  const gone = { ...version(HUMAN, t + 60_000, null), deleted: true };
+  assert.deepEqual(detect([v0, gone], [write("op-5", base, v0.text, t - 1_000)]).detection.findings, []);
+}
+
+// Lines kept only in a conflict copy are presented, not lost; an overwritten copy is a loss.
+{
+  const t = 6_000_000;
+  const v0 = version(SERVER, t, base);
+  const server = insertAfter(base, "Ancre.", "Ajout serveur.");
+  const v1 = version(SERVER, t + 30_000, server);
+  const v2 = version(HUMAN, t + 30_050, insertAfter(base, "Ancre.", "Ajout humain."));
+  const copyPath = "note (Conflicted copy phone 202611301200).md";
+  const c1 = version(SERVER, t + 30_100, server);
+  const kept = detect([v0, v1, v2], [write("op-6", base, server, t + 29_000)],
+    { conflictCopies: [{ path: copyPath, versions: [c1], localText: server }] });
+  assert.deepEqual(kept.detection.findings, []);
+  const c2 = version(SERVER, t + 30_200, insertAfter(base, "Titre", "Autre conflit."));
+  const lost = detect([v0, v1, v2], [write("op-6", base, server, t + 29_000)],
+    { conflictCopies: [{ path: copyPath, versions: [c1, c2], localText: c2.text }] });
+  assert.ok(lost.detection.findings.some(f => f.kind === "conflict_copy_overwritten" && f.missingLines.includes("Ajout serveur.")));
+}
+
+// Service: one proposal per head, never applied, cleared once the head is repaired.
+{
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-reconciler-")));
+  try {
+    const vault = path.join(root, "vault");
+    mkdirSync(vault);
+    const t = 7_000_000;
+    const server = insertAfter(base, "Première section.", "Ajout serveur.");
+    writeFileSync(path.join(vault, "note.md"), server);
+    let versions = [version(HUMAN, t, base), version(HUMAN, t + 20_000, insertAfter(base, "Ancre.", "Ajout humain.")),
+      version(SERVER, t + 20_100, server)];
+    let reads = 0;
+    const history = { list: async () => { reads++; return { versions, complete: true }; }, state: () => ({ state: "ready" }), close() {} };
+    let now = t + 30_000;
+    const ledger = new SyncReconcilerLedger(path.join(root, "state", "reconciler.sqlite"));
+    const reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: [SERVER], now: () => now });
+    reconciler.recordWrite({ ...write("op-7", base, server, t + 15_000) });
+    const [first] = await reconciler.checkAll();
+    assert.equal(first.proposalStatus, "proposed");
+    assert.equal(reconciler.operation("op-7").state, "uploaded");
+    assert.equal(reconciler.operation("op-7").proposalId, first.proposalId);
+    assert.equal(readFileSync(path.join(vault, "note.md"), "utf8"), server, "a proposal never touches the vault");
+    now += 1_000;
+    const [again] = await reconciler.checkAll();
+    assert.equal(again.proposalId, first.proposalId);
+    assert.equal(reconciler.status().openProposals, 1);
+    assert.equal(reconciler.status().applyPolicy, "never_automatic");
+    const repaired = reconciler.proposals()[0].text;
+    versions = [...versions, version(SERVER, now + 1_000, repaired)];
+    reconciler.recordWrite({ ...write("op-8", server, repaired, now) });
+    now += 20_000;
+    const [after] = await reconciler.checkAll();
+    assert.deepEqual(after.findings, []);
+    assert.equal(reconciler.status().openProposals, 0);
+    assert.equal(reconciler.proposals("cleared").length, 1);
+    assert.ok(reads >= 3);
+    ledger.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// The history adapter refuses a client release that is not qualified.
+{
+  const root = mkdtempSync(path.join(os.tmpdir(), "optimike-adapter-"));
+  try {
+    const adapter = fileURLToPath(new URL("./obsidian-sync-history-adapter.mjs", import.meta.url));
+    for (const [version, body] of [["0.0.15", "console.log(1)"], ["0.0.14", "console.log(2)"]]) {
+      writeFileSync(path.join(root, "cli.js"), body);
+      writeFileSync(path.join(root, "package.json"), JSON.stringify({ version }));
+      const result = spawnSync(process.execPath, [adapter, "--ob-cli", path.join(root, "cli.js"), "--path", root], { encoding: "utf8" });
+      assert.equal(result.status, 3);
+      const message = JSON.parse(result.stdout.trim().split("\n")[0]);
+      assert.equal(message.type, "refused");
+      assert.equal(message.reason, "unqualified_client");
+      assert.equal(message.client.version, version);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+console.log("sync reconciler: ok");
