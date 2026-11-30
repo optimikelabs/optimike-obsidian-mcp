@@ -48,3 +48,15 @@ test("reports filter membership changes without counting asset digests or tie or
   assert.ok(changes.length > 0);
   assert.ok(changes.every(change => change.path.slice(0, 4).join(".") === "operon.filters." + filter.id + ".ids"));
 });
+
+test("does not report regenerated periodic IDs in saved-filter results", async () => {
+  const before = await capture("operon-scheduling-utc.json");
+  const after = structuredClone(before);
+  const source = after.operon.periodic[0].sources[0];
+  const previousId = /\{\{operonId:: ([a-z0-9]{7})/u.exec(source.after)[1];
+  const nextId = "newid42";
+  source.after = source.after.replace(previousId, nextId);
+  assert.ok(after.operon.filters.some(row => row.ids.includes(previousId)));
+  for (const filter of after.operon.filters) filter.ids = filter.ids.map(id => id === previousId ? nextId : id);
+  assert.deepEqual(compareCaptures(before, after), []);
+});

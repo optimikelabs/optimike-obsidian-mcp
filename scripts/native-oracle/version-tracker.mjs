@@ -111,19 +111,42 @@ const recorded = {
   "operon-Europe-Paris-1729": "operon-scheduling-seed-1729.json",
 };
 
+function taskIds(text) {
+  return [...String(text ?? "").matchAll(/(?:\{\{operonId:: |^operonId: )([a-z0-9]{7})/gmu)].map(match => match[1]);
+}
+
+function newTaskIds(record) {
+  const existing = new Set(taskIds(record.before));
+  return [...new Set(taskIds(record.after).filter(id => !existing.has(id)))];
+}
+
 function normalizeNewId(record) {
   if (typeof record.after !== "string") return record;
-  const idsIn = text => [...String(text ?? "").matchAll(/(?:\{\{operonId:: |^operonId: )([a-z0-9]{7})/gmu)].map(match => match[1]);
-  const existing = new Set(idsIn(record.before));
-  const generated = [...new Set(idsIn(record.after).filter(id => !existing.has(id)))];
+  const generated = newTaskIds(record);
   return { ...record, after: record.after.replace(/(\{\{operonId:: |^operonId: )([a-z0-9]{7})/gmu,
-    (original, prefix, id) => existing.has(id) ? original : prefix + "<generated-" + generated.indexOf(id) + ">") };
+    (original, prefix, id) => generated.includes(id) ? prefix + "<generated-" + generated.indexOf(id) + ">" : original) };
+}
+
+function labelGeneratedIds(captures) {
+  const labels = new Map();
+  for (const [scope, record] of captures) {
+    for (const [index, id] of newTaskIds(record).entries()) {
+      if (!labels.has(id)) labels.set(id, "<generated:" + scope + ":" + index + ">");
+    }
+  }
+  return labels;
 }
 
 function behavior(record) {
   const { basesApi, files, notes, bases, rename, operon, plugins } = record;
   const plugin = plugins?.basesBridge && { status: plugins.basesBridge.status };
   const { version: _version, artifactDigest: _digest, cases, create, creates, filters, periodic, ...operonData } = operon ?? {};
+  const generated = labelGeneratedIds([
+    ...(create ? [["create", create]] : []),
+    ...(creates ?? []).map(row => ["create:" + row.id, row]),
+    ...(periodic ?? []).flatMap(row => (row.sources ?? []).map(source => [row.periodicKind + ":" + source.path, source])),
+    ...(cases ?? []).map(row => ["case:" + row.name, row]),
+  ]);
   return { basesApi, files, notes,
     bases: Object.fromEntries((bases ?? []).map(view => [view.path, view])), rename,
     ...(plugin && { basesBridge: plugin }),
@@ -132,7 +155,7 @@ function behavior(record) {
       ...(create && { create: normalizeNewId(create) }),
       ...(periodic?.length && { periodic: periodic.map(row => ({ ...row, ...(row.sources && { sources: row.sources.map(normalizeNewId) }) })) }),
       ...(creates?.length && { creates: Object.fromEntries(creates.map(row => [row.id, normalizeNewId(row)])) }),
-      ...(filters?.length && { filters: Object.fromEntries(filters.map(row => [row.id, { ...row, ...(row.ids && { ids: [...row.ids].sort() }) }])) }),
+      ...(filters?.length && { filters: Object.fromEntries(filters.map(row => [row.id, { ...row, ...(row.ids && { ids: row.ids.map(id => generated.get(id) ?? id).sort() }) }])) }),
     } }),
   };
 }
