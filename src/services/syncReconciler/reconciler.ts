@@ -222,15 +222,22 @@ export class SyncReconciler {
   }
 
   /** Other notes of the folder, read only when the watched note was deleted or moved upstream. */
-  private async siblingTexts(notePath: string): Promise<string[]> {
+  /**
+   * Other notes of the folder (at most 200, each at most 1 MiB). With `aroundMs`, only notes modified
+   * within 10 minutes of that time: a rename made right after a server write.
+   */
+  private async siblingTexts(notePath: string, aroundMs?: number): Promise<string[]> {
     const directory = path.posix.dirname(notePath);
     let names: string[] = [];
     try { names = await readdir(path.join(this.options.vaultRoot, directory)); } catch { return []; }
     const texts: string[] = [];
-    for (const name of names.filter(n => n.endsWith(".md")).slice(0, 200)) {
+    const self = path.posix.basename(notePath);
+    for (const name of names.filter(n => n.endsWith(".md") && n !== self).slice(0, 200)) {
       try {
         const file = path.join(this.options.vaultRoot, directory, name);
-        if ((await stat(file)).size <= 1024 * 1024) texts.push(await readFile(file, "utf8"));
+        const info = await stat(file);
+        if (aroundMs !== undefined && Math.abs(info.mtimeMs - aroundMs) > 600_000) continue;
+        if (info.size <= 1024 * 1024) texts.push(await readFile(file, "utf8"));
       } catch { /* removed meanwhile */ }
     }
     return texts;
@@ -270,7 +277,11 @@ export class SyncReconciler {
         path: row.path, versions, conflictCopies: await this.conflictCopies(row.path, since), ledger,
         serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: now - this.graceMs,
         managedKeys: await this.managedKeys(),
-        ...(last?.deleted ? { siblingTexts: await this.siblingTexts(row.path) } : {}),
+        // A deleted head, a deletion Sync undid, or a head the server uploaded right after its write (a rename
+        // may have left a duplicate) is judged against the other notes of the folder.
+        ...(versions.some(v => v.deleted) ? { siblingTexts: await this.siblingTexts(row.path) }
+          : last && this.servers.has(last.device) && ledger.some(w => Math.abs(last.ts - w.committedAtMs) <= 60_000)
+            ? { siblingTexts: await this.siblingTexts(row.path, last.ts) } : {}),
         localText: await readFile(path.join(this.options.vaultRoot, row.path), "utf8").catch(() => null),
       };
       const detection = await this.runner.run(input);

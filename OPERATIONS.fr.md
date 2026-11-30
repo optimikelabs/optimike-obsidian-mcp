@@ -677,27 +677,45 @@ après coup. Il n'applique jamais de réparation.
 - **Contenu écrit par le serveur.** Le serveur vérifie aussi la note contre les
   octets exacts de ses propres écritures, pas seulement contre l'historique
   Sync.
-  - Chaque ligne insérée par une écriture gouvernée, et qu'aucune écriture
-    gouvernée suivante n'a retirée, est suivie à sa place : entre les mêmes
-    lignes voisines. Elle doit y rester, dans la tête ou dans une copie de
-    conflit. Le même texte écrit par une personne ailleurs dans la note ne
-    masque pas sa perte.
-  - Quand des personnes ont écrit le même texte au même endroit, les
-    occurrences du serveur ne se distinguent pas des leurs. La copie du serveur
-    prouve tout de même une perte quand, entre deux de ses écritures, cet
-    endroit a perdu des occurrences qu'aucune écriture gouvernée n'a retirées.
-    La perte est signalée avec `reason: "ambiguous_occurrence"` : l'occurrence
-    perdue peut être celle d'une personne.
-  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au
-    même endroit par deux auteurs, et aucune version ne montre l'autre. Le
-    journal du serveur le prouve tout de même. Quand la copie du serveur a
-    fusionné la version d'une personne avant l'écriture suivante, ou quand le
-    serveur a envoyé son résultat par-dessus une version qu'il n'avait pas
-    reçue, cet endroit doit contenir les occurrences du serveur plus les
-    nouvelles occurrences de la personne. Un manque est signalé avec la même
-    raison, sauf si une copie de conflit garde l'occurrence. Quand seule la
-    personne a inséré à cet endroit, le manque est signalé sauf si une
-    version ultérieure l'a rétabli.
+  - Une place est l'intervalle entre deux lignes voisines des octets écrits
+    par le serveur, sans compter les lignes vides ni les copies de la ligne
+    elle-même. Les voisines s'élargissent (plus de lignes au-dessus et
+    au-dessous, puis les bords du fichier, qui sont des repères explicites)
+    jusqu'à désigner un seul intervalle : un modèle répété (« ## Mardi /
+    ### Matin » sous chaque jour) ne peut pas désigner un autre jour.
+  - Une place est suivie d'un texte à l'autre en alignant les lignes : le
+    résultat de chaque écriture du serveur, les octets dont part l'écriture
+    suivante (les changements des autres), puis la tête. Quand une voisine a
+    changé, la série collée à l'autre est la place ; quand les deux ont changé,
+    les voisines uniques trouvées dans les octets du serveur la retrouvent. Une
+    place introuvable est signalée `check_unverified` avec
+    `reason: "place_not_found"`, jamais comme présente.
+  - Le nombre attendu à une place est le nombre d'occurrences que les octets du
+    serveur y contiennent, pas seulement celles qu'il a insérées : une copie
+    déjà présente ne peut pas remplacer une occurrence perdue. Entre deux
+    écritures du serveur, l'écriture suivante doit partir d'autant
+    d'occurrences que la précédente en a laissé, sauf si elle change ce nombre
+    elle-même ; la tête doit en contenir autant que la dernière écriture en a
+    laissé. Une occurrence rétablie plus tard à sa place annule la perte.
+  - Quand d'autres occurrences partageaient la place, celle qui manque peut
+    être celle d'une personne : le constat porte
+    `reason: "ambiguous_occurrence"`.
+  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au même
+    endroit par deux auteurs, et aucune version ne montre l'autre. C'est
+    signalé avec la même raison quand la copie du serveur a fusionné la version
+    d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
+    résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
+    d'une personne envoyée dans la fenêtre après celle du serveur (réception
+    non prouvée) a changé les voisines de la ligne du serveur et n'en contient
+    pas plus que les deux insertions réunies, le constat porte
+    `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
+    d'une personne qui ajoute une ligne à côté de celle du serveur juste après
+    l'avoir reçue : une partie de ces constats sont de fausses alertes.
+  - Une valeur que le serveur a lui-même changée dans une écriture suivante
+    (même propriété, ou même ligne « clé : valeur ») est remplacée, pas perdue.
+  - Du contenu écrit par le serveur qui ne survit que dans une copie de
+    conflit est signalé aussi, avec `reason: "kept_in_conflict_copy"` : il
+    n'est pas perdu, mais personne ne serait prévenu.
   - Une disparition est signalée `server_content_missing`, avec
     `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
     voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers
@@ -707,17 +725,11 @@ après coup. Il n'applique jamais de réparation.
     contenu écrit par des personnes garde la règle de la fenêtre et reste
     silencieux après une suppression volontaire.
 - **Gravité.** Un constat est une `alert`, sauf si l'historique prouve qu'une
-  personne a changé la ligne. Il va alors au récapitulatif quotidien
-  (`digest`). La preuve est l'une des deux suivantes :
-  - une version de cet appareil contenait la ligne à sa place, et la version
-    suivante du même appareil, sans rien reçu entre les deux, en contient
-    moins ;
-  - la base de la version contenait la ligne à sa place, et la version en
-    contient une variante modifiée (complétée ou raccourcie) ou le même nombre
-    d'occurrences ailleurs (déplacement).
-
-  Une fusion Sync perd ou duplique des lignes ; elle ne produit jamais une
-  telle variante. Une modification sans cette preuve reste une alerte.
+  personne a reçu la ligne puis l'a changée : une version de cet appareil
+  contenait la ligne à sa place, telle que le serveur l'avait laissée, et la
+  version suivante du même appareil, sans rien envoyé entre les deux, en
+  contient moins. Il va alors au récapitulatif quotidien (`digest`). Une base
+  déduite du contenu n'est jamais une preuve.
 - **Notifications.** Une proposition qui contient au moins une alerte notifie
   au plus une fois par note et par 24 heures. Une proposition qui ne contient
   que des entrées du récapitulatif ne notifie pas.
@@ -795,10 +807,15 @@ Comportements à connaître :
 - **Note supprimée ou renommée juste après une écriture du serveur.** Sync
   peut ramener une note supprimée quelques secondes après une écriture du
   serveur : l'envoi du serveur la recrée. Une note renommée dans les mêmes
-  secondes peut laisser l'ancien chemin recréé, en doublon. Le réconciliateur
-  signale la suppression ou le déplacement en `unknown` tant qu'il surveille,
-  mais ne signale ni la note revenue ni le doublon. Vérifiez le dossier après
-  avoir supprimé ou renommé une note que l'agent vient d'écrire.
+  secondes peut laisser l'ancien chemin recréé, en doublon. Quand
+  l'historique montre la suppression suivie de l'envoi du serveur, ou qu'une
+  autre note du dossier contient une version de celle-ci avec les lignes du
+  serveur, le réconciliateur signale `deleted_note_restored` au récapitulatif
+  (`reason` : `deletion_undone` ou `rename_left_duplicate`). Quand l'appareil
+  de la personne a rétabli la note avant que sa suppression n'atteigne Sync,
+  aucune version ne montre la suppression, et rien n'est signalé. Vérifiez le
+  dossier après avoir supprimé ou renommé une note que l'agent vient
+  d'écrire.
 - **Grosses notes.** Un contrôle lit au plus 16 Mio d'historique (versions
   récentes d'abord) dans un worker de 512 Mo. Au-delà, les versions anciennes
   ne sont pas jugées et la proposition est `unverified`.

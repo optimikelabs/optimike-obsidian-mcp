@@ -252,7 +252,8 @@ const detect = (versions, ledger, extra = {}) => {
   assert.deepEqual(detect([v0, gone], [write("op-5", base, v0.text, t - 1_000)]).detection.findings, []);
 }
 
-// Lines kept only in a conflict copy are presented, not lost; an overwritten copy is a loss.
+// Server lines kept only in a conflict copy are not lost but are still reported (nobody is told
+// otherwise); an overwritten copy is a loss.
 {
   const t = 6_000_000;
   const v0 = version(SERVER, t, base);
@@ -263,7 +264,8 @@ const detect = (versions, ledger, extra = {}) => {
   const c1 = version(SERVER, t + 30_100, server);
   const kept = detect([v0, v1, v2], [write("op-6", base, server, t + 29_000)],
     { conflictCopies: [{ path: copyPath, versions: [c1], localText: server }] });
-  assert.deepEqual(kept.detection.findings, []);
+  assert.deepEqual(kept.detection.findings.map(f => [f.kind, f.reason, f.missingLines]),
+    [["server_content_missing", "kept_in_conflict_copy", ["Ajout serveur."]]]);
   const c2 = version(SERVER, t + 30_200, insertAfter(base, "Titre", "Autre conflit."));
   const lost = detect([v0, v1, v2], [write("op-6", base, server, t + 29_000)],
     { conflictCopies: [{ path: copyPath, versions: [c1, c2], localText: c2.text }] });
@@ -431,6 +433,87 @@ const detect = (versions, ledger, extra = {}) => {
     h.push(version(HUMAN, t + 90_000, at(w, "## C", "- À relire")));
     assert.deepEqual(ambiguous(detect(h, ledger)), []);
   }
+}
+
+// Third counter-review (v3): one server write, a person's concurrent version (12 s window, not proven
+// received) becomes the head. Every lost server line must be an alert citing it. Live scenarios: ancres = N2,
+// voisine = N1, debut = N3b, fin = N3, retard = N1c, v3 = V3, reunion = N8.
+{
+  const K = "phone-k";
+  const L = "laptop-l";
+  const T = 12_000_000;
+  const B = "# N\n\n## A\nalpha\n\n## B\nbeta\n\n## C\ngamma\n";
+  const ins = (text, anchor, line) => {
+    assert.equal(text.split(anchor + "\n").length, 2, anchor);
+    return text.replace(anchor + "\n", anchor + "\n" + line + "\n");
+  };
+  const race = (base, after, head, late = false) => {
+    const h = [version(K, T, base), version(SERVER, T + 31_000, after), version(late ? L : K, T + (late ? 80_000 : 33_000), head)];
+    return detect(h, [write("v3", base, after, T + 30_000)], { managedKeys: ["created_at", "updated_at"] }).detection;
+  };
+  const alerts = (detection, line) => detection.findings.some(f => (f.severity ?? "alert") === "alert" && f.missingLines.includes(line));
+  const R = "- À relire";
+  const DAYS = "# Semaine\n\n## Lundi\n### Matin\n- café\n### Soir\n- sport\n\n## Mardi\n### Matin\n- café\n### Soir\n- sport\n";
+  const pre = ins(B, "## B", R);
+  const days = (text, day, line) => text.replace(`## ${day}\n### Matin\n`, `## ${day}\n### Matin\n${line}\n`);
+  const contract = "- Relire le contrat";
+  const meeting = "- Préparer la réunion de lundi matin";
+  const withMeeting = ins(B, "## B", meeting);
+  const cases = [
+    ["V3 / v3", B, ins(B, "## B", R), ins(B, "beta", R), R],
+    ["N1 / voisine", pre, ins(pre, "## B", R), ins(pre, "beta", R), R],
+    ["N1b", pre, ins(pre, "## B", R), ins(pre, "## C", "Note de k."), R],
+    ["N1c / retard", pre, ins(pre, "## B", R), ins(pre, "## C", "Note de l."), R, true],
+    ["N2 / ancres", DAYS, days(DAYS, "Mardi", contract), days(DAYS, "Lundi", contract), contract],
+    ["N2b", days(DAYS, "Lundi", contract), days(days(DAYS, "Lundi", contract), "Mardi", contract),
+      days(DAYS, "Lundi", contract).replace("## Mardi\n### Matin\n- café\n### Soir\n- sport\n", "## Mardi\n### Matin\n- café\n### Soir\n- sport\n- étirements\n"), contract],
+    ["N3 / fin", B, B + R + "\n", B + "Note de k.\n" + R + "\n", R],
+    ["N3b / debut", B, R + "\n" + B, "Note de k.\n" + R + "\n" + B, R],
+    ["N4", "Idée\n", "Idée\n- À faire\n", "Idée reformulée\n- À faire\n", "- À faire"],
+    ["N4b", "Idée\n", "Idée\n- À faire\n", "Idée\nAutre chose\n", "- À faire"],
+    ["N5", "# N\n\n## B\n\n   \nbeta\n", "# N\n\n## B\n\n- Ligne serveur\n   \nbeta\n", "# N\n\n## B\n\n   \nbeta\n- Ligne serveur\n", "- Ligne serveur"],
+    ["N6", "---\nstatut: actif\npriorite: 2\n---\n" + B, "---\nstatut: sommeil\npriorite: 2\n---\n" + B,
+      "---\nstatut: pause\npriorite: 4\n---\n" + B, "statut: sommeil"],
+    ["N7", ins(B, "## B", "- [ ] Appeler Paul"), ins(B, "## B", "- [x] Appeler Paul ✅ 2026-11-30"), ins(B, "## B", "- [ ] Appeler Paul lundi"),
+      "- [x] Appeler Paul ✅ 2026-11-30"],
+    ["N8 / reunion", withMeeting, withMeeting.replace(meeting, meeting + " (salle B)"), withMeeting.replace(meeting, "- Préparer la réunion de lundi"),
+      meeting + " (salle B)"],
+    ["N8b", ins(B, "## B", "Budget : 100 €"), ins(B, "## B", "Budget : 120 €"), ins(B, "## B", "Budget : 100 € (validé)"), "Budget : 120 €"],
+    ["N8c", withMeeting, withMeeting.replace(meeting, meeting + " (salle B)"), ins(withMeeting, "## C", "Note de k."), meeting + " (salle B)"],
+  ];
+  for (const [id, base, after, head, line, late] of cases) assert.ok(alerts(race(base, after, head, late), line), id);
+  // Witnesses: the person received the server's version (outside the window) and edited elsewhere, or
+  // added a line next to the server's: nothing is lost.
+  const quiet = (base, after, head) => {
+    const h = [version(K, T, base), version(SERVER, T + 31_000, after), version(K, T + 90_000, head)];
+    return detect(h, [write("q", base, after, T + 30_000)]).detection.findings.filter(f => f.kind === "server_content_missing" ||
+      f.kind === "check_unverified");
+  };
+  assert.deepEqual(quiet(DAYS, days(DAYS, "Mardi", contract), days(days(DAYS, "Mardi", contract), "Lundi", "- thé")), []);
+  assert.deepEqual(quiet(B, B + R + "\n", B + "Note de k.\n" + R + "\n"), []);
+  assert.deepEqual(quiet(pre, ins(pre, "## B", R), ins(ins(pre, "## B", R), "## C", "Note de k.")), []);
+}
+
+// D5: a note deleted (or renamed) right after a server write and brought back by the server's upload
+// is reported in the digest; a rename that leaves a duplicate says so.
+{
+  const T = 13_000_000;
+  const text = insertAfter(base, "Ancre.", "Ajout serveur.");
+  const h = [version(HUMAN, T, base), version(SERVER, T + 31_000, text), { ...version(HUMAN, T + 31_500, null), deleted: true },
+    version(SERVER, T + 33_000, text)];
+  const ledger = [write("d5", base, text, T + 30_000)];
+  const undone = detect(h, ledger).detection.findings.filter(f => f.kind === "deleted_note_restored");
+  assert.deepEqual(undone.map(f => [f.severity, f.reason]), [["digest", "deletion_undone"]]);
+  const renamed = detect(h, ledger, { siblingTexts: [text] }).detection.findings.filter(f => f.kind === "deleted_note_restored");
+  assert.deepEqual(renamed.map(f => f.reason), ["rename_left_duplicate"]);
+  // The rename's deletion never reached Sync (v3 course 4): the server's upload kept the old path, and the
+  // renamed note holds the version the person renamed.
+  const second = insertAfter(text, "Titre", "Écriture serveur pendant le renommage.");
+  const kept = [version(HUMAN, T, base), version(SERVER, T + 31_000, text), version(SERVER, T + 45_000, second)];
+  const both = [write("d5", base, text, T + 30_000), write("d5b", text, second, T + 44_000)];
+  assert.deepEqual(detect(kept, both, { siblingTexts: [text] }).detection.findings.filter(f => f.kind === "deleted_note_restored")
+    .map(f => f.reason), ["rename_left_duplicate"]);
+  assert.deepEqual(detect(kept, both, { siblingTexts: [base] }).detection.findings.filter(f => f.kind === "deleted_note_restored"), []);
 }
 
 // A history too large for one check keeps the newest versions and says so (never silent).

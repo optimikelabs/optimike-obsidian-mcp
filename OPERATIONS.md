@@ -685,24 +685,41 @@ detects both cases after the fact. It never applies a repair.
     content, but their presence still shows which version a device had.
 - **Content written by the server.** The server also checks the note against
   the exact bytes of its own writes, not only against the Sync history.
-  - Each line a governed write inserted, and no later governed write removed,
-    is tracked at its place: between the same neighbouring lines. It must still
-    be there in the head or in a conflict copy. The same text written by a
-    person elsewhere in the note does not hide its loss.
-  - When people wrote the same text at the same place, the server's
-    occurrences cannot be told apart from theirs. The server's own copy still
-    proves a loss when, between two of its writes, that place lost occurrences
-    that no governed write removed. This is reported with
-    `reason: "ambiguous_occurrence"`; the lost occurrence may be a person's.
+  - A place is the gap between two neighbouring lines of the bytes the server
+    wrote, ignoring blank lines and copies of the line itself. The neighbours
+    are widened (more lines above and below, then the file edges, which are
+    explicit anchors) until they identify a single gap: a repeated template
+    ("## Tuesday / ### Morning" under every day) cannot match another day.
+  - A place is followed from text to text by aligning the lines: the result
+    of each server write, the bytes the next write started from (others'
+    changes), and the head. When a neighbour changed, the run next to the other
+    one is the place; when both changed, the unique neighbours found in the
+    server's bytes locate it again. A place that can no longer be located is
+    reported as `check_unverified` with `reason: "place_not_found"`, never as
+    present.
+  - The expected number at a place is every occurrence the server's bytes hold
+    there, not only the ones it inserted: a copy that was already there cannot
+    stand in for a lost one. Between two server writes, the next write must
+    start from as many occurrences as the previous one left, unless that write
+    changes the count itself; the head must hold as many as the last write left.
+    An occurrence restored later at its place cancels the loss.
+  - When other occurrences shared the place, the lost one may be a person's:
+    the finding carries `reason: "ambiguous_occurrence"`.
   - A Sync merge keeps a single copy of the same line inserted at the same
-    place by two writers, and no version shows the other copy. The server's
-    journal still proves it. When the server copy merged a person's version
-    before the next write, or when the server uploaded its result over a
-    person's version it never received, that place must hold the server's
-    occurrences plus the person's new ones. A shortfall is reported with the
-    same reason, unless a conflict copy keeps the occurrence. When only the
-    person inserted there, the shortfall is reported unless a later version
-    restored it.
+    place by two writers, and no version shows the other copy. This is
+    reported with the same reason when the server copy merged a person's
+    version before the next write, or when the server uploaded its result over
+    a version it never received. When a person's version uploaded within the
+    window after the server's (reception not proven) changed the neighbours of
+    the server's line and holds no more of it than both insertions would, the
+    finding carries `reason: "reception_not_proven"`. The bytes cannot tell
+    this from a person adding a line next to the server's right after
+    receiving it, so some of these are false alerts.
+  - A value the server itself set differently in a later write (same property,
+    or the same "key: value" line) is superseded, not lost.
+  - Content written by the server that survives only in a conflict copy is
+    reported too, with `reason: "kept_in_conflict_copy"`: it is not lost, but
+    nobody would be told.
   - A disappearance is reported as `server_content_missing`, with
     `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
     it intended?" The write's receipt moves to `content_missing` and links to
@@ -712,16 +729,11 @@ detects both cases after the fact. It never applies a repair.
     people keeps the time-window rule and stays silent after a deliberate
     deletion.
 - **Severity.** A finding is an `alert` unless the history proves a person
-  changed the line. It is then a `digest` entry, shown in the daily summary.
-  The proof is one of:
-  - a version of that device held the line at its place, and the device's
-    very next version, with nothing received in between, holds fewer;
-  - the version's own base held the line at its place, and the version holds
-    an edited variant of it (completed or shortened) or the same number of
-    occurrences elsewhere (moved).
-
-  A Sync merge drops or duplicates lines; it never produces such a variant. An
-  edit without that proof stays an alert.
+  received the line and then changed it: a version of that device held the
+  line at its place, as the server left it, and that device's very next
+  version, with nothing uploaded in between, holds fewer. It is then a
+  `digest` entry, shown in the daily summary. A base inferred from content is
+  never proof.
 - **Notifications.** A proposal with at least one alert notifies at most once
   per note per 24 hours. A digest-only proposal does not notify.
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
@@ -790,9 +802,13 @@ Known behaviours to expect:
 - **Deleted or renamed right after a server write.** Sync may bring back a note
   deleted within seconds of a server write: the server's upload recreates it.
   A note renamed within seconds can leave the old path recreated as a
-  duplicate. The reconciler reports the deletion or move as `unknown` while it
-  watches, but does not report the resurrected note or the duplicate. Check the
-  folder after deleting or renaming a note the agent just wrote.
+  duplicate. When the history shows the deletion followed by the server's
+  upload, or another note of the folder holds a version of this one with the
+  server's lines, the reconciler reports `deleted_note_restored` in the digest
+  (`reason`: `deletion_undone` or `rename_left_duplicate`). When the person's
+  device restored the note before its deletion reached Sync, no version shows
+  the deletion and nothing is reported. Check the folder after deleting or
+  renaming a note the agent just wrote.
 - **Large notes.** A check reads at most 16 MiB of history (newest versions
   first) in a 512 MB worker. Beyond, older versions are not judged and the
   proposal is `unverified`.

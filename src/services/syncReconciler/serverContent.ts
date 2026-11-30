@@ -1,15 +1,35 @@
 /**
- * Tracks every line occurrence a governed server write inserted, at its place.
+ * Places of the lines a governed server write inserted.
  *
- * A count by section or a presence test lets the same text written by a person
- * hide a lost server line. Each inserted occurrence is anchored instead by the
- * nearest lines above and below it in the bytes the server wrote (ignoring
- * blank lines and copies of the same text). It is still there when the target
- * text holds that line between the same anchors.
+ * A place is the gap between two neighbouring lines of the text the server
+ * wrote, ignoring blank lines and copies of the inserted line itself. The
+ * neighbours are widened (more lines above and below, then the file edges)
+ * until they identify a single gap in the server's bytes: a repeated template
+ * ("## Mardi / ### Matin" under every day) cannot match another day. The
+ * expected count at a place is every occurrence the server's bytes hold
+ * there, not only the ones it inserted: a copy already present cannot stand
+ * in for a lost one.
  */
 import { lcsPairs, splitLines } from "./merge3.js";
 
-export type Occurrence = { line: string; prev: string | null; next: string | null; writeId: string };
+/** The file edges are explicit anchors. */
+const BOF = "\u0000BOF";
+const EOF = "\u0000EOF";
+/** Anchors per side beyond which a place is reported as not verifiable. */
+const MAX_CONTEXT = 64;
+
+export type Place = {
+  line: string;
+  /** Anchors above, nearest first, ending with the file start when reached. */
+  up: string[];
+  /** Anchors below, nearest first, ending with the file end when reached. */
+  down: string[];
+  /** Anchors of one side alone that identify the place in the server's bytes (0: none). */
+  upOnly: number;
+  downOnly: number;
+  /** False when even MAX_CONTEXT anchors per side do not identify a single gap. */
+  unique: boolean;
+};
 
 /** CRLF and a leading BOM are encoding, not content. */
 export function normalizeText(text: string): string;
@@ -18,106 +38,247 @@ export function normalizeText(text: string | null): string | null {
   return text === null ? null : text.replace(/^﻿/u, "").replace(/\r\n/gu, "\n");
 }
 
-function anchors(lines: readonly string[], index: number, line: string) {
-  let prev: string | null = null;
-  for (let i = index - 1; i >= 0; i--) if (lines[i].trim() && lines[i] !== line) { prev = lines[i]; break; }
-  let next: string | null = null;
-  for (let i = index + 1; i < lines.length; i++) if (lines[i].trim() && lines[i] !== line) { next = lines[i]; break; }
-  return { prev, next };
-}
+type Skeleton = {
+  /** Anchor lines with the edges: gap g lies between full[g] and full[g + 1]. */
+  full: string[];
+  /** Line index of each anchor (-1 and the line count for the edges). */
+  fullIdx: number[];
+  /** Occurrences of the line in each gap. */
+  gaps: number[];
+  /** Line index right after each gap's last occurrence (or its upper anchor): where to insert. */
+  ends: number[];
+  /** Gap of each line index holding the line. */
+  gapOfIndex: Map<number, number>;
+};
 
-/**
- * Occurrences the server inserted and never removed itself, replaying its writes
- * in order. A removal by a later governed write releases the matching occurrence.
- */
-export function ownedOccurrences(writes: ReadonlyArray<{ operationId: string; beforeText: string; afterText: string }>,
-  isContent: (line: string) => boolean): Occurrence[] {
-  const owned: Occurrence[] = [];
-  for (const write of writes) {
-    const before = splitLines(write.beforeText);
-    const after = splitLines(write.afterText);
-    const pairs = lcsPairs(before, after);
-    if (!pairs) continue;
-    const keptBefore = new Set(pairs.map(([b]) => b));
-    const keptAfter = new Set(pairs.map(([, a]) => a));
-    before.forEach((line, index) => {
-      if (keptBefore.has(index) || !isContent(line)) return;
-      const slot = anchors(before, index, line);
-      let at = owned.findIndex(o => o.line === line && o.prev === slot.prev && o.next === slot.next);
-      if (at < 0) at = owned.findIndex(o => o.line === line);
-      if (at >= 0) owned.splice(at, 1);
-    });
-    after.forEach((line, index) => {
-      if (keptAfter.has(index) || !isContent(line)) return;
-      owned.push({ line, ...anchors(after, index, line), writeId: write.operationId });
-    });
+const cache = new Map<string, { lines: string[]; byLine: Map<string, Skeleton> }>();
+
+function entry(text: string) {
+  let e = cache.get(text);
+  if (!e) {
+    if (cache.size > 256) cache.clear();
+    e = { lines: splitLines(text), byLine: new Map() };
+    cache.set(text, e);
   }
-  return owned;
+  return e;
 }
 
-/** Occurrences of `line` between the anchors in `text`; undefined when the anchors are not there. */
-export function slotCount(text: string, occurrence: Pick<Occurrence, "line" | "prev" | "next">): number | undefined {
-  const lines = splitLines(text);
-  const starts = occurrence.prev === null ? [-1] : lines.flatMap((l, i) => (l === occurrence.prev ? [i] : []));
-  let best: number | undefined;
-  for (const start of starts) {
-    let count = 0;
-    let closed = occurrence.next === null;
-    for (let i = start + 1; i < lines.length; i++) {
-      if (occurrence.next !== null && lines[i] === occurrence.next) { closed = true; break; }
-      if (lines[i] === occurrence.line) count++;
+/** Lines of `text`, split once per text. */
+export function linesOf(text: string): string[] {
+  return entry(text).lines;
+}
+
+function skeleton(text: string, line: string): Skeleton {
+  const e = entry(text);
+  const hit = e.byLine.get(line);
+  if (hit) return hit;
+  const full = [BOF];
+  const fullIdx = [-1];
+  const gaps = [0];
+  const ends = [0];
+  const gapOfIndex = new Map<number, number>();
+  e.lines.forEach((l, i) => {
+    if (!l.trim()) return;
+    if (l === line) {
+      gaps[gaps.length - 1]++;
+      ends[ends.length - 1] = i + 1;
+      gapOfIndex.set(i, gaps.length - 1);
+      return;
     }
-    if (closed) best = Math.max(best ?? 0, count);
-  }
-  if (best !== undefined) return best;
-  // One neighbour changed: count the run of the line right after the upper anchor or right before
-  // the lower one. Only when neither anchor is left is the place unknown.
-  const run = (from: number, step: number) => {
-    let count = 0;
-    for (let i = from; i >= 0 && i < lines.length; i += step) {
-      if (!lines[i].trim()) continue;
-      if (lines[i] !== occurrence.line) break;
-      count++;
-    }
-    return count;
-  };
-  const after = occurrence.prev === null ? [] : lines.flatMap((l, i) => (l === occurrence.prev ? [run(i + 1, 1)] : []));
-  const before = occurrence.next === null ? [] : lines.flatMap((l, i) => (l === occurrence.next ? [run(i - 1, -1)] : []));
-  if (!after.length && !before.length) return undefined;
-  return Math.max(0, ...after, ...before);
-}
-
-export type MissingOccurrence = Occurrence & { count: number; need: number };
-
-/**
- * Owned occurrences no target holds at their place. When `strict`, a target
- * without the anchors never counts (another note of the folder must be a
- * renamed copy of this one to hold the line).
- */
-export function missingOccurrences(owned: readonly Occurrence[], targets: readonly string[], strict = false): MissingOccurrence[] {
-  const groups = new Map<string, Occurrence[]>();
-  for (const o of owned) {
-    const key = `${o.line}\u0000${o.prev}\u0000${o.next}`;
-    groups.set(key, [...(groups.get(key) ?? []), o]);
-  }
-  const textCounts = targets.map(text => {
-    const c = new Map<string, number>();
-    for (const line of splitLines(text)) c.set(line, (c.get(line) ?? 0) + 1);
-    return c;
+    full.push(l);
+    fullIdx.push(i);
+    gaps.push(0);
+    ends.push(i + 1);
   });
-  const out: MissingOccurrence[] = [];
-  for (const group of groups.values()) {
-    const first = group[0];
-    const need = group.length;
-    let have = 0;
-    targets.forEach((text, i) => {
-      // Anchors gone (a person rewrote the surroundings): fall back to the count in the whole text.
-      const anywhere = textCounts[i].get(first.line) ?? 0;
-      const slot = slotCount(text, first);
-      if (slot !== undefined) have = Math.max(have, Math.min(slot, need));
-      else if (!strict) have = Math.max(have, Math.min(anywhere, need));
-    });
-    if (have < need) out.push({ ...first, count: need - have, need });
+  full.push(EOF);
+  fullIdx.push(e.lines.length);
+  const sk = { full, fullIdx, gaps, ends, gapOfIndex };
+  e.byLine.set(line, sk);
+  return sk;
+}
+
+/**
+ * A place followed from text to text: the line indices of its two neighbours (-1 for the file start,
+ * the line count for the file end). Its occurrences are the copies of the line between them.
+ */
+export type Anchored = { line: string; up: number; down: number };
+
+export function anchorsOfGap(text: string, line: string, gap: number): Anchored {
+  const sk = skeleton(text, line);
+  return { line, up: sk.fullIdx[gap], down: sk.fullIdx[gap + 1] };
+}
+
+export function anchoredCount(text: string, a: Anchored): number {
+  const lines = linesOf(text);
+  let n = 0;
+  for (let i = a.up + 1; i < a.down; i++) if (lines[i] === a.line) n++;
+  return n;
+}
+
+const pairCache = new Map<string, Map<string, Map<number, number> | null>>();
+
+function alignment(from: string, to: string): Map<number, number> | null {
+  let byTo = pairCache.get(from);
+  if (!byTo) {
+    if (pairCache.size > 128) pairCache.clear();
+    byTo = new Map();
+    pairCache.set(from, byTo);
+  }
+  if (byTo.has(to)) return byTo.get(to)!;
+  const pairs = lcsPairs(linesOf(from), linesOf(to));
+  const map = pairs ? new Map(pairs) : null;
+  byTo.set(to, map);
+  return map;
+}
+
+const isAnchor = (l: string, line: string) => Boolean(l.trim()) && l !== line;
+
+/**
+ * The same place in `to`, by aligning `from` with `to` line by line: each neighbour that kept its line
+ * stays a neighbour. When one neighbour changed, the run right after (or before) the other is the place;
+ * when both changed, the place is found again by its neighbours in the server's bytes (`fallback`).
+ */
+export function mapAnchored(from: string, to: string, a: Anchored, fallback: Place): Anchored | undefined {
+  const fromLines = linesOf(from);
+  const toLines = linesOf(to);
+  const map = alignment(from, to);
+  const up = a.up < 0 ? -1 : map?.get(a.up);
+  const down = a.down >= fromLines.length ? toLines.length : map?.get(a.down);
+  if (up !== undefined && down !== undefined && up < down) return { line: a.line, up, down };
+  if (up !== undefined) {
+    let d = up + 1;
+    while (d < toLines.length && !isAnchor(toLines[d], a.line)) d++;
+    return { line: a.line, up, down: d };
+  }
+  if (down !== undefined) {
+    let u = down - 1;
+    while (u >= 0 && !isAnchor(toLines[u], a.line)) u--;
+    return { line: a.line, up: u, down };
+  }
+  if (!fallback.unique) return undefined;
+  const found = lookup(to, fallback);
+  if (!found.gaps.length) return undefined;
+  const g = found.gaps.reduce((best, x) => (found.sk.gaps[x] < found.sk.gaps[best] ? x : best), found.gaps[0]);
+  return anchorsOfGap(to, a.line, g);
+}
+
+const upAt = (sk: Skeleton, g: number, j: number) => (g - j >= 0 ? sk.full[g - j] : undefined);
+const downAt = (sk: Skeleton, g: number, j: number) => (g + 1 + j < sk.full.length ? sk.full[g + 1 + j] : undefined);
+
+function matching(sk: Skeleton, up: readonly string[], down: readonly string[]): number[] {
+  const out: number[] = [];
+  for (let g = 0; g < sk.gaps.length; g++) {
+    if (up.every((a, j) => upAt(sk, g, j) === a) && down.every((a, j) => downAt(sk, g, j) === a)) out.push(g);
   }
   return out;
 }
+
+/** The place of the line at `index` in `text`, with the fewest anchors that identify it. */
+export function placeAt(text: string, index: number): Place {
+  const line = linesOf(text)[index];
+  return placeOfGap(text, line, skeleton(text, line).gapOfIndex.get(index) ?? 0);
+}
+
+/** The place of a followed position in `text`. */
+export function placeOfAnchored(text: string, a: Anchored): Place {
+  const sk = skeleton(text, a.line);
+  const g = sk.fullIdx.findIndex(i => i >= a.down) - 1;
+  return placeOfGap(text, a.line, Math.max(0, g));
+}
+
+function placeOfGap(text: string, line: string, g: number): Place {
+  const sk = skeleton(text, line);
+  const up: string[] = [];
+  const down: string[] = [];
+  let candidates = sk.gaps.map((_, i) => i);
+  let upOnly = 0;
+  let downOnly = 0;
+  let upCandidates = candidates;
+  let downCandidates = candidates;
+  for (let k = 0; k < MAX_CONTEXT; k++) {
+    const a = upAt(sk, g, k);
+    const b = downAt(sk, g, k);
+    if (a === undefined && b === undefined) break;
+    if (a !== undefined) {
+      up.push(a);
+      upCandidates = upCandidates.filter(c => upAt(sk, c, k) === a);
+      if (!upOnly && upCandidates.length === 1) upOnly = up.length;
+    }
+    if (b !== undefined) {
+      down.push(b);
+      downCandidates = downCandidates.filter(c => downAt(sk, c, k) === b);
+      if (!downOnly && downCandidates.length === 1) downOnly = down.length;
+    }
+    candidates = candidates.filter(c => (a === undefined || upAt(sk, c, k) === a) && (b === undefined || downAt(sk, c, k) === b));
+    if (candidates.length === 1) return { line, up, down, upOnly, downOnly, unique: true };
+  }
+  return { line, up, down, upOnly, downOnly, unique: candidates.length === 1 };
+}
+
+function lookup(text: string, place: Place): { gaps: number[]; sk: Skeleton; exact: boolean; side?: number[][] } {
+  const sk = skeleton(text, place.line);
+  const exact = matching(sk, place.up, place.down);
+  if (exact.length) return { gaps: exact, sk, exact: true };
+  const side: number[][] = [];
+  if (place.upOnly) side.push(matching(sk, place.up.slice(0, place.upOnly), []));
+  if (place.downOnly) side.push(matching(sk, [], place.down.slice(0, place.downOnly)));
+  return { gaps: side.flat(), sk, exact: false, side: side.filter(s => s.length) };
+}
+
+/**
+ * Occurrences of the line at its place in `text`; undefined when the place is gone. Several matching
+ * gaps count the smallest. When the neighbours changed, the run right after the upper anchors or right
+ * before the lower ones counts (the larger of the two: a person may insert lines next to it).
+ */
+export function placeCount(text: string, place: Place): number | undefined {
+  const found = lookup(text, place);
+  if (found.exact) return Math.min(...found.gaps.map(g => found.sk.gaps[g]));
+  if (!found.side?.length) return undefined;
+  return Math.max(...found.side.map(gs => Math.min(...gs.map(g => found.sk.gaps[g]))));
+}
+
+/** Whether the exact neighbours of the place are still in `text`. */
+export function placeIntact(text: string, place: Place): boolean {
+  return lookup(text, place).exact;
+}
+
+/** Line index where an occurrence of the place belongs in `text`; undefined when the place is gone. */
+export function insertionIndex(text: string, place: Place): number | undefined {
+  const found = lookup(text, place);
+  if (!found.gaps.length) return undefined;
+  return found.sk.ends[found.gaps[0]];
+}
+
+export type InsertedPlace = { place: Place; gap: number; anchors: Anchored; inserted: number; held: number };
+
+/**
+ * Places where one governed write inserted content lines, with the number it inserted there and the
+ * number its result holds there. Undefined when the two texts are too different to align.
+ */
+export function insertedPlaces(beforeText: string, afterText: string, isContent: (line: string) => boolean): InsertedPlace[] | undefined {
+  const after = linesOf(afterText);
+  const map = alignment(beforeText, afterText);
+  if (!map) return undefined;
+  const kept = new Set(map.values());
+  const out: InsertedPlace[] = [];
+  after.forEach((line, index) => {
+    if (kept.has(index) || !isContent(line)) return;
+    const gap = skeleton(afterText, line).gapOfIndex.get(index) ?? 0;
+    const same = out.find(p => p.place.line === line && p.gap === gap);
+    if (same) { same.inserted++; return; }
+    out.push({ place: placeAt(afterText, index), gap, anchors: anchorsOfGap(afterText, line, gap), inserted: 1, held: skeleton(afterText, line).gaps[gap] });
+  });
+  return out;
+}
+
+/** Whether `place` (found in `text`) designates gap `gap` of that text for its line. */
+export function samePlace(text: string, place: Place, line: string, gap: number): boolean {
+  return place.line === line && matching(skeleton(text, line), place.up, place.down).includes(gap);
+}
+
+/** Occurrences of the line anywhere in `text`. */
+export function totalCount(text: string, line: string): number {
+  return skeleton(text, line).gaps.reduce((a, b) => a + b, 0);
+}
+
+export type MissingOccurrence = { line: string; place: Place; count: number; need: number; writeId: string };

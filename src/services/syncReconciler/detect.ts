@@ -16,7 +16,8 @@
  * already replayed adds nothing and is skipped.
  */
 import { counts, lineDistance, replayMerge, splitLines, merge3, type ReplayConflict } from "./merge3.js";
-import { missingOccurrences, normalizeText, ownedOccurrences, slotCount, type MissingOccurrence, type Occurrence } from "./serverContent.js";
+import { anchoredCount, insertedPlaces, insertionIndex, linesOf, mapAnchored, normalizeText, placeCount, placeIntact, placeOfAnchored,
+  totalCount, type Anchored, type MissingOccurrence, type Place } from "./serverContent.js";
 
 export type HistoryVersion = {
   uid: number;
@@ -50,7 +51,8 @@ export type FindingKind =
   | "conflict_copy_pending"
   | "server_content_missing"
   | "local_copy_diverged"
-  | "check_unverified";
+  | "check_unverified"
+  | "deleted_note_restored";
 
 export type Finding = {
   kind: FindingKind;
@@ -65,7 +67,7 @@ export type Finding = {
   revivedLines: string[];
   /** The history cannot settle this case; a person must look. */
   certainty?: "unknown" | "intent_unknown";
-  /** `digest`: the device had received the line, then changed it (shown in the daily summary, not as an alert). */
+  /** `digest`: the history proves a device had the line, then changed it (daily summary, not an alert). */
   severity?: "alert" | "digest";
   /** Why a check could not judge (check_unverified). */
   reason?: string;
@@ -260,7 +262,8 @@ export function detectOverwrites(original: DetectionInput): Detection {
       });
     });
   }
-  detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || f.kind === "check_unverified");
+  detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || f.kind === "check_unverified" ||
+    f.kind === "deleted_note_restored");
   return detection;
 }
 
@@ -283,10 +286,14 @@ function detectNormalized(input: DetectionInput): Detection {
     const content = (line: string) => Boolean(line.trim()) && line !== "---" && !isManaged(line);
     const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= head.ts + 1_000 &&
       (w.committedAtMs >= head.ts - input.deltaMs || !serverShas.has(w.afterSha256))).sort((a, b) => a.committedAtMs - b.committedAtMs);
-    const owned = ownedOccurrences(writes.map(w => ({ operationId: w.operationId, beforeText: w.beforeText!, afterText: w.afterText! })), content);
-    const missing = missingOccurrences(owned, input.siblingTexts ?? [], true);
     const byWrite = new Map<string, string[]>();
-    for (const m of missing) for (let i = 0; i < m.count; i++) byWrite.set(m.writeId, [...(byWrite.get(m.writeId) ?? []), m.line]);
+    for (const w of writes) {
+      for (const p of insertedPlaces(w.beforeText!, w.afterText!, content) ?? []) {
+        const need = placeCount(w.afterText!, p.place) ?? p.held;
+        const have = Math.max(0, ...(input.siblingTexts ?? []).map(t => placeCount(t, p.place) ?? 0));
+        for (let i = have; i < need && i - have < p.inserted; i++) byWrite.set(w.operationId, [...(byWrite.get(w.operationId) ?? []), p.place.line]);
+      }
+    }
     for (const [operationId, lines] of byWrite) {
       findings.push({ kind: "deleted_after_server_write", path: input.path, operationId, overwriterUid: head.uid,
         overwriterDevice: head.device, missingLines: lines, revivedLines: [], certainty: "unknown" });
@@ -626,7 +633,8 @@ function detectNormalized(input: DetectionInput): Detection {
     if (diverged.missingLines.length || diverged.revivedLines.length) findings.push(diverged);
   }
   const serverMissing: MissingOccurrence[] = [];
-  const watched = serverContentWatch(input, head, copies, isManaged, serverMissing, bases);
+  const watched = serverContentWatch(input, head, copies, isManaged, serverMissing);
+  findings.push(...restoredAfterDelete(input, group, isManaged));
   // Another reading of the same server line follows the server-content verdict: once the history proves a
   // person edited the line, that reading goes to the digest too. Anything else it cites stays an alert.
   const digestLines = new Set(watched.filter(f => f.severity === "digest").flatMap(f => f.missingLines));
@@ -642,129 +650,190 @@ function detectNormalized(input: DetectionInput): Detection {
 
 /**
  * Content written by the server is checked against the exact bytes of its own writes, not only
- * against the Sync history. Each occurrence a governed write inserted, and no later governed write
- * removed, must still be at its place (between the same neighbouring lines) in the head or a conflict
- * copy, so the same text written by a person elsewhere cannot hide its loss. A disappearance is
- * reported even when it may be deliberate (`intent_unknown`): one extra alert costs a click, a silent
- * loss breaks the promise. When the history proves a device had the line and its next version
- * changed it, the finding is a `digest` entry rather than an alert.
+ * against the Sync history. Every place where a governed write inserted a line is followed through
+ * the server's later writes: the next write must start from as many occurrences there as the previous
+ * one left (a governed write may change that count itself), and the head must hold as many as the
+ * last write left. A copy already present at that place counts in the expected number, so it cannot
+ * stand in for a lost one. An occurrence restored later at its place cancels the loss.
+ *
+ * A disappearance is reported even when it may be deliberate (`intent_unknown`): one extra alert costs
+ * a click, a silent loss breaks the promise. It goes to the digest only when the history proves a
+ * device had the line at its place and changed it: that device's very next version, with nothing
+ * uploaded in between, holds fewer. Content that survives only in a conflict copy is reported too, and
+ * a place that can no longer be identified is reported as not verifiable, never as present.
  */
 function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies: NonNullable<DetectionInput["conflictCopies"]>,
-  isManaged: (line: string) => boolean, missingOut: MissingOccurrence[], bases: Map<number, string | null>): Finding[] {
+  isManaged: (line: string) => boolean, missingOut: MissingOccurrence[]): Finding[] {
   // A write younger than the grace period may simply not be uploaded yet.
   const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= input.unpublishedBeforeMs)
     .sort((a, b) => a.committedAtMs - b.committedAtMs);
   if (!writes.length) return [];
   const content = (line: string) => Boolean(line.trim()) && line !== "---" && !isManaged(line);
-  const owned = ownedOccurrences(writes.map(w => ({ operationId: w.operationId, beforeText: w.beforeText!, afterText: w.afterText! })), content);
-  const targets = [head.text!, ...copies.flatMap(c => [c.localText, ...c.versions.filter(usable).slice(-1).map(v => v.text)])
-    .filter((t): t is string => t !== null)];
-  const missing = missingOccurrences(owned, targets);
-  missingOut.push(...missing);
   const servers = input.serverDevices;
   const versions = [...input.versions].sort((a, b) => a.uid - b.uid).filter(usable);
-  // A person edited the server line itself (completed or shortened it): a Sync merge drops or
-  // duplicates lines, it never produces such a variant.
-  const stem = (line: string) => line.replace(/[\s.!?…:;,]+$/u, "");
-  const edited = (text: string, line: string) => {
-    const core = stem(line);
-    if (core.length < 8) return false;
-    return splitLines(text).some(other => other !== line && other.trim().length > 0 &&
-      (other.startsWith(core) || (core.startsWith(stem(other)) && stem(other).length >= core.length * 0.6)));
+  const copyTexts = copies.flatMap(c => [c.localText, ...c.versions.filter(usable).slice(-1).map(v => v.text)])
+    .filter((t): t is string => t !== null);
+  const out: Finding[] = [];
+  const found = new Map<string, Finding>();
+  const finding = (writeId: string, key: string, init: () => Finding) => {
+    const id = `${writeId}\u0000${key}`;
+    let f = found.get(id);
+    if (!f) { f = init(); found.set(id, f); out.push(f); }
+    return f;
   };
-  const total = (text: string, line: string) => splitLines(text).filter(l => l === line).length;
-  // The history proves a person changed the occurrence, not Sync:
-  // - removed: a version of that device held it at its place and the very next version in the history,
-  //   from the same device (nothing received in between), has fewer there;
-  // - edited or moved: the version's own base (as the replay inferred it) held it at its place, and the
-  //   version holds an edited variant of it, or the same number of occurrences elsewhere.
-  const seenThenChanged = (m: MissingOccurrence) =>
-    versions.some((v, i) => !servers.has(v.device) && (slotCount(v.text!, m) ?? 0) > 0 && versions[i + 1]?.device === v.device &&
-      (slotCount(versions[i + 1].text!, m) ?? 0) < (slotCount(v.text!, m) ?? 0)) ||
-    versions.some(w => {
-      const base = bases.get(w.uid);
-      if (servers.has(w.device) || base == null) return false;
-      const had = slotCount(base, m) ?? 0;
-      return had > (slotCount(w.text!, m) ?? 0) && (edited(w.text!, m.line) || total(w.text!, m.line) >= total(base, m.line));
-    });
-  const out = new Map<string, Finding>();
-  for (const m of missing) {
-    const severity = seenThenChanged(m) ? "digest" : "alert";
-    const key = `${m.writeId}\u0000${severity}`;
-    let f = out.get(key);
-    if (!f) {
-      f = { kind: "server_content_missing", path: input.path, operationId: m.writeId, lostDevice: [...servers][0],
-        overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown", severity };
-      out.set(key, f);
+  const base = (operationId: string, extra: Partial<Finding>): Finding => ({ kind: "server_content_missing", path: input.path, operationId,
+    lostDevice: [...servers][0], overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [],
+    certainty: "intent_unknown", severity: "alert", ...extra });
+
+  // Each place where a write inserted a line is followed from text to text by its two neighbours:
+  // the result of a write, then the bytes the next write started from (others' changes), and so on to
+  // the head. Places of the same run merge.
+  type Tracked = { line: string; a: Anchored; place: Place; from: number; inserted: number; expected: number; held: number;
+    deficits: Array<{ writeId: string; n: number }>; released: boolean };
+  const tracked: Tracked[] = [];
+  const heal = (t: Tracked, n: number) => {
+    for (let d = t.deficits.length - 1; d >= 0 && n > 0; d--) {
+      const take = Math.min(n, t.deficits[d].n);
+      t.deficits[d].n -= take;
+      n -= take;
     }
-    for (let i = 0; i < m.count; i++) f.missingLines.push(m.line);
-  }
-  // Occurrences the server had at a place where others wrote the same text cannot be told apart. The
-  // server's own copy still proves a loss: between two of its writes, that place lost occurrences no
-  // governed write removed. It is reported as ambiguous (the lost occurrence may be a person's).
-  const reported = new Set(missing.map(m => `${m.line}\u0000${m.prev}\u0000${m.next}`));
-  const places = new Map<string, Occurrence>();
-  for (const o of owned) places.set(`${o.line}\u0000${o.prev}\u0000${o.next}`, o);
-  for (let i = 0; i + 1 < writes.length; i++) {
-    for (const [key, o] of places) {
-      if (reported.has(key)) continue;
-      const after = slotCount(writes[i].afterText!, o) ?? 0;
-      const next = slotCount(writes[i + 1].beforeText!, o);
-      if (next === undefined || after < 2 || next >= after) continue;
-      const fKey = `${writes[i].operationId}\u0000ambiguous`;
-      let f = out.get(fKey);
-      if (!f) {
-        f = { kind: "server_content_missing", path: input.path, operationId: writes[i].operationId, lostDevice: [...servers][0],
-          overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown",
-          severity: "alert", reason: "ambiguous_occurrence" };
-        out.set(fKey, f);
+  };
+  let cur: string | undefined;
+  writes.forEach((w, i) => {
+    for (const t of tracked) {
+      if (t.released || cur === undefined) continue;
+      // Others' changes between the previous result and the bytes this write started from.
+      const seenAt = mapAnchored(cur, w.beforeText!, t.a, t.place);
+      if (seenAt) {
+        const seen = anchoredCount(w.beforeText!, seenAt);
+        if (seen < t.expected) t.deficits.push({ writeId: writes[i - 1].operationId, n: t.expected - seen });
+        else if (seen > t.expected) heal(t, seen - t.expected);
+        t.expected = seen;
       }
-      for (let n = 0; n < after - next; n++) f.missingLines.push(o.line);
-      reported.add(key);
+      // This write's own change at that place is governed.
+      const next = seenAt ? mapAnchored(w.beforeText!, w.afterText!, seenAt, t.place) : mapAnchored(cur, w.afterText!, t.a, t.place);
+      if (!next) { t.released = true; continue; }
+      t.a = next;
+      t.expected = anchoredCount(w.afterText!, next);
+    }
+    const places = insertedPlaces(w.beforeText!, w.afterText!, content);
+    if (!places) {
+      finding(w.operationId, "unaligned", () => ({ kind: "check_unverified", path: input.path, operationId: w.operationId, missingLines: [],
+        revivedLines: [], certainty: "unknown", severity: "alert", reason: "write_too_large_to_align" }));
+    }
+    for (const p of places ?? []) {
+      const same = tracked.find(t => !t.released && t.line === p.place.line && t.a.up === p.anchors.up && t.a.down === p.anchors.down);
+      if (same) { same.inserted += p.inserted; continue; }
+      const expected = anchoredCount(w.afterText!, p.anchors);
+      tracked.push({ line: p.place.line, a: p.anchors, place: p.place, from: i, inserted: p.inserted, expected, held: expected,
+        deficits: [], released: false });
+    }
+    cur = w.afterText!;
+  });
+
+  const last = writes.at(-1)!;
+  for (const t of tracked) {
+    if (t.released) continue;
+    const line = t.line;
+    const first = writes[t.from];
+    // The place as the server last left it, for the repair and for reading other texts.
+    const place = placeOfAnchored(last.afterText!, t.a);
+    const inHeadAt = mapAnchored(last.afterText!, head.text!, t.a, place);
+    const inHead = inHeadAt ? anchoredCount(head.text!, inHeadAt) : undefined;
+    if (inHead === undefined) {
+      const anywhere = totalCount(head.text!, line);
+      if (anywhere >= t.expected && !t.deficits.some(d => d.n > 0)) {
+        finding(last.operationId, `place\u0000${line}`, () => ({ kind: "check_unverified", path: input.path, operationId: last.operationId,
+          missingLines: [], revivedLines: [], certainty: "unknown", severity: "alert", reason: "place_not_found" })).missingLines.push(line);
+        continue;
+      }
+      if (anywhere < t.expected) t.deficits.push({ writeId: last.operationId, n: t.expected - anywhere });
+    } else if (inHead < t.expected) t.deficits.push({ writeId: last.operationId, n: t.expected - inHead });
+    else heal(t, inHead - t.expected);
+    // A value the server itself set differently afterwards (same property or "key: value" line) is
+    // superseded by its own later write, not lost.
+    const key = valueKey(line);
+    if (key && !linesOf(last.afterText!).includes(line) && linesOf(last.afterText!).some(l => l !== line && valueKey(l) === key)) continue;
+    // Content kept only in a conflict copy is not lost, but nobody is told unless it is reported.
+    const open = t.deficits.reduce((n, d) => n + d.n, 0);
+    if (open && inHead !== undefined) {
+      const inCopy = Math.max(0, ...copyTexts.map(c => {
+        const at = mapAnchored(last.afterText!, c, t.a, place);
+        return (at ? anchoredCount(c, at) : 0) - inHead;
+      }));
+      let kept = Math.min(open, inCopy);
+      if (kept) {
+        const f = finding(last.operationId, `copy\u0000${line}`, () => base(last.operationId, { reason: "kept_in_conflict_copy" }));
+        for (let n = 0; n < kept; n++) f.missingLines.push(line);
+      }
+      for (let d = t.deficits.length - 1; d >= 0 && kept > 0; d--) {
+        const take = Math.min(kept, t.deficits[d].n);
+        t.deficits[d].n -= take;
+        kept -= take;
+      }
+    }
+    const lost = t.deficits.filter(d => d.n > 0);
+    if (!lost.length) continue;
+    const total = lost.reduce((n, d) => n + d.n, 0);
+    missingOut.push({ line, place, count: total, need: (inHead ?? 0) + total, writeId: lost[0].writeId });
+    // Proof that a person changed it: a device's version held the line at its place as the server left it,
+    // and that device's very next version, with nothing uploaded in between, holds fewer.
+    const proven = versions.some((v, i) => !servers.has(v.device) && v.ts >= first.committedAtMs && versions[i + 1]?.device === v.device &&
+      (placeCount(v.text!, place) ?? 0) >= t.held && (placeCount(versions[i + 1].text!, place) ?? 0) < (placeCount(v.text!, place) ?? 0));
+    // Other occurrences shared the place: the lost one may be a person's.
+    const shared = t.held > t.inserted;
+    for (const d of lost) {
+      const f = finding(d.writeId, `${proven ? "digest" : "alert"}\u0000${shared}`, () => base(d.writeId,
+        { severity: proven ? "digest" : "alert", ...(shared ? { reason: "ambiguous_occurrence" } : {}) }));
+      for (let n = 0; n < d.n; n++) f.missingLines.push(line);
     }
   }
-  for (const loss of mergedInsertions(writes, versions, servers, head.text!, targets.slice(1), [...places.entries()].filter(([key]) => !reported.has(key)))) {
-    const fKey = `${loss.writeId}\u0000ambiguous`;
-    let f = out.get(fKey);
-    if (!f) {
-      f = { kind: "server_content_missing", path: input.path, operationId: loss.writeId, lostDevice: [...servers][0],
-        overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown",
-        severity: "alert", reason: "ambiguous_occurrence" };
-      out.set(fKey, f);
-    }
+  const lastPlaces = tracked.filter(t => !t.released).map(t => placeOfAnchored(last.afterText!, t.a));
+  const reported = new Set(missingOut.map(m => m.line));
+  for (const loss of mergedInsertions(writes, versions, servers, head.text!, copyTexts, input.deltaMs,
+    lastPlaces.filter(p => !reported.has(p.line)))) {
+    const key = valueKey(loss.line);
+    const lastLines = linesOf(last.afterText!);
+    if (key && !lastLines.includes(loss.line) && lastLines.some(l => l !== loss.line && valueKey(l) === key)) continue;
+    const f = finding(loss.writeId, `merged\u0000${loss.reason}`, () => base(loss.writeId, { reason: loss.reason }));
     for (let n = 0; n < loss.count; n++) f.missingLines.push(loss.line);
-    reported.add(loss.key);
+    missingOut.push({ line: loss.line, place: loss.place, count: loss.count, need: (placeCount(head.text!, loss.place) ?? 0) + loss.count,
+      writeId: loss.writeId });
   }
-  return [...out.values()];
+  return out;
 }
 
 /**
  * A Sync merge keeps a single copy of the same line inserted at the same place by two writers. When
  * a server write meets a person's identical insertion, one of the two disappears, and no version shows
- * it. The server's journal still proves it, at the places where the server inserted that line:
+ * it. The server's journal and the history still show it, at the places where the server inserted it:
  * - the server copy merged a person's version before the next write (its bytes differ from the last
  *   write's result): that place must hold the last write's count plus what the person added since the
  *   bytes the server last synced;
  * - the server uploaded its result over a person's version it never received: the uploaded version
- *   must hold the server's count plus what the person added since those bytes.
+ *   must hold the server's count plus what the person added since those bytes;
+ * - a person's version uploaded within the window after the server's, from a device that uploaded
+ *   nothing since, changed the server line's neighbours there: reception is not proven, so the person
+ *   may have inserted the same line, and the place must hold both.
  * The bytes the server last synced are the base of the earliest write of an unbroken chain of writes
  * that started from the previous write's exact result, that previous result never uploaded as is.
  * The lost occurrence may be the person's or the server's (identical text at the same place). When only
  * the person inserted at that place, the shortfall counts unless a later version restored it.
  */
 function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], servers: ReadonlySet<string>, headText: string,
-  copyTexts: readonly string[],
-  places: Array<[string, Occurrence]>): Array<{ key: string; line: string; count: number; writeId: string }> {
+  copyTexts: readonly string[], deltaMs: number, places: Place[],
+): Array<{ line: string; place: Place; count: number; writeId: string; reason: string }> {
   if (!places.length) return [];
   const uploaded = (w: LedgerWrite) => versions.find(v => servers.has(v.device) && v.text === w.afterText);
   const people = versions.filter(v => !servers.has(v.device));
-  const count = (text: string, o: Occurrence) => slotCount(text, o) ?? 0;
-  const losses = new Map<string, { key: string; line: string; count: number; writeId: string }>();
+  const count = (text: string, p: Place) => placeCount(text, p) ?? 0;
+  const losses = new Map<string, { line: string; place: Place; count: number; writeId: string; reason: string }>();
   // Two readings of one write may see the same loss (keep the larger); different writes add up.
-  const record = (key: string, o: Occurrence, n: number, writeId: string) => {
-    const id = `${writeId}\u0000${key}`;
-    if (n > (losses.get(id)?.count ?? 0)) losses.set(id, { key, line: o.line, count: n, writeId });
+  const record = (p: Place, n: number, writeId: string, reason = "ambiguous_occurrence") => {
+    const id = `${writeId}\u0000${p.line}\u0000${p.up.join("\u0001")}\u0000${p.down.join("\u0001")}`;
+    if (n > (losses.get(id)?.count ?? 0)) losses.set(id, { line: p.line, place: p, count: n, writeId, reason });
   };
+  const kept = (p: Place, result: string) => Math.max(0, ...copyTexts.map(t => count(t, p) - count(result, p)));
   for (let k = 0; k < writes.length; k++) {
     const w = writes[k];
     const next = writes[k + 1];
@@ -773,28 +842,46 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     let j = k;
     while (j > 0 && writes[j].beforeText === writes[j - 1].afterText && !uploaded(writes[j - 1])) j--;
     const synced = writes[j].beforeText!;
+    const mine = (p: Place) => count(w.afterText!, p) - count(synced, p);
     // A person's version the server had not received: it adds occurrences to the synced bytes.
-    const added = (r: HistoryVersion, o: Occurrence) => Math.max(0, count(r.text!, o) - count(synced, o));
-    const lostAt = (o: Occurrence, r: HistoryVersion, result: string) => {
-      const mine = count(w.afterText!, o) - count(synced, o);
-      const theirs = added(r, o);
-      // An occurrence kept in a conflict copy is presented, not lost.
-      const kept = Math.max(0, ...copyTexts.map(t => count(t, o) - count(result, o)));
-      const lost = Math.min(theirs, count(w.afterText!, o) + theirs - count(result, o) - kept);
+    const added = (r: HistoryVersion, p: Place) => Math.max(0, count(r.text!, p) - count(synced, p));
+    const lostAt = (p: Place, r: HistoryVersion, result: string) => {
+      const theirs = added(r, p);
+      const lost = Math.min(theirs, count(w.afterText!, p) + theirs - count(result, p) - kept(p, result));
       if (lost <= 0) return 0;
       // Both inserted the line here: the merge kept one copy, at most the smaller insertion is lost.
-      if (mine > 0) return Math.min(mine, lost);
+      if (mine(p) > 0) return Math.min(mine(p), lost);
       // Only the person inserted here and the server's result replaced it: lost unless a later version
       // restored it (beyond what later server writes added at that place).
-      const later = writes.slice(k + 1).reduce((n, x) => n + Math.max(0, count(x.afterText!, o) - count(x.beforeText!, o)), 0);
-      return count(headText, o) - later >= count(result, o) + theirs ? 0 : lost;
+      const later = writes.slice(k + 1).reduce((n, x) => n + Math.max(0, count(x.afterText!, p) - count(x.beforeText!, p)), 0);
+      return count(headText, p) - later >= count(result, p) + theirs ? 0 : lost;
     };
     if (published) {
       const remote = people.filter(v => v.uid < published.uid && v.ts >= writes[j].committedAtMs).at(-1);
       if (remote) {
-        for (const [key, o] of places) {
-          const lost = lostAt(o, remote, published.text!);
-          if (lost > 0) record(key, o, lost, w.operationId);
+        for (const p of places) {
+          const lost = lostAt(p, remote, published.text!);
+          if (lost > 0) record(p, lost, w.operationId);
+        }
+      }
+      // A person's version right after the server's, from a device that uploaded nothing since: nothing
+      // proves it received the server's line. If it changed the neighbours of a place where the server
+      // inserted the line and holds no more of it than the server's version plus its own additions, an
+      // identical insertion may have collapsed.
+      const after = people.filter(v => v.uid > published.uid && v.ts <= published.ts + deltaMs &&
+        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid));
+      for (const v of after) {
+        const own = versions.filter(x => x.uid < published.uid && x.device === v.device).at(-1) ??
+          versions.filter(x => x.uid < published.uid && !servers.has(x.device)).at(-1);
+        if (!own) continue;
+        for (const p of places) {
+          if (mine(p) <= 0 || !placeIntact(published.text!, p) || placeIntact(v.text!, p)) continue;
+          const theirs = count(v.text!, p) - count(own.text!, p);
+          if (theirs <= 0) continue;
+          const want = count(published.text!, p) + theirs;
+          const have = count(headText, p) + kept(p, headText);
+          const lost = Math.min(mine(p), theirs, want - have);
+          if (lost > 0) record(p, lost, w.operationId, "reception_not_proven");
         }
       }
     }
@@ -806,15 +893,59 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       })() : undefined;
     if (!merged) continue;
     const remote = people.filter(v => v.ts <= merged.at && v.ts >= writes[j].committedAtMs && (!published || v.uid < published.uid) &&
-      places.every(([, o]) => count(v.text!, o) <= count(merged.text, o))).at(-1);
+      places.every(p => count(v.text!, p) <= count(merged.text, p))).at(-1);
     if (!remote) continue;
-    for (const [key, o] of places) {
-      const lost = lostAt(o, remote, merged.text);
-      if (lost > 0) record(key, o, lost, w.operationId);
+    for (const p of places) {
+      const lost = lostAt(p, remote, merged.text);
+      if (lost > 0) record(p, lost, w.operationId);
     }
   }
   return [...losses.values()];
 }
+
+/**
+ * A note deleted or renamed right after a server write can come back: the server's upload recreates
+ * the path. The person's intent (delete, rename) is undone silently, and a rename leaves a duplicate.
+ */
+function restoredAfterDelete(input: DetectionInput, group: HistoryVersion[], isManaged: (line: string) => boolean): Finding[] {
+  const keyLines = (text: string) => splitLines(text).filter(l => l.trim() && !isManaged(l));
+  const out: Finding[] = [];
+  const servers = input.serverDevices;
+  for (let i = 1; i < group.length; i++) {
+    const v = group[i];
+    if (!usable(v) || !servers.has(v.device) || !group[i - 1].deleted) continue;
+    const write = input.ledger.filter(w => w.committedAtMs <= v.ts && w.committedAtMs >= group[i - 1].ts - RESTORE_WINDOW_MS).at(-1);
+    if (!write) continue;
+    const duplicate = (input.siblingTexts ?? []).some(t => keyLines(t).join("\n") === keyLines(v.text!).join("\n"));
+    out.push({ kind: "deleted_note_restored", path: input.path, operationId: write.operationId, lostUid: group[i - 1].uid,
+      lostDevice: group[i - 1].device, overwriterUid: v.uid, overwriterDevice: v.device, missingLines: [], revivedLines: [],
+      certainty: "intent_unknown", severity: "digest", reason: duplicate ? "rename_left_duplicate" : "deletion_undone" });
+  }
+  // A rename whose deletion never reached Sync: the head is the server's upload right after its write,
+  // and another note of the folder holds a version of this one, server lines included.
+  const head = group.at(-1);
+  if (!out.length && head && usable(head) && servers.has(head.device) && input.siblingTexts?.length) {
+    const write = input.ledger.filter(w => w.afterText !== null && Math.abs(head.ts - w.committedAtMs) <= RESTORE_WINDOW_MS).at(-1);
+    const serverLines = new Set(input.ledger.flatMap(w => {
+      const before = new Set(splitLines(w.beforeText ?? ""));
+      return splitLines(w.afterText ?? "").filter(l => l.trim() && !isManaged(l) && !before.has(l));
+    }));
+    const recent = group.filter(v => usable(v) && write && Math.abs(v.ts - write.committedAtMs) <= RESTORE_WINDOW_MS)
+      .map(v => keyLines(v.text!).join("\n"));
+    const sibling = write && input.siblingTexts.find(t => {
+      const k = keyLines(t);
+      return k.some(l => serverLines.has(l)) && recent.includes(k.join("\n"));
+    });
+    if (write && sibling !== undefined) {
+      out.push({ kind: "deleted_note_restored", path: input.path, operationId: write.operationId, overwriterUid: head.uid,
+        overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown", severity: "digest",
+        reason: "rename_left_duplicate" });
+    }
+  }
+  return out;
+}
+
+const RESTORE_WINDOW_MS = 60_000;
 
 export type RepairProposal = {
   path: string;
@@ -860,7 +991,8 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
       insertionRuleUsed: false, unresolved: findings.length };
   }
   // Only server lines gone missing: the head is right otherwise, so restore them there.
-  const serverOnly = findings.every(f => f.kind === "server_content_missing" || f.kind === "check_unverified");
+  const serverOnly = findings.every(f => f.kind === "server_content_missing" || f.kind === "check_unverified" ||
+    f.kind === "deleted_note_restored");
   let text = serverOnly ? head.text : alignManaged(expected, head.text, isManaged);
   let extraUnresolved = 0;
   for (const extra of detection.extraMerges ?? []) {
@@ -893,15 +1025,14 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
       return true;
     }).join("\n");
   }
-  // Server occurrences lost at their place go back between their anchors.
+  // Server occurrences lost at their place go back there.
   for (const m of detection.serverMissing ?? []) {
     const lines = splitLines(text);
     // A proposal rebuilt by the replay may already hold the line elsewhere: do not add it twice.
     if (!serverOnly && !detection.repeatable?.has(m.line) && lines.includes(m.line)) continue;
-    const at = m.prev === null ? 0 : lines.indexOf(m.prev) + 1;
-    if (m.prev !== null && at === 0) { text = [...lines, ...Array(m.count).fill(m.line)].join("\n"); continue; }
-    const have = slotCount(text, m) ?? 0;
-    const add = Math.max(0, m.need - have);
+    const at = insertionIndex(text, m.place);
+    if (at === undefined) { text = [...lines, ...Array(m.count).fill(m.line)].join("\n"); continue; }
+    const add = Math.max(0, Math.min(m.count, m.need - (placeCount(text, m.place) ?? 0)));
     if (add) { lines.splice(at, 0, ...Array(add).fill(m.line)); text = lines.join("\n"); }
   }
   const unresolved = detection.conflicts.length + extraUnresolved;
