@@ -1,0 +1,54 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+// Run after npm run build in an isolated worktree. The compiled file is
+// restored byte-for-byte before moving on to the next assertion.
+const root = fileURLToPath(new URL("../", import.meta.url));
+
+const supervisor = "dist/services/operations/headlessWriteAuthority.js";
+const worker = "dist/services/operations/headlessWriteAuthorityWorker.js";
+const effect = "dist/services/operations/filesystemWriteEffect.js";
+const journal = "dist/services/operations/headlessOperationJournal.js";
+const cases = [
+  ["first-deadline-kills", supervisor, 'if (child.connected)', 'if (child.kill("SIGKILL"), child.connected)', /the first deadline never kills/u],
+  ["kill-without-before-image", supervisor, "forceDue && prepared && !result", "forceDue && !result", /force requires durable recovery data/u],
+  ["discard-late-result", supervisor, /let forceDue = false;[\s\S]*?result = incoming;/u, block => block.replace("let forceDue = false;", "let forceDue = false; let cancelled = false;").replace("if (child.connected)", "if (cancelled = true, child.connected)").replace("result = incoming;", "if (cancelled) return; result = incoming;"), /Check the operation journal before retrying/u],
+  ["no-lost-result-reconciliation", supervisor, "if (prepared) {", "if (false) {", /Check the operation journal before retrying/u],
+  ["allow-arbitrary-command", effect, 'if ((command.kind !== "replace"', 'if (command.kind === "arbitrary-handler") return { operationId: command.operationId, phase: "committed" }; if ((command.kind !== "replace"', /worker only accepts fixed commands/u],
+  ["no-before-image", effect, "tx.prepareWrite(row, image)", "tx.claim(row)", /reading 'relativePath'/u],
+  ["unverified-abandon", effect, "const verify = async (expected) => {", 'const verify = async (expected) => { if (command.kind === "recover") return;', /Missing expected rejection/u],
+  ["orphan-stage", effect, "await clearStage(stage);", "await Promise.resolve();", /cooperation cleans the staged file/u],
+  ["grow-over-eight-mib", journal, "PRAGMA max_page_count = ${maximumPages};", "PRAGMA busy_timeout = 5000;", /journal growth must stop at 8 MiB/u],
+  ["overdue-reported-as-busy", worker, "if (Date.now() >= owner.until)", "if (false)", /headless vault lock is busy/u],
+  ["accept-hard-linked-lock", worker, "entry.nlink !== 1", "false", /lock is not an ordinary file/u],
+];
+const selected = cases.filter(([name]) => process.argv.length <= 2 || process.argv.slice(2).includes(name));
+if (!selected.length) throw new Error("No matching mutation");
+let killed = 0;
+for (const [name, file, before, after, expected, focus] of selected) {
+  const target = path.join(root, file);
+  const bytes = readFileSync(target);
+  const original = bytes.toString("utf8");
+  const changed = original.replace(before, after);
+  if (changed === original) throw new Error("Mutation anchor missing for " + name);
+  let result;
+  try {
+    writeFileSync(target, changed, "utf8");
+    const args = ["scripts/test-headless-filesystem-authority.mjs"];
+    if (focus) args.push(focus);
+    result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 180_000 });
+  } finally {
+    writeFileSync(target, bytes);
+  }
+  const output = (result.stdout ?? "") + "\n" + (result.stderr ?? "");
+  if (!result.error && result.status !== null && result.status !== 0 && expected.test(output)) {
+    console.log("KILLED " + name);
+    killed++;
+  } else {
+    console.error("UNPROVEN " + name + "\n" + (result.error ?? "") + "\n" + output.slice(-3500));
+  }
+}
+console.log(killed + "/" + selected.length + " mutations killed");
+process.exitCode = killed === selected.length ? 0 : 1;

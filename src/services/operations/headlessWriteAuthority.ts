@@ -1,9 +1,10 @@
-import { fork } from "node:child_process";
+import { fork, type ChildProcess } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
 
@@ -42,76 +43,112 @@ export function filesystemLockDirectory(root: string, binding: string, sharedSta
 }
 
 export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
+export type FilesystemWriteCommand =
+  | { kind: "replace"; operationId: string; relativePath: string; expectedBefore: string; bytes: Uint8Array }
+  | { kind: "recover"; operationId: string; expectedCurrent: string; disposition: "abandon" | "finish" };
+export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" };
 export type FilesystemWriteWorkerRequest = {
-  module: string;
-  input: unknown;
+  command: FilesystemWriteCommand;
   context: FilesystemWriteWorkerContext;
   lockDirectory: string;
   waitMs: number;
+  holdMs: number;
 };
 export type FilesystemWriteWorkerMessage =
   | { kind: "locked" }
-  | { kind: "ok"; value: unknown }
+  | { kind: "prepared" }
+  | { kind: "ok"; value: FilesystemWriteResult }
   | { kind: "failure"; code: BaseErrorCode; message: string; details?: Record<string, unknown> };
 
 const MAX_HOLD_MS = 60_000;
 
-class VaultWriteLock {
-  constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "module" | "input" | "waitMs">) {}
+export function overdue() {
+  return new McpError(BaseErrorCode.CONFLICT, "The current filesystem write exceeded its cooperative deadline. Check operation status before attempting another write.",
+    { reasonCode: "headless_vault_lock_overdue", retryable: false });
+}
 
-  /** Trusted handlers run in an owned process and perform effects there. The
-   * kernel lock stays held until the handler finishes or its process exits. */
-  run<T>(handler: URL, input: unknown, { waitMs = 15_000, holdMs = MAX_HOLD_MS } = {}): Promise<T> {
+class VaultWriteLock {
+  constructor(private readonly request: Omit<FilesystemWriteWorkerRequest, "command" | "waitMs" | "holdMs">) {}
+
+  run(command: FilesystemWriteCommand, options: { waitMs?: number; holdMs?: number; forceAfterMs?: number } = {}): Promise<FilesystemWriteResult> {
+    const { waitMs = 15_000, holdMs = MAX_HOLD_MS, forceAfterMs } = options;
     if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 15_000
-      || !Number.isSafeInteger(holdMs) || holdMs < 1 || holdMs > MAX_HOLD_MS) {
+      || !Number.isSafeInteger(holdMs) || holdMs < 1 || holdMs > MAX_HOLD_MS
+      || (forceAfterMs !== undefined && (!Number.isSafeInteger(forceAfterMs) || forceAfterMs <= holdMs || forceAfterMs > 30 * 60_000))) {
       return Promise.reject(new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write lock deadline."));
     }
-    const request: FilesystemWriteWorkerRequest = { ...this.request, module: handler.href, input, waitMs };
-    return new Promise<T>((resolve, reject) => {
-      const child = fork(fileURLToPath(new URL("./headlessWriteAuthorityWorker.js", import.meta.url)), [], {
-        execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced",
-      });
-      let result: Exclude<FilesystemWriteWorkerMessage, { kind: "locked" }> | undefined;
-      let expired = false;
-      const expire = () => {
-        expired = true;
-        child.kill("SIGKILL");
-      };
-      let deadline = setTimeout(expire, waitMs + 10_000);
-      child.on("message", (incoming: FilesystemWriteWorkerMessage) => {
-        if (expired) return;
-        if (incoming.kind === "locked") {
-          clearTimeout(deadline);
-          deadline = setTimeout(expire, holdMs);
-        } else {
-          result = incoming;
-        }
-      });
-      // close follows exit, or a spawn failure where no process was created.
-      child.on("error", () => {});
-      child.once("close", () => {
-        clearTimeout(deadline);
-        if (expired) {
-          reject(new McpError(BaseErrorCode.TIMEOUT, "The filesystem write worker exceeded its deadline. Consult the operation journal before retrying.",
-            { reasonCode: "headless_vault_lock_expired", retryable: false }));
-        } else if (result?.kind === "ok") {
-          resolve(result.value as T);
-        } else if (result?.kind === "failure") {
-          reject(new McpError(result.code, result.message, result.details));
-        } else {
-          reject(new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem write worker stopped. Consult the operation journal before retrying.",
-            { reasonCode: "headless_vault_lock_worker_stopped", retryable: false }));
-        }
-      });
-      child.send(request, error => { if (error) child.kill("SIGKILL"); });
+    const request = { ...this.request, command, waitMs, holdMs };
+    const child = fork(fileURLToPath(new URL("./headlessWriteAuthorityWorker.js", import.meta.url)), [], {
+      execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced",
     });
+    return superviseFilesystemWrite(child, request, forceAfterMs);
   }
+}
+
+/** Internal supervisor, separated from process creation so IPC ordering can be tested. */
+export function superviseFilesystemWrite(
+  child: ChildProcess, request: FilesystemWriteWorkerRequest, forceAfterMs?: number,
+): Promise<FilesystemWriteResult> {
+  return new Promise((resolve, reject) => {
+    let result: Extract<FilesystemWriteWorkerMessage, { kind: "ok" | "failure" }> | undefined;
+    let cooperativeTimer: ReturnType<typeof setTimeout>;
+    let forceTimer: ReturnType<typeof setTimeout>;
+    let forceDue = false;
+    let prepared = false;
+    const forceIfRecoverable = () => {
+      if (forceDue && prepared && !result) child.kill("SIGKILL");
+    };
+    child.on("message", (incoming: FilesystemWriteWorkerMessage) => {
+      if (incoming.kind === "locked") {
+        cooperativeTimer = setTimeout(() => {
+          if (child.connected) child.send({ kind: "cancel" }, () => {});
+        }, request.holdMs);
+        if (forceAfterMs !== undefined) {
+          forceTimer = setTimeout(() => { forceDue = true; forceIfRecoverable(); }, forceAfterMs);
+        }
+      } else if (incoming.kind === "prepared") {
+        prepared = true;
+        forceIfRecoverable();
+      } else {
+        result = incoming;
+        clearTimeout(cooperativeTimer);
+        clearTimeout(forceTimer);
+      }
+    });
+    child.on("error", () => {});
+    child.once("close", () => {
+      clearTimeout(cooperativeTimer);
+      clearTimeout(forceTimer);
+      if (result?.kind === "ok") {
+        resolve(result.value);
+      } else if (result?.kind === "failure") {
+        reject(new McpError(result.code, result.message, result.details));
+      } else {
+        // A worker can exit after the durable commit but before the IPC result.
+        try {
+          if (prepared) {
+            const row = new HeadlessOperationJournal(request.context).transaction(tx => tx.read(request.command.operationId));
+            if (row?.phase === "committed" || row?.phase === "abandoned") {
+              resolve({ operationId: row.id, phase: row.phase });
+              return;
+            }
+          }
+        } catch { /* The public result below explicitly requires reconciliation. */ }
+        reject(new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem write worker stopped. Check the operation journal before retrying.",
+          { reasonCode: "headless_vault_lock_worker_stopped", retryable: false }));
+      }
+    });
+    child.send(request, () => {});
+  });
 }
 
 /** Construction reads identity only. All profiles must use the same local
  * authority directory for a physical vault, even with separate profile state. */
 export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory()) {
   const root = realpathSync.native(vaultRoot);
+  if (process.platform === "linux" && /microsoft|wsl/iu.test(os.release()) && /^\/mnt\/[a-z](?:\/|$)/iu.test(root)) {
+    throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Filesystem write authority cannot coordinate Windows-mounted vaults from WSL.");
+  }
   const binding = vaultIdentity(root);
   const journal = filesystemJournalPath(root, path.join(sharedStateDirectory, binding + ".sqlite"));
   const lockDirectory = filesystemLockDirectory(root, binding, sharedStateDirectory);

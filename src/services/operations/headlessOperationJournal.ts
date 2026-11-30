@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -8,6 +8,8 @@ import { headlessRelocationHistoryTriggers, headlessWriteHistorySchema } from ".
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const DIGEST = /^[a-f0-9]{64}$/u;
+export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
+export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
 
@@ -26,7 +28,7 @@ export type HeadlessRow = {
 export class HeadlessOperationJournal {
   constructor(private readonly authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">) {}
 
-  transaction<R>(work: (tx: HeadlessJournalTransaction) => R): R {
+  transaction<R>(work: (tx: HeadlessJournalTransaction) => R, withRecovery = false): R {
     const { root, journal, binding } = this.authority;
     if (filesystemJournalPath(root, journal) !== journal) {
       throw new McpError(BaseErrorCode.CONFLICT, "The headless operation journal path changed.");
@@ -49,7 +51,30 @@ export class HeadlessOperationJournal {
       const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
       const maximumPages = Math.floor(MAX_JOURNAL_BYTES / pageSize);
       if (Number(db.prepare("PRAGMA page_count").get()?.page_count) > maximumPages) throw journalFull();
-      db.exec(`PRAGMA max_page_count = ${maximumPages}; BEGIN IMMEDIATE;`);
+      db.exec(`PRAGMA max_page_count = ${maximumPages};`);
+      if (withRecovery) {
+        const directory = path.join(path.dirname(journal), "recovery", binding);
+        const requested = path.join(directory, "images.sqlite");
+        const invalidRecoveryPath = () => new McpError(BaseErrorCode.CONFLICT, "The private before-write journal path changed or is not private.");
+        if (filesystemJournalPath(root, requested) !== requested) throw invalidRecoveryPath();
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        if (filesystemJournalPath(root, requested) !== requested
+          || (process.platform !== "win32" && (lstatSync(directory).mode & 0o077) !== 0)) throw invalidRecoveryPath();
+        const entry = lstatSync(requested, { throwIfNoEntry: false });
+        if (entry && (!entry.isFile() || entry.nlink !== 1
+          || (process.platform !== "win32" && (entry.mode & 0o077) !== 0))) throw invalidRecoveryPath();
+        if (!entry) closeSync(openSync(requested, "wx", 0o600));
+        // SQLite atomically commits across attached databases in rollback-journal mode.
+        db.prepare("ATTACH DATABASE ? AS recovery").run(requested);
+        if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete"
+          || db.prepare("PRAGMA recovery.journal_mode").get()?.journal_mode !== "delete") {
+          throw new McpError(BaseErrorCode.CONFLICT, "Headless recovery requires SQLite rollback-journal mode.");
+        }
+        const recoveryPageSize = Number(db.prepare("PRAGMA recovery.page_size").get()?.page_size);
+        db.exec(`PRAGMA recovery.synchronous = FULL; PRAGMA recovery.secure_delete = ON;
+          PRAGMA recovery.max_page_count = ${Math.floor(5 * 1024 * 1024 / recoveryPageSize)};`);
+      }
+      db.exec("BEGIN IMMEDIATE");
       try {
         db.exec(`
         CREATE TABLE IF NOT EXISTS headless_operation_journal_identity (
@@ -69,8 +94,8 @@ export class HeadlessOperationJournal {
         CREATE TABLE IF NOT EXISTS headless_file_reservations (
           binding TEXT PRIMARY KEY, operation_id TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS headless_file_attempts (
-          id TEXT PRIMARY KEY, pid INTEGER NOT NULL, token TEXT NOT NULL
+        CREATE TABLE IF NOT EXISTS headless_file_settlement_reserve (
+          id TEXT PRIMARY KEY, padding BLOB NOT NULL
         );
         CREATE TABLE IF NOT EXISTS headless_file_publications (
           id TEXT PRIMARY KEY
@@ -88,6 +113,12 @@ export class HeadlessOperationJournal {
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
+        `);
+        if (withRecovery) db.exec(`
+          CREATE TABLE IF NOT EXISTS recovery.before_write (
+            id TEXT PRIMARY KEY, relativePath TEXT NOT NULL, stageName TEXT NOT NULL,
+            before BLOB NOT NULL, after BLOB NOT NULL, mode INTEGER NOT NULL
+          );
         `);
         const tx = new HeadlessJournalTransaction(db, binding);
         tx.prune(Date.now());
@@ -119,7 +150,6 @@ class HeadlessJournalTransaction {
       SELECT id FROM headless_file_operations AS operations
       WHERE phase IN ('committed', 'conflict', 'rejected', 'abandoned') AND updated_at < ?
         AND NOT EXISTS (SELECT 1 FROM headless_file_reservations WHERE operation_id = operations.id)
-        AND NOT EXISTS (SELECT 1 FROM headless_file_attempts WHERE id = operations.id)
     `).run(new Date(now - RETENTION_MS).toISOString());
     for (const table of ["headless_file_reasons", "headless_file_postflight", "headless_file_publications", "headless_file_operations"]) {
       this.db.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM expired_operation_ids)`);
@@ -173,21 +203,26 @@ class HeadlessJournalTransaction {
     return this.db.prepare("SELECT verified FROM headless_file_postflight WHERE id = ?").get(id)?.verified === 1;
   }
 
-  active(id: string): boolean {
-    const owner = this.db.prepare("SELECT pid FROM headless_file_attempts WHERE id = ?").get(id);
-    if (!owner) return false;
-    try { process.kill(owner.pid as number, 0); return true; }
-    catch (error) { return (error as NodeJS.ErrnoException)?.code !== "ESRCH"; }
+  beforeWrite(id: string): BeforeWrite | undefined {
+    return this.db.prepare("SELECT * FROM recovery.before_write WHERE id=?").get(id) as BeforeWrite | undefined;
   }
 
-  beginAttempt(id: string, token: string): boolean {
-    if (this.read(id)?.phase !== "applying" || this.active(id)) return false;
-    this.db.prepare("INSERT OR REPLACE INTO headless_file_attempts VALUES (?, ?, ?)").run(id, process.pid, token);
-    return true;
+  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
+    if (image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Headless recovery supports at most 2 MiB per file image.");
+    }
+    const reserved = this.claim(row);
+    this.db.prepare("INSERT INTO headless_file_settlement_reserve VALUES (?, zeroblob(65536))").run(row.id);
+    this.db.prepare("INSERT INTO recovery.before_write VALUES (?, ?, ?, ?, ?, ?)")
+      .run(row.id, image.relativePath, image.stageName, image.before, image.after, image.mode);
+    return reserved;
   }
 
-  endAttempt(id: string, token: string): void {
-    this.db.prepare("DELETE FROM headless_file_attempts WHERE id = ? AND token = ?").run(id, token);
+  finishWrite(row: HeadlessRow, phase: "committed" | "abandoned"): HeadlessRow {
+    this.db.prepare("DELETE FROM headless_file_settlement_reserve WHERE id=?").run(row.id);
+    const result = this.settle(row, phase);
+    this.db.prepare("DELETE FROM recovery.before_write WHERE id=?").run(row.id);
+    return result;
   }
 
   ensureVaultAvailable(): void {
