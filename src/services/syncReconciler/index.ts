@@ -2,24 +2,26 @@ import path from "node:path";
 import { config } from "../../config/index.js";
 import { logger, requestContextService } from "../../utils/index.js";
 import { AdapterHistorySource } from "./historyClient.js";
-import { SyncReconcilerLedger, type OperationReconciliation } from "./ledger.js";
+import { SyncReconcilerLedger } from "./ledger.js";
 import { SyncReconciler, type SyncReconcilerStatus } from "./reconciler.js";
+import { activeSyncReconciler, setActiveSyncReconciler } from "./registry.js";
 
 export { SyncReconciler } from "./reconciler.js";
 export type { OperationReconciliation } from "./ledger.js";
+export { activeSyncReconciler, operationReconciliation } from "./registry.js";
 
 export type SyncReconcilerPublicStatus =
   | { enabled: false }
   | { enabled: true; state: "misconfigured"; missing: string[] }
   | (SyncReconcilerStatus & { state: "running" });
 
-let active: SyncReconciler | undefined;
 let misconfigured: string[] | undefined;
 
 /** Start the reconciler for a headless vault when it is configured. */
 export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: string): SyncReconciler | undefined {
   const settings = config.syncReconciler;
-  if (!settings.enabled || active) return active;
+  const running = activeSyncReconciler();
+  if (!settings.enabled || running) return running;
   const missing = [
     ...(settings.obCli ? [] : ["MCP_SYNC_RECONCILER_OB_CLI"]),
     ...(settings.readerPath ? [] : ["MCP_SYNC_RECONCILER_READER_PATH"]),
@@ -39,7 +41,7 @@ export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: stri
     logger.warning("Sync reconciler disabled by its configuration.", requestContextService.createRequestContext({ operation: "SyncReconcilerStart", missing }));
     return undefined;
   }
-  active = new SyncReconciler({
+  const active = new SyncReconciler({
     vaultRoot,
     ledger: new SyncReconcilerLedger(`${journalPath}.sync-reconciler.sqlite`),
     history: new AdapterHistorySource({
@@ -51,6 +53,7 @@ export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: stri
     watchMs: settings.watchHours * 3_600_000,
     ...(settings.scheduleSeconds ? { scheduleMs: settings.scheduleSeconds.map(seconds => seconds * 1000) } : {}),
   });
+  setActiveSyncReconciler(active);
   active.start();
   return active;
 }
@@ -61,16 +64,9 @@ function readerEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(keep.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
 }
 
-export function activeSyncReconciler(): SyncReconciler | undefined {
-  return active;
-}
-
 export function syncReconcilerStatus(): SyncReconcilerPublicStatus {
+  const active = activeSyncReconciler();
   if (active) return { ...active.status(), state: "running" };
   if (misconfigured) return { enabled: true, state: "misconfigured", missing: misconfigured };
   return { enabled: false };
-}
-
-export function operationReconciliation(operationId: string): OperationReconciliation | undefined {
-  try { return active?.operation(operationId); } catch { return undefined; }
 }

@@ -34,7 +34,7 @@ import {
   type ObsidianNoteReplacePlan,
   type ObsidianNoteReplaceProjection,
 } from "./obsidianNoteReplaceJournal.js";
-import { operationReconciliation } from "../syncReconciler/index.js";
+import { operationReconciliation } from "../syncReconciler/registry.js";
 import {
   resolveModifiedTimeSettlement,
   type ModifiedTimeSettlementEvidence,
