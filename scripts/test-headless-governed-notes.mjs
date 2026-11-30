@@ -862,7 +862,29 @@ async function integration() {
   }
 }
 
+async function checkThreeWayEffects() {
+  const { evaluateEffect } = await import("../dist/services/operations/upstreamWriteEffect.js");
+  const check = (before, written, current, expected) => {
+    const image = { before, written, beforeHash: before === null ? undefined : sha256(before),
+      afterHash: sha256(written), managedKeys: "[]" };
+    assert.equal(evaluateEffect(image, sha256(current), current), expected);
+  };
+  check("Above.\nBelow.\n", "Above.\nServer line.\nBelow.\n",
+    "Above.\nServer line, edited.\nBelow.\n", "modified");
+  check("Above.\nBelow.\n", "Above.\nServer line.\nBelow.\n",
+    "Above.\nBelow.\nServer line.\n", "present");
+  check("Above.\nBelow.\n", "Above.\n* Server item.\nBelow.\n",
+    "Above.\n- Server item.\nBelow.\n", "present");
+  check("Body.\n", "Server body.\n", "Body, edited by the phone.\nPhone line.\n", "reverted");
+  check(null, "Meet on Monday at ten.\n", "Meet on Monday at eleven.\n", "modified");
+  check(null, "---\nstatus: active\nclient: Example\n---\n\nFill in notes.\n",
+    "---\nstatus: idle\n---\n\nFill in notes.\n", "degraded");
+  const callout = "> [!info] Context\n> Fill in context.\n\n";
+  check(null, callout + "Server decision: ship.\n", callout + "Peer decision: wait.\n", "reverted");
+}
+
 async function checkUpstreamDurability() {
+  await checkThreeWayEffects();
   const root = await mkdtemp(path.join(os.tmpdir(), "optimike-upstream-durability-"));
   const vault = path.join(root, "vault");
   const heartbeat = path.join(root, "heartbeat.json");
@@ -1096,21 +1118,23 @@ async function checkUpstreamDurability() {
       const disk = path.join(vault, name);
       await writeFile(disk, base);
       for (let j = 0; j < count; j++) {
-        affected.push(await replace(name, anchor, `PATCH-M-0${j + 3}-${i}\n${anchor}`, `race-${i}-${j}`));
+        const receipt = await replace(name, anchor, `PATCH-M-0${j + 3}-${i}\n${anchor}`, `race-${i}-${j}`);
+        affected.push({ ...receipt, expected: j === 0 && i !== 1 ? "degraded_after_sync_pass" : "evicted_upstream" });
       }
       await writeFile(disk, i === 1 ? base : base.replace(anchor, `EDIT-C-03-${i}\n${anchor}`));
     }
-    const previousEvictions = runtime.upstreamDurabilitySummary().recentEvictions;
+    const beforeLoss = runtime.upstreamDurabilitySummary();
     now += 5;
     await publish("ok", now - 1, now);
     for (let batch = 0; batch < 5; batch++) await runtime.scanUpstreamDurability();
     for (const source of [...affected, negation, repeatedPhrase]) {
-      assert.equal((await patches.status(source.planRef)).durability, "evicted_upstream", source.target.logicalRef);
+      assert.equal((await patches.status(source.planRef)).durability, source.expected ?? "evicted_upstream", source.target.logicalRef);
     }
     assert.equal((await runtime.statusPublicDirectPlan(taskPlan.planRef)).durability, "evicted_upstream");
     assert.equal((await runtime.noteCreate.status(meeting.planRef)).durability, "evicted_upstream");
-    assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - previousEvictions, 13);
+    assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - beforeLoss.recentEvictions, 10);
 
+    assert.equal(runtime.upstreamDurabilitySummary().recentDegradations - beforeLoss.recentDegradations, 3);
     const evidence = new DatabaseSync(journalPath);
     try {
       // Seed ordinary history, then cross the real trim threshold through a
@@ -1126,10 +1150,33 @@ async function checkUpstreamDurability() {
       await replace(name, "Before rotation.", "After rotation.", "advance-image-rotation");
       const retained = evidence.prepare(`SELECT i.written FROM obsidian_upstream_images i
         JOIN obsidian_upstream_observations o USING (operation_id)
-        WHERE i.operation_id = ? AND o.status = 'evicted_upstream'`).get(affected[0].operationId);
-      assert.match(retained.written, /PATCH-M-03-0/);
-      assert.equal((await patches.status(affected[0].planRef)).durability, "evicted_upstream");
-      assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - previousEvictions, 13);
+        WHERE i.operation_id = ? AND o.status = 'evicted_upstream'`).get(affected[1].operationId);
+      assert.match(retained.written, /PATCH-M-04-0/);
+      assert.equal((await patches.status(affected[1].planRef)).durability, "evicted_upstream");
+      assert.equal(runtime.upstreamDurabilitySummary().recentEvictions - beforeLoss.recentEvictions, 10);
+      // Overflow only the recovery bytes. The older eviction remains visible.
+      const { MAX_RETAINED_EVICTION_IMAGES } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+      const seedEviction = evidence.prepare(`INSERT INTO obsidian_upstream_observations
+        (operation_id, checked_pass_at, status, present_passes, evicted_at) VALUES (?, ?, 'evicted_upstream', 0, ?)`);
+      evidence.exec("BEGIN IMMEDIATE");
+      for (let i = 0; i < MAX_RETAINED_EVICTION_IMAGES; i++) {
+        const id = `synthetic-eviction-${i}`;
+        insert.run(id, vaultBinding, at(now));
+        seedEviction.run(id, at(now), at(now));
+      }
+      evidence.exec("COMMIT");
+      const overflow = await replace(name, "After rotation.", "Overflow test.", "overflow-eviction");
+      await writeFile(path.join(vault, name), "After rotation.\n");
+      now += 5;
+      await publish("ok", now - 1, now);
+      for (let batch = 0; batch < 3; batch++) await runtime.scanUpstreamDurability();
+      assert.equal((await patches.status(overflow.planRef)).durability, "evicted_upstream");
+      const aged = await patches.status(affected[1].planRef);
+      assert.equal(aged.durability, "evicted_upstream");
+      assert.equal(aged.durabilityReason, "recovery_image_expired");
+      const archive = evidence.prepare(`SELECT count(*) AS count FROM obsidian_upstream_images i
+        JOIN obsidian_upstream_observations o USING(operation_id) WHERE o.evicted_at IS NOT NULL AND i.recovery_expired = 0`);
+      assert.equal(archive.get().count, MAX_RETAINED_EVICTION_IMAGES);
     } finally { evidence.close(); }
   } finally {
     runtime?.close();

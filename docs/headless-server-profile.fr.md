@@ -235,37 +235,46 @@ l’accord des copies et l’intégrité de la note exigeraient des vérificatio
 distinctes. Un auteur peut rétablir volontairement un texte ancien. Le contrôle
 consigne le retour observé sans l’attribuer à un appareil ni à Sync.
 
-Pour un remplacement, le contrôle compare les lignes Markdown modifiées dans
-leur contexte et les mots modifiés dans leur ligne. Une case cochée doit
-appartenir à la tâche visée et un mot inséré doit rester dans sa phrase.
-Les propriétés non gérées modifiées sont aussi suivies. Pour une création,
-le corps doit garder des lignes significatives écrites à la création. Les
-titres, lignes vides, séparateurs, commentaires et champs vides de modèle
-reconnus sont insuffisants. Le Markdown final ne révèle pas l’origine d’un
-paragraphe arbitraire issu d’un modèle. Un contexte déplacé ou répété peut
-rendre la comparaison ambiguë.
+Le contrôle rejoue le changement publié sur la copie observée à partir de
+trois versions. Il utilise la version scellée avant écriture, la version
+publiée et la copie actuelle. Il rapproche les éditions Markdown par lignes,
+puis éventuellement par mots à l’intérieur d’une ligne. Un rejeu qui laisse
+la zone intacte indique la présence de l’effet. Une fusion propre qui
+réintroduirait le changement indique sa perte. Un conflit renvoie `unknown`
+avec le motif `modified_by_other`, sans attribution à un appareil ni à une
+personne. Une perte partielle, un doublon ou deux insertions différentes au
+même emplacement peuvent donner une dégradation. Dans ce dernier cas, les
+trois versions ne suffisent pas à distinguer une édition humaine d’un envoi
+périmé.
 
-Les écritures scellées successives sont évaluées à partir de leurs versions de
-départ, même si une retouche humaine s’est intercalée. Chaque reçu peut ainsi
-signaler la perte de son effet lorsque la version reçue omet la chaîne. Une
-annulation gouvernée est identifiable. Les déplacements et mises à la
-corbeille relèvent d’un autre journal.
+Pour une création, la base est absente. Le contrôle compare les propriétés non
+gérées par clé et cherche les lignes de contenu distinctives ou une retouche
+reconnaissable. Les titres, séparateurs, champs vides et blocs de callout sont
+insuffisants pour établir la présence. Le Markdown ne révèle pas l’origine
+d’un paragraphe arbitraire de modèle. Pour les remplacements, les fins de
+ligne, les espaces en fin de ligne et les marqueurs de listes non ordonnées
+sont normalisés. Un paragraphe déplacé peut rester identifiable par son texte
+unique. La position d’un élément de liste peut compter.
 
-Un lot traite au plus huit opérations, cède la boucle entre les comparaisons,
-lit le heartbeat avant et après le lot et enregistre les métadonnées dans une
-seule transaction SQLite sur un thread dédié. Le contrôle limite à 256 Kio
-les images avant et publiée réunies, et à 256 Kio la note actuelle. Le
-dépassement d’un budget produit `unknown` avec un motif tel que
-`size_budget`, `diff_budget`, `frontmatter_budget` ou `lineage_budget`.
+Les écritures scellées successives utilisent leur version de départ, même
+après une retouche intermédiaire. Une annulation gouvernée est identifiable.
+Les déplacements et mises à la corbeille relèvent d’un autre journal.
+Un lot traite au plus huit opérations, lit le heartbeat avant et après le
+lot et délègue à un thread dédié la comparaison et la transaction SQLite
+des métadonnées. Le budget est de 256 Kio pour la paire d’images avant et
+publiée, et de 256 Kio pour la note actuelle. Un dépassement donne `unknown`
+avec un motif explicite.
 
-Le journal privé conserve au plus 512 images ordinaires et jusqu’à 128 Mio
-supplémentaires de contenu publié. Une éviction constatée et son contenu
-publié sont conservés hors plafond jusqu’à l’expiration normale du plan
-(30 jours après le commit par défaut). Les anciens reçus expérimentaux
-peuvent être dépourvus de preuve suivie. `/statusz` et `/readyz` exposent
-`upstreamDurability.recentEvictions`, `recentDegradations` et `windowSeconds`.
-Les compteurs portent sur les premières détections conservées des 24
-dernières heures.
+Le journal privé conserve au plus 512 images ordinaires, soit jusqu’à
+128 Mio de contenu publié supplémentaire. Les évictions constatées gardent
+leurs métadonnées hors plafond jusqu’à expiration normale du plan (30 jours
+après l’écriture par défaut). Les 2 048 évictions les plus récentes gardent
+leurs octets publiés, jusqu’à 512 Mio au total. Au-delà, les octets les plus
+anciens expirent. Le reçu garde le signal d’éviction et indique le motif
+`recovery_image_expired`. La requête de restauration exclut ces images.
+`/statusz` et `/readyz` exposent `upstreamDurability.recentEvictions`,
+`recentDegradations` et `windowSeconds` pour les premières détections
+conservées des dernières 24 heures.
 
 Pour restaurer, utilisez la [requête SQL en lecture seule](headless-server-profile.md#recover-an-evicted-edit)
 et comparez les images avant, publiée et actuelle. Réintégrez seulement

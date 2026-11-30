@@ -234,37 +234,44 @@ agreement between copies and note integrity would require separate checks. A
 human can intentionally restore old text. The monitor records the reversion
 without attributing it to a device or to Sync.
 
-For replacements, the monitor compares changed Markdown lines in their
-surrounding context and uses a bounded word comparison within edited lines.
-For example, a check mark must belong to the edited task line, and an inserted
-word must appear in its local sentence. Changed non-managed frontmatter
-properties are also tracked. For creations, the body must retain meaningful
-lines written at creation. Headings, blanks, rules, comments and known empty
-template placeholders cannot establish presence on their own. Arbitrary
-template prose is indistinguishable from authored prose in the finished Markdown.
-Repeated or moved context can make a comparison inconclusive.
+The comparison replays the published change on the observed copy using three
+versions: the sealed before image, the published image, and the current copy.
+It merges Markdown line edits against the same base and can retry an overlapping
+line at word granularity. If the replay leaves the affected region unchanged,
+the effect is present. A clean replay that would restore absent changes is
+evidence of reversion. An overlapping edit that cannot be reconciled returns
+`unknown` with reason `modified_by_other`. The reason describes the conflict
+without identifying an editor or device. Duplicated or partially retained edits
+and different insertions at the same position can report degradation. For
+example, the three versions cannot establish whether an unrelated insertion at
+the same position replaced a server line or came from a stale copy.
 
-Successive sealed writes are evaluated against their recorded before images,
-including when a human edited the note between them. This lets a later write
-that still carries the effect supersede its predecessor and lets each receipt
-report loss when a stale version omits the chain. A governed rollback is
-recorded as an explicit cancellation. Moves and trash use a separate journal.
+For creations, the base is absent. The monitor compares non-managed properties by
+key and checks for distinctive lines or recognizable edits to them. Headings,
+rules, empty placeholders, and callout blocks are insufficient body evidence.
+Markdown bytes do not carry the origin of arbitrary template prose. A matching
+creation can establish presence when substantive content or comparable properties
+remain. For replacements, line-ending, trailing-space and unordered-list marker
+formatting is normalized. A relocated paragraph may still be identified by its
+unique text. A moved list item can be ambiguous because position can matter.
 
-The monitor checks at most eight operations per batch, yields between
-comparisons, samples the heartbeat at the start and end of the batch, and
-persists small metadata rows in one SQLite transaction on a worker. Its limits
-include 256 KiB for the combined before and published images, 256 KiB for the
-current note and separate comparison budgets. Exceeding a limit produces
-`unknown` with a reason such as `size_budget`, `diff_budget`,
-`frontmatter_budget` or `lineage_budget`.
+Successive sealed writes use their recorded before images, including intervening
+edits. A governed rollback is identifiable as a cancellation. Moves and trash
+use a separate journal. The monitor checks at most eight operations per batch and
+samples the heartbeat before and after. A worker compares the versions and writes
+one metadata transaction per batch. The pair of before and published images and
+the current note each have a 256 KiB budget. Exceeding a budget produces
+`unknown` with a specific reason.
 
 The private journal keeps up to 512 ordinary tracked images, with up to
-128 MiB of additional published bytes. Once observed, an eviction and its
-published content are kept outside that limit until the plan's normal
-retention expires (30 days from commit by default). Older experimental
-receipts may have no tracked evidence. `/statusz` and `/readyz` report
-`upstreamDurability.recentEvictions`, `recentDegradations` and `windowSeconds`.
-The counts include retained first detections within the preceding 24 hours.
+128 MiB of additional published bytes. Confirmed evictions keep their metadata
+outside that limit until normal plan expiry (30 days from commit by default).
+The newest 2,048 eviction images keep their published bytes (up to 512 MiB).
+At capacity the oldest recovery bytes expire early. Their receipts and counters
+still show the eviction, with reason `recovery_image_expired`, and the recovery
+query excludes those images. `/statusz` and `/readyz` report
+`upstreamDurability.recentEvictions`, `recentDegradations` and `windowSeconds`
+for retained first detections within the preceding 24 hours.
 
 ### Recover an evicted edit
 
@@ -277,7 +284,8 @@ SELECT json_extract(p.payload_json, '$.filesystem.beforeContent') AS before_cont
 FROM obsidian_note_replace_plans p
 JOIN obsidian_upstream_images i USING (operation_id)
 JOIN obsidian_upstream_observations o USING (operation_id)
-WHERE p.operation_id = :operation_id AND o.status = 'evicted_upstream';
+WHERE p.operation_id = :operation_id AND o.status = 'evicted_upstream'
+  AND i.recovery_expired = 0;
 ```
 
 Read the current note and review the before, published, and current versions.

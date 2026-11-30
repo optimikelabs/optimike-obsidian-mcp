@@ -2,8 +2,8 @@ import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import type { readCompletedSyncPass } from "../upstreamSyncEvidence.js";
 import type { UpstreamDurabilitySummary } from "./contract.js";
-import { evaluateEffect, type Effect } from "./upstreamWriteEffect.js";
-import type { ObservationBatch, ObservationWrite } from "./upstreamWriteObservationWorker.js";
+import type { Effect } from "./upstreamWriteEffect.js";
+import type { ObservationRequest, ObservationReply, ObservationWrite } from "./upstreamWriteObservationWorker.js";
 import type { DurabilityImage, ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
 
 type Pull = NonNullable<Awaited<ReturnType<typeof readCompletedSyncPass>>>;
@@ -56,12 +56,13 @@ export class UpstreamWriteDurability {
           : result === "reverted" ? "evicted_upstream" : "unknown";
         const reason = result === "cancelled" ? "reverted_by_server"
           : current.content === undefined ? "path_missing"
+          : result === "modified" ? "modified_by_other"
           : result === "ambiguous" ? "effect_inconclusive" : undefined;
         rows.push({ id: image.operationId, status, reason });
       } catch (error) {
         const reason = error instanceof RangeError ? error.message
           : (error as { details?: { reasonCode?: string } })?.details?.reasonCode;
-        if (reason && ["size_budget", "diff_budget", "frontmatter_budget", "lineage_budget"].includes(reason)) {
+        if (reason && ["size_budget", "diff_budget", "frontmatter_budget", "invalid_frontmatter", "lineage_budget"].includes(reason)) {
           rows.push({ id: image.operationId, status: "unknown", reason });
         }
         // An inaccessible or racing read is retried without discarding the evidence.
@@ -70,40 +71,49 @@ export class UpstreamWriteDurability {
     if (this.closed || !rows.length) return;
     const after = await this.readPass();
     if (this.closed || after?.startedAt !== pass.startedAt || after?.completedAt !== pass.completedAt) return;
-    await this.persist({ pull: pass.completedAt, observedAt: new Date(this.now()).toISOString(), rows });
+    await this.request({ kind: "persist", pull: pass.completedAt, observedAt: new Date(this.now()).toISOString(), rows });
   }
 
-  private persist(batch: ObservationBatch): Promise<void> {
-    const worker = this.writer ??= new Worker(new URL("./upstreamWriteObservationWorker.js", import.meta.url),
-      { workerData: { databasePath: this.journal.databasePath },
-        execArgv: process.execArgv.filter(arg => !arg.startsWith("--input-type")) });
+  private request(batch: ObservationRequest): Promise<ObservationReply & { ok: true }> {
+    if (!this.writer) {
+      const worker = new Worker(new URL("./upstreamWriteObservationWorker.js", import.meta.url),
+        { workerData: { databasePath: this.journal.databasePath },
+          execArgv: process.execArgv.filter(arg => !arg.startsWith("--input-type")) });
+      // Worker errors are followed by exit, which clears the cached worker.
+      worker.on("error", () => {});
+      worker.once("exit", () => { if (this.writer === worker) this.writer = undefined; });
+      this.writer = worker;
+    }
+    const worker = this.writer;
     worker.ref();
     return new Promise((resolve, reject) => {
-      function finish(error?: Error) {
+      function finish(reply: ObservationReply) {
         worker.off("message", done);
         worker.off("exit", exited);
         worker.unref();
-        if (error) reject(error); else resolve();
+        if (reply.ok) resolve(reply);
+        else reject(reply.reason ? new RangeError(reply.reason) : new Error("The upstream observation worker failed."));
       }
-      const done = (ok: boolean) => finish(ok ? undefined : new Error("The upstream observation batch failed."));
-      const exited = () => {
-        if (this.writer === worker) this.writer = undefined;
-        finish(this.closed ? undefined : new Error("The upstream observation worker exited."));
-      };
-      // An error is followed by exit. Keep a listener while the idle worker exists.
-      if (worker.listenerCount("error") === 0) worker.on("error", () => {});
+      const done = (reply: ObservationReply) => finish(reply);
+      const exited = () => finish({ ok: this.closed });
       worker.once("message", done);
       worker.once("exit", exited);
       worker.postMessage(batch);
     });
   }
 
-  private connects(earlier: DurabilityImage, later: DurabilityImage): boolean {
-    return later.before !== null && evaluateEffect(earlier, later.beforeHash, later.before) === "present";
+  private async evaluate(image: DurabilityImage, sha256: string | undefined, content: string): Promise<Effect> {
+    if (sha256 === image.afterHash && image.before !== null) return "present";
+    if (sha256 === image.beforeHash) return "reverted";
+    return (await this.request({ kind: "evaluate", image, sha256, content })).effect ?? "ambiguous";
+  }
+
+  private async connects(earlier: DurabilityImage, later: DurabilityImage): Promise<boolean> {
+    return later.before !== null && await this.evaluate(earlier, later.beforeHash, later.before) === "present";
   }
 
   private async evaluateLineage(image: DurabilityImage, current: Observation): Promise<Effect | "cancelled"> {
-    const original = current.content === undefined ? "ambiguous" : evaluateEffect(image, current.sha256, current.content);
+    const original = current.content === undefined ? "ambiguous" : await this.evaluate(image, current.sha256, current.content);
     if (original === "present") return original;
     const later = this.journal.relatedFilesystemImages(this.binding, image, false);
     if (later.some(next => next.reverts === image.operationId)) return "cancelled";
@@ -115,9 +125,9 @@ export class UpstreamWriteDurability {
       await yieldEventLoop();
       if (this.closed) return "ambiguous";
       if (successor.reverts === latest.operationId) return "cancelled";
-      if (!this.connects(latest, successor)) continue;
+      if (!await this.connects(latest, successor)) continue;
       latest = successor;
-      const result = evaluateEffect(latest, current.sha256, current.content);
+      const result = await this.evaluate(latest, current.sha256, current.content);
       if (result === "present" || result === "degraded") return result;
       sawReversion ||= result === "reverted";
     }
@@ -131,10 +141,10 @@ export class UpstreamWriteDurability {
     for (const predecessor of earlier) {
       await yieldEventLoop();
       if (this.closed) return "ambiguous";
-      if (!this.connects(predecessor, earliest)) continue;
+      if (!await this.connects(predecessor, earliest)) continue;
       earliest = predecessor;
-      if (evaluateEffect(earliest, current.sha256, current.content) === "reverted") return "reverted";
+      if (await this.evaluate(earliest, current.sha256, current.content) === "reverted") return "reverted";
     }
-    return "ambiguous";
+    return original;
   }
 }

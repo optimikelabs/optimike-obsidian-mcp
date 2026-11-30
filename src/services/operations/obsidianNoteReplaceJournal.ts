@@ -268,6 +268,7 @@ const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
 export const DURABILITY_IMAGE_BYTES = 256 * 1024;
+export const MAX_RETAINED_EVICTION_IMAGES = 2048;
 export const DURABILITY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type DurabilityImage = {
@@ -427,7 +428,7 @@ export class ObsidianNoteReplaceJournal {
             sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL UNIQUE,
             binding TEXT NOT NULL, path TEXT NOT NULL, committed_at TEXT NOT NULL,
             before_hash TEXT NOT NULL, after_hash TEXT NOT NULL,
-            written TEXT NOT NULL, managed_keys TEXT NOT NULL
+            written TEXT NOT NULL, managed_keys TEXT NOT NULL, recovery_expired INTEGER NOT NULL DEFAULT 0
           ) STRICT;
           CREATE INDEX IF NOT EXISTS obsidian_upstream_path ON obsidian_upstream_images(binding, path, sequence);
           CREATE TABLE IF NOT EXISTS obsidian_upstream_observations (
@@ -436,12 +437,16 @@ export class ObsidianNoteReplaceJournal {
           ) STRICT;
         `);
         if (this.options.trackUpstreamDurability) {
-          for (const column of ["reason", "degraded_at"] as const) {
-            const hasColumn = () => this.db.prepare("PRAGMA table_info(obsidian_upstream_observations)").all()
+          for (const [table, column, definition] of [
+            ["obsidian_upstream_observations", "reason", "TEXT"],
+            ["obsidian_upstream_observations", "degraded_at", "TEXT"],
+            ["obsidian_upstream_images", "recovery_expired", "INTEGER NOT NULL DEFAULT 0"],
+          ] as const) {
+            const hasColumn = () => this.db.prepare(`PRAGMA table_info(${table})`).all()
               .some(entry => entry.name === column);
             if (hasColumn()) continue;
             try {
-              this.db.exec(`ALTER TABLE obsidian_upstream_observations ADD COLUMN ${column} TEXT`);
+              this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
             } catch (error) {
               if (!hasColumn()) throw error;
             }
@@ -808,7 +813,7 @@ export class ObsidianNoteReplaceJournal {
     const operator = earlier ? "<" : ">";
     return this.db.prepare(`WITH candidates AS MATERIALIZED (
       SELECT operation_id FROM obsidian_upstream_images
-      WHERE binding = ? AND path = ? AND sequence ${operator} ? ORDER BY sequence ${order} LIMIT 9
+      WHERE binding = ? AND path = ? AND recovery_expired = 0 AND sequence ${operator} ? ORDER BY sequence ${order} LIMIT 9
     )
     SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
       i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
@@ -822,7 +827,7 @@ export class ObsidianNoteReplaceJournal {
   durabilityStatus(operationId: string, skippedReason?: string):
     Pick<OperationReceipt, "durability" | "durabilityObservation" | "durabilityMonitoringEndsAt" | "durabilityReason"> {
     const row = this.options.trackUpstreamDurability ? this.db.prepare(`
-      SELECT i.operation_id, i.committed_at, o.checked_pass_at, o.status, o.evidence_pass_at, o.present_passes, o.reason
+      SELECT i.operation_id, i.committed_at, i.recovery_expired, o.checked_pass_at, o.status, o.evidence_pass_at, o.present_passes, o.reason
       FROM obsidian_upstream_images i LEFT JOIN obsidian_upstream_observations o USING(operation_id)
       WHERE i.operation_id = ?`).get(operationId) : undefined;
     if (!row) return { durability: "unknown", ...(skippedReason ? { durabilityReason: skippedReason } : {}) };
@@ -832,6 +837,7 @@ export class ObsidianNoteReplaceJournal {
       durability: expired ? "unknown" : (row.status as OperationDurability | null) ?? "pending_upstream",
       durabilityMonitoringEndsAt: new Date(endsAt).toISOString(),
       ...(expired ? { durabilityReason: "observation_window_expired" } :
+        row.recovery_expired ? { durabilityReason: "recovery_image_expired" } :
         typeof row.reason === "string" ? { durabilityReason: row.reason } : {}),
       ...(row.checked_pass_at ? { durabilityObservation: {
         checkedPassAt: String(row.checked_pass_at), evidencePassAt: row.evidence_pass_at as string | null,
@@ -1411,7 +1417,7 @@ export class ObsidianNoteReplaceJournal {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(operationId, current.bindingFingerprint,
             stage!.stagedDiskPath ?? current.path, updated.updatedAt, current.beforeSha256, stage!.stagedSha256!,
             stage!.stagedContent ?? "", JSON.stringify(stage!.durabilityManagedKeys ?? []));
-          // Cap private evidence at 512 images (at most 32 MiB of published bytes).
+          // Keep 512 ordinary images (up to 128 MiB of published bytes).
           this.db.exec(`DELETE FROM obsidian_upstream_images WHERE operation_id IN (
             SELECT i.operation_id FROM obsidian_upstream_images i
             LEFT JOIN obsidian_upstream_observations o USING(operation_id)

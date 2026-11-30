@@ -1,173 +1,222 @@
-import { diffArrays, diffWordsWithSpace } from "diff";
+import { diffArrays } from "diff";
 import { JSON_SCHEMA, load } from "js-yaml";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual as equal } from "node:util";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { DurabilityImage } from "./obsidianNoteReplaceJournal.js";
 
-export type Effect = "present" | "reverted" | "degraded" | "ambiguous";
-const LINE_BUDGET = { timeout: 10, maxEditLength: 1024 };
-const WORD_BUDGET = { timeout: 8, maxEditLength: 512 };
+export type Effect = "present" | "reverted" | "degraded" | "modified" | "ambiguous";
+type Edit = { start: number; end: number; insert: string[] };
+type Budget = { timeout: number; maxEditLength: number };
+const LINE_BUDGET = { timeout: 15, maxEditLength: 1024 };
+const WORD_BUDGET = { timeout: 10, maxEditLength: 512 };
 
 function markdown(content: string, managed: Set<string>) {
   const envelope = frontmatterEnvelope(content);
   if ((envelope?.yaml.length ?? 0) > 8192) throw new RangeError("frontmatter_budget");
-  const parsed = load(envelope?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {};
-  if (typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid frontmatter.");
+  let parsed: unknown;
+  try { parsed = load(envelope?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {}; }
+  catch { throw new RangeError("invalid_frontmatter"); }
+  if (typeof parsed !== "object" || !parsed || Array.isArray(parsed)) throw new RangeError("invalid_frontmatter");
   const properties = new Map(Object.entries(parsed)
     .filter(([key]) => !managed.has(key.normalize("NFC").trim().toLowerCase())));
-  const body = envelope ? content.slice(envelope.end + 3).replace(/^\r?\n/u, "") : content.replace(/^\uFEFF/u, "");
-  return { body: body.replace(/\r\n/gu, "\n"), properties };
+  const source = envelope ? content.slice(envelope.end + 3) : content.replace(/^\uFEFF/u, "");
+  const body = source.replace(/\r\n/gu, "\n").split("\n").map(line => line.replace(/[ \t]+$/u, "")
+    .replace(/^(\s*)[+*](?=[ \t]+\S)/u, "$1-"));
+  while (body[0] === "") body.shift();
+  while (body.at(-1) === "") body.pop();
+  return { body, properties };
 }
 
 function combine(effects: Effect[]): Effect {
-  if (effects.includes("degraded") || (effects.includes("present") && effects.some(effect => effect !== "present"))) return "degraded";
+  if (effects.includes("degraded") || (effects.includes("reverted") && effects.some(effect => effect !== "reverted"))) return "degraded";
+  if (effects.includes("modified")) return "modified";
   if (effects.includes("ambiguous") || !effects.length) return "ambiguous";
   return effects.includes("reverted") ? "reverted" : "present";
 }
 
-function count(text: string, fragment: string): number {
-  if (!fragment) return 0;
-  let hits = 0;
-  const word = /[\p{L}\p{N}_]/u;
-  for (let at = text.indexOf(fragment); at !== -1; at = text.indexOf(fragment, at + fragment.length)) {
-    if ((!word.test(fragment[0]!) || !word.test(text[at - 1] ?? "")) &&
-        (!word.test(fragment.at(-1)!) || !word.test(text[at + fragment.length] ?? ""))) hits++;
+function edits(base: string[], version: string[], budget: Budget): Edit[] {
+  let prefix = 0;
+  while (prefix < base.length && base[prefix] === version[prefix]) prefix++;
+  if (prefix === base.length || prefix === version.length) {
+    return prefix === base.length && prefix === version.length ? []
+      : [{ start: prefix, end: base.length, insert: version.slice(prefix) }];
   }
-  return hits;
-}
-
-function localWords(before: string, written: string, observed: string): Effect {
-  if (before.length + written.length + observed.length > 64 * 1024) throw new RangeError("diff_budget");
-  const edits = diffWordsWithSpace(before, written, WORD_BUDGET);
-  if (!edits || edits.length > 96) throw new RangeError("diff_budget");
-  const effects: Effect[] = [];
-  for (let i = 0; i < edits.length; i++) {
-    if (!edits[i]!.added && !edits[i]!.removed) continue;
-    const left = edits[i - 1]?.value.trim().slice(-32).trim() ?? "";
-    let old = "", added = "";
-    for (; i < edits.length && (edits[i]!.added || edits[i]!.removed); i++) {
-      if (edits[i]!.removed) old += edits[i]!.value;
-      else added += edits[i]!.value;
-    }
-    const right = edits[i]?.value.trim().slice(0, 32).trim() ?? "";
-    old = old.trim();
-    added = added.trim();
-    if (!old && !added) { effects.push("ambiguous"); continue; }
-
-    const returned = count(observed, old) > count(written, old);
-    if (!added) {
-      effects.push(returned ? "reverted" : "present");
+  const changes = diffArrays(base, version, budget);
+  if (!changes || changes.length > 192) throw new RangeError("diff_budget");
+  const result: Edit[] = [];
+  let position = 0;
+  let pending: Edit | undefined;
+  for (const change of changes) {
+    if (!change.added && !change.removed) {
+      pending = undefined;
+      position += change.value.length;
       continue;
     }
-    const hits = count(observed, added);
-    const expected = count(written, added);
-    // For short or common tokens, require their unchanged neighbours within
-    // the line hunk. A count anywhere else in the file is never evidence.
-    const short = added.length <= 4 || expected <= count(before, added);
-    const words = (value: string) => value.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? [];
-    const window = (value: string) => words(value).join(" ");
-    const target = window(observed);
-    const withLeft = [window(left), window(added)].filter(Boolean).join(" ");
-    const withRight = [window(added), window(right)].filter(Boolean).join(" ");
-    const anchored = !short || (!!left && !!right ? target.includes(window(left + " " + added + " " + right))
-      : !!left ? target.includes(withLeft) : !!right && target.includes(withRight));
-    if (hits > 0 && anchored && (expected > count(before, added) || short)) {
-      effects.push(returned || hits > expected ? "degraded" : "present");
-    } else if (returned) {
-      effects.push("reverted");
-    } else {
-      effects.push("ambiguous");
+    if (!pending) {
+      pending = { start: position, end: position, insert: [] };
+      result.push(pending);
     }
+    if (change.added) pending.insert.push(...change.value);
+    else pending.end = position += change.value.length;
   }
-  return combine(effects);
+  return result;
 }
 
-type Anchor = { oldAt: number; currentAt: number };
+function touches(a: Edit, b: Edit): boolean {
+  if (a.start === a.end) return b.start === b.end ? a.start === b.start : b.start < a.start && a.start < b.end;
+  if (b.start === b.end) return a.start < b.start && b.start < a.end;
+  return a.start < b.end && b.start < a.end;
+}
 
-function findAnchor(source: string[], currentPositions: Map<string, number>, start: number, step: number): Anchor | undefined {
-  for (let i = start, n = 0; i >= 0 && i < source.length && n < 8; i += step, n++) {
-    if (!source[i]!.trim()) continue;
-    const at = currentPositions.get(source[i]!);
-    if (at !== undefined && at !== -1) return { oldAt: i, currentAt: at };
+function apply(base: string[], start: number, end: number, changes: Edit[]): string[] {
+  const result: string[] = [];
+  for (const edit of changes) {
+    result.push(...base.slice(start, edit.start), ...edit.insert);
+    start = edit.end;
   }
+  return result.concat(base.slice(start, end));
+}
+
+function occurrences(haystack: string[], needle: string[]): number {
+  if (!needle.length) return 0;
+  let count = 0;
+  for (let i = 0; i <= haystack.length - needle.length; i++) {
+    if (needle.every((value, j) => value === haystack[i + j])) count++;
+  }
+  return count;
+}
+
+type Region = { base: string[]; written: string[]; current: string[]; start: number; end: number };
+function replay(base: string[], written: string[], current: string[], budget: Budget, classify: (region: Region) => Effect): Effect[] {
+  const ours = edits(base, written, budget);
+  const theirs = edits(base, current, budget);
+  const all = [...ours.map(edit => ({ edit, ours: true })), ...theirs.map(edit => ({ edit, ours: false }))]
+    .sort((a, b) => a.edit.start - b.edit.start || a.edit.end - b.edit.end);
+  const visited = new Set<Edit>();
+  const results: Effect[] = [];
+  for (const item of all) {
+    if (visited.has(item.edit)) continue;
+    const region = [item];
+    visited.add(item.edit);
+    for (const member of region) {
+      for (const other of all) {
+        if (other.ours === member.ours || visited.has(other.edit) || !touches(member.edit, other.edit)) continue;
+        region.push(other);
+        visited.add(other.edit);
+      }
+    }
+    const own = region.filter(entry => entry.ours).map(entry => entry.edit).sort((a, b) => a.start - b.start);
+    if (!own.length) continue;
+    const peer = region.filter(entry => !entry.ours).map(entry => entry.edit).sort((a, b) => a.start - b.start);
+    const start = Math.min(...region.map(entry => entry.edit.start));
+    const end = Math.max(...region.map(entry => entry.edit.end));
+    results.push(classify({ base: base.slice(start, end), written: apply(base, start, end, own),
+      current: apply(base, start, end, peer), start, end }));
+  }
+  return results;
+}
+
+function sameRegion(region: Region): Effect | undefined {
+  if (equal(region.current, region.written)) return "present";
+  if (equal(region.current, region.base)) return "reverted";
+  const copies = occurrences(region.current, region.written);
+  if (copies && (copies > 1 || occurrences(region.current, region.base))) return "degraded";
+  if (copies) return "present";
   return undefined;
 }
 
-function paragraphEffect(before: string, written: string, observed: string): Effect | undefined {
-  if (before === written) return;
-  if (written === observed) return "present";
-  if (before === observed) return "reverted";
-  const source = before.split("\n");
-  const target = written.split("\n");
-  const current = observed.split("\n");
-  const positions = new Map<string, number>();
-  for (let i = 0; i < current.length; i++) positions.set(current[i]!, positions.has(current[i]!) ? -1 : i);
-  const parts = diffArrays(source, target, LINE_BUDGET);
-  if (!parts || parts.length > 96) throw new RangeError("diff_budget");
-  let oldAt = 0;
-  const effects: Effect[] = [];
-  for (let i = 0; i < parts.length;) {
-    if (!parts[i]!.added && !parts[i]!.removed) {
-      oldAt += parts[i++]!.value.length;
-      continue;
-    }
-    const oldLines: string[] = [], newLines: string[] = [];
-    for (; i < parts.length && (parts[i]!.added || parts[i]!.removed); i++) {
-      (parts[i]!.removed ? oldLines : newLines).push(...parts[i]!.value);
-    }
-    const start = oldAt;
-    oldAt += oldLines.length;
-    const left = findAnchor(source, positions, start - 1, -1);
-    const right = findAnchor(source, positions, oldAt, 1);
-    if (left && right && left.currentAt >= right.currentAt) {
-      effects.push("ambiguous");
-      continue;
-    }
-    if (!left && !right && (start > 0 || oldAt < source.length) &&
-        (source.slice(0, start).some(line => line.trim()) || source.slice(oldAt).some(line => line.trim()))) {
-      effects.push("ambiguous");
-      continue;
-    }
-    const buffer = Math.max(8, oldLines.length + newLines.length + 4);
-    const a = left ? left.currentAt + 1 : right && start > 0 ? Math.max(0, right.currentAt - buffer) : 0;
-    const b = right ? right.currentAt : left && oldAt < source.length ? left.currentAt + buffer : current.length;
-    const observedPart = current.slice(a, b).join("\n").trim();
-    const old = oldLines.join("\n").trim();
-    const added = newLines.join("\n").trim();
-    if (!old && !added) { effects.push("ambiguous"); continue; }
-    // Full lines distinguish a checkbox change from another checkbox, even
-    // when the single modified token is identical in both task lines.
-    const blockCount = (chunk: string) => chunk ? count("\n" + observedPart + "\n", "\n" + chunk + "\n") : 0;
-    const exactNew = blockCount(added) || (observedPart === added ? 1 : 0);
-    const exactOld = blockCount(old) || (observedPart === old ? 1 : 0);
-    if (exactNew && added) {
-      // A repeated adjacent line shares a delimiter with the first hit.
-      const duplicate = !added.includes("\n") && current.slice(a, b).filter(line => line.trim() === added).length > 1;
-      effects.push(exactOld && old || exactNew > 1 || duplicate ? "degraded" : "present");
-    } else if (exactOld && old) {
-      // Changed lines can be copied elsewhere; only the anchored slot counts.
-      effects.push("reverted");
-    } else if (!old) {
-      effects.push(left || right ? "reverted" : "ambiguous");
-    } else {
-      effects.push(localWords(old, added, observedPart));
-    }
-  }
-  return combine(effects);
+function words(value: string): string[] {
+  return value.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? [];
 }
 
-function creationEffect(written: string, observed: string): Effect {
-  const heading = /^\s*#{1,6}(?:\s|$)/u;
-  const contentLines = (value: string) => value.split("\n").map(line => line.trim())
-    .filter(line => line && !heading.test(line) && !/^(?:[-*_]{3,}|[-*+]\s*(?:\[ \])?|<!--.*-->)$/u.test(line));
-  const expected = [...new Set(contentLines(written))];
-  if (!expected.length) return "ambiguous";
-  const actual = new Set(contentLines(observed));
-  const survivors = expected.filter(line => actual.has(line)).length;
-  if (!survivors && observed.trim()) return "reverted";
-  if (survivors === expected.length) return "present";
-  if (written.split("\n").some(line => heading.test(line))) return survivors ? "degraded" : "ambiguous";
-  return survivors >= Math.ceil(expected.length / 2) ? "present" : survivors ? "degraded" : "ambiguous";
+// A shared run of words cannot prove provenance, but it identifies overlaps
+// where combining two insertions would risk duplicating a peer's rewrite.
+function sharedWordPair(left: string[], right: string[]): boolean {
+  const pairs = (lines: string[]) => lines.flatMap(line => {
+    const tokens = words(line).filter(token => /^\p{L}/u.test(token));
+    return tokens.slice(1).map((token, i) => tokens[i] + " " + token);
+  });
+  const peer = new Set(pairs(right));
+  return pairs(left).some(pair => peer.has(pair));
+}
+
+function replayLineConflict(region: Region): Effect {
+  if (region.base.length !== 1 || region.written.length !== 1 || !region.current.length) return "modified";
+  const text = [region.base[0]!, region.written[0]!, region.current.join("\n")];
+  if (text.reduce((sum, line) => sum + line.length, 0) > 64 * 1024) throw new RangeError("diff_budget");
+  const [before, after, current] = text.map(words) as [string[], string[], string[]];
+  if (equal(after, current)) return "present";
+  // A word conflict is evidence of a different edit to the same span.
+  return combine(replay(before, after, current, WORD_BUDGET, change => {
+    const result = sameRegion(change);
+    if (result === "reverted" && change.base.length && change.written.length) {
+      const line = words(region.current[0]!);
+      if (occurrences(line, [...change.base, ...change.written]) ||
+          occurrences(line, [...change.written, ...change.base])) return "degraded";
+    }
+    return result ?? "modified";
+  }));
+}
+
+function replayBody(before: string[], written: string[], current: string[]): Effect | undefined {
+  if (equal(before, written)) return;
+  if (equal(written, current)) return "present";
+  if (equal(before, current)) return "reverted";
+  return combine(replay(before, written, current, LINE_BUDGET, region => {
+    const common = sameRegion(region);
+    if (!region.base.length) {
+      const added = region.written.filter(Boolean);
+      const previousCopies = occurrences(before.filter(Boolean), added);
+      const currentCopies = occurrences(current.filter(Boolean), added);
+      if (common === "present" && currentCopies > Math.max(1, occurrences(written.filter(Boolean), added))) return "degraded";
+      if (common === "reverted" && !previousCopies && currentCopies === 1) {
+        if (region.start === before.length && equal(current.filter(Boolean).slice(-added.length), added)) return "present";
+        // The same novel block at another position is compatible with a move.
+        // A list item's slot can also carry meaning, so report it as degraded.
+        return added.some(line => /^\s*[-+*]\s/u.test(line)) ? "degraded" : "present";
+      }
+      if (!common && region.current.filter(Boolean).length && region.current.filter(Boolean)
+        .every(line => line === before[region.start - 1] || line === before[region.start])) return "reverted";
+      if (!common && added.length && region.current.some(Boolean) && !sharedWordPair(added, region.current)) {
+        // Independent insertions at the same gap and a full rewrite have the
+        // same shape. Signal conflicting evidence without alleging eviction.
+        return "degraded";
+      }
+    } else if (common === "reverted" && region.written.length && !occurrences(before, region.written)
+      && occurrences(current, region.written) === 1) return "modified";
+    return common ?? replayLineConflict(region);
+  }));
+}
+
+function creationBody(written: string[], current: string[]): Effect | undefined {
+  const substantive = (lines: string[]) => {
+    let callout = false;
+    return lines.filter(line => {
+      if (!/^\s*>/u.test(line)) callout = false;
+      else if (/^\s*>\s*\[![\w-]+\]/u.test(line)) callout = true;
+      return !callout && line.trim() &&
+        !/^\s*(?:#{1,6}(?:\s|$)|>\s*$|[-*_]{3,}\s*$|[-*+]\s*(?:\[ \])?\s*$|<!--.*-->\s*$)/u.test(line);
+    });
+  };
+  const expected = substantive(written);
+  if (!expected.length) return;
+  const actual = substantive(current);
+  const expectedSet = new Set(expected);
+  const actualSet = new Set(actual);
+  const retained = expected.filter(line => actualSet.has(line)).length;
+  if (retained === expected.length) return "present";
+  if (retained > expected.length / 2 && written.every(line => !/^\s*(?:#|>)/u.test(line))) return "present";
+  // With an absent base, two independent creations may share template text.
+  // A substantial common prefix or suffix of a changed line instead leaves
+  // the conflict unresolved. Match only lines with a bounded token index.
+  const signatures = (line: string) => {
+    const tokens = words(line).filter(word => /^[\p{L}\p{N}_]/u.test(word));
+    return tokens.length >= 2 ? [tokens.slice(0, 2).join(" "), tokens.slice(-2).join(" ")] : [];
+  };
+  const peer = new Set(actual.filter(line => !expectedSet.has(line)).flatMap(signatures));
+  const similar = expected.some(line => !actualSet.has(line) && signatures(line).some(signature => peer.has(signature)));
+  if (similar || retained > 0) return "modified";
+  return "reverted";
 }
 
 export function evaluateEffect(image: DurabilityImage, hash: string | undefined, content: string): Effect {
@@ -177,17 +226,17 @@ export function evaluateEffect(image: DurabilityImage, hash: string | undefined,
   const before = markdown(image.before ?? "", managed);
   const written = markdown(image.written, managed);
   const current = markdown(content, managed);
-  if (image.before === null) return creationEffect(written.body, current.body);
   const effects: Effect[] = [];
   for (const key of new Set([...before.properties.keys(), ...written.properties.keys()])) {
     const old = before.properties.get(key);
     const added = written.properties.get(key);
-    if (isDeepStrictEqual(old, added)) continue;
+    if (equal(old, added)) continue;
     const observed = current.properties.get(key);
-    effects.push(isDeepStrictEqual(observed, added) ? "present"
-      : isDeepStrictEqual(observed, old) ? "reverted" : "ambiguous");
+    effects.push(equal(observed, added) ? "present" : equal(observed, old) ? "reverted" : "modified");
   }
-  const body = paragraphEffect(before.body, written.body, current.body);
+  const body = image.before === null ? creationBody(written.body, current.body) : replayBody(before.body, written.body, current.body);
+  // A retained boilerplate body cannot certify a creation whose properties
+  // were independently edited. An absent authored key still indicates loss.
   if (body) effects.push(body);
   return combine(effects);
 }

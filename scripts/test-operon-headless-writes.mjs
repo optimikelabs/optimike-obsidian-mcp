@@ -233,12 +233,15 @@ try {
       .replace("[ ]", "[x]").replace("Work.Open", "Work.Done"));
     await writeFile(path.join(vault, syncPath), syncPeerBytes);
     const clock = instant + 10;
-    await writeFile(syncClock, String(clock));
     const at = ms => new Date(ms).toISOString();
-    await writeFile(syncHeartbeat, JSON.stringify({
-      version: 2, vaultBinding: await syncVaultBinding(vault), replicaBinding: await syncReplicaBinding(vault),
-      state: "ok", heartbeatAt: at(clock), lastSuccessfulPull: { startedAt: at(clock - 1), completedAt: at(clock) },
-    }));
+    const syncPass = async clock => {
+      await writeFile(syncClock, String(clock));
+      await writeFile(syncHeartbeat, JSON.stringify({
+        version: 2, vaultBinding: await syncVaultBinding(vault), replicaBinding: await syncReplicaBinding(vault),
+        state: "ok", heartbeatAt: at(clock), lastSuccessfulPull: { startedAt: at(clock - 1), completedAt: at(clock) },
+      }));
+    };
+    await syncPass(clock);
     assert.equal((await call(syncClient, "operon_transition_task", input)).status, "already-applied");
     const durability = new DatabaseSync(path.join(state, "governed.sqlite"), { readOnly: true });
     try {
@@ -247,6 +250,27 @@ try {
       assert.equal(observed?.status, "evicted_upstream", "Completing task C cannot certify task B");
     } finally { durability.close(); }
     await bytes(syncPath, syncPeerBytes);
+    const createInput = { idempotencyKey: "sync-task-add", dryRun: false,
+      task: { source: "inline", targetPath: syncPath, description: "Call Paul" } };
+    const added = await call(syncClient, "operon_create_task", createInput);
+    assert.equal(added.status, "applied");
+    const filename = path.join(vault, syncPath);
+    const published = await readFile(filename, "utf8");
+    await syncPass(clock + 10);
+    assert.equal((await call(syncClient, "operon_create_task", createInput)).status, "already-applied");
+    const completed = published.replace("- [ ] Call Paul", "- [x] Call Paul");
+    assert.notEqual(completed, published);
+    await writeFile(filename, completed);
+    await syncPass(clock + 20);
+    assert.equal((await call(syncClient, "operon_create_task", createInput)).status, "already-applied");
+    const creationJournal = new DatabaseSync(path.join(state, "governed.sqlite"), { readOnly: true });
+    try {
+      const observed = creationJournal.prepare("SELECT status, reason FROM obsidian_upstream_observations WHERE operation_id = ?")
+        .get(added.operationId);
+      assert.equal(observed?.status, "unknown", "Checking a task on the phone is not an eviction");
+      assert.equal(observed?.reason, "modified_by_other");
+    } finally { creationJournal.close(); }
+    await bytes(syncPath, completed);
     await syncClient.close();
 
     const full = await start("headless-filesystem", "full", { cacheSkew: true });
