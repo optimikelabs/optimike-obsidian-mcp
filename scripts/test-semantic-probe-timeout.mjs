@@ -31,7 +31,7 @@ clearInterval(keepAlive);
 const elapsed = performance.now() - start;
 const semantic = manifest.capabilities.find((c) => c.id === "semantic-search");
 assert.equal(semantic.state, "degraded");
-assert.equal(semantic.reasonCode, "semantic_probe_timed_out");
+assert.equal(semantic.reasonCode, "probe_slow");
 assert.equal(semantic.nextAction, "retry_capability_probe");
 assert.equal(semantic.available, false);
 assert.equal(semantic.authorized, false);

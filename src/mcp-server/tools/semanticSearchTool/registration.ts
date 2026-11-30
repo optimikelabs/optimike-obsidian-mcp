@@ -20,10 +20,6 @@ import {
   smartTextHash,
   type SmartBlockRef,
 } from "../../../services/smartEnvV3.js";
-import {
-  beginCapabilityObservation,
-  recordCapabilityObservation,
-} from "../../../services/capabilityObservations.js";
 import { getQueryEmbedder } from "../../../adapters/embed/index.js";
 import {
   detectOllamaBaseUrlFromSmartEnv,
@@ -475,7 +471,6 @@ async function performSearch(input: InType): Promise<OutType> {
   );
   timings.embedder_setup = elapsedSince(embedderSetupStartedAt);
 
-  const observation = beginCapabilityObservation();
   const queryEmbeddingStartedAt = nowMs();
   let queryVector: number[];
   try {
@@ -483,14 +478,12 @@ async function performSearch(input: InType): Promise<OutType> {
       selection.embed(query),
     );
   } catch (error) {
-    recordCapabilityObservation("semantic-search", observation, false);
     recordSemanticSearch(selection.embed, dimension, false);
     throw error;
   }
   timings.query_embedding = elapsedSince(queryEmbeddingStartedAt);
 
   if (!validQueryVector(queryVector, dimension)) {
-    recordCapabilityObservation("semantic-search", observation, false);
     recordSemanticSearch(selection.embed, dimension, false);
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
@@ -598,7 +591,6 @@ async function performSearch(input: InType): Promise<OutType> {
   }
   timings.snippets = elapsedSince(snippetsStartedAt);
   timings.total = elapsedSince(startedAt);
-  recordCapabilityObservation("semantic-search", observation, true);
   recordSemanticSearch(selection.embed, dimension, true);
 
   return {

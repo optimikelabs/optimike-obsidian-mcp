@@ -7,10 +7,6 @@ import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger, requestContextService } from "../../utils/index.js";
 import { parseToolInput } from "../../utils/internal/toolInputValidation.js";
-import {
-  beginCapabilityObservation,
-  recordCapabilityObservation,
-} from "../capabilityObservations.js";
 import { assertWriteAllowed } from "../writePolicy.js";
 import { applyWalSizeLimit } from "../sqliteWal.js";
 import { PUBLIC_OPERON_BRIDGE_REFUSAL_CODES } from "./refusalCodes.js";
@@ -2375,15 +2371,15 @@ export class OperonService {
     }
   }
 
-  /** Live diagnostic status with transport and contract errors intact. */
+  /** Preserve the read snapshot fallback and distinguish a diagnostic deadline. */
   async probeStatus(timeoutMs: number): Promise<Record<string, unknown>> {
-    if (!liveModeConfigured()) return this.status();
-    return { live: await this.fetchBridgeStatus("operonStatus", timeoutMs) };
+    return this.status(false, timeoutMs, { diagnostic: true });
   }
 
   async status(
     forceRefresh = false,
     probeTimeoutMs?: number,
+    { diagnostic = false } = {},
   ): Promise<Record<string, unknown>> {
     if (forceRefresh) {
       const snapshot = await this.ensureSnapshot(true);
@@ -2397,34 +2393,22 @@ export class OperonService {
 
     const cached = this.loadSnapshot("operon-cache");
     if (liveModeConfigured()) {
-      const observation = beginCapabilityObservation();
       try {
         const live = await this.fetchBridgeStatus(
           "operonStatus",
           probeTimeoutMs,
         );
-        const usable = this.isLiveStatusUsable(live);
-        const ready = usable && live.operon.present &&
-          (live.lifecycle === undefined || live.lifecycle.state === "ready");
-        recordCapabilityObservation("operon-read", observation, ready);
-        recordCapabilityObservation(
-          "operon-write",
-          observation,
-          ready && live.bridge.mutationsEnabled === true,
-        );
         return {
-          ok: usable,
+          ok: this.isLiveStatusUsable(live),
           source: "operon-live",
           stale: false,
           live,
           snapshot: cached ? this.snapshotSummary(cached) : null,
         };
       } catch (error) {
-        if (!axios.isAxiosError(error) ||
-          (error.code !== "ECONNABORTED" && error.code !== "ETIMEDOUT")) {
-          recordCapabilityObservation("operon-read", observation, false);
-          recordCapabilityObservation("operon-write", observation, false);
-        }
+        const timedOut = axios.isAxiosError(error) && !error.response &&
+          (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT");
+        if (diagnostic && (timedOut || !cached)) throw error;
         return {
           ok: Boolean(cached),
           source: cached ? "operon-cache" : "unavailable",

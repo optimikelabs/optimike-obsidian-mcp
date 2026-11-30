@@ -19,7 +19,7 @@ capability reports three independent facts:
 
 - `discoverable`: at least one preferred tool for the capability is present in
   the active MCP profile and concrete server instance;
-- `available`: current or recent evidence indicates that the backend is usable;
+- `available`: the current check confirms the backend or a documented fallback is usable;
 - `authorized`: the current credentials, Bridge switch, or Operon grant allows
   the capability.
 
@@ -49,12 +49,10 @@ For example, a Smart Connections built-in model index requires the optional
 `@huggingface/transformers` package.
 During a cache load younger than two minutes, a deadline reports
 `semantic_index_loading` with `wait_for_semantic_index`. The capability is
-`degraded`. A previously validated persisted index plus a buildable query
-provider allow a search to wait for the load. With neither this pair of checks
-nor recent evidence of usability, `available` is false. A persisted index whose
-query provider is unusable reports `semantic_embedder_unavailable`.
-Otherwise a deadline reports `semantic_probe_timed_out`. The doctor never
-sends a test embedding request.
+`degraded` with availability and authorization unconfirmed. A known unusable
+query provider for a persisted index reports `semantic_embedder_unavailable`.
+Other deadlines report `probe_slow`. The doctor never sends a test embedding
+request.
 
 **Cold semantic cache.** Semantic search reads Smart Connections vectors through
 a derived SQLite cache. After a restart or an upgrade, the first load reads them
@@ -99,28 +97,24 @@ discoverable when the corresponding Bridge runtime was not actually mounted.
 
 ## Bounded live probes
 
-One status call starts the Local REST, Atomic Write, Bases Atomic, Operon and
-semantic index probes in parallel when configured. The per-probe deadline is
-2.5 seconds. A slow probe reports `degraded` with `retry_capability_probe` and
-one of `local_rest_probe_timed_out`, `bridge_probe_timed_out` or
-`semantic_probe_timed_out`. Use the reason to distinguish a slow check from an
-observed refusal, missing Bridge, failed connection, or incompatible contract.
-These failures report `unavailable` for the affected capability. Policy and
-grant restrictions on a usable backend report `blocked`. A completed,
-successful check with authorization reports `ready`, and the profile may
-report `hidden` when it intentionally omits the tools.
+One status call starts the configured Local REST, Atomic Write, Bases Atomic,
+Operon and semantic probes in parallel. Each probe has 2.5 seconds. A deadline
+normally gives `degraded`, `probe_slow`, `retry_capability_probe` and both
+`available: false` and `authorized: false`. `degraded` can also describe a
+usable fallback. Read the reason and both flags before acting.
 
-For a slow probe, `lastSuccessAt` is an optional UTC timestamp. A usable probe,
-live `operon_status`, or successful semantic query can supply evidence in the
-serving process. Evidence up to 60 seconds old can keep `available: true`.
-With older or missing evidence, `available` is false unless a current fallback
-is available. A confirmed failure clears the prior evidence for the capability.
-Every status call checks again. A deadline cannot renew the timestamp or
-authorize an operation. For a slow read, you can retry the check or call the
-read tool directly. For writes, use the exact plan or dry-run and consult its
-current authorization before applying.
+A known local write restriction still gives `blocked` with its own reason
+when a probe is slow. Local REST authentication refusal also remains
+`blocked`. An observed Bridge failure gives `unavailable` for operations
+requiring that Bridge. Operon can still report `operon_snapshot_fallback` for
+reads when a live check returns a failure and an existing read snapshot is
+usable. A successful authorized check is `ready`, and a profile that omits the
+tools reports `hidden`.
 
-Raw HTTP errors, Bridge responses and exception messages stay outside the manifest.
+A slow check is evaluated for the current status call. For a read, retry the
+check or call the read tool directly. For a write, consult the exact plan or
+dry-run and its authorization before applying. Raw HTTP errors, Bridge
+responses and exception messages stay outside the manifest.
 
 The HTTP admission projection contains aggregate counters only. `pressured`
 means queueing, rejection, timeout, or cancellation has been observed by the

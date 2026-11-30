@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `obsidian_runtime_status` reports a slow capability probe as `degraded` with reason `probe_slow` and both `available: false` and `authorized: false`. This means `degraded` can now describe unconfirmed availability as well as a usable fallback. Read the reason and flags together. Known write restrictions keep their `blocked` state. A semantic index that is still loading uses `semantic_index_loading`. (PR #286)
+
 ## [3.23.2] - 2026-11-30
 
 Update the MCP server and reinstall the Bridge bundle. This release includes Bases Bridge 1.3.2, Atomic Write Bridge 0.10.1 and Operon Bridge 0.9.9. See the [English](docs/releases/3.23.2.md) and [French](docs/releases/3.23.2.fr.md) release notes.

@@ -140,6 +140,10 @@ test('status timeout remains a failure rather than a synthetic ready state', asy
   try {
     await assert.rejects(() => api.checkStatus(context, 10), {
       name: 'McpError',
+      code: BaseErrorCode.SERVICE_UNAVAILABLE,
+    });
+    await assert.rejects(() => api.probeStatus(context, 10), {
+      name: 'McpError',
       code: BaseErrorCode.TIMEOUT,
     });
   } finally {

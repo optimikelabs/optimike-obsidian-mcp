@@ -24,12 +24,6 @@ import {
 import { mcpProtocolMode } from "../mcp-server/protocolMode.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { requestContextService } from "../utils/index.js";
-import {
-  beginCapabilityObservation,
-  isRecentCapabilitySuccess,
-  lastCapabilitySuccess,
-  recordCapabilityObservation,
-} from "./capabilityObservations.js";
 import type { ObsidianRestApiService } from "./obsidianRestAPI/service.js";
 import type {
   AtomicWriteStatusResponse,
@@ -76,19 +70,17 @@ export type CapabilityReasonCode =
   | "runtime_not_initialized"
   | "local_rest_not_configured"
   | "local_rest_unreachable"
-  | "local_rest_probe_timed_out"
+  | "probe_slow"
   | "local_rest_unauthorized"
   | "cache_fallback"
   | "vault_backend_unavailable"
   | "semantic_search_disabled"
   | "semantic_query_embedding_disabled"
   | "semantic_index_unavailable"
-  | "semantic_probe_timed_out"
   | "semantic_index_loading"
   | "semantic_embedder_unavailable"
   | "semantic_query_unverified"
   | "bridge_unavailable"
-  | "bridge_probe_timed_out"
   | "bridge_lifecycle_not_ready"
   | "bridge_contract_incompatible"
   | "note_write_bridge_upgrade_required"
@@ -151,8 +143,6 @@ export interface CapabilityManifestEntry {
   nextAction: CapabilityNextAction;
   preferredTools: readonly string[];
   operations?: readonly CapabilityOperationEntry[];
-  /** Last usable observation in this runtime, included when a probe is slow. */
-  lastSuccessAt?: string;
 }
 
 export interface CapabilityOperationEntry {
@@ -237,7 +227,6 @@ export interface CapabilityManifestProjectionInput {
   atomicWrite: NormalizedProbe<AtomicWriteStatusResponse>;
   baseAtomicWrite: NormalizedProbe<BaseAtomicStatusResponse>;
   operon: NormalizedProbe<Record<string, unknown>>;
-  lastSuccessAt?: (id: CapabilityId) => number | undefined;
   admission: {
     inFlight: number;
     queued: number;
@@ -487,7 +476,7 @@ function localRestCapability(
 ): CapabilityManifestEntry {
   if (input.localRest.state === "timed_out") {
     return entry(input, "local-rest", false, false,
-      "local_rest_probe_timed_out", "retry_capability_probe");
+      "probe_slow", "retry_capability_probe");
   }
   if (input.localRest.state === "ready") {
     const authenticated = boolean(record(input.localRest.value).authenticated);
@@ -504,7 +493,7 @@ function localRestCapability(
     return entry(
       input,
       "local-rest",
-      false,
+      true,
       false,
       "local_rest_unauthorized",
       "verify_local_rest_credentials",
@@ -545,7 +534,7 @@ function vaultReadCapability(
   }
   if (input.localRest.state === "timed_out") {
     return entry(input, "vault-read", false, false,
-      "local_rest_probe_timed_out", "retry_capability_probe");
+      "probe_slow", "retry_capability_probe");
   }
   return entry(
     input,
@@ -581,9 +570,8 @@ function semanticCapability(
     );
   }
   if (input.semanticIndex.state === "timed_out" && input.semanticIndexLoading) {
-    // The cache is still loading and a query waits for that load. Usable
-    // (degraded) only with two pieces of evidence: an index this cache already
-    // validated and persisted, and a query provider that can be built now.
+    // The cache is still loading. A known unusable query provider is a
+    // separate failure from the index deadline.
     const { persistedVectorCount, queryProvider } = input.semanticIndexLoading;
     if (persistedVectorCount > 0 && queryProvider === "unusable") {
       return entry(
@@ -595,17 +583,13 @@ function semanticCapability(
         "configure_query_embedder",
       );
     }
-    const usable =
-      persistedVectorCount > 0 &&
-      (queryProvider === "verified" || queryProvider === "unverified");
     return entry(
       input,
       "semantic-search",
-      usable,
-      usable,
+      false,
+      false,
       "semantic_index_loading",
       "wait_for_semantic_index",
-      usable,
     );
   }
   if (input.semanticIndex.state === "timed_out") {
@@ -614,7 +598,7 @@ function semanticCapability(
       "semantic-search",
       false,
       false,
-      "semantic_probe_timed_out",
+      "probe_slow",
       "retry_capability_probe",
     );
   }
@@ -666,7 +650,7 @@ function atomicCapability(
 ): CapabilityManifestEntry {
   if (input.atomicWrite.state === "timed_out") {
     return entry(input, id, false, false,
-      "bridge_probe_timed_out", "retry_capability_probe");
+      "probe_slow", "retry_capability_probe");
   }
   if (input.atomicWrite.state !== "ready") {
     const unauthorized = input.atomicWrite.state === "unauthorized";
@@ -787,12 +771,12 @@ function baseRowsCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
   const note = atomicCapability(input, "governed-base-rows");
-  const noteTimedOut = note.reasonCode === "bridge_probe_timed_out";
+  const noteTimedOut = note.reasonCode === "probe_slow";
   if (!note.available && !noteTimedOut) return note;
   const probe = input.baseAtomicWrite;
   if (probe.state === "timed_out") {
     return entry(input, "governed-base-rows", false, false,
-      "bridge_probe_timed_out", "retry_capability_probe");
+      "probe_slow", "retry_capability_probe");
   }
   if (probe.state !== "ready") {
     return entry(
@@ -846,7 +830,7 @@ function baseCapability(
 ): CapabilityManifestEntry {
   if (input.baseAtomicWrite.state === "timed_out") {
     return entry(input, "governed-base-write", false, false,
-      "bridge_probe_timed_out", "retry_capability_probe");
+      "probe_slow", "retry_capability_probe");
   }
   if (input.baseAtomicWrite.state !== "ready") {
     const unauthorized = input.baseAtomicWrite.state === "unauthorized";
@@ -958,6 +942,18 @@ function assetCapability(
   );
 }
 
+function operonOperationPolicyAllows(
+  input: CapabilityManifestProjectionInput,
+  id: string,
+): boolean {
+  const scoped = input.operonAllowedPathPrefixesConfigured;
+  if (scoped && (id === "periodic-create" || id === "recovery")) return false;
+  if (input.writeMode === "full") return true;
+  if (input.writeMode === "readonly") return false;
+  if (id === "convert") return scoped;
+  return id !== "recurrence" && id !== "recovery";
+}
+
 function unavailableOperonWrite(
   input: CapabilityManifestProjectionInput,
   reasonCode: CapabilityReasonCode,
@@ -1005,9 +1001,9 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   if (input.operon.state === "timed_out") {
     return {
       read: entry(input, "operon-read", false, false,
-        "bridge_probe_timed_out", "retry_capability_probe"),
+        "probe_slow", "retry_capability_probe"),
       write: unavailableOperonWrite(input,
-        "bridge_probe_timed_out", "retry_capability_probe"),
+        "probe_slow", "retry_capability_probe"),
     };
   }
   if (input.operon.state !== "ready") {
@@ -1112,21 +1108,7 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
       const modeAllows = modeNames.has(tool);
       const isDiscoverable = visibleNames.has(tool);
       const advertised = boolean(capabilities[capabilityName]);
-      const guardedApplyAllowed =
-        id === "recurrence" || id === "recovery"
-          ? false
-          : id === "periodic-create"
-            ? !input.operonAllowedPathPrefixesConfigured
-            : id === "convert"
-              ? input.operonAllowedPathPrefixesConfigured
-              : true;
-      const writePolicyAllows =
-        input.writeMode === "full" ||
-        (input.writeMode === "guarded" && guardedApplyAllowed);
-      const pathScopeAllows =
-        !input.operonAllowedPathPrefixesConfigured ||
-        (id !== "periodic-create" && id !== "recovery");
-      const operationPolicyAllows = writePolicyAllows && pathScopeAllows;
+      const operationPolicyAllows = operonOperationPolicyAllows(input, id);
       const reasonCode: CapabilityReasonCode = !profileAllows
         ? "profile_hidden"
         : !modeAllows
@@ -1246,46 +1228,43 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   };
 }
 
-function isSlowObservation(reason: CapabilityReasonCode): boolean {
-  return reason === "bridge_probe_timed_out" ||
-    reason === "local_rest_probe_timed_out" ||
-    reason === "semantic_probe_timed_out" ||
-    reason === "semantic_index_loading";
-}
-
 function projectSlowObservation(
   capability: CapabilityManifestEntry,
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
-  if (!isSlowObservation(capability.reasonCode)) return capability;
+  const { id, reasonCode } = capability;
+  if (reasonCode === "semantic_index_loading") return { ...capability, state: "degraded" };
+  if (reasonCode !== "probe_slow") return capability;
 
-  // A confirmed refusal by the shared REST endpoint takes precedence over
-  // a Bridge timeout. Preserve the exact tool visibility of Operon operations.
+  const governed = id.startsWith("governed-");
+  const bridge = governed || id === "operon-read" || id === "operon-write";
   const restUnauthorized = input.localRest.state === "unauthorized" ||
     (input.localRest.state === "ready" && input.localRest.value.authenticated === false);
-  if (capability.reasonCode === "bridge_probe_timed_out" && restUnauthorized) {
-    const refusal = {
-      reasonCode: "local_rest_unauthorized",
-      nextAction: "verify_local_rest_credentials",
-    } as const;
-    return {
-      ...capability,
-      ...refusal,
-      ...(capability.operations && {
-        operations: capability.operations.map((operation) =>
-          operation.discoverable ? { ...operation, ...refusal } : operation,
-        ),
-      }),
-    };
-  }
-
-  const lastSuccess = input.lastSuccessAt?.(capability.id);
+  const refusal = bridge && restUnauthorized;
+  const operonDisabled = id === "operon-write" && !input.operonMutationsEnabled;
+  const fullWriteRequired = id === "governed-native-move" || id === "governed-note-delete";
+  const policyBlocked = (governed || id === "operon-write") &&
+    (input.writeMode === "readonly" || (fullWriteRequired && input.writeMode !== "full"));
+  const projection = refusal
+    ? { state: "unavailable", reasonCode: "local_rest_unauthorized", nextAction: "verify_local_rest_credentials" } as const
+    : operonDisabled
+      ? { state: "blocked", reasonCode: "mcp_operon_mutations_disabled", nextAction: "enable_mcp_operon_mutations" } as const
+      : policyBlocked
+        ? { state: "blocked", reasonCode: "write_policy_blocked", nextAction: "enable_write_policy" } as const
+        : { state: "degraded", reasonCode, nextAction: capability.nextAction } as const;
   return {
     ...capability,
-    state: "degraded",
-    available: capability.available || isRecentCapabilitySuccess(lastSuccess),
-    // A previous response is evidence of usability, not current permission.
-    ...(lastSuccess !== undefined && { lastSuccessAt: new Date(lastSuccess).toISOString() }),
+    ...projection,
+    ...(capability.operations && {
+      operations: capability.operations.map((operation) => {
+        if (!operation.discoverable) return operation;
+        if (projection.reasonCode === "probe_slow" &&
+            !operonOperationPolicyAllows(input, operation.id)) {
+          return { ...operation, reasonCode: "operation_policy_blocked", nextAction: "review_operation_policy" };
+        }
+        return { ...operation, reasonCode: projection.reasonCode, nextAction: projection.nextAction };
+      }),
+    }),
   };
 }
 
@@ -1479,7 +1458,6 @@ export async function collectCapabilityManifest(options: {
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
-  const observation = beginCapabilityObservation();
   const context = requestContextService.createRequestContext({
     operation: "collectCapabilityManifest",
   });
@@ -1506,7 +1484,7 @@ export async function collectCapabilityManifest(options: {
     options.probes?.localRest ??
     (options.obsidianService
       ? () =>
-          options.obsidianService!.checkStatus(
+          options.obsidianService!.probeStatus(
             context,
             CAPABILITY_PROBE_TIMEOUT_MS,
           )
@@ -1622,7 +1600,7 @@ export async function collectCapabilityManifest(options: {
     (name) => !unavailableGovernedNames.has(name),
   );
   const admission = httpAdmissionController.getSnapshot();
-  const manifest = projectCapabilityManifest({
+  return projectCapabilityManifest({
     profile: options.profile,
     registrationMode: options.registrationMode,
     profileToolNames,
@@ -1644,7 +1622,6 @@ export async function collectCapabilityManifest(options: {
     atomicWrite,
     baseAtomicWrite,
     operon,
-    lastSuccessAt: lastCapabilitySuccess,
     admission: {
       inFlight: admission.inFlight,
       queued: admission.queued,
@@ -1654,15 +1631,4 @@ export async function collectCapabilityManifest(options: {
       cancelled: admission.cancelled,
     },
   });
-  for (const capability of manifest.capabilities) {
-    if (!capability.discoverable || isSlowObservation(capability.reasonCode)) continue;
-    if (capability.reasonCode === "operon_snapshot_fallback" ||
-        capability.reasonCode === "cache_fallback") continue;
-    recordCapabilityObservation(
-      capability.id,
-      observation,
-      capability.available && capability.reasonCode !== "local_rest_unauthorized",
-    );
-  }
-  return manifest;
 }

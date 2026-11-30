@@ -270,7 +270,7 @@ export class ObsidianRestApiService {
             } else if (axiosError.request) {
               // Preserve deadline expiry for bounded status probes.
               const boundedStatus = requestConfig.timeout !== undefined &&
-                (operationName === "checkStatus" ||
+                (operationName === "probeStatus" ||
                   operationName === "getAtomicWriteStatus" ||
                   operationName === "getBaseAtomicStatus");
               const timedOut = boundedStatus &&
@@ -363,6 +363,15 @@ export class ObsidianRestApiService {
       },
       context,
       "checkStatus",
+    );
+  }
+
+  /** Diagnostic only. The bounded probe distinguishes expiry from failed connections. */
+  async probeStatus(context: RequestContext, timeoutMs: number): Promise<ApiStatusResponse> {
+    return this._request<ApiStatusResponse>(
+      { method: "GET", url: "/", timeout: timeoutMs },
+      context,
+      "probeStatus",
     );
   }
 

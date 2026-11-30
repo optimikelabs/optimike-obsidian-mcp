@@ -130,6 +130,7 @@ try {
       nextAction: "enable_operon_mutations",
     },
   );
+  assert.equal(write.operations.length, 13);
   for (const [id, tool] of [
     ["pinned", "operon_set_pinned"],
     ["update-batch", "operon_update_tasks"],

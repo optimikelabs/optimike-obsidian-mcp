@@ -19,7 +19,7 @@ capacité expose trois faits indépendants :
 
 - `discoverable` : au moins un outil préféré de la capacité est présent dans le
   profil MCP actif et dans l’instance serveur concrète ;
-- `available` : une preuve actuelle ou récente indique que le backend est utilisable ;
+- `available` : la vérification en cours confirme que le backend ou un repli documenté est utilisable ;
 - `authorized` : les identifiants, le switch du Bridge ou le grant Operon
   courant autorisent la capacité.
 
@@ -49,15 +49,13 @@ et `refresh_semantic_index` couvrent un index absent, vide, malformé ou périm�
 un fournisseur de requêtes impossible à construire ou dont la dernière
 vérification a échoué. Par exemple, un index du modèle intégré de Smart
 Connections exige le paquet optionnel `@huggingface/transformers`. Pendant
-un chargement de moins de deux minutes, un
-délai dépassé signale `semantic_index_loading` avec
-`wait_for_semantic_index`. La capacité est `degraded`. Un index persisté déjà
-validé et un fournisseur utilisable permettent à la recherche d’attendre le
-chargement. Sans ces deux éléments ni preuve récente de disponibilité,
-`available` vaut `false`. Si l’index a été persisté et que le fournisseur
-est inutilisable, la raison est `semantic_embedder_unavailable`. Dans les
-autres cas, un délai dépassé signale `semantic_probe_timed_out`. Le doctor
-n’envoie jamais de requête d’embedding de test.
+un chargement de moins de deux minutes, un délai dépassé signale
+`semantic_index_loading` avec `wait_for_semantic_index`. La capacité est
+`degraded` et sa disponibilité et son autorisation restent à confirmer.
+Si un index a été persisté et que le fournisseur est inutilisable, la
+raison est `semantic_embedder_unavailable`. Dans les autres cas, un délai
+dépassé signale `probe_slow`. Le doctor n’envoie jamais de requête d’embedding
+de test.
 
 **Cache sémantique froid.** La recherche sémantique lit les vecteurs de Smart
 Connections à travers un cache SQLite dérivé. Après un redémarrage ou une mise
@@ -108,28 +106,24 @@ est découvrable lorsque le runtime du Bridge correspondant n’a pas réellemen
 
 Un appel de statut lance en parallèle les sondes configurées de Local REST,
 Atomic Write, Bases Atomic, Operon et de l’index sémantique. Chaque sonde a
-2,5 secondes. Un délai dépassé donne `degraded` avec
-`retry_capability_probe` et l’une des raisons `local_rest_probe_timed_out`,
-`bridge_probe_timed_out` ou `semantic_probe_timed_out`. Un refus constaté,
-un Bridge absent, une connexion refusée ou un contrat incompatible donne
-`unavailable` pour la capacité concernée. Une restriction de politique ou de
-grant sur un service utilisable donne `blocked`. Une sonde réussie avec
-autorisation donne `ready`. Un profil qui masque les outils donne `hidden`.
+2,5 secondes. Un délai dépassé donne en général `degraded`, `probe_slow`,
+`retry_capability_probe`, et les deux champs `available: false` et
+`authorized: false`. L’état `degraded` peut aussi signaler un repli
+utilisable. Lisez la raison et les deux champs avant d’agir.
 
-Pour une sonde lente, `lastSuccessAt` est une date UTC facultative. Une sonde
-réussie, un appel live à `operon_status` ou une recherche sémantique réussie
-peuvent fournir cette preuve dans le processus courant. Une preuve vieille
-d’au plus 60 secondes peut conserver `available: true`. Au-delà, ou si la
-preuve manque, `available` vaut `false` sauf si un repli actuel est
-utilisable. Un échec confirmé efface la preuve précédente de la capacité.
-Chaque appel de statut relance la vérification. Un délai dépassé ne prolonge
-jamais la validité de la preuve et ne donne aucune autorisation. Pour une
-lecture, vous pouvez relancer le contrôle ou appeler directement l’outil.
-Pour une écriture, passez par le plan ou le dry-run exact et vérifiez son
-autorisation avant l’apply.
+Une restriction d’écriture connue conserve `blocked` et sa raison même
+si la sonde est lente. Un refus d’authentification de Local REST conserve
+aussi `blocked`. Une panne constatée du Bridge donne `unavailable` pour les
+opérations qui en dépendent. En lecture, Operon peut toujours signaler
+`operon_snapshot_fallback` si le contrôle live renvoie un échec et qu’un
+instantané de lecture est utilisable. Une vérification réussie et autorisée
+donne `ready`. Un profil qui masque les outils donne `hidden`.
 
-Les erreurs HTTP brutes, réponses des Bridges et messages d’exception restent
-hors du manifeste.
+Le résultat d’une sonde lente vaut pour l’appel de statut en cours. Pour
+une lecture, relancez le contrôle ou appelez directement l’outil. Pour une
+écriture, consultez le plan ou le dry-run exact et son autorisation avant
+l’apply. Les erreurs HTTP brutes, réponses des Bridges et messages
+d’exception restent hors du manifeste.
 
 La projection de l’admission HTTP contient uniquement des compteurs agrégés.
 `pressured` signifie que le processus courant a observé une mise en file, un
