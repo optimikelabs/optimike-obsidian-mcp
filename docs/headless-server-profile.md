@@ -221,9 +221,11 @@ fallback for other notes is configured. Apply requires
 Run a dry-run first and use a different idempotency key for apply. A dry-run
 can seal a preview under `MCP_WRITE_MODE=readonly` without changing the vault.
 A same-status transition or a clear on an absent field returns `noChange` with
-empty `fieldValues`. For an update or transition, pass the filesystem revision
-from the current task read.
-It binds the note bytes and settings. A concurrent edit causes `CONFLICT`.
+empty `fieldValues`. For an update or transition, pass the current `task.revision`
+from `operon_get_task` on the filesystem writer's runtime as `expectedRevision`.
+Read the task again before a subsequent mutation. The revision binds the note
+bytes and settings. A stale revision or a token from a different read authority
+returns `CONFLICT`.
 The writer seals the exact bytes in the shared note journal and writes task
 timestamps in `OPTIMIKE_VAULT_TIMEZONE`. Set it to the timezone of the devices
 running Obsidian, where Operon uses the process's local time. The note's own modification stamp
@@ -295,7 +297,7 @@ Run `npm run build` and `npm run test:operon-headless` to exercise MCP against a
 node scripts/operon-headless-parity.mjs /path/to/disposable-vault-copy
 ```
 
-Use `OPERON_PARITY_VERIFY_SSL=false` only for a self-signed loopback endpoint. The harness checks the marker through REST, uses private temporary caches, pages both versions of `operon_list_tasks`, and compares configuration and validation. It checks the first finder page, depth-one relationships for up to ten tasks, and all pages of each saved filter. Saved-filter parity compares the order of distinct sort groups and the member IDs of each tied group. A separate check requires the exact headless sequence to match across page sizes. The output reports separate aggregate counts for known configuration differences and unavailable comparisons. Runtime versions, revision tokens, the source kind and the `sourceMtime` transport field are excluded. Unexpected differences give a nonzero exit status. Keep the copy unchanged for the comparison.
+Use `OPERON_PARITY_VERIFY_SSL=false` only for a self-signed loopback endpoint. The harness checks the marker through REST, uses private temporary caches, pages both versions of `operon_list_tasks`, and compares configuration and validation. When the copy contains an assignee list, it compares all matching tasks from both `operon_list_tasks` and `operon_query_tasks` using `fieldIncludes`, including a multi-member selector when available. It checks the first finder page, depth-one relationships for up to ten tasks, and all pages of each saved filter. Saved-filter parity compares the order of distinct sort groups and the member IDs of each tied group. A separate check requires the exact headless sequence to match across page sizes. The output reports separate aggregate counts for known configuration differences and unavailable comparisons. Runtime versions, revision tokens, the source kind and the `sourceMtime` transport field are excluded. Unexpected differences give a nonzero exit status. Keep the copy unchanged for the comparison.
 
 ## Validation
 

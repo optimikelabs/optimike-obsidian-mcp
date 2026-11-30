@@ -55,15 +55,18 @@ export async function callOperon(client, name, args = {}, allowError = false) {
   return result;
 }
 
-async function allTasks(client, expectedSource, forceRefresh) {
+async function allTasks(client, expectedSource, forceRefresh, name = "operon_list_tasks", query = {}) {
   const tasks = [];
   const seen = new Set();
   let cursor;
+  let total;
   do {
-    const page = await callOperon(client, "operon_list_tasks", {
-      cursor, includeProperties: true, forceRefresh: forceRefresh && cursor === undefined, limit: 100,
+    const page = await callOperon(client, name, {
+      includeProperties: true, limit: 100, ...query, cursor, forceRefresh: forceRefresh && cursor === undefined,
     });
-    if (page.source !== expectedSource || page.partial || page.stale) {
+    total ??= page.total;
+    if (page.source !== expectedSource || page.partial || page.stale ||
+        !Array.isArray(page.tasks) || page.count !== page.tasks.length || page.total !== total) {
       throw new Error("Parity requires a settled " + expectedSource + " task page.");
     }
     tasks.push(...page.tasks);
@@ -72,6 +75,7 @@ async function allTasks(client, expectedSource, forceRefresh) {
     seen.add(cursor);
     if (seen.size > 10_000) throw new Error("Parity page limit exceeded.");
   } while (cursor);
+  if (tasks.length !== total) throw new Error("Incomplete Operon parity results.");
   return tasks;
 }
 
@@ -219,6 +223,30 @@ export async function compareSurfaces(live, filesystem, tasks) {
     return [a, b];
   };
   const identity = task => task.identity?.operonId ?? task.operonId;
+  const assigneeLists = tasks.map(task => task.fields?.assignees)
+    .filter(value => Array.isArray(value) && value.length && value.every(item => typeof item === "string"));
+  const assignees = assigneeLists.find(value => value.length >= 2) ?? assigneeLists[0];
+  for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
+    const surface = name + "_fieldIncludes";
+    if (!assignees) {
+      record(surface, "unavailable");
+      continue;
+    }
+    const selectors = [assignees[0].toLowerCase()];
+    if (assignees.length >= 2) selectors.push(assignees.slice(0, 2).reverse());
+    for (const selector of selectors) {
+      const query = { fieldIncludes: { assignees: selector } };
+      const pairs = await Promise.allSettled([
+        allTasks(live, "operon-live", false, name, query),
+        allTasks(filesystem, "filesystem", false, name, query),
+      ]);
+      if (pairs.some(result => result.status === "rejected")) {
+        record(surface, pairs.every(result => result.status === "rejected") ? "unavailable" : "different");
+      } else {
+        record(surface, compareTasks(pairs[0].value, pairs[1].value).length ? "different" : "equal");
+      }
+    }
+  }
   const [settingsLive, settingsFilesystem] = await compare("operon_get_configuration", {}, result => result.configuration);
   await compare("operon_validate", {}, result => [result.taskCount, result.summary, result.violations]);
   await compare("operon_find_tasks", { limit: 50 }, result => ({

@@ -514,6 +514,64 @@ async function runMutationRegression() {
   assert.equal(resolved.result.resolution, "resolved");
   assert.deepEqual(resolved.result.selected.locator, { representation: "inline", filePath: textPath, lineNumber: 2 });
   const initial = await task(first, "target1");
+  const guardedRead = await start("headless-guarded");
+  const guardedNames = await profile(guardedRead, "tasks", "headless-guarded");
+  for (const name of ["create", "update", "transition"]) {
+    assert.ok(!guardedNames.includes("operon_" + name + "_task"));
+  }
+  const guardedTask = (await call(guardedRead, "operon_get_task", { operonId: "target1" })).task;
+  assert.equal(guardedTask.operonId, initial.operonId);
+  const guardedRevision = await rejects(first, "operon_transition_task",
+    payload(guardedTask, "usage-guarded-revision", { intent: "complete", dryRun: true }), "CONFLICT");
+  assert.equal(guardedRevision.reason, "revision_conflict");
+
+  // Call shapes from the usage audit, with fabricated paths, fields and task identities.
+  for (const [name, taskInput] of [
+    ["file", { source: "file" }],
+    ["template", { source: "file", fileTemplateId: "synthetic-template" }],
+    ["folder", { source: "file", targetFolder: "Synthetic tasks" }],
+    ["default-route", { source: "inline" }],
+    ["dated-route", { source: "inline", targetDateKey: "2026-04-02" }],
+    ["rich-fields", { source: "inline", targetPath: "Create.md", fields: { assignees: ["Reviewer"] } }],
+  ]) {
+    for (const dryRun of [true, false]) {
+      const refusal = await rejects(first, "operon_create_task", {
+        idempotencyKey: "usage-create-" + name + "-" + dryRun, dryRun, task: { ...taskInput, description: "Unwritten fixture" },
+      }, "SERVICE_UNAVAILABLE");
+      assert.equal(refusal.reason, "operon_filesystem_live_required", name);
+    }
+  }
+  await bytes("Create.md", setup.get("Create.md"));
+  const fileRead = (await call(first, "operon_get_task", { operonId: "file001", includeProperties: true })).task;
+  for (const [name, patch] of [
+    ["custom-property", { properties: { sample: "new value" } }],
+    ["list-field", { fields: { assignees: ["Reviewer"] } }],
+  ]) {
+    for (const dryRun of [true, false]) {
+      const refusal = await rejects(first, "operon_update_task", payload(fileRead, "usage-update-" + name + "-" + dryRun,
+        { patch, dryRun }), "SERVICE_UNAVAILABLE");
+      assert.equal(refusal.reason, "operon_filesystem_live_required", name);
+    }
+  }
+  await bytes(filePath, initialFile);
+
+  const settingsPath = ".obsidian/plugins/operon/data.json";
+  const originalSettings = setup.get(settingsPath);
+  const withTerminalAutomation = JSON.parse(originalSettings);
+  withTerminalAutomation.settings = { fileTaskAutoArchiveEnabled: true, fileTaskArchiveFolder: "Synthetic archive" };
+  withTerminalAutomation.state = { pinnedTasks: { itemsById: { target1: { pinned: true } } } };
+  const automationSettings = JSON.stringify(withTerminalAutomation);
+  await writeFile(path.join(vault, settingsPath), automationSettings);
+  for (const [id, relative, intent] of [
+    ["target1", textPath, "cancel"], ["file001", filePath, "complete"],
+  ]) {
+    const row = (await call(first, "operon_get_task", { operonId: id })).task;
+    const refusal = await rejects(first, "operon_transition_task", payload(row, "usage-terminal-" + id, { intent }), "SERVICE_UNAVAILABLE");
+    assert.equal(refusal.reason, "operon_filesystem_live_required", id);
+    await bytes(relative, setup.get(relative));
+  }
+  await bytes(settingsPath, automationSettings);
+  await writeFile(path.join(vault, settingsPath), originalSettings);
   const capabilities = (await call(first, "obsidian_runtime_status")).capabilityManifest.capabilities;
   const writer = capabilities.find(row => row.id === "operon-write");
   assert.equal(writer.authorized, process.platform !== "win32");
@@ -563,13 +621,25 @@ async function runMutationRegression() {
       await bytes(textPath, `---\nmodification: ${timestamp}\n---\n` + (captured[status] ?? expected));
       assert.equal((await call(first, "operon_transition_task", input)).status, "already-applied");
     }
-    const updated = await call(first, "operon_update_task", payload(await task(first, "file001"), "file-update",
+    const getFileTask = async () => (await call(first, "operon_get_task", { operonId: "file001", includeProperties: true })).task;
+    const updated = await call(first, "operon_update_task", payload(fileRead, "file-update",
       { patch: { fields: { dateDue: "2026-04-03" } } }));
     assert.equal(updated.status, "applied", JSON.stringify(updated));
-    await bytes(filePath, native.fileDueUpdate.after.replace("\n---\n#", `\nmodification: ${timestamp}\n---\n#`));
+    const updatedBytes = native.fileDueUpdate.after.replace("\n---\n#", `\nmodification: ${timestamp}\n---\n#`);
+    await bytes(filePath, updatedBytes);
+    const afterUpdate = await getFileTask();
+    assert.equal(afterUpdate.dates.due, "2026-04-03");
+    assert.notEqual(afterUpdate.revision, fileRead.revision);
+    const stale = await rejects(first, "operon_transition_task", payload(fileRead, "stale-get-revision", { intent: "complete" }), "CONFLICT");
+    assert.equal(stale.reason, "revision_conflict");
+    await bytes(filePath, updatedBytes);
     for (const [intent, expectedFile, checkbox] of [["complete", native.fileCompletion, "done"], ["reopen", native.fileReopen, "open"]]) {
-      const result = await call(first, "operon_transition_task", payload(await task(first, "file001"), `file-${intent}`, { intent }));
+      const current = await getFileTask();
+      const result = await call(first, "operon_transition_task", payload(current, `file-${intent}`, { intent }));
       assert.equal(result.after.checkbox, checkbox);
+      const afterTransition = await getFileTask();
+      assert.notEqual(afterTransition.revision, current.revision);
+      assert.equal(afterTransition.checkbox, checkbox);
       await bytes(filePath, expectedFile.replace("\ndateCompleted:", `\nmodification: ${timestamp}\ndateCompleted:`));
     }
     const bom = payload(await task(first, "bom0001"), "bom-update", { patch: { description: "Updated bytes" } });

@@ -225,8 +225,11 @@ perte de réponse, relire le résultat avec la même requête et sa clé d’app
 ou réconcilier la référence renvoyée. Si un autre appareil modifie la note
 après une interruption avant la mise en place des octets à publier, la reprise
 enregistre un `CONFLICT` définitif et préserve la modification. Avant la préparation de l’écriture, une modification des réglages ou de l’état d’Operon clôt aussi la reprise en `CONFLICT`, tandis qu’un échange atomique indisponible la laisse en attente. La
-révision issue de la lecture lie les octets de la note et la configuration.
-Une modification concurrente déclenche `CONFLICT`. Les reçus indiquent
+valeur `task.revision` de l’appel `operon_get_task` sur le serveur qui effectuera
+l’écriture sert de `expectedRevision` pour une mise à jour ou une transition.
+Relisez la tâche avant la mutation suivante. La révision lie les octets de la
+note et la configuration. Une révision périmée ou issue d’une autre autorité de
+lecture déclenche `CONFLICT`. Les reçus indiquent
 `source: "filesystem"`. Les dates de la tâche utilisent
 `OPTIMIKE_VAULT_TIMEZONE`. Régler cette valeur sur le fuseau des appareils qui
 exécutent Obsidian. Operon utilise l’heure locale du processus Desktop. La date de modification de la note suit la
@@ -301,7 +304,7 @@ Lancez `npm run build` puis `npm run test:operon-headless` pour exercer MCP sur 
 node scripts/operon-headless-parity.mjs /chemin/vers/copie-jetable
 ```
 
-Réservez `OPERON_PARITY_VERIFY_SSL=false` au certificat autosigné d’une adresse locale. Le script vérifie le marqueur via REST, utilise des caches temporaires privés, parcourt les pages d’`operon_list_tasks` des deux côtés et compare la configuration et la validation. Il vérifie la première page du finder, les relations à une profondeur de un pour dix tâches au plus et toutes les pages de chaque filtre enregistré. Pour les filtres, il compare l’ordre des groupes distincts et les identifiants des membres de chaque groupe d’ex æquo. Un contrôle distinct exige la même séquence headless avec différentes tailles de page. Il compte à part les écarts de configuration connus et les comparaisons indisponibles. Il ignore les versions, les révisions, le type de source et le champ de transport `sourceMtime`. Un écart inattendu renvoie un code de sortie non nul. Gardez la copie stable pendant la comparaison.
+Réservez `OPERON_PARITY_VERIFY_SSL=false` au certificat autosigné d’une adresse locale. Le script vérifie le marqueur via REST, utilise des caches temporaires privés, parcourt les pages d’`operon_list_tasks` des deux côtés et compare la configuration et la validation. Quand la copie contient une liste de responsables, le script compare toutes les tâches renvoyées par `operon_list_tasks` et `operon_query_tasks` avec `fieldIncludes`, y compris avec plusieurs responsables si la liste le permet. Il vérifie la première page du finder, les relations à une profondeur de un pour dix tâches au plus et toutes les pages de chaque filtre enregistré. Pour les filtres, il compare l’ordre des groupes distincts et les identifiants des membres de chaque groupe d’ex æquo. Un contrôle distinct exige la même séquence headless avec différentes tailles de page. Il compte à part les écarts de configuration connus et les comparaisons indisponibles. Il ignore les versions, les révisions, le type de source et le champ de transport `sourceMtime`. Un écart inattendu renvoie un code de sortie non nul. Gardez la copie stable pendant la comparaison.
 
 ## Validation
 
