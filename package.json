@@ -267,7 +267,7 @@
     "test:stdio-proxy-reliability": "npm run build && node scripts/test-stdio-proxy-reliability.mjs && node scripts/test-stdio-real-session-recovery.mjs && node scripts/test-chatgpt-result-compat.mjs",
     "smoke:stdio-backpressure-live": "npm run build && node scripts/smoke-stdio-backpressure-live.mjs",
     "test:http-observability": "npm run build && node scripts/test-http-observability.mjs && node scripts/test-http-observability-endpoints.mjs",
-    "test:http-headless-multiclient": "npm run build && node scripts/test-http-headless-multiclient.mjs",
+    "test:http-headless-multiclient": "npm run build && node scripts/test-headless-sync-observation.mjs && node scripts/test-http-headless-multiclient.mjs",
     "test:gateway:agentgateway": "npm run build && node scripts/test-agentgateway-compatibility.mjs",
     "smoke:external-roots": "npm run build && node scripts/smoke-external-roots.mjs",
     "smoke:external-roots:mcp": "npm run build && node scripts/smoke-external-roots-mcp.mjs",

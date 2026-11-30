@@ -5,7 +5,7 @@ import type { McpError } from "../types-global/errors.js";
 import { toolInvocation, withActiveToolName } from "../utils/internal/activeTool.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
 import { captureModernShadowResult } from "./transports/shadowTransport.js";
-import { withHeadlessToolProvenance } from "./headlessToolProvenance.js";
+import { captureToolSyncEvidence, withHeadlessToolProvenance } from "./headlessToolProvenance.js";
 
 const sdkBoundaries = new WeakSet<McpServer>();
 const applicationBoundaries = new WeakSet<McpServer>();
@@ -84,8 +84,11 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
       async (...callbackArgs: any[]) =>
         toolInvocation.run({ applicationError: false }, async () => {
           const tool = callbackArgs[0]?.params?.name ?? "";
+          const sample = await captureToolSyncEvidence(tool);
+          const state = toolInvocation.getStore()!;
+          state.reportSyncEvidence = sample;
           const finish = (result: Parameters<typeof withHeadlessToolProvenance>[1]) =>
-            withHeadlessToolProvenance(tool, result);
+            withHeadlessToolProvenance(tool, result, sample);
           try {
             const result = await callback(...callbackArgs);
             const inputError = toolInvocation.getStore()?.inputError;

@@ -381,6 +381,58 @@ for (const [configuredPath, reason, status] of [
   assert.equal(capabilities.mutationsReason, reason);
 }
 
+// The public probes share one date-policy read, retain a short settled
+// observation, and fail closed without queuing more I/O after a timeout.
+{
+  let clock = now;
+  let reads = 0;
+  let release;
+  let started;
+  let blocked = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const app = new Hono();
+  const observation = createHttpObservability({
+    runtimeMode: "headless-guarded", vaultAvailable: true, writeMode: "guarded",
+    now: () => clock, headlessProbeTimeoutMs: 20,
+    vaultCacheService: {
+      ...cache({ status: "ready", refreshSource: "filesystem" }),
+      getSyncConflicts: () => ({ syncConflictFiles: [], syncConflictCount: 0 }),
+    },
+    getFilesystemWriteStatus: async () => {
+      reads++;
+      if (blocked) {
+        started();
+        await gate;
+      }
+      return { backend: { writeEnabled: true, headlessReplacement: "unavailable" } };
+    },
+  });
+  app.get("/readyz", observation.readinessHandler);
+  app.get("/statusz", observation.statusHandler);
+  const inspect = async route => (await app.request(route)).json();
+  const first = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
+  for (const { capabilities } of first) {
+    assert.equal(capabilities.mutations, false);
+    assert.equal(capabilities.mutationFamilies.noteCreate.available, true);
+    assert.equal(capabilities.mutationFamilies.notePatch.reason, "headless_atomic_exchange_unavailable");
+  }
+  assert.equal(reads, 1);
+  clock += 1000;
+  await inspect("/readyz");
+  assert.equal(reads, 1);
+  clock += 2000;
+  blocked = true;
+  const response = inspect("/readyz");
+  await entered;
+  const timedOut = await response;
+  assert.equal(timedOut.ready, false);
+  assert.equal(timedOut.capabilities.mutationsReason, "headless_probe_timed_out");
+  assert.equal((await inspect("/statusz")).capabilities.mutationsReason, "headless_probe_timed_out");
+  assert.equal(reads, 2);
+  release();
+}
+
 const degradedCache = buildHealthSnapshot({
   now: () => now,
   runtimeMode: "headless-readonly",

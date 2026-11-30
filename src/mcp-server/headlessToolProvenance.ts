@@ -1,7 +1,7 @@
 import type { CallToolResultSchema } from "@modelcontextprotocol/core";
 import type { z } from "zod/v4";
 import { config } from "../config/index.js";
-import { readUpstreamSync, unknownUpstreamSync, upstreamSyncSchema } from "../services/upstreamSyncEvidence.js";
+import { readUpstreamSyncSample, unknownUpstreamSync, type UpstreamSyncSample } from "../services/upstreamSyncEvidence.js";
 
 type CallToolResult = z.infer<typeof CallToolResultSchema>;
 
@@ -34,22 +34,27 @@ function sourceFor(tool: string, payload: Record<string, unknown> | undefined, i
   return "filesystem";
 }
 
-export async function withHeadlessToolProvenance(tool: string, result: CallToolResult): Promise<CallToolResult> {
-  if (!config.obsidianRuntimeMode.startsWith("headless-")) return result;
+export async function captureToolSyncEvidence(tool: string): Promise<UpstreamSyncSample | undefined> {
+  if (!config.obsidianRuntimeMode.startsWith("headless-")) return;
+  if (tool.startsWith("external_") || tool === "obsidian_validate_format") return () => unknownUpstreamSync;
+  return readUpstreamSyncSample();
+}
+
+export function withHeadlessToolProvenance(
+  tool: string,
+  result: CallToolResult,
+  sample: UpstreamSyncSample | undefined,
+): CallToolResult {
+  if (!sample) return result;
 
   const block = result.content?.length === 1 ? result.content[0] : undefined;
   const payload = block?.type === "text" ? jsonObject(block.text) : undefined;
   const structured = object(result.structuredContent);
   const existing = object(payload?.provenance) ?? object(structured?.provenance);
-  const source = existing?.source ?? sourceFor(tool, payload ?? structured, result.isError === true);
-  const evidence = upstreamSyncSchema.safeParse(existing);
-  if (existing?.source && evidence.success && !structured) return result;
-
-  const sync = evidence.success ? evidence.data
-    : tool.startsWith("external_") || tool === "obsidian_validate_format"
-      ? unknownUpstreamSync
-      : await readUpstreamSync();
-  const provenance = { source, ...sync };
+  const resultPayload = payload ?? structured;
+  const source = resultPayload?.source === "local-fallback" ? "local-fallback"
+    : existing?.source ?? sourceFor(tool, resultPayload, result.isError === true);
+  const provenance = { source, ...sample(Date.now()) };
   const add = (value: Record<string, unknown>) => ({
     ...value,
     provenance: { ...object(value.provenance), ...provenance },
@@ -58,7 +63,7 @@ export async function withHeadlessToolProvenance(tool: string, result: CallToolR
     ...result,
     ...(structured ? { structuredContent: add(structured) } : {}),
     ...(payload && block?.type === "text"
-      ? { content: [{ ...block, text: JSON.stringify(add(payload), null, 2) }] }
+      ? { content: [{ ...block, text: JSON.stringify(add(payload), null, /^\s*\{\r?\n/u.test(block.text) ? 2 : undefined) }] }
       : { _meta: { ...result._meta, "optimike/provenance": provenance } }),
   };
 }
