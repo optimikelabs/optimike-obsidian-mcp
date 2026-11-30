@@ -17,6 +17,9 @@ const bindingFingerprint = sha256("governed-base-mcp-fixture");
 let yaml =
   "formulas:\n  score: old\nviews:\n  - type: table\n    name: Préservée\n";
 let writes = 0;
+let queryRequests = 0;
+let queryPayload;
+let filterVersion;
 
 // Replay of the Bases Bridge engine routes. Statuses follow the live check of
 // 2026-11-20; an older Bridge (engine off) answers 404.
@@ -189,9 +192,13 @@ const server = http.createServer((req, res) => {
       });
     }
     if (req.method === "POST" && url.pathname === `/bases/${encodeURIComponent(fixturePath)}/query`) {
-      const request = await body(req);
+      queryRequests += 1;
+      const request = queryPayload = await body(req);
       if (request.view === "Engine unavailable") {
         return json(res, 503, { error: { reasonCode: "base_query_selection_unavailable" } });
+      }
+      if (request.view !== "Older Bridge") {
+        return json(res, 200, { source: "engine", filterVersion, total: 0, page: 1, rows: [], warnings: [] });
       }
       return json(res, 200, {
         source: "fallback", evaluate: request.evaluate, total: 1, page: 1,
@@ -259,6 +266,34 @@ function parsed(result) {
 
 try {
   await client.connect(transport);
+  for (const [filter, node] of [
+    ['status == "open"', "filter"],
+    [{ not: { status: { unsupported: "open" } } }, "filter.not.property[0]"],
+  ]) {
+    const result = await client.callTool({
+      name: "bases_query",
+      arguments: { base_id: fixturePath, filter },
+    });
+    const response = parsed(result);
+    assert.equal(result.isError, true, JSON.stringify(response));
+    assert.equal(response.error.code, "VALIDATION_ERROR");
+    assert.equal(response.error.details.filterNode, node);
+    assert.equal(queryRequests, 0);
+  }
+  const propertyFilter = { status: { in: ["open", "pending"] } };
+  const queryWithPropertyFilter = () => client.callTool({
+    name: "bases_query",
+    arguments: { base_id: fixturePath, filter: propertyFilter },
+  });
+  const legacy = await queryWithPropertyFilter();
+  assert.equal(legacy.isError, true);
+  assert.equal(parsed(legacy).error.details.reasonCode, "base_query_filter_bridge_upgrade_required");
+  filterVersion = 1;
+  const supported = await queryWithPropertyFilter();
+  assert.equal(supported.isError, false);
+  assert.deepEqual(queryPayload.filter, propertyFilter);
+  assert.deepEqual(parsed(supported).rows, []);
+
   for (const query of [
     { view: "Older Bridge", evaluate: false },
     { view: "Older Bridge", evaluate: true },

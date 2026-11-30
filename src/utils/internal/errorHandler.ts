@@ -10,6 +10,7 @@ import { generateUUID, sanitizeInputForLogging } from "../index.js"; // Import f
 import { logger } from "./logger.js";
 import { isPublicToolInputIssues, type PublicToolInputIssues } from "./toolInputValidation.js";
 import { BASE_FORMULA_ENGINE_REFUSAL, isPublicFormulaCheck, type PublicFormulaCheck } from "../../services/basesEngineContract.js";
+import { BASE_QUERY_FILTER_ERROR, isBaseQueryFilterNode } from "../../services/baseQueryFilter.js";
 import {
   NOTE_NAME_REASON_CODES, checkNoteName, isNoteNameHint, isNoteNameReasonCode,
 } from "../../services/noteNameRules.js";
@@ -228,6 +229,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "recoveryRef",
   "reasonCode",
   "validationIssues",
+  "filterNode",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -238,6 +240,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "recoveryAllowed",
   "applyAllowed",
   "mutationMayHaveApplied",
+  "observedSha256",
   // Closed, content-free sub-cause of date_preparation_unverified.
   "preparationCheck",
   "httpStatus",
@@ -252,6 +255,8 @@ const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"])
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_tool_arguments",
+  "base_query_invalid_filter",
+  "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
   ...NOTE_NAME_REASON_CODES,
   ...NATIVE_MOVE_PUBLIC_REASON_CODES,
@@ -486,6 +491,9 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "date_preparation_bridge_upgrade_required",
   "date_preparation_fdm_pending",
   "date_preparation_not_started",
+  "note_replace_base_changed",
+  "note_replace_date_preparation_required",
+  "note_replace_date_preparation_locked",
   "effect_attempt_limit_reached",
   "frontmatter_format_capability_missing",
   "frontmatter_format_changed",
@@ -626,9 +634,10 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "profile") {
     return SAFE_PROFILES.has(value);
   }
-  if (field === "planDigest") return /^[a-f0-9]{64}$/u.test(value);
+  if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
   if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "filterNode") return isBaseQueryFilterNode(value);
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
@@ -707,6 +716,10 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
+    return BASE_QUERY_FILTER_ERROR;
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
+    return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_row_disappeared")
     return "A selected Base row is no longer available. Run the query again.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_selection_unavailable")
@@ -727,6 +740,12 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "Le gestionnaire de dates ou une autre préparation occupe encore la file ; rien n'a été modifié par cette préparation. Relancez le plan dans une trentaine de secondes.";
   if (reasonCode === "date_preparation_not_started")
     return "La préparation des dates n'a pas démarré ; rien n'a été modifié par cette préparation. Relisez la note puis relancez le plan.";
+  if (reasonCode === "note_replace_base_changed")
+    return "La note a changé depuis la lecture initiale. Relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
+  if (reasonCode === "note_replace_date_preparation_required")
+    return "La note doit recevoir une date de création. Ouvrez-la et enregistrez-la dans Obsidian, attendez que le gestionnaire de dates ait terminé, puis relisez-la avec obsidian_read_note et reconstruisez le remplacement à partir du contenu et de l’empreinte renvoyés.";
+  if (reasonCode === "note_replace_date_preparation_locked")
+    return "Une préparation de date précédente reste verrouillée. Demandez au propriétaire du coffre de la vérifier avec obsidian_operation_close et datePreparationPaths. Après résolution, relisez la note avec obsidian_read_note avant de reconstruire le remplacement.";
   if (reasonCode === "effect_attempt_limit_reached")
     return "La limite de tentatives de cette opération est atteinte. Consultez son statut avant toute nouvelle action ; ne rejouez pas un effet incertain.";
   if (reasonCode === "atomic_bridge_version_unsupported")
