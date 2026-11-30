@@ -731,9 +731,11 @@ detects both cases after the fact. It never applies a repair.
 - **Severity.** A finding is an `alert` unless the history proves a person
   received the line and then changed it: a version of that device held the
   line at its place, as the server left it, and that device's very next
-  version, with nothing uploaded in between, holds fewer. It is then a
-  `digest` entry, shown in the daily summary. A base inferred from content is
-  never proof.
+  version, with nothing uploaded in between, holds fewer, and adds no line
+  another device had uploaded before (otherwise it merged a version it
+  received late, and the drop may be that merge's). It is then a `digest`
+  entry, shown in the daily summary. A base inferred from content is never
+  proof.
 - **Notifications.** A proposal with at least one alert notifies at most once
   per note per 24 hours. A digest-only proposal does not notify.
 - **Unverified checks.** A check that cannot judge says so; it is never silent.

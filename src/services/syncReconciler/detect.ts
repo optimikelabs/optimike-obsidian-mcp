@@ -689,7 +689,9 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
   // the result of a write, then the bytes the next write started from (others' changes), and so on to
   // the head. Places of the same run merge.
   type Tracked = { line: string; a: Anchored; place: Place; from: number; inserted: number; expected: number; held: number;
-    deficits: Array<{ writeId: string; n: number }>; released: boolean };
+    deficits: Array<{ writeId: string; n: number }>; released: boolean; writers: string[] };
+  // A loss belongs to the write that inserted the line there (the latest one when several did): its
+  // receipt is the one whose content went missing.
   const tracked: Tracked[] = [];
   const heal = (t: Tracked, n: number) => {
     for (let d = t.deficits.length - 1; d >= 0 && n > 0; d--) {
@@ -706,7 +708,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       const seenAt = mapAnchored(cur, w.beforeText!, t.a, t.place);
       if (seenAt) {
         const seen = anchoredCount(w.beforeText!, seenAt);
-        if (seen < t.expected) t.deficits.push({ writeId: writes[i - 1].operationId, n: t.expected - seen });
+        if (seen < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - seen });
         else if (seen > t.expected) heal(t, seen - t.expected);
         t.expected = seen;
       }
@@ -723,10 +725,10 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
     }
     for (const p of places ?? []) {
       const same = tracked.find(t => !t.released && t.line === p.place.line && t.a.up === p.anchors.up && t.a.down === p.anchors.down);
-      if (same) { same.inserted += p.inserted; continue; }
+      if (same) { same.inserted += p.inserted; same.writers.push(w.operationId); continue; }
       const expected = anchoredCount(w.afterText!, p.anchors);
       tracked.push({ line: p.place.line, a: p.anchors, place: p.place, from: i, inserted: p.inserted, expected, held: expected,
-        deficits: [], released: false });
+        deficits: [], released: false, writers: [w.operationId] });
     }
     cur = w.afterText!;
   });
@@ -743,12 +745,12 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
     if (inHead === undefined) {
       const anywhere = totalCount(head.text!, line);
       if (anywhere >= t.expected && !t.deficits.some(d => d.n > 0)) {
-        finding(last.operationId, `place\u0000${line}`, () => ({ kind: "check_unverified", path: input.path, operationId: last.operationId,
+        finding(t.writers.at(-1)!, `place\u0000${line}`, () => ({ kind: "check_unverified", path: input.path, operationId: t.writers.at(-1)!,
           missingLines: [], revivedLines: [], certainty: "unknown", severity: "alert", reason: "place_not_found" })).missingLines.push(line);
         continue;
       }
-      if (anywhere < t.expected) t.deficits.push({ writeId: last.operationId, n: t.expected - anywhere });
-    } else if (inHead < t.expected) t.deficits.push({ writeId: last.operationId, n: t.expected - inHead });
+      if (anywhere < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - anywhere });
+    } else if (inHead < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - inHead });
     else heal(t, inHead - t.expected);
     // A value the server itself set differently afterwards (same property or "key: value" line) is
     // superseded by its own later write, not lost.
@@ -763,7 +765,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       }));
       let kept = Math.min(open, inCopy);
       if (kept) {
-        const f = finding(last.operationId, `copy\u0000${line}`, () => base(last.operationId, { reason: "kept_in_conflict_copy" }));
+        const f = finding(t.writers.at(-1)!, `copy\u0000${line}`, () => base(t.writers.at(-1)!, { reason: "kept_in_conflict_copy" }));
         for (let n = 0; n < kept; n++) f.missingLines.push(line);
       }
       for (let d = t.deficits.length - 1; d >= 0 && kept > 0; d--) {
@@ -778,8 +780,16 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
     missingOut.push({ line, place, count: total, need: (inHead ?? 0) + total, writeId: lost[0].writeId });
     // Proof that a person changed it: a device's version held the line at its place as the server left it,
     // and that device's very next version, with nothing uploaded in between, holds fewer.
+    // The next version must be the device's own edit: a line it adds that another device uploaded before
+    // means it merged a version it received late, and the drop may be that merge's.
+    const ownEdit = (v: HistoryVersion, next: HistoryVersion) => {
+      const had = new Set(linesOf(v.text!));
+      const added = linesOf(next.text!).filter(l => l.trim() && !had.has(l) && !isManaged(l));
+      return added.every(l => !versions.some(x => x.device !== v.device && x.uid < next.uid && linesOf(x.text!).includes(l)));
+    };
     const proven = versions.some((v, i) => !servers.has(v.device) && v.ts >= first.committedAtMs && versions[i + 1]?.device === v.device &&
-      (placeCount(v.text!, place) ?? 0) >= t.held && (placeCount(versions[i + 1].text!, place) ?? 0) < (placeCount(v.text!, place) ?? 0));
+      (placeCount(v.text!, place) ?? 0) >= t.held && (placeCount(versions[i + 1].text!, place) ?? 0) < (placeCount(v.text!, place) ?? 0) &&
+      ownEdit(v, versions[i + 1]));
     // Other occurrences shared the place: the lost one may be a person's.
     const shared = t.held > t.inserted;
     for (const d of lost) {
@@ -843,6 +853,9 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     while (j > 0 && writes[j].beforeText === writes[j - 1].afterText && !uploaded(writes[j - 1])) j--;
     const synced = writes[j].beforeText!;
     const mine = (p: Place) => count(w.afterText!, p) - count(synced, p);
+    // The write of this chain that inserted the line at that place (the latest one), else this write.
+    const writer = (p: Place) => writes.slice(j, k + 1).filter(x => count(x.afterText!, p) > count(x.beforeText!, p)).at(-1)?.operationId ??
+      w.operationId;
     // A person's version the server had not received: it adds occurrences to the synced bytes.
     const added = (r: HistoryVersion, p: Place) => Math.max(0, count(r.text!, p) - count(synced, p));
     const lostAt = (p: Place, r: HistoryVersion, result: string) => {
@@ -861,7 +874,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       if (remote) {
         for (const p of places) {
           const lost = lostAt(p, remote, published.text!);
-          if (lost > 0) record(p, lost, w.operationId);
+          if (lost > 0) record(p, lost, writer(p));
         }
       }
       // A person's version right after the server's, from a device that uploaded nothing since: nothing
@@ -882,7 +895,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
           const want = count(published.text!, p) + theirs;
           const have = count(headText, p) + kept(p, headText);
           const lost = Math.min(mine(p), theirs, want - have);
-          if (lost > 0) record(p, lost, w.operationId, "reception_not_proven");
+          if (lost > 0) record(p, lost, writer(p), "reception_not_proven");
         }
       }
     }
@@ -898,7 +911,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     if (!remote) continue;
     for (const p of places) {
       const lost = lostAt(p, remote, merged.text);
-      if (lost > 0) record(p, lost, w.operationId);
+      if (lost > 0) record(p, lost, writer(p));
     }
   }
   return [...losses.values()];

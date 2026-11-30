@@ -729,8 +729,10 @@ après coup. Il n'applique jamais de réparation.
   personne a reçu la ligne puis l'a changée : une version de cet appareil
   contenait la ligne à sa place, telle que le serveur l'avait laissée, et la
   version suivante du même appareil, sans rien envoyé entre les deux, en
-  contient moins. Il va alors au récapitulatif quotidien (`digest`). Une base
-  déduite du contenu n'est jamais une preuve.
+  contient moins et n'ajoute aucune ligne qu'un autre appareil avait déjà
+  envoyée (sinon, elle a fusionné une version reçue en retard, et la perte
+  peut venir de cette fusion). Il va alors au récapitulatif quotidien
+  (`digest`). Une base déduite du contenu n'est jamais une preuve.
 - **Notifications.** Une proposition qui contient au moins une alerte notifie
   au plus une fois par note et par 24 heures. Une proposition qui ne contient
   que des entrées du récapitulatif ne notifie pas.
