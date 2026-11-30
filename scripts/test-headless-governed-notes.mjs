@@ -589,10 +589,11 @@ async function integration() {
     LOCALAPPDATA: isolatedStateDirectory,
     MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
   };
-  async function start(mode, allowTransientAbsence = true) {
+  async function start(mode, allowTransientAbsence = true, syncWriteMaxAge = env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS) {
     await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
     const transport = new StdioClientTransport({
       command: process.execPath, args: ["dist/index.js"], env: { ...env, OBSIDIAN_RUNTIME_MODE: mode,
+        OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: syncWriteMaxAge,
         MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: String(allowTransientAbsence),
         MCP_WRITE_MODE: mode === "headless-guarded" ? "guarded" : "full" },
     });
@@ -723,10 +724,13 @@ async function integration() {
     for (const [client, family, input] of writeCases) {
       sealed.push(await call(client, family + "_plan", input));
     }
+    const syncStatusFor = async client => {
+      const status = await client.callTool({ name: "obsidian_runtime_status", arguments: {} });
+      return JSON.parse(status.content[0].text).headlessRead;
+    };
     const ageHeartbeat = async seconds => {
       await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE, Date.now() - seconds * 1000);
-      const status = await guarded.callTool({ name: "obsidian_runtime_status", arguments: {} });
-      const sync = JSON.parse(status.content[0].text).headlessRead;
+      const sync = await syncStatusFor(guarded);
       assert.equal(sync.upstreamSync, "lagging");
       assert.ok(sync.lagSecondsUpperBound >= seconds);
     };
@@ -751,6 +755,25 @@ async function integration() {
     }
     assert.equal(await read(raced), initial);
     await assert.rejects(read(newPath), { code: "ENOENT" });
+
+    // A stricter write threshold does not change the read provenance threshold.
+    const strictWriter = await start("headless-guarded", true, "20");
+    await strictWriter.callTool({ name: "obsidian_read_note", arguments: { filePath: "AGENTS.md" } });
+    const createInput = { path: newPath, idempotencyKey: "short-sync-window", content: "New note.\n" };
+    const freshCreate = await call(strictWriter, "note_create_plan", createInput);
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE, Date.now() - 41_000);
+    assert.equal((await syncStatusFor(strictWriter)).upstreamSync, "current");
+    expectSyncRefusal(await call(strictWriter, "note_create_plan", { ...createInput, idempotencyKey: "short-sync-plan" }, true));
+    expectSyncRefusal(await call(strictWriter, "note_create_apply",
+      { planRef: freshCreate.planRef, idempotencyKey: createInput.idempotencyKey }, true));
+    await assert.rejects(read(newPath), { code: "ENOENT" });
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
+    const recent = JSON.parse(await readFile(env.OBSIDIAN_SYNC_HEARTBEAT_FILE, "utf8"));
+    await writeFile(env.OBSIDIAN_SYNC_HEARTBEAT_FILE, JSON.stringify({ ...recent, state: "running" }));
+    assert.equal((await syncStatusFor(strictWriter)).upstreamSync, "current");
+    const inProgress = await call(strictWriter, "note_create_plan", { ...createInput, idempotencyKey: "sync-in-progress" }, true);
+    expectSyncRefusal(inProgress);
+    assert.equal(inProgress.error.details.syncWriteRefusal, "pull_in_progress");
     await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
 
     // Both plans read the same BOM+CRLF snapshot, then two independent

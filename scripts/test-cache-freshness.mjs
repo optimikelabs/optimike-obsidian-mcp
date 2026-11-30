@@ -24,7 +24,8 @@ const { VaultCacheService } = await import(
   "../dist/services/obsidianRestAPI/vaultCache/service.js"
 );
 const { config } = await import("../dist/config/index.js");
-const { heartbeatFileSource, observeUpstreamSync } = await import("../dist/services/upstreamSyncEvidence.js");
+const { assertHeadlessSyncWriteAllowed, heartbeatFileSource, observeUpstreamSync, readUpstreamSync } =
+  await import("../dist/services/upstreamSyncEvidence.js");
 const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
 const { VaultFileService } = await import("../dist/services/vaultFileService.js");
 const { registerObsidianReadNoteTool } = await import(
@@ -154,6 +155,18 @@ test("move and delete require a client-bound Sync receipt even without a configu
     const old = JSON.parse(await fs.readFile(receipt, "utf8"));
     await fs.writeFile(receipt, JSON.stringify({ ...old, version: 2 }));
     await assert.rejects(files.moveFile("Before.md", "After.md", context, { expectedHash }), absent);
+    await syntheticSyncHeartbeat(vault, receipt);
+    const bound = JSON.parse(await fs.readFile(receipt, "utf8"));
+    await fs.writeFile(receipt, JSON.stringify({ ...bound, state: "running" }));
+    assert.equal((await readUpstreamSync(true, vault)).upstreamSync, "current");
+    const inProgress = error => error.details?.reasonCode === "upstream_sync_write_blocked" &&
+      error.details.syncWriteRefusal === "pull_in_progress";
+    await assert.rejects(assertHeadlessSyncWriteAllowed(context, vault), inProgress);
+    assert.deepEqual(await fs.readdir(vault), ["Before.md"]);
+    await fs.writeFile(receipt, JSON.stringify({ ...bound, state: "error" }));
+    assert.equal((await readUpstreamSync(true, vault)).upstreamSync, "error");
+    await assert.rejects(assertHeadlessSyncWriteAllowed(context, vault),
+      error => error.details?.syncWriteRefusal === "error");
     await syntheticSyncHeartbeat(vault, receipt);
     await files.moveFile("Before.md", "After.md", context, { expectedHash });
     await files.deleteFile("After.md", context, { expectedHash });

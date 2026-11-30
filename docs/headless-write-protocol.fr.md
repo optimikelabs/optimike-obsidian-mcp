@@ -17,6 +17,11 @@ l’application, l’opération échoue avec `upstream_sync_write_blocked` avant
 toute écriture. Relancez Sync et utilisez une nouvelle clé d’idempotence
 pour soumettre un nouveau plan. La consultation du statut reste disponible.
 
+Le délai maximal d’écriture peut être plus court que le seuil de fraîcheur
+des lectures. Pendant une synchronisation, la provenance décrit le dernier
+pull réussi. Les écritures attendent la fin du pull en cours, avec le motif
+`pull_in_progress` si le pull précédent est encore assez récent.
+
 Utilisez `OPTIMIKE_VAULT_TIMEZONE` pour Markdown et Operon. L’ancienne
 variable `OPERON_TIMEZONE` fournit encore le fuseau avec un avertissement.
 En cas de désaccord, l’opération renvoie `vault_timezone_conflict`.

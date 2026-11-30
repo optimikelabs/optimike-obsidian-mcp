@@ -58,64 +58,78 @@ export function heartbeatFileSource(filename: string): SyncEvidenceSource {
   };
 }
 
-export async function observeUpstreamSync(
+type SyncObservation = { evidence: UpstreamSyncEvidence; state?: z.infer<typeof receiptSchema>["state"] };
+
+async function inspectUpstreamSync(
   source: SyncEvidenceSource | undefined,
   thresholds: { currentSeconds: number; stallSeconds: number },
   vaultBinding: string | undefined,
   now = Date.now,
   requireClientBinding = false,
-): Promise<UpstreamSyncEvidence> {
-  const unknown: UpstreamSyncEvidence = {
+): Promise<SyncObservation> {
+  const unknown = {
     ...unknownUpstreamSync,
     evidenceSource: source?.id ?? null,
   };
   const raw = await source?.read().catch(() => undefined);
   const parsed = receiptSchema.safeParse(raw);
   if (!parsed.success || parsed.data.vaultBinding !== vaultBinding ||
-      (requireClientBinding && (parsed.data.version !== 3 || !parsed.data.clientBinding))) return unknown;
+      (requireClientBinding && (parsed.data.version !== 3 || !parsed.data.clientBinding))) return { evidence: unknown };
   const { heartbeatAt, state, lastSuccessfulPull } = parsed.data;
   const observedAt = now();
   const heartbeat = Date.parse(heartbeatAt);
   const started = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.startedAt) : null;
   const completed = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.completedAt) : null;
   if (heartbeat > observedAt || (started !== null && completed !== null &&
-      (started > completed || completed > heartbeat))) return unknown;
+      (started > completed || completed > heartbeat))) return { evidence: unknown };
 
   const age = started === null ? null : Math.ceil((observedAt - started) / 1000);
   let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
   if (observedAt - heartbeat > thresholds.stallSeconds * 1000) upstreamSync = "stalled";
-  else if (state === "error" || requireClientBinding && state !== "ok") upstreamSync = "error";
+  else if (state === "error") upstreamSync = "error";
   else if (age !== null) upstreamSync = age > thresholds.currentSeconds ? "lagging" : "current";
   return {
-    upstreamSync,
-    lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
-    lagSecondsUpperBound: age,
-    evidenceSource: unknown.evidenceSource,
+    state,
+    evidence: {
+      upstreamSync,
+      lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
+      lagSecondsUpperBound: age,
+      evidenceSource: unknown.evidenceSource,
+    },
   };
 }
 
-export async function readUpstreamSync(requireClientBinding = false, vaultRoot = config.obsidianVaultPath): Promise<UpstreamSyncEvidence> {
+export async function observeUpstreamSync(...args: Parameters<typeof inspectUpstreamSync>): Promise<UpstreamSyncEvidence> {
+  return (await inspectUpstreamSync(...args)).evidence;
+}
+
+async function loadUpstreamSync(requireClientBinding: boolean, vaultRoot: string | undefined): Promise<SyncObservation> {
   const file = config.upstreamSyncHeartbeatFile;
-  if (!file) return unknownUpstreamSync;
+  const unknown = { evidence: unknownUpstreamSync };
+  if (!file) return unknown;
   const binding = vaultRoot
     ? await syncVaultBinding(vaultRoot).catch(() => undefined)
     : undefined;
   if (requireClientBinding) {
-    if (!binding || !vaultRoot) return unknownUpstreamSync;
+    if (!binding || !vaultRoot) return unknown;
     const evidencePath = await realpath(file).catch(() => undefined);
-    if (!evidencePath) return unknownUpstreamSync;
+    if (!evidencePath) return unknown;
     const canonicalVault = await realpath(vaultRoot).catch(() => undefined);
-    if (!canonicalVault) return unknownUpstreamSync;
+    if (!canonicalVault) return unknown;
     const relative = path.relative(canonicalVault, evidencePath);
-    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) return unknownUpstreamSync;
+    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) return unknown;
   }
-  return observeUpstreamSync(
+  return inspectUpstreamSync(
     heartbeatFileSource(file),
     { currentSeconds: config.upstreamSyncCurrentSeconds, stallSeconds: config.upstreamSyncStallSeconds },
     binding,
     Date.now,
     requireClientBinding,
   );
+}
+
+export async function readUpstreamSync(requireClientBinding = false, vaultRoot = config.obsidianVaultPath): Promise<UpstreamSyncEvidence> {
+  return (await loadUpstreamSync(requireClientBinding, vaultRoot)).evidence;
 }
 
 export const SYNC_CONFLICT_LIMIT = 100;
@@ -130,14 +144,16 @@ export async function assertHeadlessSyncWriteAllowed(context: RequestContext, va
   if (!config.obsidianRuntimeMode.startsWith("headless-")) return;
   vaultTimeZone();
   const maximumAge = config.upstreamSyncWriteMaxAgeSeconds ?? config.upstreamSyncCurrentSeconds;
-  const evidence = await readUpstreamSync(true, vaultRoot);
-  if (["unknown", "stalled", "error"].includes(evidence.upstreamSync) ||
-      evidence.lagSecondsUpperBound === null || evidence.lagSecondsUpperBound > maximumAge) {
+  const { evidence, state } = await loadUpstreamSync(true, vaultRoot);
+  const { upstreamSync, lagSecondsUpperBound } = evidence;
+  const refusal = upstreamSync === "stalled" || upstreamSync === "error" ? upstreamSync
+    : lagSecondsUpperBound !== null && lagSecondsUpperBound > maximumAge ? "pull_too_old"
+    : state === "running" ? "pull_in_progress"
+    : state !== "ok" || lagSecondsUpperBound === null ? "evidence_unavailable"
+    : undefined;
+  if (refusal) {
     throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless write blocked by upstream Sync freshness.", {
-      ...context, reasonCode: UPSTREAM_SYNC_WRITE_BLOCKED, upstreamSync: evidence.upstreamSync, retryable: true,
-      syncWriteRefusal: evidence.upstreamSync === "unknown" ? "evidence_unavailable"
-        : evidence.upstreamSync === "stalled" || evidence.upstreamSync === "error"
-          ? evidence.upstreamSync : "pull_too_old",
+      ...context, reasonCode: UPSTREAM_SYNC_WRITE_BLOCKED, upstreamSync, retryable: true, syncWriteRefusal: refusal,
     });
   }
 }

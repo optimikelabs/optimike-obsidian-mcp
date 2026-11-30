@@ -17,6 +17,11 @@ after planning, apply reports `upstream_sync_write_blocked` and settles the
 attempt as failed before writing. Refresh Sync and use a new idempotency key
 to submit a new plan. Status remains available while Sync is stale.
 
+The write age limit can be shorter than the read freshness interval. While a
+new pull runs, read provenance describes the last successful pull. Write
+admission waits for the running pull to finish, with the refusal detail
+`pull_in_progress` when the previous pull is still fresh enough.
+
 Use `OPTIMIKE_VAULT_TIMEZONE` for both Markdown and Operon. The old
 `OPERON_TIMEZONE` can still supply the zone with a deprecation warning.
 Different configured zones refuse the operation with `vault_timezone_conflict`.
