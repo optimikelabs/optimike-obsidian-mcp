@@ -1,5 +1,7 @@
 name: M6 Cycle Source and Package
 on:
+  push:
+    branches: [exp/headless-autonomy]
   pull_request:
     paths:
       - 'src/**'

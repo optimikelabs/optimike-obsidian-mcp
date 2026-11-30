@@ -263,8 +263,14 @@ The sweep and automatic retention protect recoverable displaced edits.
    Record `git rev-parse FETCH_HEAD` and merge that SHA using `git merge --no-ff`.
    Skip heads already in the branch. Merge advanced heads separately and keep
    the behavior and tests from both sides of conflicts.
+   After resolving a conflict under `.github/`, parse all affected YAML files
+   locally and check that the resolved workflows retain the intended jobs and steps.
 3. Build and run each affected PR's focused checks, `npm run smoke:headless-server-profile`
    against a synthetic fixture, `npm run test:http-headless-multiclient`,
    `npm run test:docs`, and `git diff --check`.
 4. Record the newly integrated heads here and push `exp/headless-autonomy`.
    Keep private pilot files, vault copies, credentials, and transcripts outside Git.
+5. After a `.github/` conflict, wait for all jobs of the branch workflows on
+   the exact pushed commit before integrating further changes or deploying the
+   pilot. Pushes to `exp/headless-autonomy` run Runtime and M6 Cycle Source and
+   Package. Check the exp runs even when the originating PR checks passed.
