@@ -28,7 +28,7 @@ process.env.SEMANTIC_SEARCH_PREWARM = "false";
 const { SemanticCacheService } = await import(
   "../dist/services/semanticCache.js"
 );
-const { readInSemanticWorker, SEMANTIC_WORKER_TIMEOUT_MS } = await import(
+const { runSemanticWorker, SEMANTIC_WORKER_TIMEOUT_MS } = await import(
   "../dist/services/semanticCacheReads.js"
 );
 const { getQueryEmbedder } = await import("../dist/adapters/embed/index.js");
@@ -37,7 +37,7 @@ const service = new SemanticCacheService(source, dbPath, 60_000);
 try {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    const pending = readInSemanticWorker("source", { smartEnvDir: source });
+    const pending = runSemanticWorker("source", { smartEnvDir: source });
     const timedOut = assert.rejects(pending, {
       code: "TIMEOUT",
       message: "Semantic worker did not finish within 30 seconds.",

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import type { SmartBlockIndex } from "./smartEnvV3.js";
 import type { SmartVec } from "./smartEnv.js";
 
 export const SEMANTIC_WORKER_TIMEOUT_MS = 30_000;
@@ -36,33 +37,69 @@ export type SemanticSourceRead = {
   readiness: SemanticReadiness;
 };
 
+export type SemanticSectionSnapshot = Omit<SmartBlockIndex, "fingerprint"> & {
+  sourceSignature: string;
+  refreshedAt: number;
+};
+
 type CacheInputs = { dbPath: string; smartEnvDir: string; signature: string };
-type ReadInputs = {
+type WriteInputs = CacheInputs & {
+  generation: number;
+  generationState: Int32Array;
+  walLimit: number;
+};
+export type NoteCacheReceipt = {
+  sourceSignature: string;
+  sourceFileCount: number;
+  vectorCount: number;
+  dominantModel?: string;
+  dominantDim?: number;
+  refreshedAt: number;
+};
+type WorkerInputs = {
   source: { smartEnvDir: string };
   cacheSnapshot: CacheInputs;
   cacheReadiness: CacheInputs;
+  sectionSource: { smartEnvDir: string; includeNotes: boolean };
+  sectionCache: CacheInputs;
+  persistNotes: WriteInputs & { items: PackedVector[]; fileCount: number };
+  persistSections: WriteInputs &
+    Pick<
+      SmartBlockIndex,
+      "model" | "fingerprint" | "dimensions" | "refs" | "tagsByNote"
+    >;
 };
-type ReadOutputs = {
+type WorkerOutputs = {
   source: SemanticSourceRead;
   cacheSnapshot: {
     manifest: SemanticManifestRow;
     items: PackedVector[];
   } | null;
   cacheReadiness: SemanticReadiness | null;
+  sectionSource: { notes: PackedVector[]; blocks?: SmartBlockIndex } | null;
+  sectionCache: SemanticSectionSnapshot | null;
+  persistNotes: { receipt: NoteCacheReceipt; items: PackedVector[] } | null;
+  persistSections: number | null;
 };
-export type SemanticReadJob = {
-  [K in keyof ReadInputs]: { kind: K } & ReadInputs[K];
-}[keyof ReadInputs];
+export type SemanticWorkerJob = {
+  [K in keyof WorkerInputs]: { kind: K; deadlineAt: number } & WorkerInputs[K];
+}[keyof WorkerInputs];
 
-export function readInSemanticWorker<K extends keyof ReadInputs>(
+export function runSemanticWorker<K extends keyof WorkerInputs>(
   kind: K,
-  input: ReadInputs[K],
-): Promise<ReadOutputs[K]> {
+  input: WorkerInputs[K],
+  transferList: ArrayBuffer[] = [],
+): Promise<WorkerOutputs[K]> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(
       new URL("./semanticCacheReadWorker.js", import.meta.url),
       {
-        workerData: { kind, ...input },
+        workerData: {
+          kind,
+          ...input,
+          deadlineAt: Date.now() + SEMANTIC_WORKER_TIMEOUT_MS,
+        },
+        transferList,
         execArgv: [],
       },
     );
@@ -71,12 +108,14 @@ export function readInSemanticWorker<K extends keyof ReadInputs>(
       // coalesced requests or process shutdown waiting for the worker.
       worker.unref();
       void worker.terminate().catch(() => undefined);
-      reject(new McpError(
-        BaseErrorCode.TIMEOUT,
-        "Semantic worker did not finish within 30 seconds.",
-      ));
+      reject(
+        new McpError(
+          BaseErrorCode.TIMEOUT,
+          "Semantic worker did not finish within 30 seconds.",
+        ),
+      );
     }, SEMANTIC_WORKER_TIMEOUT_MS);
-    worker.once("message", (result: ReadOutputs[K]) => {
+    worker.once("message", (result: WorkerOutputs[K]) => {
       clearTimeout(timeout);
       resolve(result);
     });
@@ -86,9 +125,23 @@ export function readInSemanticWorker<K extends keyof ReadInputs>(
     });
     worker.once("exit", (code) => {
       clearTimeout(timeout);
-      reject(new Error(`Semantic worker exited without a result (code ${code})`));
+      reject(
+        new Error(`Semantic worker exited without a result (code ${code})`),
+      );
     });
   });
+}
+
+export function transferableVectorBuffers(
+  items: readonly PackedVector[],
+): ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>();
+  for (const { vec } of items) {
+    if (vec instanceof Float64Array && vec.buffer instanceof ArrayBuffer) {
+      buffers.add(vec.buffer);
+    }
+  }
+  return [...buffers];
 }
 
 export function readSemanticManifest(

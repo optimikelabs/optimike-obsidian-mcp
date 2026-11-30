@@ -43,5 +43,39 @@ try{
   const snapshot=await query;
   assert.deepEqual(snapshot.items.map(x=>x.notePath).sort(),['After.md','Second.md'],'a query that observed newer files never joins an older read');
   service.forceRefresh();assert.deepEqual((await service.getSnapshot()).items.map(x=>x.notePath).sort(),['After.md','Second.md'],'the persisted snapshot matches the files of its signature');}
+
+ // Invalidation while the SQLite writer is waiting must never commit the old
+ // source signature. The next generation may publish once the lock is free.
+ const committedSignature = service.getStats().manifest.sourceSignature;
+ await writeFile(path.join(source, "vectors.json"),
+   JSON.stringify([{ path: "Superseded.md", embedding: [0.2, 0.8] }]), "utf8");
+ service.forceRefresh();
+ const writingGeneration = service.refreshGeneration;
+ const writeStarted = Promise.withResolvers();
+ const persistSnapshot = service.persistSnapshot.bind(service);
+ service.persistSnapshot = async (...args) => {
+   const pending = persistSnapshot(...args);
+   if (args[2] !== writingGeneration) return pending;
+   writeStarted.resolve();
+   const result = await pending;
+   assert.equal(service.getStats().manifest.sourceSignature, committedSignature,
+     "the invalidated worker must not publish its derived cache");
+   return result;
+ };
+ service.db.exec("BEGIN IMMEDIATE");
+ let revalidated;
+ try {
+   revalidated = service.getSnapshot();
+   await writeStarted.promise;
+   await writeFile(path.join(source, "vectors.json"),
+     JSON.stringify([{ path: "Latest.md", embedding: [0.3, 0.7] }]), "utf8");
+   service.forceRefresh();
+ } finally {
+   service.db.exec("ROLLBACK");
+ }
+ const newSnapshot = await revalidated;
+ assert.deepEqual(newSnapshot.items.map((item) => item.notePath), ["Latest.md"]);
+ assert.equal(service.getStats().manifest.sourceSignature, newSnapshot.sourceSignature);
+ service.persistSnapshot = persistSnapshot;
  console.log('PASS source coalescing: one source read for both orders, generation isolation, no independent probe writes, failure cleanup');
 }finally{service.db.close();await rm(root,{recursive:true,force:true});}

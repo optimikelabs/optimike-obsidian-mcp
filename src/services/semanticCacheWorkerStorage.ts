@@ -1,0 +1,284 @@
+import { DatabaseSync } from "node:sqlite";
+import {
+  pickDominantDimension,
+  pickDominantModel,
+  VECTOR_CACHE_ENCODING,
+  type NoteCacheReceipt,
+  type PackedVector,
+  type SemanticSectionSnapshot,
+  type SemanticWorkerJob,
+} from "./semanticCacheReads.js";
+import {
+  readSmartBlockVectors,
+  smartBlockVectorFile,
+  type SmartBlockRef,
+} from "./smartEnvV3.js";
+
+type WriteJob = Extract<
+  SemanticWorkerJob,
+  { kind: "persistNotes" | "persistSections" }
+>;
+
+function writeCache<T>(
+  job: WriteJob,
+  write: (db: DatabaseSync) => T,
+): T | null {
+  const canWrite = () =>
+    Date.now() < job.deadlineAt &&
+    Atomics.load(job.generationState, 0) === job.generation;
+  if (!canWrite()) return null;
+
+  const db = new DatabaseSync(job.dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+    if (job.walLimit > 0) {
+      db.exec(`PRAGMA journal_size_limit = ${Math.floor(job.walLimit)};`);
+    }
+
+    // One writer at a time. Recheck under the SQLite lock before any writes,
+    // and before commit. Closing an uncommitted connection rolls it back.
+    db.exec("BEGIN IMMEDIATE");
+    if (!canWrite()) return null;
+    const receipt = write(db);
+    if (!canWrite()) return null;
+    db.exec("COMMIT");
+    return receipt;
+  } finally {
+    db.close();
+  }
+}
+
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function encodeCachedVector(vec: PackedVector["vec"]): string {
+  let bytes: Buffer;
+  if (LITTLE_ENDIAN) {
+    const doubles = vec instanceof Float64Array ? vec : new Float64Array(vec);
+    bytes = Buffer.from(doubles.buffer, doubles.byteOffset, doubles.byteLength);
+  } else {
+    bytes = Buffer.allocUnsafe(vec.length * 8);
+    for (let i = 0; i < vec.length; i++) bytes.writeDoubleLE(vec[i]!, i * 8);
+  }
+  return JSON.stringify({
+    encoding: VECTOR_CACHE_ENCODING,
+    length: vec.length,
+    data: bytes.toString("base64"),
+  });
+}
+
+export function persistNoteCache(
+  job: Extract<WriteJob, { kind: "persistNotes" }>,
+): NoteCacheReceipt | null {
+  const { items } = job;
+  const dominantModel = pickDominantModel(items);
+  const dominantDim = pickDominantDimension(items);
+  return writeCache(job, (db) => {
+    const refreshedAt = Date.now();
+    db.prepare("DELETE FROM semantic_vectors").run();
+    const insertStmt = db.prepare(`
+        INSERT INTO semantic_vectors (
+          note_path, title, tags_json, model, dim, vec_json, source_id, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+    for (const item of items) {
+      insertStmt.run(
+        item.notePath,
+        item.title ?? null,
+        item.tags ? JSON.stringify(item.tags) : null,
+        item.model ?? null,
+        item.vec.length,
+        encodeCachedVector(item.vec),
+        item.id,
+        refreshedAt,
+      );
+    }
+
+    db.prepare(
+      `
+        INSERT INTO semantic_manifest (
+          singleton, smart_env_dir, source_signature, source_file_count, vector_count, dominant_model, dominant_dim, refreshed_at
+        )
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(singleton) DO UPDATE SET
+          smart_env_dir = excluded.smart_env_dir,
+          source_signature = excluded.source_signature,
+          source_file_count = excluded.source_file_count,
+          vector_count = excluded.vector_count,
+          dominant_model = excluded.dominant_model,
+          dominant_dim = excluded.dominant_dim,
+          refreshed_at = excluded.refreshed_at
+      `,
+    ).run(
+      job.smartEnvDir,
+      job.signature,
+      job.fileCount,
+      items.length,
+      dominantModel ?? null,
+      dominantDim ?? null,
+      refreshedAt,
+    );
+
+    return {
+      sourceSignature: job.signature,
+      sourceFileCount: job.fileCount,
+      vectorCount: items.length,
+      dominantModel,
+      dominantDim,
+      refreshedAt,
+    };
+  });
+}
+
+export function persistSectionCache(
+  job: Extract<WriteJob, { kind: "persistSections" }>,
+): number | null {
+  const { signature, model, fingerprint, dimensions, refs, tagsByNote } = job;
+  return writeCache(job, (db) => {
+    const refreshedAt = Date.now();
+    db.prepare("DELETE FROM semantic_sections").run();
+    db.prepare("DELETE FROM semantic_section_tags").run();
+    const insertSection = db.prepare(`
+        INSERT INTO semantic_sections (ord, note_path, block_key, line_start, line_end, file_index, read_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+    refs.forEach((ref, index) =>
+      insertSection.run(
+        index,
+        ref.notePath,
+        ref.blockKey,
+        ref.lineStart,
+        ref.lineEnd,
+        ref.fileIndex,
+        ref.readHash,
+      ),
+    );
+    const insertTags = db.prepare(
+      "INSERT INTO semantic_section_tags (note_path, tags_json) VALUES (?, ?)",
+    );
+    for (const [notePath, tags] of tagsByNote)
+      insertTags.run(notePath, JSON.stringify(tags));
+    db.prepare(
+      `
+        INSERT INTO semantic_section_manifest (
+          singleton, smart_env_dir, source_signature, model, fingerprint, dim, section_count, refreshed_at
+        )
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(singleton) DO UPDATE SET
+          smart_env_dir = excluded.smart_env_dir,
+          source_signature = excluded.source_signature,
+          model = excluded.model,
+          fingerprint = excluded.fingerprint,
+          dim = excluded.dim,
+          section_count = excluded.section_count,
+          refreshed_at = excluded.refreshed_at
+      `,
+    ).run(
+      job.smartEnvDir,
+      signature,
+      model,
+      fingerprint,
+      dimensions,
+      refs.length,
+      refreshedAt,
+    );
+    return refreshedAt;
+  });
+}
+
+type SemanticSectionManifestRow = {
+  smart_env_dir: string;
+  source_signature: string;
+  model: string;
+  fingerprint: string;
+  dim: number;
+  section_count: number;
+  refreshed_at: number;
+};
+
+export function readSectionManifest(
+  db: DatabaseSync,
+): SemanticSectionManifestRow | null {
+  const row = db
+    .prepare(
+      `SELECT smart_env_dir, source_signature, model, fingerprint, dim, section_count, refreshed_at
+         FROM semantic_section_manifest WHERE singleton = 1`,
+    )
+    .get() as SemanticSectionManifestRow | undefined;
+  return row ?? null;
+}
+
+function readSectionRefs(
+  job: Extract<SemanticWorkerJob, { kind: "sectionCache" }>,
+) {
+  const db = new DatabaseSync(job.dbPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN;");
+    const manifest = readSectionManifest(db);
+    if (
+      manifest?.smart_env_dir !== job.smartEnvDir ||
+      manifest.source_signature !== job.signature
+    )
+      return null;
+    const refs = (
+      db
+        .prepare(
+          `SELECT note_path, block_key, line_start, line_end, file_index, read_hash
+             FROM semantic_sections ORDER BY ord ASC`,
+        )
+        .all() as Array<{
+        note_path: string;
+        block_key: string;
+        line_start: number;
+        line_end: number;
+        file_index: number;
+        read_hash: string;
+      }>
+    ).map(
+      (row): SmartBlockRef => ({
+        notePath: row.note_path,
+        blockKey: row.block_key,
+        lineStart: row.line_start,
+        lineEnd: row.line_end,
+        fileIndex: row.file_index,
+        readHash: row.read_hash,
+      }),
+    );
+    if (refs.length !== manifest.section_count)
+      throw new Error("Section cache row count mismatch");
+    const tagsByNote = new Map<string, string[]>();
+    for (const row of db
+      .prepare("SELECT note_path, tags_json FROM semantic_section_tags")
+      .all() as Array<{ note_path: string; tags_json: string }>)
+      tagsByNote.set(row.note_path, JSON.parse(row.tags_json) as string[]);
+    return { manifest, refs, tagsByNote };
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadCachedSections(
+  job: Extract<SemanticWorkerJob, { kind: "sectionCache" }>,
+): Promise<SemanticSectionSnapshot | null> {
+  const cached = readSectionRefs(job);
+  if (!cached) return null;
+  const { manifest, refs, tagsByNote } = cached;
+  const rows = refs.length
+    ? await readSmartBlockVectors(
+        smartBlockVectorFile(job.smartEnvDir, manifest.fingerprint),
+        refs,
+        manifest.dim,
+      )
+    : { refs, vectors: new Float32Array(0), norms: new Float32Array(0) };
+  if (rows.refs.length !== refs.length)
+    throw new Error("Section vectors no longer match the cache");
+  return {
+    sourceSignature: manifest.source_signature,
+    model: manifest.model,
+    dimensions: manifest.dim,
+    refreshedAt: manifest.refreshed_at,
+    tagsByNote,
+    ...rows,
+  };
+}
