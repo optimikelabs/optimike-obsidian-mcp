@@ -103,7 +103,7 @@ export type Detection = {
   /** Server-written occurrences no longer at their place, to restore in the proposal. */
   serverMissing?: MissingOccurrence[];
   /** Frontmatter lines written by the server and missing from the head, to restore by key. */
-  serverMissingFrontmatter?: Array<{ line: string; count: number }>;
+  serverMissingFrontmatter?: Array<{ line: string; count: number; parent?: string }>;
   /** Conflict copies set aside by Sync, to merge into the proposal. */
   copyMerges?: Array<{ base: string; theirs: string }>;
   /** Lines that may legitimately occur several times (see detectOverwrites). */
@@ -267,6 +267,7 @@ export function detectOverwrites(original: DetectionInput): Detection {
   }
   detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || f.kind === "check_unverified" ||
     f.kind === "deleted_note_restored");
+  detection.findings.push(...ledgerInvariant(input, detection));
   return detection;
 }
 
@@ -633,10 +634,19 @@ function detectNormalized(input: DetectionInput): Detection {
       const kept = expectedCounts.get(k) ?? 0;
       if (reportable(k) && !already.has(line) && deleted.has(k) && (repeatable.has(line) ? n > kept : kept === 0)) diverged.revivedLines.push(line);
     }
+    if (!diverged.missingLines.length && !diverged.revivedLines.length) {
+      // The replay explains nothing, yet the server's copy (which its writes start from) is not the Sync
+      // head: report the lines that differ.
+      const headCounts = counts(splitLines(head.text!).filter(l => l.trim() && !isManaged(l)));
+      const localOnly = counts(splitLines(input.localText).filter(l => l.trim() && !isManaged(l)));
+      for (const [line, n] of headCounts) for (let j = localOnly.get(line) ?? 0; j < n; j++) diverged.missingLines.push(line);
+      for (const [line, n] of localOnly) for (let j = headCounts.get(line) ?? 0; j < n; j++) diverged.revivedLines.push(line);
+      diverged.reason = "server_copy_differs_from_sync_head";
+    }
     if (diverged.missingLines.length || diverged.revivedLines.length) findings.push(diverged);
   }
   const serverMissing: MissingOccurrence[] = [];
-  const serverMissingFrontmatter: Array<{ line: string; count: number }> = [];
+  const serverMissingFrontmatter: Array<{ line: string; count: number; parent?: string }> = [];
   const watched = [...serverContentWatch(input, head, copies, isManaged, serverMissing),
     ...frontmatterWatch(input, head, copies, isManaged, serverMissingFrontmatter)];
   findings.push(...restoredAfterDelete(input, group, isManaged));
@@ -727,11 +737,13 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
         }
       }
       // This write's own change at that place is governed.
-      const next = seenAt ? mapAnchored(w.beforeText!, w.afterText!, seenAt, t.place) : mapAnchored(cur, w.afterText!, t.a, t.place);
+      // Without its neighbours in the starting bytes, the place is never picked up again elsewhere.
+      const next = seenAt ? mapAnchored(w.beforeText!, w.afterText!, seenAt, t.place) : undefined;
       if (!next) {
-        // The place cannot be followed further. Only a governed removal of the line ends it quietly;
-        // otherwise its losses are still reported, or the place is reported as not verifiable.
-        const removed = totalCount(w.afterText!, t.line) < totalCount(w.beforeText!, t.line);
+        // The place cannot be followed further. Only a governed removal of the occurrences at that place
+        // ends it quietly; otherwise its losses are still reported, or the place is reported as not verifiable.
+        const atPlace = seenAt ? anchoredCount(w.beforeText!, seenAt) : 0;
+        const removed = atPlace > 0 && totalCount(w.afterText!, t.line) <= totalCount(w.beforeText!, t.line) - atPlace;
         if (!removed && !t.deficits.some(d => d.n > 0) && t.expected > 0) t.unverifiable = true;
         t.released = true;
         continue;
@@ -764,9 +776,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
         continue;
       }
       const lostEarlier = t.deficits.filter(d => d.n > 0);
-      const keyEarlier = valueKey(t.line);
-      if (!lostEarlier.length || (keyEarlier && !linesOf(last.afterText!).includes(t.line) &&
-        linesOf(last.afterText!).some(l => l !== t.line && valueKey(l) === keyEarlier))) continue;
+      if (!lostEarlier.length) continue;
       const total = lostEarlier.reduce((n, d) => n + d.n, 0);
       missingOut.push({ line: t.line, place: t.place, count: total, need: total, writeId: lostEarlier[0].writeId });
       for (const d of lostEarlier) {
@@ -792,10 +802,8 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       if (anywhere < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - anywhere });
     } else if (inHead < t.expected) t.deficits.push({ writeId: t.writers.at(-1)!, n: t.expected - inHead });
     else heal(t, inHead - t.expected);
-    // A value the server itself set differently afterwards (same property or "key: value" line) is
-    // superseded by its own later write, not lost.
-    const key = valueKey(line);
-    if (key && !linesOf(last.afterText!).includes(line) && linesOf(last.afterText!).some(l => l !== line && valueKey(l) === key)) continue;
+    // A value is superseded only when a governed write removed it (its own diff), which the expected
+    // count already follows: another value for the same key proves nothing.
     // Content kept only in a conflict copy is not lost, but nobody is told unless it is reported.
     const open = t.deficits.reduce((n, d) => n + d.n, 0);
     if (open && inHead !== undefined) {
@@ -842,9 +850,6 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
   const reported = new Set(missingOut.map(m => m.line));
   for (const loss of mergedInsertions(writes, versions, servers, head.text!, copyTexts, input.deltaMs,
     lastPlaces.filter(p => !reported.has(p.line)))) {
-    const key = valueKey(loss.line);
-    const lastLines = linesOf(last.afterText!);
-    if (key && !lastLines.includes(loss.line) && lastLines.some(l => l !== loss.line && valueKey(l) === key)) continue;
     const f = finding(loss.writeId, `merged\u0000${loss.reason}`, () => base(loss.writeId, { reason: loss.reason }));
     for (let n = 0; n < loss.count; n++) f.missingLines.push(loss.line);
     missingOut.push({ line: loss.line, place: loss.place, count: loss.count, need: (placeCount(head.text!, loss.place) ?? 0) + loss.count,
@@ -1007,6 +1012,123 @@ function restoredAfterDelete(input: DetectionInput, group: HistoryVersion[], isM
 
 const RESTORE_WINDOW_MS = 60_000;
 
+/**
+ * Frontmatter lines as tokens keyed by their parent: a list item or block line carries the key it sits
+ * under (`tags` > `  - urgent`), so the same value under another key is not the same token. Order is
+ * ignored by counting tokens.
+ */
+function frontmatterTokens(text: string, isManaged: (line: string) => boolean): string[] {
+  const lines = linesOf(text);
+  if (lines[0] !== "---") return [];
+  const end = lines.indexOf("---", 1);
+  if (end < 0) return [];
+  const out: string[] = [];
+  let parent = "";
+  for (const line of lines.slice(1, end)) {
+    if (!line.trim()) continue;
+    if (!/^\s/u.test(line)) {
+      parent = line;
+      if (!isManaged(line)) out.push(line);
+      continue;
+    }
+    out.push(`${parent}\u0001${line}`);
+  }
+  return out;
+}
+
+function fromToken(token: string): { line: string; parent?: string } {
+  const at = token.indexOf("\u0001");
+  return at < 0 ? { line: token } : { line: token.slice(at + 1), parent: token.slice(0, at) };
+}
+
+/**
+ * The ledger invariant: exact, from the server's journal alone, and never cancelled by the heuristics.
+ * For each note, between the result of server write N and the base of write N+1 (or the head, after the
+ * last write), every occurrence of a line the server wrote that is gone must be covered by a finding.
+ * Lines are counted exactly with their repetitions; frontmatter lines by parent key. A governed write's
+ * own removal is intended and stops counting those occurrences. A loss no other finding covers is
+ * reported here (`reason: "ledger_invariant"`); the heuristics may only add context or lower its severity.
+ */
+function ledgerInvariant(input: DetectionInput, detection: Detection): Finding[] {
+  const head = detection.head;
+  if (!head || !usable(head)) return [];
+  const isManaged = managedMatcher(input.managedKeys);
+  const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= input.unpublishedBeforeMs)
+    .sort((a, b) => a.committedAtMs - b.committedAtMs);
+  if (!writes.length) return [];
+  const tokens = (text: string): Map<string, number> => {
+    const lines = linesOf(text);
+    const out = new Map<string, number>();
+    lines.forEach((line, index) => {
+      if (!line.trim() || line === "---" || isManaged(line) || inFrontmatter(lines, index)) return;
+      out.set(line, (out.get(line) ?? 0) + 1);
+    });
+    for (const token of frontmatterTokens(text, isManaged)) out.set(token, (out.get(token) ?? 0) + 1);
+    return out;
+  };
+  const owned = new Map<string, { n: number; writer: string }>();
+  const losses = new Map<string, Map<string, number>>();
+  const lose = (token: string, n: number, writer: string) => {
+    const byWrite = losses.get(writer) ?? new Map<string, number>();
+    byWrite.set(token, (byWrite.get(token) ?? 0) + n);
+    losses.set(writer, byWrite);
+  };
+  const interval = (from: Map<string, number>, to: Map<string, number>) => {
+    for (const [token, o] of owned) {
+      const drop = (from.get(token) ?? 0) - (to.get(token) ?? 0);
+      if (o.n <= 0 || drop <= 0) continue;
+      const lost = Math.min(o.n, drop);
+      lose(token, lost, o.writer);
+      o.n -= lost;
+    }
+  };
+  let previous: Map<string, number> | undefined;
+  for (const w of writes) {
+    const before = tokens(w.beforeText!);
+    const after = tokens(w.afterText!);
+    if (previous) interval(previous, before);
+    for (const [token, o] of owned) {
+      const removed = (before.get(token) ?? 0) - (after.get(token) ?? 0);
+      if (removed > 0) o.n -= Math.min(o.n, removed);
+    }
+    for (const [token, n] of after) {
+      const added = n - (before.get(token) ?? 0);
+      if (added <= 0) continue;
+      const o = owned.get(token) ?? { n: 0, writer: w.operationId };
+      o.n += added;
+      o.writer = w.operationId;
+      owned.set(token, o);
+    }
+    previous = after;
+  }
+  const headTokens = tokens(head.text!);
+  interval(previous!, headTokens);
+  if (!losses.size) return [];
+  // Occurrences the findings already cite, by line.
+  const cited = new Map<string, number>();
+  for (const f of detection.findings) for (const line of f.missingLines) cited.set(line, (cited.get(line) ?? 0) + 1);
+  const lastAfter = tokens(writes.at(-1)!.afterText!);
+  const out: Finding[] = [];
+  for (const [writer, byToken] of losses) {
+    const f: Finding = { kind: "server_content_missing", path: input.path, operationId: writer, lostDevice: [...input.serverDevices][0],
+      overwriterUid: head.uid, overwriterDevice: head.device, missingLines: [], revivedLines: [], certainty: "intent_unknown",
+      severity: "alert", reason: "ledger_invariant" };
+    let restored = true;
+    for (const [token, n] of byToken) {
+      const { line } = fromToken(token);
+      const covered = Math.min(n, cited.get(line) ?? 0);
+      cited.set(line, (cited.get(line) ?? 0) - covered);
+      for (let i = covered; i < n; i++) f.missingLines.push(line);
+      if (covered < n && (headTokens.get(token) ?? 0) < (lastAfter.get(token) ?? 0)) restored = false;
+    }
+    if (!f.missingLines.length) continue;
+    // Context only: the head holds every occurrence the server's last result held, so the drop was undone later.
+    if (restored) { f.severity = "digest"; f.reason = "ledger_invariant_restored"; }
+    out.push(f);
+  }
+  return out;
+}
+
 /** Whether line `index` of `lines` is inside the leading frontmatter block. */
 function inFrontmatter(lines: readonly string[], index: number): boolean {
   if (lines[0] !== "---" || index < 1) return false;
@@ -1034,16 +1156,11 @@ function invalidFrontmatter(text: string): boolean {
  * the server itself set that key to another value later. A loss is an alert.
  */
 function frontmatterWatch(input: DetectionInput, head: HistoryVersion, copies: NonNullable<DetectionInput["conflictCopies"]>,
-  isManaged: (line: string) => boolean, missingOut: Array<{ line: string; count: number }>): Finding[] {
+  isManaged: (line: string) => boolean, missingOut: Array<{ line: string; count: number; parent?: string }>): Finding[] {
   const writes = input.ledger.filter(w => w.beforeText !== null && w.afterText !== null && w.committedAtMs <= input.unpublishedBeforeMs)
     .sort((a, b) => a.committedAtMs - b.committedAtMs);
   if (!writes.length) return [];
-  const fm = (text: string): string[] => {
-    const lines = linesOf(text);
-    if (lines[0] !== "---") return [];
-    const end = lines.indexOf("---", 1);
-    return end > 0 ? lines.slice(1, end).filter(l => l.trim() && !isManaged(l)) : [];
-  };
+  const fm = (text: string): string[] => frontmatterTokens(text, isManaged);
   const count = (lines: readonly string[], line: string) => lines.reduce((n, l) => n + (l === line ? 1 : 0), 0);
   type Tracked = { line: string; expected: number; writer: string; deficits: Array<{ writeId: string; n: number }> };
   const tracked = new Map<string, Tracked>();
@@ -1071,7 +1188,6 @@ function frontmatterWatch(input: DetectionInput, head: HistoryVersion, copies: N
       tracked.set(line, t);
     }
   }
-  const last = fm(writes.at(-1)!.afterText!);
   const inHead = fm(head.text!);
   const copyFms = copies.flatMap(c => [c.localText, ...c.versions.filter(usable).slice(-1).map(v => v.text)])
     .filter((t): t is string => t !== null).map(fm);
@@ -1093,17 +1209,15 @@ function frontmatterWatch(input: DetectionInput, head: HistoryVersion, copies: N
     const have = count(inHead, t.line);
     if (have < t.expected) t.deficits.push({ writeId: t.writer, n: t.expected - have });
     else heal(t, have - t.expected);
-    // The server set this key to another value later: superseded.
-    const key = valueKey(t.line);
-    if (key && !/^\s/u.test(t.line) && !last.includes(t.line) && last.some(l => l !== t.line && !/^\s/u.test(l) && valueKey(l) === key)) continue;
     let open = t.deficits.reduce((n, d) => n + d.n, 0);
     if (!open) continue;
+    const { line, parent } = fromToken(t.line);
     const kept = Math.min(open, Math.max(0, ...copyFms.map(c => count(c, t.line) - have)));
-    for (let n = 0; n < kept; n++) finding(t.writer, "kept_in_conflict_copy").missingLines.push(t.line);
+    for (let n = 0; n < kept; n++) finding(t.writer, "kept_in_conflict_copy").missingLines.push(line);
     open -= kept;
     if (!open) continue;
-    for (let n = 0; n < open; n++) finding(t.writer, undefined).missingLines.push(t.line);
-    missingOut.push({ line: t.line, count: open });
+    for (let n = 0; n < open; n++) finding(t.writer, undefined).missingLines.push(line);
+    missingOut.push({ line, count: open, ...(parent ? { parent } : {}) });
   }
   return out;
 }
@@ -1127,9 +1241,9 @@ export function prepareRepair(original: DetectionInput, detection: Detection): R
   const proposal = prepareNormalized(normalizeInput(original), detection);
   const raw = original.versions.find(v => v.uid === proposal?.headUid)?.text;
   if (!proposal || !raw) return proposal;
-  // A proposal whose frontmatter is not valid YAML (a duplicated key, say) is not offered: the finding
-  // stays, without a repair. A head that was already invalid does not block it.
-  if (proposal.text && invalidFrontmatter(proposal.text) && !invalidFrontmatter(raw)) {
+  // A proposal whose frontmatter is not valid YAML (a duplicated key, say) is not offered, even when the
+  // head was already invalid: the finding stays, without a repair.
+  if (proposal.text && invalidFrontmatter(proposal.text)) {
     return { ...proposal, status: "unverified", text: "", unresolved: proposal.unresolved + 1 };
   }
   let text = raw.includes("\r\n") ? proposal.text.replace(/\r?\n/gu, "\r\n") : proposal.text;
@@ -1197,8 +1311,18 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
     const lines = splitLines(text);
     const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
     if (end < 0) { text = ["---", ...Array(m.count).fill(m.line), "---", ...lines].join("\n"); continue; }
+    if (m.parent) {
+      // A list item or block line goes back under its parent key, after that key's last nested line.
+      let at = lines.slice(1, end).findIndex(l => l === m.parent) + 1;
+      if (at > 0) {
+        while (at + 1 < end && /^\s/u.test(lines[at + 1])) at++;
+        lines.splice(at + 1, 0, ...Array(m.count).fill(m.line));
+      } else lines.splice(end, 0, m.parent, ...Array(m.count).fill(m.line));
+      text = lines.join("\n");
+      continue;
+    }
     const key = valueKey(m.line);
-    const at = key && !/^\s/u.test(m.line) ? lines.slice(1, end).findIndex(l => !/^\s/u.test(l) && valueKey(l) === key) : -1;
+    const at = key ? lines.slice(1, end).findIndex(l => !/^\s/u.test(l) && valueKey(l) === key) : -1;
     if (at >= 0) lines[at + 1] = m.line;
     else lines.splice(end, 0, ...Array(m.count).fill(m.line));
     text = lines.join("\n");
@@ -1219,6 +1343,14 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
     }
     const add = Math.max(0, Math.min(m.count, m.need - (placeCount(text, m.place) ?? 0)));
     if (add) { lines.splice(at, 0, ...Array(add).fill(m.line)); text = lines.join("\n"); }
+  }
+  // Losses only the ledger invariant saw have no known place: they go at the end, for a person to place.
+  for (const f of findings) {
+    if (f.reason !== "ledger_invariant") continue;
+    const lines = splitLines(text);
+    lines.splice(lines.at(-1) === "" ? lines.length - 1 : lines.length, 0, ...f.missingLines);
+    text = lines.join("\n");
+    extraUnresolved++;
   }
   const unresolved = detection.conflicts.length + extraUnresolved;
   if (unresolved) {

@@ -695,11 +695,12 @@ après coup. Il n'applique jamais de réparation.
     présente ; seule une écriture gouvernée qui retire la ligne y met fin sans
     constat.
   - Les lignes du frontmatter sont vérifiées par clé et par valeur, dans
-    n'importe quel ordre : un plugin qui trie les clés ne perd rien. Une ligne
-    de frontmatter écrite par le serveur doit rester dans le frontmatter des
-    octets dont part l'écriture suivante et dans celui de la tête (ou d'une
-    copie de conflit), sauf si le serveur a ensuite donné une autre valeur à
-    cette clé.
+    n'importe quel ordre : un plugin qui trie les clés ne perd rien. Un élément
+    de liste ou une ligne de bloc compte sous sa clé parente (`tags` >
+    `- urgent` n'est pas `aliases` > `- urgent`). Une ligne de frontmatter
+    écrite par le serveur doit rester dans le frontmatter des octets dont part
+    l'écriture suivante et dans celui de la tête (ou d'une copie de
+    conflit).
   - Le nombre attendu à une place est le nombre d'occurrences que les octets du
     serveur y contiennent, pas seulement celles qu'il a insérées : une copie
     déjà présente ne peut pas remplacer une occurrence perdue. Entre deux
@@ -722,8 +723,10 @@ après coup. Il n'applique jamais de réparation.
     `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
     d'une personne qui ajoute une ligne à côté de celle du serveur juste après
     l'avoir reçue : une partie de ces constats sont de fausses alertes.
-  - Une valeur que le serveur a lui-même changée dans une écriture suivante
-    (même propriété, ou même ligne « clé : valeur ») est remplacée, pas perdue.
+  - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
+    propre différence). Une autre valeur pour la même clé, même dans les octets
+    d'une écriture suivante du serveur, ne prouve rien : elle peut venir d'une
+    personne.
   - Du contenu écrit par le serveur qui ne survit que dans une copie de
     conflit est signalé aussi, avec `reason: "kept_in_conflict_copy"` : il
     n'est pas perdu, mais personne ne serait prévenu.
@@ -743,9 +746,25 @@ après coup. Il n'applique jamais de réparation.
   envoyée (sinon, elle a fusionné une version reçue en retard, et la perte
   peut venir de cette fusion). Il va alors au récapitulatif quotidien
   (`digest`). Une base déduite du contenu n'est jamais une preuve.
-- **Notifications.** Une proposition qui contient au moins une alerte notifie
-  au plus une fois par note et par 24 heures. Une proposition qui ne contient
-  que des entrées du récapitulatif ne notifie pas.
+- **Invariant du journal.** Exact, fondé sur le seul journal du serveur, et
+  jamais neutralisé par les règles ci-dessus. Pour chaque note, entre le
+  résultat de l'écriture serveur N et la base de l'écriture N+1 (ou la tête,
+  après la dernière écriture), chaque occurrence d'une ligne écrite par le
+  serveur et disparue doit être couverte par un constat. Les lignes sont
+  comptées exactement, avec leurs répétitions ; le frontmatter par clé
+  parente. Seul le retrait fait par une écriture gouvernée arrête le compte
+  d'une occurrence. Une perte qu'aucun autre constat ne couvre est signalée
+  `server_content_missing` avec `reason: "ledger_invariant"` (une alerte ; un
+  `digest` avec `ledger_invariant_restored` quand la tête contient de nouveau
+  toutes les occurrences). Les heuristiques peuvent ajouter du contexte ou
+  baisser la gravité ; elles ne suppriment jamais ces constats.
+- **Notifications.** Les constats incertains d'une note (occurrence ambiguë,
+  réception non prouvée, place introuvable, gardé en copie de conflit, copie
+  du serveur différente de la tête) sont regroupés : au plus une notification
+  par note et par 24 heures. Une perte prouvée pas encore notifiée notifie
+  toujours, même si la note a déjà été notifiée dans la journée. Une
+  proposition qui ne contient que des entrées du récapitulatif ne notifie
+  pas.
 - **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
   n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
   d'octets, quand le lecteur renvoie un historique incomplet ou quand un
@@ -753,8 +772,13 @@ après coup. Il n'applique jamais de réparation.
   un constat `check_unverified` (une alerte) et sa raison (`reason`) :
   `history_too_large`, `history_truncated` ou l'erreur.
 - **Copie du serveur.** Quand la copie du serveur reste différente de la tête
-  Sync, elle est comparée aussi et signalée `local_copy_diverged`. La stratégie
-  `conflict` ne converge pas toujours.
+  Sync, elle est comparée aussi et signalée `local_copy_diverged`, avec les
+  lignes qui diffèrent (`reason: "server_copy_differs_from_sync_head"` quand
+  le rejeu n'explique rien). Le serveur écrit à partir de cette copie : c'est
+  important. En mode `conflict`, le client `obsidian-headless` peut garder
+  durablement une version locale d'un fichier, sur n'importe quel appareil y
+  compris le serveur, alors que l'état distant de Sync est cohérent : les
+  répliques ne convergent alors jamais sur ce fichier.
 - **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
   Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
   attente y sont fusionnées. Quand seul du contenu du serveur manque, la

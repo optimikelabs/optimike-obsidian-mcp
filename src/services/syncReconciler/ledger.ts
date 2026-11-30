@@ -67,6 +67,9 @@ export class SyncReconcilerLedger {
       CREATE TABLE IF NOT EXISTS sync_reconciler_notices (
         path TEXT PRIMARY KEY, notified_at_ms INTEGER NOT NULL, proposal_id TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_proven_notices (
+        path TEXT NOT NULL, signature TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (path, signature)
+      ) STRICT;
     `);
     for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
       if (!existsSync(file)) continue;
@@ -161,6 +164,17 @@ export class SyncReconcilerLedger {
       ON CONFLICT(path) DO UPDATE SET notified_at_ms = excluded.notified_at_ms, proposal_id = excluded.proposal_id`).run(notePath, atMs, proposalId);
   }
 
+  /** Proven losses of a note already notified, by signature. */
+  provenNotified(notePath: string): Set<string> {
+    return new Set(this.db.prepare(`SELECT signature FROM sync_reconciler_proven_notices WHERE path = ?`).all(notePath)
+      .map(row => String(row.signature)));
+  }
+
+  recordProven(notePath: string, signatures: readonly string[], atMs: number): void {
+    const insert = this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_proven_notices VALUES (?, ?, ?)`);
+    for (const signature of signatures) insert.run(notePath, signature, atMs);
+  }
+
   notifiedProposals(): Set<string> {
     return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notices`).all().map(row => String(row.proposal_id)));
   }
@@ -191,5 +205,6 @@ export class SyncReconcilerLedger {
     this.db.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
       .run(olderThanMs);
     this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?`).run(olderThanMs);
+    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
   }
 }

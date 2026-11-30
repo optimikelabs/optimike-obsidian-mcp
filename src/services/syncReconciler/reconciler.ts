@@ -347,10 +347,17 @@ export class SyncReconciler {
 
   /** One notification per note and per day; digest-only proposals do not notify. */
   private notify(proposal: ProposalRow, now: number): void {
-    if (!proposal.findings.some(f => (f.severity ?? "alert") === "alert")) return;
+    const alerts = proposal.findings.filter(f => (f.severity ?? "alert") === "alert");
+    if (!alerts.length) return;
+    // Uncertain findings of a note are grouped: one notification per note and per day. A proven loss
+    // not notified yet always notifies, even if the note was notified earlier that day.
+    const proven = alerts.filter(provenLoss).map(f => `${f.kind}|${f.operationId ?? ""}|${[...f.missingLines].sort().join("\u001e")}`);
+    const already = this.options.ledger.provenNotified(proposal.path);
+    const fresh = proven.filter(signature => !already.has(signature));
     const last = this.options.ledger.notice(proposal.path);
-    if (last && now - last.notifiedAtMs < 24 * 3_600_000) return;
+    if (last && now - last.notifiedAtMs < 24 * 3_600_000 && !fresh.length) return;
     this.options.ledger.recordNotice(proposal.path, now, proposal.id);
+    this.options.ledger.recordProven(proposal.path, fresh, now);
   }
 
   private recordOperations(ledger: LedgerWrite[], published: Set<string>, findings: Finding[], versions: HistoryVersion[], now: number, proposalId?: string) {
@@ -371,6 +378,16 @@ export class SyncReconciler {
       this.options.ledger.setOperationState(write.operationId, state, now, involved ? proposalId : undefined);
     }
   }
+}
+
+/** Reasons that leave a finding uncertain: it may not be a loss of the server's content. */
+const UNCERTAIN_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven", "place_not_found", "kept_in_conflict_copy",
+  "ledger_invariant_restored", "server_copy_differs_from_sync_head"]);
+
+/** A loss the bytes prove: not a check that could not judge, not an uncertain reading. */
+function provenLoss(f: Finding): boolean {
+  if (f.kind === "check_unverified" || f.kind === "deleted_note_restored" || f.certainty === "unknown") return false;
+  return !UNCERTAIN_REASONS.has(f.reason ?? "");
 }
 
 function sameFindings(left: Finding[], right: Finding[]): boolean {

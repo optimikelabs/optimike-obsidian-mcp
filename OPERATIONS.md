@@ -700,9 +700,10 @@ detects both cases after the fact. It never applies a repair.
     reported as `check_unverified` with `reason: "place_not_found"`, never as
     present; only a governed write that removes the line ends it quietly.
   - Frontmatter lines are checked by key and value, in any order: a plugin that
-    sorts the keys loses nothing. A frontmatter line the server wrote must stay
-    in the frontmatter of the next write's starting bytes and of the head (or a
-    conflict copy), unless the server set that key to another value later.
+    sorts the keys loses nothing. A list item or block line counts under its
+    parent key (`tags` > `- urgent` is not `aliases` > `- urgent`). A
+    frontmatter line the server wrote must stay in the frontmatter of the next
+    write's starting bytes and of the head (or a conflict copy).
   - The expected number at a place is every occurrence the server's bytes hold
     there, not only the ones it inserted: a copy that was already there cannot
     stand in for a lost one. Between two server writes, the next write must
@@ -721,8 +722,9 @@ detects both cases after the fact. It never applies a repair.
     but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
     this from a person adding a line next to the server's right after
     receiving it, so some of these are false alerts.
-  - A value the server itself set differently in a later write (same property,
-    or the same "key: value" line) is superseded, not lost.
+  - A value is superseded only when a governed write removed it (its own
+    diff). Another value for the same key, even in the server's later bytes,
+    proves nothing: it may be a person's.
   - Content written by the server that survives only in a conflict copy is
     reported too, with `reason: "kept_in_conflict_copy"`: it is not lost, but
     nobody would be told.
@@ -742,16 +744,34 @@ detects both cases after the fact. It never applies a repair.
   received late, and the drop may be that merge's). It is then a `digest`
   entry, shown in the daily summary. A base inferred from content is never
   proof.
-- **Notifications.** A proposal with at least one alert notifies at most once
-  per note per 24 hours. A digest-only proposal does not notify.
+- **Ledger invariant.** Exact, from the server's journal alone, and never
+  cancelled by the rules above. For each note, between the result of server
+  write N and the base of write N+1 (or the head, after the last write), every
+  occurrence of a line the server wrote that is gone must be covered by a
+  finding. Lines are counted exactly, with their repetitions; frontmatter by
+  parent key. Only a governed write's own removal stops counting an
+  occurrence. A loss no other finding covers is reported as
+  `server_content_missing` with `reason: "ledger_invariant"` (an alert; a
+  `digest` with `ledger_invariant_restored` when the head holds every
+  occurrence again). The heuristics may add context or lower the severity;
+  they never remove these findings.
+- **Notifications.** Uncertain findings of a note (ambiguous occurrence,
+  reception not proven, place not found, kept in a conflict copy, server copy
+  different from the head) are grouped: at most one notification per note
+  per 24 hours. A proven loss not notified yet always notifies, even when the
+  note was notified earlier that day. A digest-only proposal does not notify.
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
   When the history exceeds the version or byte budget, when the reader returns
   an incomplete history, or when a check fails, the reconciler opens an
   `unverified` proposal with a `check_unverified` finding (an alert) and its
   `reason`: `history_too_large`, `history_truncated` or the error.
 - **Server copy.** When the server's own copy stays different from the Sync
-  head, it is compared too and reported as `local_copy_diverged`. The
-  `conflict` strategy does not always converge.
+  head, it is compared too and reported as `local_copy_diverged`, with the
+  lines that differ (`reason: "server_copy_differs_from_sync_head"` when the
+  replay explains nothing). The server writes from that copy, so this matters.
+  In `conflict` mode the `obsidian-headless` client can keep a local version of
+  a file durably, on any device including the server, while Sync's remote state
+  is consistent: replicas then never converge on that file.
 - **Proposal.** The rebuilt document with the head's managed dates. A line
   that is not repeatable appears once. Pending conflict copies are merged in.
   When only server content is missing, the proposal is the head with the lost

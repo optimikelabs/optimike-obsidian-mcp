@@ -314,6 +314,35 @@ const detect = (versions, ledger, extra = {}) => {
   }
 }
 
+// Notifications: uncertain findings of a note are grouped (one per day); a proven loss always notifies, even
+// when the note was notified earlier that day for an uncertain finding.
+{
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-notify-")));
+  try {
+    const ledger = new SyncReconcilerLedger(path.join(root, "state", "reconciler.sqlite"));
+    const history = { list: async () => ({ versions: [], complete: true }), state: () => ({ state: "ready" }), close() {} };
+    const reconciler = new SyncReconciler({ vaultRoot: root, ledger, history, serverDevices: [SERVER], now: () => 0 });
+    const T = 16_000_000;
+    const row = (id, findings) => ({ id, path: "n.md", headUid: 1, headSha256: null, status: "proposed", state: "open", text: "",
+      findings, createdAtMs: T, updatedAtMs: T });
+    const uncertain = { kind: "server_content_missing", path: "n.md", operationId: "w1", missingLines: ["- À relire"], revivedLines: [],
+      certainty: "intent_unknown", severity: "alert", reason: "ambiguous_occurrence" };
+    const proven = { kind: "server_content_missing", path: "n.md", operationId: "w2", missingLines: ["Ligne serveur."], revivedLines: [],
+      certainty: "intent_unknown", severity: "alert" };
+    reconciler.notify(row("p1", [uncertain]), T);
+    assert.equal(ledger.notice("n.md").proposalId, "p1", "first finding notifies");
+    reconciler.notify(row("p2", [uncertain]), T + 60_000);
+    assert.equal(ledger.notice("n.md").proposalId, "p1", "repeated uncertain finding is grouped");
+    reconciler.notify(row("p3", [uncertain, proven]), T + 120_000);
+    assert.equal(ledger.notice("n.md").proposalId, "p3", "a proven loss notifies the same day");
+    reconciler.notify(row("p4", [uncertain, proven]), T + 180_000);
+    assert.equal(ledger.notice("n.md").proposalId, "p3", "the same proven loss does not notify twice");
+    ledger.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 // The history adapter refuses a client release that is not qualified.
 {
   const root = mkdtempSync(path.join(os.tmpdir(), "optimike-adapter-"));
@@ -544,6 +573,104 @@ const detect = (versions, ledger, extra = {}) => {
   const dup = runW([version(K, T, fmBase), version(SERVER, T + 31_000, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n")),
     version(K, T + 80_000, fmBase)], [write("dup", fmBase, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n"), T + 30_000)]);
   assert.ok(!dup.repair || dup.repair.status === "unverified" || dup.repair.text.split("\n").filter(l => l.startsWith("statut:")).length <= 1);
+}
+
+// Fifth counter-review (v5): eight constructed losses that left no finding (X2b, X2c, X4, X4d, X5, X5a, X6,
+// X10) and their witnesses (X2, X4b, X6b, X10b alert; X5d, where the server replaces the value itself, stays
+// clean). The ledger invariant covers them whatever the heuristics conclude.
+{
+  const K = "phone-k";
+  const L = "laptop-l";
+  const T = 15_000_000;
+  const J = (...xs) => xs.join("\n") + "\n";
+  const runX = (versions, ledger) => {
+    const input = { path: "note.md", versions, ledger, serverDevices: new Set([SERVER]), deltaMs: 12_000, unpublishedBeforeMs: Number.MAX_SAFE_INTEGER,
+      managedKeys: ["created_at", "updated_at"] };
+    const detection = detectOverwrites(input);
+    return { detection, repair: prepareRepair(input, detection) };
+  };
+  const alertOn = (d, line) => d.findings.some(f => (f.severity ?? "alert") === "alert" && f.missingLines.includes(line));
+  const two = (b, a1, h, a2, hDevice = K) => runX([version(K, T, b), version(SERVER, T + 31_000, a1), version(hDevice, T + 80_000, h),
+    version(SERVER, T + 101_000, a2)], [write("x1", b, a1, T + 30_000), write("x2", h, a2, T + 100_000)]).detection;
+  const one = (b, a1, h) => runX([version(K, T, b), version(SERVER, T + 31_000, a1), version(K, T + 80_000, h)], [write("x1", b, a1, T + 30_000)]);
+  const R = "- À relire";
+  // X2, X2b: the same line already in C (a person's); both neighbours of the server's line rewritten (lost);
+  // in X2b the second server write removes the occurrence in C.
+  const B2 = J("# N", "", "## A", "- [ ] Relancer Paul", "omega", "", "## C", R, "gamma");
+  const A2 = B2.replace("- [ ] Relancer Paul\n", "- [ ] Relancer Paul\n" + R + "\n");
+  const K2 = J("# N", "", "## A", "- [x] Relancer Paul ✅ 2026-11-30", "omega (k)", "", "## C", R, "gamma");
+  assert.ok(alertOn(two(B2, A2, K2, K2.replace("gamma\n", "gamma\nSeconde serveur.\n")), R), "X2");
+  assert.ok(alertOn(two(B2, A2, K2, K2.replace(`## C\n${R}\ngamma\n`, "## C\ngamma\nSeconde serveur.\n")), R), "X2b");
+  // X2c: the server wrote the line in A and C; A lost; the second write removes C.
+  {
+    const b = J("# N", "", "## A", "alpha", "omega", "", "## C", "gamma");
+    const a1 = J("# N", "", "## A", "alpha", R, "omega", "", "## C", R, "gamma");
+    const hk = J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", R, "gamma");
+    assert.ok(alertOn(two(b, a1, hk, J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", "gamma", "Fait.")), R), "X2c");
+  }
+  // X4, X4b, X4d: "- Action : …" lost, then a second server write; another "- Action : …" line exists (X4), none
+  // (X4b), or is added by the second write (X4d).
+  {
+    const line = "- Action : relancer Paul";
+    const b = J("# N", "", "## A", "- Action : envoyer le devis", "", "## B", "beta", "omega", "", "## C", "gamma");
+    const hl = b.replace("gamma\n", "gamma\nNote de l.\n");
+    assert.ok(alertOn(two(b, b.replace("beta\n", `beta\n${line}\n`), hl, hl.replace("## C\n", "## C\nSeconde serveur.\n"), L), line), "X4");
+    const b4 = J("# N", "", "## A", "alpha", "", "## B", "beta", "omega", "", "## C", "gamma");
+    const h4 = b4.replace("gamma\n", "gamma\nNote de l.\n");
+    assert.ok(alertOn(two(b4, b4.replace("beta\n", `beta\n${line}\n`), h4, h4.replace("## C\n", "## C\nSeconde serveur.\n"), L), line), "X4b");
+    const bd = J("# N", "", "## B", "beta", "omega", "", "## C", "gamma");
+    const hd = bd.replace("gamma\n", "gamma\nNote de l.\n");
+    assert.ok(alertOn(two(bd, bd.replace("beta\n", `beta\n${line}\n`), hd, hd.replace("## C\n", "## C\n- Action : envoyer le devis\n"), L), line), "X4d");
+  }
+  // X5, X5a, X5d: frontmatter statut set by the server, lost on a device that sorted (X5) or kept (X5a) the
+  // keys, then a second server write on another key; X5d: the server itself replaces statut (no loss).
+  {
+    const F0 = "---\nstatut: actif\npriorite: 2\ntags:\n  - projet\n---\n# N\n\n## B\nbeta\n";
+    const a1 = F0.replace("statut: actif", "statut: clos");
+    const sorted = "---\npriorite: 2\nstatut: actif\ntags:\n  - projet\n---\n# N\n\n## B\nbeta\n";
+    assert.ok(alertOn(two(F0, a1, sorted, sorted.replace("priorite: 2", "priorite: 3")), "statut: clos"), "X5");
+    const kept = F0.replace("  - projet\n", "  - projet\n  - k\n");
+    const x5a = runX([version(K, T, F0), version(SERVER, T + 31_000, a1), version(K, T + 80_000, kept),
+      version(SERVER, T + 101_000, kept.replace("priorite: 2", "priorite: 3"))],
+    [write("x1", F0, a1, T + 30_000), write("x2", kept, kept.replace("priorite: 2", "priorite: 3"), T + 100_000)]);
+    assert.ok(alertOn(x5a.detection, "statut: clos"), "X5a");
+    assert.equal(x5a.repair.text.split("\n").filter(l => l.startsWith("statut:")).length, 1, "X5a repair: one statut key");
+    const a2 = a1.replace("statut: clos", "statut: sommeil");
+    const x5d = runX([version(K, T, F0), version(SERVER, T + 31_000, a1), version(SERVER, T + 101_000, a2)],
+      [write("x1", F0, a1, T + 30_000), write("x2", a1, a2, T + 100_000)]).detection;
+    assert.deepEqual(x5d.findings, [], "X5d");
+  }
+  // X6, X6b: a tag the server added under tags is lost; the same value under aliases does not hide it.
+  {
+    const b = "---\ntags:\n  - projet\naliases:\n  - N\n---\n# N\n\n## B\nbeta\n";
+    const a1 = b.replace("  - projet\n", "  - projet\n  - urgent\n");
+    const x6 = one(b, a1, b.replace("  - N\n", "  - N\n  - urgent\n"));
+    assert.ok(alertOn(x6.detection, "  - urgent"), "X6");
+    assert.ok(x6.repair.text.includes("tags:\n  - projet\n  - urgent\naliases:"), "X6 repair: under tags");
+    assert.ok(alertOn(one(b, a1, b.replace("aliases:\n  - N\n", "aliases:\n  - N\n  - Note N\n")).detection, "  - urgent"), "X6b");
+  }
+  // X10, X10b: lost after its neighbours were rewritten; the same line existed in C before (X10) or not
+  // (X10b); the second server write recreates the old neighbours in a new section D.
+  {
+    const line = "Ligne S1.";
+    const b = J("# N", "", "## A", "alpha", "omega", "", "## C", line, "gamma");
+    const hk = b.replace("alpha\nomega\n", "alpha (k)\nomega (k)\n");
+    assert.ok(alertOn(two(b, b.replace("alpha\nomega\n", `alpha\n${line}\nomega\n`), hk, hk.replace("gamma\n", "gamma\n\n## D\nalpha\nomega\n")), line), "X10");
+    const bb = J("# N", "", "## A", "alpha", "omega", "", "## C", "gamma");
+    const hb = J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", "gamma");
+    assert.ok(alertOn(two(bb, J("# N", "", "## A", "alpha", line, "omega", "", "## C", "gamma"), hb,
+      J("# N", "", "## A", "alpha (k)", "omega (k)", "", "## C", "gamma", "", "## D", "alpha", "omega")), line), "X10b");
+  }
+}
+
+// The server's own copy differs from the Sync head (conflict mode keeps a local version): reported.
+{
+  const T = 15_500_000;
+  const text = insertAfter(base, "Ancre.", "Ajout serveur.");
+  const local = insertAfter(text, "Titre", "Version locale du serveur.");
+  const h = [version(HUMAN, T, base), version(SERVER, T + 31_000, text)];
+  const findings = detect(h, [write("cp", base, text, T + 30_000)], { localText: local, unpublishedBeforeMs: T + 200_000 }).detection.findings;
+  assert.ok(findings.some(f => f.kind === "local_copy_diverged"), "server copy differs from the Sync head");
 }
 
 // banc-285, v2 run 6 cmp-1: a mangled merge moved the server's line under a duplicated "## B" heading.
