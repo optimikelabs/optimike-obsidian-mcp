@@ -4,7 +4,7 @@ import type { NoteLinkObservation } from "../obsidianRestAPI/types.js";
 
 type FilesystemLink = Omit<NoteLinkObservation, "provenance" | "resolution"> & {
   provenance: "filesystem-cache";
-  resolution: NoteLinkObservation["resolution"] | { status: "ambiguous" | "non_markdown_target_unindexed" };
+  resolution: NoteLinkObservation["resolution"] | { status: "ambiguous" | "non_markdown_target_unindexed" } | { status: "attachment"; targetPath: string };
 };
 type Coverage = { available: true; total: number; returned: number; truncated: boolean };
 
@@ -32,7 +32,7 @@ export type HeadlessNoteLinksResponse = {
   indexCoverage: { sourceComplete: boolean; backlinksComplete: boolean };
 };
 
-export type LinkSnapshotQuery = { databasePath: string; path: string; limit: number };
+export type LinkSnapshotQuery = { databasePath: string; vaultRoot?: string; path: string; limit: number };
 export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "capacity" };
 
 const pending = new Map<string, Promise<HeadlessNoteLinksResponse>>();
@@ -45,7 +45,7 @@ function unavailable(reasonCode = "link_snapshot_unavailable") {
 }
 
 export function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksResponse> {
-  const key = JSON.stringify([query.databasePath, query.path, query.limit]);
+  const key = JSON.stringify([query.databasePath, query.vaultRoot, query.path, query.limit]);
   const existing = pending.get(key);
   if (existing) return existing;
   if (pending.size >= MAX_PENDING) return Promise.reject(unavailable("link_snapshot_busy"));

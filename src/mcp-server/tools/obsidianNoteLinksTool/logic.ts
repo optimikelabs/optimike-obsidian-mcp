@@ -48,6 +48,7 @@ export async function processObsidianNoteLinks(
       const parsed = ObsidianNoteLinksInputSchema.parse(input);
       return readHeadlessNoteLinks({
         databasePath,
+        vaultRoot: vaultCache?.getFilesystemVaultRoot(),
         path: parsed.filePath,
         limit: parsed.limit,
       });
