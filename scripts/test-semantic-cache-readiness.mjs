@@ -48,6 +48,20 @@ try {
     mock.timers.reset();
   }
 
+  service.db.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(runSemanticWorker("persistNotes", {
+      ...service.cacheWriteInput("synthetic", service.refreshGeneration),
+      items: [],
+      fileCount: 0,
+    }), {
+      code: "TIMEOUT",
+      message: "The SQLite lock for the semantic cache did not clear.",
+    });
+  } finally {
+    service.db.exec("ROLLBACK");
+  }
+
   let validations = 0;
   const validate = service.validateReadiness.bind(service);
   service.validateReadiness = async () => { validations += 1; await new Promise(resolve => setTimeout(resolve, 20)); return validate(); };

@@ -33,6 +33,9 @@ The shared store contains:
 
 - `file_cache`: persisted note content and metadata
 - `task_file_cache`: parsed Tasks data reused by `list_all_tasks` and `query_tasks`
+
+The dedicated semantic store contains:
+
 - `semantic_manifest`: semantic metadata used to avoid unnecessary `.smart-env` rescans
 - `semantic_vectors`: persisted vector-side metadata
 - `semantic_section_manifest`, `semantic_sections`, `semantic_section_tags`: section references for `granularity: sections` (note, block key, lines, vector row, content hash, note tags); no vectors, which are read again from `.smart-env/smart_blocks/<model fingerprint>`
@@ -468,9 +471,19 @@ Examples:
 
 At startup, the backend prewarms semantic search by loading the semantic snapshot and sending a small embedding request to the configured provider. With the built-in model, this background prewarm is where the model is first downloaded and loaded, so the first agent query does not wait for it. Disable it with `SEMANTIC_SEARCH_PREWARM=false`; override the warmup text with `SEMANTIC_SEARCH_PREWARM_TEXT`.
 
+The derived semantic cache uses the sibling file
+`<OBSIDIAN_SHARED_CACHE_DB_PATH>.semantic.sqlite`. Its writer lock is separate
+from the vault cache and Operon. The first search, prewarm, or refresh lets a
+worker import matching note and section entries from the old WAL database in
+read-only mode. Signatures are still checked against Smart Environment. A
+missing, unusable or rollback-journal legacy cache is rebuilt from the sources
+as needed. The old file is kept for rollback. Shared-cache integrity and WAL
+maintenance continue to target the shared file. Normal semantic writes use
+SQLite's automatic checkpointing on the dedicated file.
+
 ### Section search
 
-`granularity: sections` or `both` loads the section vectors on the first such query, never at prewarm: a runtime that only searches notes keeps its previous memory footprint. The section vectors stay in memory as one float32 array for the life of the process. The first cold load reads the Smart Connections source records once for both notes and sections; afterwards, the section references come from the shared store and only the vectors are read again from `smart_blocks/<model fingerprint>`. The section cache is refreshed when the source records, the active model or that block vector file (modification time or size) change, with the same TTL as notes. Each section result reads its note to verify its lines, even without `with_snippets`. Finding a moved section is bounded per request (200,000 hashed lines); past that bound, the remaining moved sections report `lines_verified: false` (a section still at its indexed lines stays verified). The search never looks past the end of the note.
+`granularity: sections` or `both` loads the section vectors on the first such query, never at prewarm: a runtime that only searches notes keeps its previous memory footprint. The section vectors stay in memory as one float32 array for the life of the process. The first cold load reads the Smart Connections source records once for both notes and sections; afterwards, the section references come from the dedicated semantic cache and only the vectors are read again from `smart_blocks/<model fingerprint>`. The section cache is refreshed when the source records, the active model or that block vector file (modification time or size) change, with the same TTL as notes. Each section result reads its note to verify its lines, even without `with_snippets`. Finding a moved section is bounded per request (200,000 hashed lines); past that bound, the remaining moved sections report `lines_verified: false` (a section still at its indexed lines stays verified). The search never looks past the end of the note.
 
 Local measurement on 16 November 2026 (not an SLA): a vault of 6,889 notes holding 44,924 section vectors of 640 dimensions. First cold load of notes and sections: 7.7 to 8.2 s (notes alone: 5.5 s). Load from the shared store in a new process: 0.45 to 0.56 s for sections, after 0.7 to 0.9 s for notes. Section ranking: 50 to 85 ms per query, besides the query embedding. Sections add about 123 MB of resident memory (110 MB of vectors, 13 to 15 MB of references).
 
@@ -519,7 +532,7 @@ No file is created empty. Rotated files are `name1.log`, `name2.log`, and so on.
 | --- | --- | --- | --- |
 | `MCP_LOG_MAX_FILE_SIZE_MB` | `8` | 1–1024 | size at which a log file rotates |
 | `MCP_LOG_MAX_FILES` | `10` | 1–200 | files kept per family (`combined`, `info`, ...) |
-| `MCP_SQLITE_JOURNAL_SIZE_LIMIT_MB` | `64` | 0–4096 | size the shared cache WAL is truncated to after a complete checkpoint (`0` = SQLite default, no truncation) |
+| `MCP_SQLITE_JOURNAL_SIZE_LIMIT_MB` | `64` | 0–4096 | size each cache WAL is truncated to after a complete checkpoint (`0` = SQLite default, no truncation) |
 | `MCP_LOG_DEDUPE_WINDOW_MS` | `300000` | 0–3600000 | identical events of one request inside this window collapse into one line; `0` keeps every event |
 
 Retention is a size budget, not an age: the defaults keep 80 MiB per family. The busiest day measured on a production runtime wrote 8.33 MB to `combined.log` (3.6 MB on a quiet day), so the defaults keep at least 8 days of context after allowing 25% for the fields described below, and about two weeks on an average day. Each family is capped separately; the worst case is the cap multiplied by the number of families that exist (`combined` and `info` carry most of the volume).

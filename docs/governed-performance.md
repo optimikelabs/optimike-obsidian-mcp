@@ -13,8 +13,10 @@ The probe uses the worker's summary. Queries rebuild their arrays from a
 transferable buffer in short slices.
 
 Rebuilding the note cache and loading or persisting section indexes also use
-the worker. Derived SQLite writes commit under a dedicated connection and are
-checked against the current refresh generation. The persisted section cache
+the worker. Its SQLite file is separate from the vault and Operon store, so a
+long semantic transaction cannot hold their writer lock. The old shared WAL
+file is opened read-only during the one-time snapshot import. The worker
+checks derived writes against the current refresh generation. The section cache
 continues to store references and reloads the matching block vector file.
 
 Read-only semantic readiness probes coalesce and retain only a successful observation

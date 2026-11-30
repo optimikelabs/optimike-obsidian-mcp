@@ -23,6 +23,7 @@ const maxDelayMs = 150;
 const maxRefreshDelayMs = 250;
 
 process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
+process.env.OBSIDIAN_CACHE_SOURCE = "filesystem";
 process.env.OBSIDIAN_VAULT = root;
 process.env.OBSIDIAN_SHARED_CACHE_DB_PATH = dbPath;
 process.env.SEMANTIC_SEARCH_PREWARM = "false";
@@ -31,6 +32,11 @@ process.env.MCP_LOG_LEVEL = "error";
 const { SemanticCacheService } = await import(
   "../dist/services/semanticCache.js"
 );
+
+const { VaultCacheService } = await import(
+  "../dist/services/obsidianRestAPI/vaultCache/service.js"
+);
+const vaultCache = new VaultCacheService();
 
 async function observe(run) {
   const delay = monitorEventLoopDelay({ resolution });
@@ -52,7 +58,81 @@ function assertReady(result) {
   assert.equal(result.dominantDimension, dimension);
 }
 
+async function verifyIndependentCacheWrites() {
+  const source = path.join(root, "contention-source");
+  const sourceFile = path.join(source, "vectors.json");
+  const writeVector = (notePath) =>
+    writeFile(sourceFile, JSON.stringify([{ path: notePath, embedding: [0.25, 0.75] }]));
+  await mkdir(source);
+  await writeVector("Before.md");
+  await writeFile(path.join(root, "Concurrent.md"), "# Concurrent vault cache write\n");
+  const semanticCache = new SemanticCacheService(source, dbPath, 60_000);
+
+  try {
+    await semanticCache.getSnapshot();
+    await writeVector("AfterReindex.md");
+    semanticCache.forceRefresh();
+    const queued = Promise.withResolvers();
+    const persist = semanticCache.persistSnapshot.bind(semanticCache);
+    semanticCache.persistSnapshot = (...args) => {
+      const job = persist(...args);
+      queued.resolve();
+      return job;
+    };
+
+    // Extend the real worker rebuild past the vault write, independently of
+    // CPU speed. With one SQLite file the vault operation hits its busy limit.
+    semanticCache.db.exec("BEGIN IMMEDIATE");
+    const rebuilding = semanticCache.getSnapshot().then(
+      (snapshot) => ({ snapshot }),
+      (error) => ({ error }),
+    );
+    let update;
+    try {
+      await Promise.race([
+        queued.promise,
+        rebuilding.then((completed) => {
+          throw completed.error ?? new Error("rebuild skipped worker persistence");
+        }),
+      ]);
+      update = await observe(() =>
+        vaultCache.updateFileVerified("/Concurrent.md", {
+          requestId: "semantic-contention",
+          timestamp: new Date().toISOString(),
+          operation: "testSemanticCacheIsolation",
+        }),
+      );
+    } finally {
+      semanticCache.db.exec("ROLLBACK");
+      semanticCache.persistSnapshot = persist;
+      await rebuilding;
+    }
+
+    const completed = await rebuilding;
+    if (completed.error) throw completed.error;
+    assert.equal(completed.snapshot.items[0]?.notePath, "AfterReindex.md");
+    assert.deepEqual(update.result, { ok: true, disposition: "updated" });
+    assert.ok(
+      update.delayMs < maxRefreshDelayMs,
+      `semantic worker blocked an unrelated vault cache write for ${update.delayMs.toFixed(1)} ms`,
+    );
+    assert.match(
+      vaultCache.db
+        .prepare("SELECT content FROM file_cache WHERE path = ?")
+        .get("/Concurrent.md")?.content ?? "",
+      /Concurrent vault cache write/u,
+    );
+    console.log(
+      `PASS a vault cache write completed under the semantic writer lock (${update.delayMs.toFixed(1)} ms)`,
+    );
+  } finally {
+    semanticCache.db.close();
+  }
+}
+
 try {
+  await verifyIndependentCacheWrites();
+  const perfDbPath = path.join(root, "perf.sqlite");
   await mkdir(blocks, { recursive: true });
   await mkdir(sources, { recursive: true });
   await mkdir(models, { recursive: true });
@@ -120,7 +200,7 @@ try {
     Buffer.alloc(vectorCount * dimension * 4, Buffer.from([0, 0, 128, 62])),
   );
 
-  const initial = new SemanticCacheService(source, dbPath, 60_000);
+  const initial = new SemanticCacheService(source, perfDbPath, 60_000);
   let sourceDelay;
   let rebuildDelay;
   try {
@@ -155,10 +235,11 @@ try {
       rebuild.result.sourceSignature,
     );
     rebuildDelay = rebuild.delayMs;
+
   } finally {
     initial.db.close();
   }
-  const reopened = new SemanticCacheService(source, dbPath, 60_000);
+  const reopened = new SemanticCacheService(source, perfDbPath, 60_000);
   let cacheDelay;
   try {
     const readiness = await observe(() => reopened.probeReadiness());
@@ -214,5 +295,6 @@ try {
     `PASS cold semantic readiness keeps the event loop responsive (${evidence})`,
   );
 } finally {
+  await vaultCache.close();
   await rm(root, { recursive: true, force: true });
 }

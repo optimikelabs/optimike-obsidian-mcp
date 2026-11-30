@@ -11,6 +11,7 @@ import {
 import { readSmartEnvV3, type SmartBlockIndex } from "./smartEnvV3.js";
 import {
   loadCachedSections,
+  migrateLegacySemanticCache,
   persistNoteCache,
   persistSectionCache,
 } from "./semanticCacheWorkerStorage.js";
@@ -133,7 +134,9 @@ function collectSectionBuffers(
 const job = workerData as SemanticWorkerJob;
 if (!parentPort)
   throw new Error("Semantic cache reader requires a worker port");
-if (job.kind === "source") {
+if (job.kind === "migrateCache") {
+  parentPort.postMessage(migrateLegacySemanticCache(job));
+} else if (job.kind === "source") {
   const items = await loadSmartEnv(job.smartEnvDir);
   const readiness = await summarizeSemanticReadiness(items);
   parentPort.postMessage({ items, readiness }, [packVectors(items)]);

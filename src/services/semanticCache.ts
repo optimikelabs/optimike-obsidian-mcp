@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { existsSync, mkdirSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "../config/index.js";
@@ -16,6 +16,8 @@ import {
   summarizeSemanticReadiness,
   requireValidSemanticReadiness,
   runSemanticWorker,
+  semanticCacheDbPath,
+  semanticSqliteError,
   transferableVectorBuffers,
   readSemanticManifest,
   unpackSemanticVectors,
@@ -193,6 +195,9 @@ async function scanSmartEnvSourceState(
 
 export class SemanticCacheService {
   private readonly db: DatabaseSync;
+  private readonly dbPath: string;
+  private legacyImported = false;
+  private pendingLegacyImport: Promise<void> | null = null;
   private readonly ttlMs: number;
   private memorySnapshot: SemanticCacheSnapshot | null = null;
   private memorySnapshotLoadedAt = 0;
@@ -232,16 +237,60 @@ export class SemanticCacheService {
 
   constructor(
     private readonly smartEnvDir: string,
-    private readonly dbPath: string,
+    private readonly legacyDbPath: string,
     ttlMs: number,
   ) {
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    applyWalSizeLimit(this.db);
-    this.db.exec(SCHEMA_SQL);
+    this.dbPath = semanticCacheDbPath(legacyDbPath);
+    mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    this.db = new DatabaseSync(this.dbPath);
+    try {
+      this.db.exec("PRAGMA busy_timeout = 0;");
+      // Only a new database needs schema creation. No semantic busy wait is
+      // allowed on the MCP thread, including simultaneous process startup.
+      if (!this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE name = 'semantic_section_tags' AND type = 'table'",
+      ).get()) {
+        this.db.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE;");
+        this.db.exec(SCHEMA_SQL);
+        this.db.exec("COMMIT");
+      }
+      this.db.exec("PRAGMA synchronous = NORMAL;");
+      applyWalSizeLimit(this.db);
+    } catch (error) {
+      this.db.close();
+      throw semanticSqliteError(error);
+    }
     this.ttlMs = Number.isFinite(ttlMs) ? Math.max(ttlMs, 0) : 60000;
+  }
+
+  private ensureLegacyImport(): Promise<void> | undefined {
+    if (this.legacyImported) return;
+    if (this.pendingLegacyImport) return this.pendingLegacyImport;
+
+    const { user_version: version } = this.db.prepare("PRAGMA user_version").get()!;
+    if (Number(version) >= 1 || !existsSync(this.legacyDbPath)) {
+      this.legacyImported = true;
+      return;
+    }
+
+    this.pendingLegacyImport = runSemanticWorker("migrateCache", {
+      dbPath: this.dbPath,
+      legacyDbPath: this.legacyDbPath,
+      smartEnvDir: this.smartEnvDir,
+      walLimit: config.sqliteJournalSizeLimitBytes,
+    }).then((committed) => {
+      if (!committed) throw new McpError(BaseErrorCode.TIMEOUT, "Semantic cache migration expired.");
+      this.legacyImported = true;
+    }).catch((error: unknown) => {
+      if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
+      // The dedicated cache is always usable in its own right. Legacy data
+      // is derived and can be rebuilt if unreadable or otherwise unusable.
+      logger.warning("Legacy semantic cache could not be imported. Using the dedicated cache.");
+      this.legacyImported = true;
+    }).finally(() => {
+      this.pendingLegacyImport = null;
+    });
+    return this.pendingLegacyImport;
   }
 
   public async getSnapshot(
@@ -311,6 +360,8 @@ export class SemanticCacheService {
         operation: "SemanticCacheService.getSnapshot",
       });
 
+    const migration = this.ensureLegacyImport();
+    if (migration) await migration;
     const sourceState = await scanSmartEnvSourceState(this.smartEnvDir);
     // A section read may already own the note write for these files.
     await this.pendingNoteAdoption?.catch(() => undefined);
@@ -388,6 +439,8 @@ export class SemanticCacheService {
       requestContextService.createRequestContext({
         operation: "SemanticCacheService.getSectionSnapshot",
       });
+    const migration = this.ensureLegacyImport();
+    if (migration) await migration;
     const sourceState = await scanSmartEnvSourceState(this.smartEnvDir, true);
     const signature = sourceState.sectionSignature!;
     if (generation !== this.refreshGeneration)
@@ -421,7 +474,11 @@ export class SemanticCacheService {
     if (generation !== this.refreshGeneration)
       return this.refreshSections(context);
     if (index?.notes.length) {
-      await this.adoptNotesFromSectionRead(index.notes, sourceState, readStartedAt, generation);
+      try {
+        await this.adoptNotesFromSectionRead(index.notes, sourceState, readStartedAt, generation);
+      } catch {
+        logger.warning("Could not populate the note cache from the section read. Continuing with sections.", opContext);
+      }
       if (generation !== this.refreshGeneration) return this.refreshSections(context);
     }
     const blocks = index?.blocks;
@@ -653,8 +710,14 @@ export class SemanticCacheService {
     }
   }
 
-  public getStats(): Record<string, unknown> {
+  public getPersistedVectorCount(): number {
     const manifest = this.readManifest();
+    return manifest?.smart_env_dir === this.smartEnvDir ? Number(manifest.vector_count) : 0;
+  }
+
+  public getStats(): Record<string, unknown> {
+    const stored = this.readManifest();
+    const manifest = stored?.smart_env_dir === this.smartEnvDir ? stored : null;
     return {
       enabled: Boolean(this.smartEnvDir),
       smartEnvDir: this.smartEnvDir,

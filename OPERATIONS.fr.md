@@ -33,6 +33,9 @@ Le store partagé contient :
 
 - `file_cache` : contenu et métadonnées des notes
 - `task_file_cache` : données Tasks parsées et réutilisées par `list_all_tasks` et `query_tasks`
+
+Le fichier dédié au cache sémantique contient :
+
 - `semantic_manifest` : métadonnées sémantiques pour éviter des rescans `.smart-env` inutiles
 - `semantic_vectors` : métadonnées côté vecteurs
 - `semantic_section_manifest`, `semantic_sections`, `semantic_section_tags` : références des sections pour `granularity: sections` (note, clé de bloc, lignes, rang du vecteur, empreinte du contenu, tags de la note) ; aucun vecteur, ils sont relus dans `.smart-env/smart_blocks/<empreinte du modèle>`
@@ -484,9 +487,20 @@ Exemples :
 
 Au démarrage, le backend préchauffe la recherche sémantique en chargeant le snapshot et en envoyant une petite requête d’embedding au provider configuré. Avec le modèle intégré, c’est ce préchauffage en arrière-plan qui télécharge et charge le modèle la première fois : la première requête d’un agent ne l’attend pas. Désactivation possible avec `SEMANTIC_SEARCH_PREWARM=false` ; texte de warmup surchargeable avec `SEMANTIC_SEARCH_PREWARM_TEXT`.
 
+Le cache sémantique dérivé utilise le fichier voisin
+`<OBSIDIAN_SHARED_CACHE_DB_PATH>.semantic.sqlite`. Son verrou d’écriture est
+distinct de celui du cache du coffre et d’Operon. Lors du premier préchauffage,
+de la première recherche ou du premier rafraîchissement, un worker importe en
+lecture seule les entrées compatibles de l’ancienne base WAL. Les signatures sont comparées aux
+sources Smart Environment. Si l’ancien cache est absent, inutilisable ou en
+mode journal de rollback, il se reconstitue au besoin depuis les sources.
+L’ancienne base est conservée pour un retour arrière. Les contrôles d’intégrité
+et la maintenance WAL du cache partagé continuent de viser ce fichier. Le
+cache sémantique dédié utilise les checkpoints automatiques de SQLite.
+
 ### Recherche par sections
 
-`granularity: sections` ou `both` charge les vecteurs de sections à la première requête de ce type, jamais au préchauffage : un runtime qui ne cherche que des notes garde son empreinte mémoire précédente. Les vecteurs de sections restent en mémoire dans un seul tableau float32 pendant toute la vie du processus. Le premier chargement à froid lit une seule fois les enregistrements sources de Smart Connections pour les notes et les sections ; ensuite, les références des sections viennent du store partagé et seuls les vecteurs sont relus dans `smart_blocks/<empreinte du modèle>`. Le cache des sections se rafraîchit quand les enregistrements sources, le modèle actif ou ce fichier de vecteurs de blocs (date de modification ou taille) changent, avec le même TTL que les notes. Chaque résultat de section lit sa note pour vérifier ses lignes, même sans `with_snippets`. La recherche d’une section déplacée est bornée par requête (200 000 lignes hachées) ; au-delà, les sections déplacées restantes indiquent `lines_verified: false` (une section encore à ses lignes indexées reste vérifiée). La recherche ne va jamais au-delà de la fin de la note.
+`granularity: sections` ou `both` charge les vecteurs de sections à la première requête de ce type, jamais au préchauffage : un runtime qui ne cherche que des notes garde son empreinte mémoire précédente. Les vecteurs de sections restent en mémoire dans un seul tableau float32 pendant toute la vie du processus. Le premier chargement à froid lit une seule fois les enregistrements sources de Smart Connections pour les notes et les sections ; ensuite, les références des sections viennent du cache sémantique dédié et seuls les vecteurs sont relus dans `smart_blocks/<empreinte du modèle>`. Le cache des sections se rafraîchit quand les enregistrements sources, le modèle actif ou ce fichier de vecteurs de blocs (date de modification ou taille) changent, avec le même TTL que les notes. Chaque résultat de section lit sa note pour vérifier ses lignes, même sans `with_snippets`. La recherche d’une section déplacée est bornée par requête (200 000 lignes hachées) ; au-delà, les sections déplacées restantes indiquent `lines_verified: false` (une section encore à ses lignes indexées reste vérifiée). La recherche ne va jamais au-delà de la fin de la note.
 
 Mesure locale du 16 novembre 2026 (pas un engagement de service) : un coffre de 6 889 notes avec 44 924 vecteurs de sections de 640 dimensions. Premier chargement à froid des notes et des sections : 7,7 à 8,2 s (notes seules : 5,5 s). Chargement depuis le store partagé dans un nouveau processus : 0,45 à 0,56 s pour les sections, après 0,7 à 0,9 s pour les notes. Classement des sections : 50 à 85 ms par requête, en plus de l’embedding de la requête. Les sections ajoutent environ 123 Mo de mémoire résidente (110 Mo de vecteurs, 13 à 15 Mo de références).
 
@@ -535,7 +549,7 @@ Aucun fichier n’est créé vide. Les fichiers tournés sont `nom1.log`, `nom2.
 | --- | --- | --- | --- |
 | `MCP_LOG_MAX_FILE_SIZE_MB` | `8` | 1–1024 | taille à laquelle un fichier de log tourne |
 | `MCP_LOG_MAX_FILES` | `10` | 1–200 | fichiers conservés par famille (`combined`, `info`, ...) |
-| `MCP_SQLITE_JOURNAL_SIZE_LIMIT_MB` | `64` | 0–4096 | taille à laquelle le WAL du cache partagé est tronqué après un checkpoint complet (`0` = défaut SQLite, pas de troncature) |
+| `MCP_SQLITE_JOURNAL_SIZE_LIMIT_MB` | `64` | 0–4096 | taille à laquelle le WAL de chaque cache est tronqué après un checkpoint complet (`0` = défaut SQLite, pas de troncature) |
 | `MCP_LOG_DEDUPE_WINDOW_MS` | `300000` | 0–3600000 | les événements identiques d’une même requête dans cette fenêtre sont réunis en une ligne ; `0` conserve tout |
 
 La rétention est un budget de taille, pas une durée : les défauts conservent 80 Mio par famille. Le jour le plus chargé mesuré sur un runtime de production a écrit 8,33 Mo dans `combined.log` (3,6 Mo un jour calme) ; les défauts gardent donc au moins 8 jours de contexte en laissant 25 % pour les champs décrits ci-dessous, et environ deux semaines un jour moyen. Chaque famille est plafonnée séparément ; le pire cas est le plafond multiplié par le nombre de familles existantes (`combined` et `info` portent l’essentiel du volume).

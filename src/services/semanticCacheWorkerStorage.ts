@@ -1,7 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
   pickDominantDimension,
   pickDominantModel,
+  readSemanticManifest,
   VECTOR_CACHE_ENCODING,
   type NoteCacheReceipt,
   type PackedVector,
@@ -30,10 +32,7 @@ function writeCache<T>(
 
   const db = new DatabaseSync(job.dbPath);
   try {
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
-    if (job.walLimit > 0) {
-      db.exec(`PRAGMA journal_size_limit = ${Math.floor(job.walLimit)};`);
-    }
+    configureWriter(db, job.walLimit);
 
     // One writer at a time. Recheck under the SQLite lock before any writes,
     // and before commit. Closing an uncommitted connection rolls it back.
@@ -42,9 +41,129 @@ function writeCache<T>(
     const receipt = write(db);
     if (!canWrite()) return null;
     db.exec("COMMIT");
-    return receipt;
+    // Invalidation can occur during the native commit. The durable rows are
+    // stamped with the observed source signature. Never publish an invalidated
+    // receipt to memory; the next read rechecks the signature on disk.
+    return Atomics.load(job.generationState, 0) === job.generation
+      ? receipt
+      : null;
   } finally {
     db.close();
+  }
+}
+
+function configureWriter(db: DatabaseSync, walLimit: number): void {
+  db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+  if (walLimit > 0)
+    db.exec(`PRAGMA journal_size_limit = ${Math.floor(walLimit)};`);
+}
+
+const legacyTables = {
+  semantic_manifest:
+    "singleton, smart_env_dir, source_signature, source_file_count, vector_count, dominant_model, dominant_dim, refreshed_at",
+  semantic_vectors:
+    "note_path, title, tags_json, model, dim, vec_json, source_id, updated_at",
+  semantic_section_manifest:
+    "singleton, smart_env_dir, source_signature, model, fingerprint, dim, section_count, refreshed_at",
+  semantic_sections:
+    "ord, note_path, block_key, line_start, line_end, file_index, read_hash",
+  semantic_section_tags: "note_path, tags_json",
+} as const;
+
+type LegacyTable = keyof typeof legacyTables;
+
+function copyLegacyTable(
+  source: DatabaseSync,
+  target: DatabaseSync,
+  table: LegacyTable,
+): void {
+  const columns = legacyTables[table];
+  const placeholders = columns
+    .split(", ")
+    .map(() => "?")
+    .join(", ");
+  const insert = target.prepare(
+    `INSERT INTO ${table} (${columns}) VALUES (${placeholders})`,
+  );
+  target.exec(`DELETE FROM ${table}`);
+  for (const row of source
+    .prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`)
+    .iterate()) {
+    insert.run(...(Object.values(row) as SQLInputValue[]));
+  }
+}
+
+function importFromWal(
+  source: DatabaseSync,
+  target: DatabaseSync,
+  smartEnvDir: string,
+): void {
+  source.exec("BEGIN");
+  const tableNames = new Set(
+    source
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+      .all()
+      .map((row) => row.name),
+  );
+  const has = (tables: readonly LegacyTable[]) =>
+    tables.every((table) => tableNames.has(table));
+
+  const noteTables = ["semantic_vectors", "semantic_manifest"] as const;
+  if (!readSemanticManifest(target) && has(noteTables)) {
+    const manifest = readSemanticManifest(source);
+    if (
+      manifest?.smart_env_dir === smartEnvDir &&
+      source.prepare("SELECT COUNT(*) AS count FROM semantic_vectors").get()!
+        .count === manifest.vector_count
+    ) {
+      for (const table of noteTables) copyLegacyTable(source, target, table);
+    }
+  }
+  const sectionTables = [
+    "semantic_sections",
+    "semantic_section_tags",
+    "semantic_section_manifest",
+  ] as const;
+  if (!readSectionManifest(target) && has(sectionTables)) {
+    const manifest = readSectionManifest(source);
+    if (
+      manifest?.smart_env_dir === smartEnvDir &&
+      source.prepare("SELECT COUNT(*) AS count FROM semantic_sections").get()!
+        .count === manifest.section_count
+    ) {
+      for (const table of sectionTables) copyLegacyTable(source, target, table);
+    }
+  }
+}
+
+export function migrateLegacySemanticCache(
+  job: Extract<SemanticWorkerJob, { kind: "migrateCache" }>,
+): boolean {
+  const target = new DatabaseSync(job.dbPath);
+  try {
+    configureWriter(target, job.walLimit);
+    target.exec("BEGIN IMMEDIATE");
+    if (Number(target.prepare("PRAGMA user_version").get()?.user_version) >= 1)
+      return true;
+    if (existsSync(job.legacyDbPath)) {
+      const source = new DatabaseSync(job.legacyDbPath, { readOnly: true });
+      try {
+        // A rollback-journal reader could stall a shared-cache writer. Leave
+        // such legacy data alone and let queries refill the derived cache.
+        if (
+          source.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal"
+        ) {
+          importFromWal(source, target, job.smartEnvDir);
+        }
+      } finally {
+        source.close();
+      }
+    }
+    if (Date.now() >= job.deadlineAt) return false;
+    target.exec("PRAGMA user_version = 1; COMMIT;");
+    return true;
+  } finally {
+    target.close();
   }
 }
 

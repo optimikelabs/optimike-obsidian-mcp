@@ -1,3 +1,5 @@
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -9,6 +11,39 @@ import type { SmartVec } from "./smartEnv.js";
 export const SEMANTIC_WORKER_TIMEOUT_MS = 30_000;
 
 const SLICE_BUDGET_MS = 8;
+
+export function semanticCacheDbPath(sharedDbPath: string): string {
+  const dedicated = path.resolve(sharedDbPath) + ".semantic.sqlite";
+  const entry = lstatSync(dedicated, { throwIfNoEntry: false });
+  const shared = lstatSync(sharedDbPath, { throwIfNoEntry: false });
+  if (
+    (entry && (!entry.isFile() || entry.nlink !== 1)) ||
+    (shared?.isSymbolicLink() &&
+      (!existsSync(sharedDbPath) ||
+        (entry && realpathSync(sharedDbPath) === realpathSync(dedicated))))
+  ) {
+    throw new McpError(
+      BaseErrorCode.CONFIGURATION_ERROR,
+      "The semantic cache database must be a separate regular file.",
+    );
+  }
+  return dedicated;
+}
+
+export function semanticSqliteError(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    "errcode" in error &&
+    typeof error.errcode === "number" &&
+    [5, 6].includes(error.errcode & 255)
+  ) {
+    return new McpError(
+      BaseErrorCode.TIMEOUT,
+      "The SQLite lock for the semantic cache did not clear.",
+    );
+  }
+  return error;
+}
 
 export const VECTOR_CACHE_ENCODING = "float64le-base64-v1";
 
@@ -57,6 +92,12 @@ export type NoteCacheReceipt = {
   refreshedAt: number;
 };
 type WorkerInputs = {
+  migrateCache: {
+    dbPath: string;
+    legacyDbPath: string;
+    smartEnvDir: string;
+    walLimit: number;
+  };
   source: { smartEnvDir: string };
   cacheSnapshot: CacheInputs;
   cacheReadiness: CacheInputs;
@@ -70,6 +111,7 @@ type WorkerInputs = {
     >;
 };
 type WorkerOutputs = {
+  migrateCache: boolean;
   source: SemanticSourceRead;
   cacheSnapshot: {
     manifest: SemanticManifestRow;
@@ -121,7 +163,7 @@ export function runSemanticWorker<K extends keyof WorkerInputs>(
     });
     worker.once("error", (error) => {
       clearTimeout(timeout);
-      reject(error);
+      reject(semanticSqliteError(error));
     });
     worker.once("exit", (code) => {
       clearTimeout(timeout);
