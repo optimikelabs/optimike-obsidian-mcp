@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { access, link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,6 +30,19 @@ try {
   const note = path.join(root, "Original.md");
   await writeFile(note, "# Original\n");
   const authority = createFilesystemWriteAuthority(root);
+  for (const component of ["Dropbox", "Google Drive", "iCloudDrive"]) {
+    assert.throws(() => createFilesystemWriteAuthority(root, path.join(scratch, component, "private")),
+      /outside known synchronization roots/u, "known provider root must be rejected");
+  }
+  const oldOnedrive = process.env.OneDrive;
+  process.env.OneDrive = path.join(scratch, "CustomSyncedFixture");
+  try {
+    assert.throws(() => createFilesystemWriteAuthority(root, path.join(process.env.OneDrive, "private")),
+      /outside known synchronization roots/u, "environment sync root must be rejected");
+  } finally {
+    if (oldOnedrive === undefined) delete process.env.OneDrive;
+    else process.env.OneDrive = oldOnedrive;
+  }
   assert.throws(() => createFilesystemWriteAuthority(root, path.join(scratch, "OneDrive - Fixture", "state")),
     /outside known synchronization roots/u);
 
@@ -159,14 +172,7 @@ try {
   assert.equal(image.relativePath, "Original.md");
   assert.deepEqual(Buffer.from(image.before), originalBytes);
   await writeFile(note, replacement);
-  const imageDb = new DatabaseSync(path.join(state, "recovery", authority.binding, "images.sqlite"));
-  try {
-    imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(Buffer.from("mismatched backup"), plan.id);
-    await assert.rejects(second.lock.run({ kind: "recover", operationId: plan.id, disposition: "abandon",
-      expectedCurrent: hash(replacement) }), error => error.details?.reasonCode === "headless_operation_file_changed",
-    "recovery must reject an image that does not match the sealed plan");
-    imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(originalBytes, plan.id);
-  } finally { imageDb.close(); }
+  const backupPath = path.join(state, "recovery", authority.binding, "images.sqlite");
   const staleStage = path.join(root, image.stageName);
   await writeFile(staleStage, "partial temporary replacement");
   // Simulate process loss after atomic publication but before settlement.
@@ -179,6 +185,97 @@ try {
   assert.deepEqual(await readFile(note), originalBytes, "explicit abandonment restores verified original bytes");
   await assert.rejects(access(staleStage), { code: "ENOENT" }, "abandonment removes the operation's staged file");
   assert.equal(writes.transaction(tx => tx.beforeWrite(plan.id), true), undefined, "terminal backup is purged");
+
+  const prepareOnly = async (label, relativePath = "Original.md") => {
+    const row = { ...plan, id: hash(label), key: hash(label + " key"),
+      payload: { planDigest: operationDigest(["replace", relativePath, hash(originalBytes), hash(replacement)]) } };
+    writes.transaction(tx => tx.insert(row));
+    await writeFile(path.join(root, relativePath), originalBytes);
+    await assert.rejects(executeFilesystemWrite(authority, { ...command, relativePath, operationId: row.id }, {
+      cancelled: () => false, prepared: () => { throw processCrash; },
+    }), error => error === processCrash);
+    return row;
+  };
+  const secretMarker = "synthetic corrupt backup contents " + "x".repeat(100);
+  const damaged = await prepareOnly("damaged backup");
+  const imageDb = new DatabaseSync(backupPath);
+  try {
+    imageDb.prepare("UPDATE before_write SET before=? WHERE id=?").run(Buffer.from(secretMarker), damaged.id);
+  } finally { imageDb.close(); }
+  await writeFile(note, replacement);
+  assert.equal((await second.lock.recoverOnStartup()).reason, "recovery_image_unavailable",
+    "recovery must close a corrupt image without restoring it");
+  assert.deepEqual(await readFile(note), replacement);
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
+  assert.ok(!(await readFile(backupPath)).includes(Buffer.from(secretMarker)),
+    "secure deletion removes the private payload from allocated database pages");
+
+  const absent = await prepareOnly("missing backup");
+  const orphaned = writes.transaction(tx => tx.beforeWrite(absent.id), true);
+  const orphanPath = path.join(root, orphaned.stageName);
+  await writeFile(orphanPath, "owned only by the missing image");
+  await rm(backupPath);
+  const absentResult = await second.lock.recoverOnStartup();
+  assert.equal(absentResult.reason, "recovery_image_unavailable", "a lost private database never strands admission");
+  assert.equal(writes.transaction(tx => tx.read(absent.id)).phase, "conflict");
+  assert.deepEqual(await readFile(note), originalBytes);
+  assert.equal(await readFile(orphanPath, "utf8"), "owned only by the missing image");
+  await rm(orphanPath);
+
+  const unreadable = await prepareOnly("unreadable private database");
+  await writeFile(backupPath, "synthetic non-SQLite image database");
+  assert.equal((await second.lock.recoverOnStartup()).reason, "recovery_image_unavailable",
+    "an unreadable private database must not block future writes");
+  assert.equal(writes.transaction(tx => tx.read(unreadable.id)).phase, "conflict");
+  assert.deepEqual(await readFile(note), originalBytes);
+
+  const publication = await prepareOnly("already published");
+  await writeFile(note, replacement);
+  assert.equal((await second.lock.recoverOnStartup()).phase, "committed", "automatic recovery preserves a published replacement");
+  assert.deepEqual(await readFile(note), replacement, "automatic recovery never rewrites the old bytes after publication");
+  assert.equal(writes.transaction(tx => tx.read(publication.id)).phase, "committed");
+
+  const obstructed = await prepareOnly("obstructed staging");
+  const stagedImage = writes.transaction(tx => tx.beforeWrite(obstructed.id), true);
+  const blockingStage = path.join(root, stagedImage.stageName);
+  await mkdir(blockingStage);
+  await assert.rejects(second.lock.recoverOnStartup(), error =>
+    error.details?.filePath === stagedImage.stageName && /Move the unexpected staging entry aside/u.test(error.message));
+  await rmdir(blockingStage);
+  const stageAlias = path.join(scratch, "independent-stage-fixture");
+  await writeFile(stageAlias, replacement);
+  await link(stageAlias, blockingStage);
+  await assert.rejects(second.lock.recoverOnStartup(), error =>
+    error.details?.filePath === stagedImage.stageName && /Move the unexpected staging entry aside/u.test(error.message));
+  await rm(blockingStage);
+  assert.equal((await second.lock.recoverOnStartup()).phase, "abandoned");
+  const blockedNote = await prepareOnly("obstructed note");
+  const noteAlias = path.join(root, "hardlink-fixture");
+  await link(note, noteAlias);
+  await assert.rejects(second.lock.recoverOnStartup(), error =>
+    error.details?.filePath === "Original.md" && /Remove the extra hard link/u.test(error.message));
+  await rm(noteAlias);
+  await rm(note);
+  await mkdir(note);
+  await assert.rejects(second.lock.recoverOnStartup(), error =>
+    error.details?.filePath === "Original.md" && /restore an ordinary file/u.test(error.message));
+  await rmdir(note);
+  await writeFile(note, originalBytes);
+  assert.equal((await second.lock.recoverOnStartup()).phase, "abandoned");
+  assert.equal(writes.transaction(tx => tx.read(blockedNote.id)).phase, "abandoned");
+
+  const inFolder = path.join(root, "ObstructedFolder");
+  const parked = path.join(root, "ParkedFolder");
+  await mkdir(inFolder);
+  const junctionOp = await prepareOnly("obstructed folder", "ObstructedFolder/Nested.md");
+  await rename(inFolder, parked);
+  await symlink(parked, inFolder, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(second.lock.recoverOnStartup(), error =>
+    error.details?.filePath === "ObstructedFolder/Nested.md" && /remove the junction or symbolic link/u.test(error.message));
+  await rm(inFolder);
+  await rename(parked, inFolder);
+  assert.equal((await second.lock.recoverOnStartup()).phase, "abandoned");
+  assert.equal(writes.transaction(tx => tx.read(junctionOp.id)).phase, "abandoned");
 
   const soaked = { ...plan, id: "5".repeat(64), key: "6".repeat(64) };
   writes.transaction(tx => tx.insert(soaked));
@@ -345,6 +442,8 @@ try {
   try {
     child.send({ ...fixtureRequest, command: { ...command, operationId: disconnectPlan.id }, holdMs: 20000 });
     disconnectedStage = await waitForMarker(disconnectedMarker, child);
+    const lease = JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"));
+    assert.ok(lease.until > Date.now() && lease.until - Date.now() <= 20_000, "owner admission marker tracks the configured deadline");
   } finally {
     if (child.connected) child.disconnect();
     await childExited;
@@ -361,6 +460,17 @@ try {
   assert.equal(plannedAbandon.phase, "abandoned");
   await writeFile(note, replacement);
 
+  const privateFixture = new DatabaseSync(backupPath);
+  try {
+    privateFixture.exec("CREATE TABLE fixture_padding (content BLOB); INSERT INTO fixture_padding VALUES(zeroblob(2097152));");
+  } finally { privateFixture.close(); }
+  const capped = { ...plan, id: hash("private ceiling"), key: hash("private ceiling key") };
+  writes.transaction(tx => tx.insert(capped));
+  assert.throws(() => writes.transaction(tx => tx.prepareWrite(capped, {
+    id: capped.id, relativePath: "Original.md", stageName: ".optimike-fixture.tmp",
+    before: Buffer.alloc(2 * 1024 * 1024), after: Buffer.alloc(2 * 1024 * 1024), mode: 0o600,
+  }), true), /limit/u, "private image growth stops at the 5 MiB ceiling");
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
   assert.ok((await readdir(lockPath)).includes("vault.sqlite"), "the physical vault lock must live in shared state");
   assert.ok(!(await readdir(scratch)).some(name => name.startsWith(".optimike-lock-")));
 

@@ -151,6 +151,14 @@ authority it runs `recoverOnStartup()` under the lock. A new replacement also
 reconciles an inherited reservation. Recovery keeps a verified published file,
 abandons an intact original, or closes an external edit in conflict.
 
+If the private image is missing or fails verification, recovery releases the
+vault with phase `conflict` and reason `recovery_image_unavailable`. It leaves
+every vault file untouched. A staging file can remain because its path could
+not be verified. Inspect any `.optimike-*.tmp` entries before resuming writes.
+When a hard link, directory or junction blocks verified recovery,
+`headless_recovery_path_blocked` names the vault-relative path and explains
+what to fix before running recovery again.
+
 The 8 MiB metadata journal purges terminal records after 30 days and retains
 pending reservations. It excludes paths and bodies. A separate local SQLite
 file holds the pending vault-relative path and before/after images, capped at

@@ -15,9 +15,17 @@ function changed() {
     { reasonCode: "headless_operation_file_changed", retryable: false });
 }
 
-async function observe(target: string) {
+const missingImage = "recovery_image_unavailable";
+
+function blockedFile(name: string, action: string) {
+  return new McpError(BaseErrorCode.CONFLICT, `Recovery is blocked by "${name}". ${action} Then run recovery again.`,
+    { reasonCode: "headless_recovery_path_blocked", retryable: false, filePath: name });
+}
+
+async function observe(target: string, relative: string) {
   const stat = await lstat(target);
-  if (!stat.isFile() || stat.nlink !== 1) throw changed();
+  if (!stat.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+  if (stat.nlink !== 1) throw blockedFile(relative, "Remove the extra hard link or replace this entry with an independent file.");
   const file = await open(target, "r");
   try {
     const entry = await file.stat();
@@ -43,14 +51,22 @@ async function observe(target: string) {
   }
 }
 
-async function clearStage(stage: string) {
+async function clearStage(stage: string, notePath: string) {
+  const relative = path.posix.join(path.posix.dirname(notePath), path.basename(stage));
   const entry = await lstat(stage).catch(error => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
   });
   if (!entry) return;
-  if (!entry.isFile() || entry.nlink !== 1) throw changed();
-  await rm(stage);
+  if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
+    "Move the unexpected staging entry aside without touching the note.");
+  try { await rm(stage); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (["EACCES", "EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw blockedFile(relative, "Close processes using the staging file and check its permissions.");
+    }
+    throw error;
+  }
 }
 
 async function replace(target: string, stage: string, picked: Uint8Array, mode: number, checkpoint: () => Promise<void>) {
@@ -78,10 +94,13 @@ type Observation = Awaited<ReturnType<typeof observe>>;
 async function currentFile(root: string, relative: string): Promise<{ target: string; state: Observation } | undefined> {
   try {
     const target = await resolveUniqueVaultDiskPath(root, relative);
-    return { target, state: await observe(target) };
+    return { target, state: await observe(target, relative) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT"
       || (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) return undefined;
+    if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) {
+      throw blockedFile(relative, "Restore the note under ordinary vault directories and remove the junction or symbolic link.");
+    }
     throw error;
   }
 }
@@ -114,14 +133,14 @@ async function finishEffect(
   };
   const cancel = async () => {
     if (!control.cancelled()) return;
-    await clearStage(stage);
+    await clearStage(stage, image.relativePath);
     if (isReplacement) settle(journal, row, "abandoned");
     throw overdue();
   };
   try {
     await verify(from);
     await cancel();
-    if (!isReplacement) await clearStage(stage);
+    if (!isReplacement) await clearStage(stage, image.relativePath);
     const desiredHash = digest(desired);
     if (from !== desiredHash) {
       await replace(target, stage, desired, image.mode, async () => { await verify(from); await cancel(); });
@@ -132,7 +151,7 @@ async function finishEffect(
     if (isFileChange(error)) {
       // Only remove this operation's ordinary staging entry. A replaced
       // parent must never redirect cleanup outside the physical vault.
-      await clearStage(await stageFor(context.root, image));
+      await clearStage(await stageFor(context.root, image), image.relativePath);
       settle(journal, row, "conflict", externalReason);
       throw new McpError(BaseErrorCode.CONFLICT, error instanceof Error ? error.message : "The file changed.",
         { reasonCode: "headless_operation_file_changed", outcome: externalReason, retryable: false });
@@ -145,18 +164,27 @@ async function resolvePending(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
   control: Control, expected?: string | null, disposition?: "abandon" | "finish",
 ): Promise<FilesystemWriteResult> {
-  const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
-  if (!image || !/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(image.stageName)
+  let image: BeforeWrite | undefined;
+  try { image = journal.transaction(tx => tx.beforeWrite(row.id), true); }
+  catch (error) {
+    if (!journal.discardCorruptRecovery(row.id, error)) throw error;
+  }
+  if (!image || typeof image.relativePath !== "string" || typeof image.stageName !== "string"
+    || !(image.before instanceof Uint8Array) || !(image.after instanceof Uint8Array)
+    || !Number.isInteger(image.mode) || image.mode < 0 || image.mode > 0o777
+    || !/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(image.stageName)
     || image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES
     || row.payload.planDigest !== operationDigest(["replace", image.relativePath, digest(image.before), digest(image.after)])) {
-    throw changed();
+    // No trusted stage locator remains. Do not inspect, rename or remove any
+    // vault entry. Record the loss and release the metadata reservation.
+    return settle(journal, row, "conflict", missingImage);
   }
   const current = await currentFile(context.root, image.relativePath);
   const from = current ? current.state.digest : null;
   if (expected !== undefined && expected !== from) throw changed();
   control.prepared();
   if (!current || (from !== digest(image.before) && from !== digest(image.after))) {
-    try { await clearStage(await stageFor(context.root, image)); } catch (error) {
+    try { await clearStage(await stageFor(context.root, image), image.relativePath); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT"
         && !(error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) throw error;
     }
@@ -181,7 +209,7 @@ export async function executeFilesystemWrite(
   const { row, pending } = journal.transaction(tx => {
     const pendingId = tx.pending();
     return { row: tx.read(command.operationId), pending: pendingId ? tx.read(pendingId) : undefined };
-  }, true);
+  });
   if (control.cancelled()) throw overdue();
   if (command.kind === "startup-recover") {
     return pending ? resolvePending(context, journal, pending, control) : { operationId: command.operationId, phase: "idle" };
@@ -191,7 +219,11 @@ export async function executeFilesystemWrite(
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
   if (command.kind === "replace" && pending && pending.id !== row.id) {
-    await resolvePending(context, journal, pending, control);
+    const recovered = await resolvePending(context, journal, pending, control);
+    if (recovered.reason === missingImage) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The previous recovery image was unavailable. The reservation was released without touching any note. Check for an orphaned staging file before retrying.",
+        { reasonCode: missingImage, operationId: pending.id, retryable: false });
+    }
   }
   if (row.phase === "committed" || row.phase === "abandoned" || row.phase === "conflict") {
     return { operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) };

@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -28,6 +28,44 @@ export type HeadlessRow = {
 export class HeadlessOperationJournal {
   constructor(private readonly authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">) {}
 
+  private recoveryPath(): string {
+    return path.join(path.dirname(this.authority.journal), "recovery", this.authority.binding, "images.sqlite");
+  }
+
+  /** Called under the vault lock after SQLite has refused to read an image. */
+  discardCorruptRecovery(id: string, failure: unknown): boolean {
+    const sqliteCorruption = (error: unknown) => [11, 26].includes(((error as { errcode?: number })?.errcode ?? 0) % 256);
+    if (!sqliteCorruption(failure)) return false;
+    const requested = this.recoveryPath();
+    if (filesystemJournalPath(this.authority.root, requested) !== requested) return false;
+    const entry = lstatSync(requested, { throwIfNoEntry: false });
+    if (!entry || !entry.isFile() || entry.nlink !== 1) return false;
+
+    // Prove the fault belongs to the private image DB before discarding it.
+    // A corrupt metadata journal must never cause us to erase healthy images.
+    const recovery = new DatabaseSync(requested, { readOnly: true });
+    try {
+      recovery.prepare("SELECT * FROM before_write WHERE id=?").get(id);
+      return false;
+    } catch (error) {
+      if (!sqliteCorruption(error)) return false;
+    } finally { recovery.close(); }
+
+    const current = lstatSync(requested, { throwIfNoEntry: false });
+    if (!current || current.dev !== entry.dev || current.ino !== entry.ino || current.nlink !== 1) return false;
+    // SQLite already attempted its own hot-journal recovery. Remove only
+    // private regular files. Do not follow a replacement path or a link.
+    const files = [requested + "-journal", requested + "-wal", requested + "-shm", requested];
+    const entries = files.filter(file => {
+      const item = lstatSync(file, { throwIfNoEntry: false });
+      if (!item) return false;
+      if (!item.isFile() || item.nlink !== 1) throw failure;
+      return true;
+    });
+    for (const file of entries) unlinkSync(file);
+    return true;
+  }
+
   transaction<R>(work: (tx: HeadlessJournalTransaction) => R, withRecovery = false): R {
     const { root, journal, binding } = this.authority;
     if (filesystemJournalPath(root, journal) !== journal) {
@@ -53,8 +91,8 @@ export class HeadlessOperationJournal {
       if (Number(db.prepare("PRAGMA page_count").get()?.page_count) > maximumPages) throw journalFull();
       db.exec(`PRAGMA max_page_count = ${maximumPages};`);
       if (withRecovery) {
-        const directory = path.join(path.dirname(journal), "recovery", binding);
-        const requested = path.join(directory, "images.sqlite");
+        const requested = this.recoveryPath();
+        const directory = path.dirname(requested);
         const invalidRecoveryPath = () => new McpError(BaseErrorCode.CONFLICT, "The private before-write journal path changed or is not private.");
         if (filesystemJournalPath(root, requested) !== requested) throw invalidRecoveryPath();
         mkdirSync(directory, { recursive: true, mode: 0o700 });

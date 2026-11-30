@@ -155,6 +155,14 @@ serveur peut arrêter le worker de force. À l'activation, l'adaptateur appelle
 réservation héritée. La reprise conserve le fichier publié et vérifié,
 abandonne si l'original est intact ou clôt en conflit après une édition externe.
 
+Si l'image privée a disparu ou échoue à la vérification, la reprise libère
+le coffre avec l'état `conflict` et le motif `recovery_image_unavailable`.
+Elle ne touche à aucun fichier du coffre. Un temporaire peut rester, faute
+de chemin vérifié. Inspecter les fichiers `.optimike-*.tmp` puis reprendre
+les écritures. En cas de lien physique, de dossier ou de jonction bloquante,
+`headless_recovery_path_blocked` indique le chemin relatif et la correction à
+appliquer avant de relancer la reprise.
+
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
 après 30 jours et conserve les réservations en attente. Il exclut les chemins
 et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
