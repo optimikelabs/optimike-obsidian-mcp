@@ -192,6 +192,64 @@ under the account that has already completed `ob sync-setup`. Run only one
 Sync service per vault. Use pull-only for a read-only replica. Follow the
 [service deployment examples](../OPERATIONS.md#headless-sync-and-semantic-services).
 
+## Governed note durability after Sync
+
+Keep **one writing device per synchronized folder** while Sync can accept uploads
+prepared against an older version. Keep MCP in read-only mode for folders that
+people edit from other devices. Use the one-shot heartbeat outside the vault
+for a writable replica.
+
+With `OBSIDIAN_SYNC_HEARTBEAT_FILE` configured, the server retains the exact
+published Markdown image in its private operation journal.
+A `committed` / `verified` receipt still records the local write and reread.
+The operation status also reports `durability`:
+
+| Value | Meaning |
+| --- | --- |
+| `pending_upstream` | Awaiting a successful Sync pass that started after the local commit. |
+| `confirmed_upstream` | The latest checked pass left the image, the patch's changes, or a later image with a matching chain of journaled before/after hashes on this replica. |
+| `evicted_upstream` | After a successful pass, the expected effect was missing from this replica. The receipt retains this observation if the effect returns later. |
+| `unknown` | Retained evidence is missing or the observation could not establish survival. |
+
+The threshold is **one completed pass**. The server keeps checking newer
+successful passes during journal retention, within the monitoring budget.
+Descendant detection aligns Markdown changes against the published image.
+A body patch ignores unrelated frontmatter changes. A combined patch also checks
+the sealed frontmatter keys. Large or ambiguous changes can leave the result
+unknown. This is evidence from one replica. The heartbeat provides no remote
+revision ID or writer attribution. The monitor covers committed content writes
+in the governed Markdown journal. Move and trash use a separate journal.
+
+In a writable headless runtime with the monitor enabled, `/statusz` and
+`/readyz` expose `upstreamDurability.recentEvictions` and `windowSeconds`.
+The count covers the first observation of each eviction in the preceding
+24 hours. It carries no note paths or content and is independent of readiness
+and write admission.
+
+### Recover an evicted edit
+
+Look up the evicted receipt's `operationId` in the owned headless journal using
+a read-only SQLite connection. Keep the retrieved images private. They fall
+under normal journal retention (30 days by default).
+
+```sql
+SELECT json_extract(payload_json, '$.filesystem.beforeContent') AS before_content,
+       json_extract(payload_json, '$.filesystem.stagedContent') AS published_content,
+       json_extract(payload_json, '$.filesystem.stagedSha256') AS published_sha256
+FROM obsidian_note_replace_plans
+WHERE operation_id = :operation_id
+  AND json_extract(payload_json, '$.upstreamDurability.status') = 'evicted_upstream';
+```
+
+Read the current note and merge only the intended changes from the retained
+images, preserving intervening edits. With a fresh idempotency key, submit
+the reviewed merge to `obsidian_note_replace_plan` with the current read's
+`expectedBeforeSha256`. Approve and apply that new sealed plan. If the file
+changes before apply, reread it and review a new merge. To recreate an absent
+note, use a fresh `obsidian_note_create_plan` with reviewed content and the
+exclusive create precondition. Omit managed date properties from the create
+input so the date policy can set them. The monitor only observes and records.
+
 ## Operon without Desktop
 
 Set `MCP_TOOL_PROFILE=tasks` (or use `operational` or `full`). In all three headless modes, `operon_list_tasks`, `operon_query_tasks`, `operon_get_task`, `operon_find_tasks`, `operon_get_relationships`, `operon_get_configuration`, `operon_status`, `operon_resolve_task`, and `operon_validate` read the synchronized copy. `operon_query_saved_filter` takes an exact ID from `operon_get_configuration`.

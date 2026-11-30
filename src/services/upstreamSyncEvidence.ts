@@ -1,4 +1,5 @@
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
+import path from "node:path";
 import { constants } from "node:fs";
 import { z } from "zod/v3";
 import { config } from "../config/index.js";
@@ -54,6 +55,34 @@ export function heartbeatFileSource(filename: string): SyncEvidenceSource {
   };
 }
 
+async function readBoundReceipt(source: SyncEvidenceSource | undefined, vaultBinding: string | undefined, now: () => number) {
+  const raw = await source?.read().catch(() => undefined);
+  const parsed = receiptSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.vaultBinding !== vaultBinding) return undefined;
+  const receipt = parsed.data;
+  const heartbeat = Date.parse(receipt.heartbeatAt);
+  const pull = receipt.lastSuccessfulPull;
+  const observedAt = now();
+  if (heartbeat > observedAt || (pull && (pull.startedAt > pull.completedAt || pull.completedAt > receipt.heartbeatAt))) {
+    return undefined;
+  }
+  return { receipt, observedAt };
+}
+
+export async function readCompletedSyncPass(vault: string, filename: string, now = Date.now) {
+  const filenameOnDisk = await realpath(filename).catch(() => undefined);
+  if (!filenameOnDisk) return;
+  const relative = path.relative(vault, filenameOnDisk);
+  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) return;
+  const binding = await syncVaultBinding(vault).catch(() => undefined);
+  const receipt = (await readBoundReceipt(heartbeatFileSource(filename), binding, now))?.receipt;
+  // The running marker fences observations during a subsequent pass.
+  if (receipt?.state === "ok" && receipt.lastSuccessfulPull?.completedAt === receipt.heartbeatAt) {
+    return receipt.lastSuccessfulPull;
+  }
+  return undefined;
+}
+
 export async function observeUpstreamSync(
   source: SyncEvidenceSource | undefined,
   thresholds: { currentSeconds: number; stallSeconds: number },
@@ -64,16 +93,12 @@ export async function observeUpstreamSync(
     ...unknownUpstreamSync,
     evidenceSource: source?.id ?? null,
   };
-  const raw = await source?.read().catch(() => undefined);
-  const parsed = receiptSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.vaultBinding !== vaultBinding) return unknown;
-  const { heartbeatAt, state, lastSuccessfulPull } = parsed.data;
-  const observedAt = now();
+  // Sample the clock after reading so a receipt published during the read is valid.
+  const evidence = await readBoundReceipt(source, vaultBinding, now);
+  if (!evidence) return unknown;
+  const { observedAt, receipt: { heartbeatAt, state, lastSuccessfulPull } } = evidence;
   const heartbeat = Date.parse(heartbeatAt);
   const started = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.startedAt) : null;
-  const completed = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.completedAt) : null;
-  if (heartbeat > observedAt || (started !== null && completed !== null &&
-      (started > completed || completed > heartbeat))) return unknown;
 
   const age = started === null ? null : Math.ceil((observedAt - started) / 1000);
   let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";

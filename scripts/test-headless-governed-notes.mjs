@@ -862,7 +862,144 @@ async function integration() {
   }
 }
 
-if (process.argv[2] === "observe-exchange") observePath(process.argv[3]);
+async function checkUpstreamDurability() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "optimike-upstream-durability-"));
+  const vault = path.join(root, "vault");
+  const heartbeat = path.join(root, "heartbeat.json");
+  const journalPath = path.join(root, "journal.sqlite");
+  const logsParent = path.join(process.cwd(), "logs");
+  await mkdir(logsParent, { recursive: true });
+  const logs = await mkdtemp(path.join(logsParent, "headless-durability-"));
+  const realNow = Date.now;
+  let now = time;
+  Date.now = () => now;
+  Object.assign(process.env, {
+    OBSIDIAN_VAULT: vault,
+    OBSIDIAN_RUNTIME_MODE: "headless-filesystem",
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: heartbeat,
+    LOGS_DIR: logs,
+    MCP_HEADLESS_GOVERNED_JOURNAL_PATH: journalPath,
+    MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true",
+    MCP_WRITE_MODE: "full",
+    TZ: "UTC",
+    OPTIMIKE_VAULT_TIMEZONE: "UTC",
+  });
+  delete process.env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
+  let runtime;
+  try {
+    await fixtures(vault);
+    const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
+    const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
+    const { GovernedTextPatchRuntime } = await import("../dist/services/textPatchProjectionRuntime.js");
+    const { createHttpObservability } = await import("../dist/mcp-server/transports/httpObservability.js");
+    const { Hono } = await import("hono");
+    const vaultBinding = await syncVaultBinding(vault);
+    const at = ms => new Date(ms).toISOString();
+    const publish = async (state, start, end, heartbeatAt = end) => {
+      const pending = heartbeat + ".tmp";
+      await writeFile(pending, JSON.stringify({
+        version: 2, vaultBinding, state, heartbeatAt: at(heartbeatAt),
+        lastSuccessfulPull: { startedAt: at(start), completedAt: at(end) },
+      }));
+      await fsp.rename(pending, heartbeat);
+    };
+    await publish("ok", time - 2, time - 1);
+    runtime = createGovernedNoteReplaceRuntime(undefined);
+    let patches = new GovernedTextPatchRuntime(runtime);
+    const read = relative => readFile(path.join(vault, relative), "utf8");
+    const replace = async (relative, search, replacement, key) => {
+      const planned = await patches.plan({
+        path: relative, idempotencyKey: key, operations: [{ op: "replace_literal", search, replacement }],
+      });
+      const result = await patches.apply(planned.planRef, key);
+      assert.equal(result.outcome, "committed");
+      assert.equal(result.postflight.status, "verified");
+      return result;
+    };
+
+    const lost = await replace(excluded, "Original body.", "Lost patch.", "lost");
+    const lostBytes = await read(excluded);
+    const survived = await replace(raced, "Original body.", "Surviving patch.", "survive");
+    const descendant = (await read(raced)).replace("label: first", "label: phone") + "Independent paragraph.\r\n";
+    const superseded = await replace(postflightRace, "Original body.", "First version.", "first");
+    now += 1;
+    await replace(postflightRace, "First version.", "Second version.", "second");
+    assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
+
+    // A running pass and a successful pass that started before the commits
+    // cannot decide the durability of these operations.
+    const external = initial + "Preserve this phone edit.\r\n";
+    await writeFile(path.join(vault, excluded), external);
+    await writeFile(path.join(vault, raced), descendant);
+    now += 5;
+    await publish("running", time - 2, time - 1, now);
+    assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
+    await publish("ok", time - 1, now);
+    assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
+
+    now += 5;
+    await publish("ok", now - 1, now);
+    const lostStatus = await patches.status(lost.planRef);
+    assert.equal(lostStatus.durability, "evicted_upstream");
+    assert.equal(lostStatus.outcome, "committed");
+    assert.equal(lostStatus.postflight.status, "verified");
+    assert.equal(lostStatus.terminalAt, lost.terminalAt);
+    assert.equal(await read(excluded), external);
+    assert.equal((await patches.status(survived.planRef)).durability, "confirmed_upstream");
+    assert.equal((await patches.status(superseded.planRef)).durability, "confirmed_upstream");
+
+    runtime.close();
+    runtime = createGovernedNoteReplaceRuntime(undefined);
+    patches = new GovernedTextPatchRuntime(runtime);
+    assert.equal((await patches.status(lost.planRef)).durability, "evicted_upstream");
+    const db = new DatabaseSync(journalPath, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?").get(lost.operationId);
+      assert.equal(JSON.parse(row.payload_json).filesystem.stagedContent, lostBytes);
+    } finally { db.close(); }
+
+    // A later pass can evict a previously confirmed patch. Both health
+    // endpoints expose the count without operation identifiers or paths.
+    await writeFile(path.join(vault, raced), descendant.replace("Surviving patch.", "Original body."));
+    now += 5;
+    await publish("ok", now - 1, now);
+    await runtime.scanUpstreamDurability();
+    const handlers = createHttpObservability({ getUpstreamDurability: () => runtime.upstreamDurabilitySummary() });
+    const app = new Hono();
+    app.get("/readyz", handlers.readinessHandler);
+    app.get("/statusz", handlers.statusHandler);
+    for (const endpoint of ["/readyz", "/statusz"]) {
+      const body = await (await app.request(endpoint)).json();
+      assert.deepEqual(body.upstreamDurability, { recentEvictions: 2, windowSeconds: 86400 });
+      assert.ok(!JSON.stringify(body).includes(lost.operationId));
+    }
+
+    assert.equal((await patches.status(survived.planRef)).durability, "evicted_upstream");
+
+    // Restoring uses a fresh, reviewed merge and the existing sealed CAS.
+    const draft = async key => {
+      const current = await read(excluded);
+      return runtime.planPublicDirect({ path: excluded, expectedBeforeSha256: sha256(current),
+        nextContent: current.replace("Original body.", "Lost patch."), idempotencyKey: key });
+    };
+    const stale = await draft("stale-restore");
+    const newer = external + "Another independent edit.\r\n";
+    await writeFile(path.join(vault, excluded), newer);
+    assert.equal((await runtime.applyPublicDirectPlan(stale.planRef, "stale-restore")).outcome, "conflict");
+    assert.equal(await read(excluded), newer);
+    const restore = await draft("restore");
+    assert.equal((await runtime.applyPublicDirectPlan(restore.planRef, "restore")).outcome, "committed");
+    assert.equal(await read(excluded), newer.replace("Original body.", "Lost patch."));
+  } finally {
+    runtime?.close();
+    Date.now = realNow;
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    await rm(logs, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+if (process.argv[2] === "upstream-durability") await checkUpstreamDurability();
+else if (process.argv[2] === "observe-exchange") observePath(process.argv[3]);
 else if (process.argv[2] === "hold-vault-lock") await holdVaultLock(process.argv[3]);
 else if (process.argv[2] === "check-atomic-exchange") {
   process.env.TZ = "UTC";
@@ -874,6 +1011,8 @@ else if (process.argv[2]) await injectAfterFilesystemEffect();
 else {
   process.env.TZ = "UTC";
   process.env.OPTIMIKE_VAULT_TIMEZONE = "UTC";
+  const durability = fork(new URL(import.meta.url), ["upstream-durability"]);
+  assert.deepEqual(await once(durability, "exit"), [0, null], "Upstream write durability");
   await checkDates();
   await integration();
   if (process.platform === "linux" || process.platform === "darwin") await checkAtomicExchange();

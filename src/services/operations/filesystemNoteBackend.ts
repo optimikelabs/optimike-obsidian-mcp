@@ -24,6 +24,8 @@ import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.j
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
 import { filesystemOperationId } from "./headlessJournalWitnesses.js";
+import { readCompletedSyncPass } from "../upstreamSyncEvidence.js";
+import { UpstreamWriteDurability } from "./upstreamWriteDurability.js";
 
 export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -181,6 +183,7 @@ export class PathLocks {
 }
 
 export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBackend {
+  readonly upstreamDurability?: UpstreamWriteDurability;
   private readonly root: string;
   private readonly bindingFingerprint: string;
   private readonly writer: VaultFileService;
@@ -197,6 +200,26 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     this.writer = new VaultFileService(this.root);
     this.locks = new PathLocks(filesystemLockDirectory(this.root, this.bindingFingerprint));
     this.removedDirectory = filesystemJournalPath(this.root, journalPath + ".removed");
+    const heartbeat = config.upstreamSyncHeartbeatFile;
+    if (heartbeat) {
+      this.upstreamDurability = new UpstreamWriteDurability(journal, this.bindingFingerprint,
+        () => readCompletedSyncPass(this.root, heartbeat, this.now),
+        plan => this.locks.tryRun(this.pathLock(plan.path), async () => {
+          const target = await this.target(plan.path, true).catch(error => {
+            if (!absent(error)) throw error;
+            return undefined;
+          });
+          const observed = target && await this.observe(target);
+          if (!target || !observed) return {};
+          const latest = await lstat(target, { bigint: true });
+          if (identity(latest) !== identity(observed.stat) || latest.mtimeNs !== observed.stat.mtimeNs ||
+              latest.ctimeNs !== observed.stat.ctimeNs || latest.size !== observed.stat.size) {
+            throw conflict("The note changed during its upstream observation.");
+          }
+          return { sha256: observed.sha256,
+            content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(observed.bytes) };
+        }), this.now);
+    }
   }
 
   private assertVault() {

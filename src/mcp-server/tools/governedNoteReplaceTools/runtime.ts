@@ -828,6 +828,8 @@ export class GovernedNoteReplaceRuntime {
   get isFilesystem(): boolean { return Boolean(this.backend.filesystem); }
   restoreInterruptedFilesystemReplacements() { return this.backend.filesystem?.restoreInterruptedReplacements(); }
   filesystemStatus() { return this.backend.filesystem!.status(); }
+  upstreamDurabilitySummary() { return this.backend.filesystem?.upstreamDurability?.summary(); }
+  scanUpstreamDurability() { return this.backend.filesystem?.upstreamDurability?.scan(); }
   ownsFilesystemBinding(binding: string) { return this.backend.filesystem?.ownsBinding(binding) === true; }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly filesystemRevert: FilesystemRevert | undefined;
@@ -844,6 +846,7 @@ export class GovernedNoteReplaceRuntime {
   private readonly closure: AdministrativeClosureService;
   private readonly leaseHeartbeat: NodeJS.Timeout;
   private leaseRenewalFailureReported = false;
+  private upstreamObservationFailed = false;
 
   constructor(
     private readonly backend: GovernedAtomicWriteBackend,
@@ -914,6 +917,16 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       }
     }
     this.leaseHeartbeat = setInterval(() => {
+      void this.scanUpstreamDurability()?.then(() => {
+        this.upstreamObservationFailed = false;
+      }).catch(() => {
+        if (!this.upstreamObservationFailed) {
+          this.upstreamObservationFailed = true;
+          logger.warning("Could not check headless write durability.", requestContextService.createRequestContext({
+            operation: "headlessUpstreamDurability",
+          }));
+        }
+      });
       try {
         this.journal.renewExecutionLease();
         this.leaseRenewalFailureReported = false;
@@ -1285,6 +1298,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.leaseHeartbeat);
+    this.backend.filesystem?.upstreamDurability?.close();
     this.journal.close();
   }
 
@@ -1387,7 +1401,7 @@ export function createGovernedNoteReplaceRuntime(
       plannedRetentionMs: config.obsidianPlannedRetentionMs,
       proposalConflictRetentionMs: config.obsidianProposalConflictRetentionMs,
       proposalTraceRetentionMs: config.obsidianProposalTraceRetentionMs,
-      ...(headless ? { filesystemWitnessesAbsent: plan => {
+      ...(headless ? { trackUpstreamDurability: Boolean(config.upstreamSyncHeartbeatFile), filesystemWitnessesAbsent: plan => {
         try {
           const root = realpathSync.native(headless);
           return plan.bindingFingerprint === vaultIdentity(root) && headlessWitnessesAbsent(root, journalPath, plan);

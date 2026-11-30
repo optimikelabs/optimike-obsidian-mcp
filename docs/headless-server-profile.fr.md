@@ -194,6 +194,52 @@ déjà exécuté `ob sync-setup`. Utilisez un seul service Sync par coffre, en
 `pull-only` pour une réplique en lecture seule. Voir les
 [exemples de déploiement](../OPERATIONS.fr.md#services-sync-et-index-sémantique-headless).
 
+## Durabilité des écritures gouvernées après Sync
+
+Gardez **un seul appareil rédacteur par dossier synchronisé** tant que Sync peut
+accepter des envois préparés sur une version antérieure. Laissez le MCP en
+lecture seule dans les dossiers que des personnes modifient depuis d’autres
+appareils. Pour une réplique qui écrit, utilisez le heartbeat des passes
+ponctuelles et placez-le hors du coffre.
+
+Avec `OBSIDIAN_SYNC_HEARTBEAT_FILE`, le serveur conserve les octets Markdown
+publiés dans son journal privé. `committed` et `verified` attestent toujours
+l’écriture et la relecture locales. Le statut de l’opération ajoute `durability`.
+
+| Valeur | Signification |
+| --- | --- |
+| `pending_upstream` | En attente d’une passe Sync réussie qui a commencé après l’écriture locale. |
+| `confirmed_upstream` | Après la dernière passe contrôlée, l’image, les changements du patch ou une image ultérieure reliée par les empreintes du journal étaient présents sur la réplique. |
+| `evicted_upstream` | L’effet attendu manquait sur la réplique après une passe réussie. Le reçu conserve cette observation si l’effet revient plus tard. |
+| `unknown` | La preuve manque ou l’observation ne permet pas de conclure. |
+
+Le seuil est d’**une passe achevée**. Le serveur contrôle les passes réussies
+suivantes pendant la durée de conservation du journal, dans les limites du
+contrôle périodique. Il aligne les changements Markdown sur l’image publiée.
+Un patch du corps ignore les propriétés sans rapport et un patch combiné vérifie
+aussi les clés scellées. Une observation trop volumineuse ou ambiguë peut rester
+indéterminée. Le heartbeat ne fournit aucune révision distante ni identité
+du rédacteur. Les déplacements et mises à la corbeille relèvent d’un autre
+journal.
+
+Avec le contrôle activé sur un serveur headless en écriture, `/statusz` et
+`/readyz` exposent `upstreamDurability.recentEvictions` et `windowSeconds`.
+Ce total compte la première détection de chaque éviction sur les dernières
+24 heures. Il n’expose ni chemin ni contenu et reste indépendant de l’état de
+disponibilité et de l’admission des écritures.
+
+Pour restaurer une édition, recherchez l’`operationId` dans le journal privé
+avec la [requête SQL en lecture seule](headless-server-profile.md#recover-an-evicted-edit).
+Relisez la note actuelle et réintégrez les changements voulus en préservant
+les éditions intervenues entre-temps. Utilisez une clé d’idempotence neuve et
+scellez la version relue avec `obsidian_note_replace_plan` et
+`expectedBeforeSha256`. Appliquez le plan après validation. Si la note change
+de nouveau, relisez-la avant de produire un autre plan. Pour recréer une note
+absente, utilisez un nouveau `obsidian_note_create_plan` avec le contenu
+validé et la précondition de création exclusive. Laissez la politique de
+dates renseigner les propriétés qu’elle gère lors de la création. Le contrôle
+consigne l’observation sans écrire dans le coffre.
+
 ## Operon sans Desktop
 
 Choisissez `MCP_TOOL_PROFILE=tasks`, `operational` ou `full`. Dans les trois modes headless, `operon_list_tasks`, `operon_query_tasks`, `operon_get_task`, `operon_find_tasks`, `operon_get_relationships`, `operon_get_configuration`, `operon_status` et `operon_validate` lisent la copie synchronisée. `operon_query_saved_filter` prend un ID exact obtenu via `operon_get_configuration`.

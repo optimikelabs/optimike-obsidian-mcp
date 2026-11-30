@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { FILESYSTEM_REVERT_PLAN_PREFIX, HEADLESS_VAULT_LOCK_BUSY, type OperationProof } from "./contract.js";
+import { FILESYSTEM_REVERT_PLAN_PREFIX, HEADLESS_VAULT_LOCK_BUSY, type OperationDurability, type OperationProof } from "./contract.js";
 import type {
   ModifiedTimeSettlementEvidence,
   ModifiedTimeSettlementPolicy,
@@ -133,6 +133,11 @@ export type ObsidianNoteReplacePlan = {
   effectProof?: OperationProof;
   effectTracking?: EffectTracking;
   administrativeClosure?: AdministrativeClosureEvidence;
+  upstreamDurability?: {
+    status: OperationDurability;
+    pullCompletedAt?: string;
+    evictedAt?: string;
+  };
 };
 
 export type TextPatchProposalIdentity = {
@@ -190,6 +195,7 @@ export function noteReplaceIdempotencyConflict(): McpError {
 export type ObsidianNoteReplaceJournalOptions = {
   now?: () => number;
   terminalRetentionMs?: number;
+  trackUpstreamDurability?: boolean;
   plannedRetentionMs?: number;
   proposalConflictRetentionMs?: number;
   proposalTraceRetentionMs?: number;
@@ -333,7 +339,7 @@ export class ObsidianNoteReplaceJournal {
 
   constructor(
     databasePath: string,
-    options: ObsidianNoteReplaceJournalOptions = {},
+    private readonly options: ObsidianNoteReplaceJournalOptions = {},
   ) {
     this.now = options.now ?? Date.now;
     this.filesystemWitnessesAbsent = options.filesystemWitnessesAbsent;
@@ -400,6 +406,26 @@ export class ObsidianNoteReplaceJournal {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           )
+        `);
+        if (this.options.trackUpstreamDurability) this.db.exec(`
+          CREATE INDEX IF NOT EXISTS obsidian_filesystem_content_history
+          ON obsidian_note_replace_plans (
+            json_extract(payload_json, '$.bindingFingerprint'),
+            coalesce(json_extract(payload_json, '$.filesystem.stagedDiskPath'), json_extract(payload_json, '$.path')),
+            updated_at
+          ) WHERE status = 'committed' AND json_extract(payload_json, '$.filesystem.stagedSha256') IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS obsidian_upstream_durability_queue
+          ON obsidian_note_replace_plans (
+            json_extract(payload_json, '$.bindingFingerprint'),
+            coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), ''),
+            updated_at
+          ) WHERE json_type(payload_json, '$.upstreamDurability') = 'object'
+            AND json_extract(payload_json, '$.upstreamDurability.status') != 'evicted_upstream';
+          CREATE INDEX IF NOT EXISTS obsidian_upstream_evictions
+          ON obsidian_note_replace_plans (
+            json_extract(payload_json, '$.bindingFingerprint'),
+            json_extract(payload_json, '$.upstreamDurability.evictedAt')
+          ) WHERE json_type(payload_json, '$.upstreamDurability.evictedAt') = 'text';
         `);
         this.db.exec(`
           CREATE TABLE IF NOT EXISTS operon_filesystem_recovery_keys (
@@ -736,6 +762,58 @@ export class ObsidianNoteReplaceJournal {
     this.maybeMarkInterruptedPlans();
     this.maybePurgeTerminalPlans();
     return this.readPlan(operationId);
+  }
+
+  upstreamDurabilityQueue(binding: string, pull: { startedAt: string; completedAt: string }): string[] {
+    this.maybePurgeTerminalPlans();
+    return (this.db.prepare(`SELECT operation_id FROM obsidian_note_replace_plans
+      WHERE json_type(payload_json, '$.upstreamDurability') = 'object'
+        AND json_extract(payload_json, '$.upstreamDurability.status') != 'evicted_upstream'
+        AND json_extract(payload_json, '$.bindingFingerprint') = ?
+        AND coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), '') < ?
+        AND updated_at < ?
+      ORDER BY coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), ''), updated_at
+      LIMIT 32`).all(binding, pull.completedAt, pull.startedAt) as Array<{ operation_id: string }>).map(row => row.operation_id);
+  }
+
+  laterFilesystemImages(plan: ObsidianNoteReplacePlan) {
+    return this.db.prepare(`SELECT json_extract(payload_json, '$.beforeSha256') AS beforeSha256,
+        json_extract(payload_json, '$.filesystem.stagedSha256') AS afterSha256,
+        json_extract(payload_json, '$.projection.proof.restoreAbsence') AS removed
+      FROM obsidian_note_replace_plans
+      WHERE status = 'committed'
+        AND json_extract(payload_json, '$.filesystem.stagedSha256') IS NOT NULL
+        AND json_extract(payload_json, '$.bindingFingerprint') = ?
+        AND coalesce(json_extract(payload_json, '$.filesystem.stagedDiskPath'), json_extract(payload_json, '$.path')) = ?
+        AND updated_at >= ? AND operation_id != ?
+      ORDER BY updated_at, rowid`).all(plan.bindingFingerprint, plan.filesystem?.stagedDiskPath ?? plan.path,
+        plan.updatedAt, plan.operationId) as Array<{
+          beforeSha256: string; afterSha256: string; removed: number | null;
+        }>;
+  }
+
+  recordUpstreamDurability(plan: ObsidianNoteReplacePlan, observation: NonNullable<ObsidianNoteReplacePlan["upstreamDurability"]>): OperationDurability {
+    try {
+      this.persistTransition(plan, { ...plan, upstreamDurability: observation });
+    } catch (error) {
+      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
+      const latest = this.readPlan(plan.operationId);
+      const prior = latest?.upstreamDurability;
+      if (latest && prior?.status === "unknown" && prior.pullCompletedAt === observation.pullCompletedAt &&
+          observation.status !== "unknown") {
+        return this.recordUpstreamDurability(latest, observation);
+      }
+      return prior?.status ?? "unknown";
+    }
+    return observation.status;
+  }
+
+  countRecentUpstreamEvictions(binding: string, cutoff: string): number {
+    const row = this.db.prepare(`SELECT count(*) AS count FROM obsidian_note_replace_plans
+      WHERE json_type(payload_json, '$.upstreamDurability.evictedAt') = 'text'
+        AND json_extract(payload_json, '$.bindingFingerprint') = ?
+        AND json_extract(payload_json, '$.upstreamDurability.evictedAt') >= ?`).get(binding, cutoff);
+    return Number(row?.count ?? 0);
   }
 
   private readPlan(operationId: string): ObsidianNoteReplacePlan | undefined {
@@ -1235,6 +1313,8 @@ export class ObsidianNoteReplaceJournal {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     const nowMs = this.now();
+    const retainUpstreamImage = this.options.trackUpstreamDurability && next === "committed" &&
+      current.filesystem?.stagedContent !== undefined;
     const updated: ObsidianNoteReplacePlan = {
       ...current,
       status: next,
@@ -1273,8 +1353,9 @@ export class ObsidianNoteReplaceJournal {
         ? { modifiedTimeSettlementEvidence: settlementEvidence }
         : {}),
       ...(effectProof ? { effectProof } : {}),
+      ...(retainUpstreamImage ? { upstreamDurability: { status: "pending_upstream" as const } } : {}),
       ...(current.filesystem ? { filesystem: { ...current.filesystem, ...filesystemUpdate,
-        ...(STABLE_TERMINAL.has(next) && current.filesystem.divergentObservation === undefined && filesystemUpdate?.divergentObservation === undefined && !current.filesystem.exchangeRollback
+        ...(!retainUpstreamImage && STABLE_TERMINAL.has(next) && current.filesystem.divergentObservation === undefined && filesystemUpdate?.divergentObservation === undefined && !current.filesystem.exchangeRollback
           ? { stagedContent: undefined } : {}) } } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
       ...(failure ? { failure } : { failure: undefined }),

@@ -32,6 +32,10 @@ export type OperationProof = {
   details?: Record<string, boolean | number | string | null>;
 };
 
+export type OperationDurability = "pending_upstream" | "confirmed_upstream" | "evicted_upstream" | "unknown";
+
+export type UpstreamDurabilitySummary = { recentEvictions: number; windowSeconds: number };
+
 export type OperationReceipt = {
   contractVersion: typeof OPERATION_RUNTIME_CONTRACT_VERSION;
   operationId: string;
@@ -41,6 +45,7 @@ export type OperationReceipt = {
   planDigest: string;
   phase: OperationPhase;
   outcome: OperationOutcome | null;
+  durability?: OperationDurability;
   backend: {
     kind: string;
     bindingFingerprint?: string;

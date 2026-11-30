@@ -12,6 +12,7 @@ import {
 } from "./httpProtection.js";
 import { httpErrorHandler } from "./httpErrorHandler.js";
 import { getHttpRequestState } from "./httpRequestState.js";
+import type { UpstreamDurabilitySummary } from "../../services/operations/contract.js";
 import { readUpstreamSync, type UpstreamSyncEvidence } from "../../services/upstreamSyncEvidence.js";
 import { externalSemanticGenerationConfigured } from "../../services/externalSemanticGeneration.js";
 import { readSemanticIndexStatus } from "../../services/semanticIndexStatus.js";
@@ -49,6 +50,7 @@ export type HealthSnapshot = {
     readSource?: "filesystem";
     freshnessScope?: "local-cache";
   };
+  upstreamDurability?: UpstreamDurabilitySummary;
   dependencies: {
     obsidianDesktop: HealthDependency;
     filesystemVault: HealthDependency;
@@ -96,6 +98,7 @@ type HealthOptions = {
   vaultCacheService?: VaultCacheService;
   getLiveApiObservation?: () => LiveApiObservation;
   getSessionStats?: () => HttpSessionStats;
+  getUpstreamDurability?: () => UpstreamDurabilitySummary | undefined;
   now?: () => number;
   runtimeMode?: string;
   vaultPath?: string;
@@ -654,6 +657,8 @@ export function createHttpObservability(options: HealthOptions = {}) {
     const snapshot = healthSnapshot();
     if (snapshot.runtimeMode.startsWith("headless-")) {
       Object.assign(snapshot.provenance, await readUpstreamSync());
+      const durability = options.getUpstreamDurability?.();
+      if (durability) snapshot.upstreamDurability = durability;
     }
     return snapshot;
   };

@@ -685,6 +685,7 @@ export async function startHttpTransport(
   parentContext: RequestContext,
   _obsidianService?: ObsidianRestApiService,
   _vaultCacheService?: VaultCacheService,
+  getUpstreamDurability?: () => import("../../services/operations/contract.js").UpstreamDurabilitySummary | undefined,
 ): Promise<ServerType> {
   const protocolMode = mcpProtocolMode();
   const modern =
@@ -718,6 +719,7 @@ export async function startHttpTransport(
   const liveApiProbe = createLiveApiProbe(_obsidianService);
   const observability = createHttpObservability({
     vaultCacheService: _vaultCacheService,
+    getUpstreamDurability,
     getLiveApiObservation: liveApiProbe.getObservation,
     writeMode: config.mcpWriteMode,
     getSessionStats: () => ({

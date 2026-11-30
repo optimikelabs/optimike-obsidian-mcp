@@ -1434,6 +1434,7 @@ async function startTransport(
       context,
       obsidianService,
       vaultCacheService,
+      () => governedNoteReplaceRuntime?.upstreamDurabilitySummary(),
     );
     return httpServerInstance; // Return the http.Server instance.
   }

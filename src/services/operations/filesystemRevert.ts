@@ -109,7 +109,10 @@ export class FilesystemRevert {
         catch (error) { if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error; row = this.require(ref); }
       }
     }
-    if (row.status === "committed") await this.backend.clearRevertWitness(row);
+    if (row.status === "committed") {
+      await this.backend.clearRevertWitness(row);
+      return { ...this.receipt(row), durability: await this.backend.upstreamDurability?.status(row) ?? "unknown" };
+    }
     return this.receipt(row);
   }
 
