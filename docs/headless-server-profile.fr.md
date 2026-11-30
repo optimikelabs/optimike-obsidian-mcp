@@ -32,6 +32,21 @@ OBSIDIAN_VAULT_EXCLUDE_PATTERNS="tmp/**,**/tmp/**,**/screenshots/**,**/*screensh
 SEMANTIC_SEARCH_PREWARM=false
 ```
 
+### Preuve Sync facultative
+
+Définir `OBSIDIAN_SYNC_HEARTBEAT_FILE` avec le chemin absolu du reçu JSON
+produit localement, en dehors du coffre. En mode headless,
+`obsidian_runtime_status.headlessRead` expose alors la preuve du dernier pull.
+Les reçus v2 et v3 doivent être liés au coffre configuré. L'âge maximal affiché
+part du début du pull (180 secondes pour `current`). Un reçu datant de plus
+de 600 secondes donne `stalled`. Un pull en cours conserve le dernier succès.
+Un reçu illisible, invalide ou trop lent donne `unknown`.
+
+Sans cette variable, l'observation est absente. Les modes live et hybride
+l'ignorent. Ce réglage ajoute uniquement un diagnostic au statut du serveur.
+La politique d'écriture, la disponibilité des outils et les réponses HTTP
+de santé gardent leur fonctionnement actuel.
+
 ## Validation
 
 ```bash
