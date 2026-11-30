@@ -16,7 +16,7 @@ const bridgeBuilds = [
   read("plugins/obsidian-bases-bridge/esbuild.config.mjs"),
 ];
 
-assert.equal(rootPackage.version, "3.23.1");
+assert.equal(rootPackage.version, "3.23.2");
 assert.match(
   english,
   /Optimike MCP releases ship one verified bundle/,
