@@ -58,7 +58,7 @@ async function semantic(opts) {
 }
 
 try {
-  // A cold load of an index this cache already validated: degraded, usable.
+  // A query can join the load of a validated index with a usable provider.
   const loading = await semantic(
     options(slowProbe, () => ({
       startedAt: Date.now(),
@@ -98,11 +98,12 @@ try {
     ),
   );
   assert.equal(unknownProvider.capability.state, "unavailable");
+  assert.equal(unknownProvider.capability.available, false);
   assert.equal(unknownProvider.capability.reasonCode, "semantic_index_loading");
   assert.equal(unknownProvider.capability.nextAction, "wait_for_semantic_index");
   clearInterval(keepAlive);
 
-  // A provider that is buildable but not yet exercised stays usable (degraded).
+  // A buildable provider can serve the validated index once the load finishes.
   const unverified = await semantic(
     options(
       slowProbe,
@@ -111,6 +112,7 @@ try {
     ),
   );
   assert.equal(unverified.capability.state, "degraded");
+  assert.equal(unverified.capability.available, true);
   assert.equal(unverified.capability.reasonCode, "semantic_index_loading");
 
   // A first load with no persisted evidence is named, but not certified.
@@ -118,6 +120,7 @@ try {
     options(slowProbe, () => ({ startedAt: Date.now(), persistedVectorCount: 0 })),
   );
   assert.equal(firstLoad.capability.state, "unavailable");
+  assert.equal(firstLoad.capability.available, false);
   assert.equal(firstLoad.capability.reasonCode, "semantic_index_loading");
   assert.equal(firstLoad.capability.nextAction, "wait_for_semantic_index");
 
@@ -128,12 +131,16 @@ try {
       persistedVectorCount: 7459,
     })),
   );
-  assert.equal(stale.capability.state, "unavailable");
-  assert.equal(stale.capability.reasonCode, "semantic_probe_timed_out");
+  assert.equal(stale.capability.state, "degraded");
+  assert.equal(stale.capability.reasonCode, "probe_slow");
+  assert.equal(stale.capability.available, false);
+  assert.equal(stale.capability.authorized, false);
 
-  // No load in flight: the timeout contract is unchanged.
+  // Without a load in flight the deadline supplies no availability proof.
   const idle = await semantic(options(slowProbe, () => null));
-  assert.equal(idle.capability.reasonCode, "semantic_probe_timed_out");
+  assert.equal(idle.capability.reasonCode, "probe_slow");
+  assert.equal(idle.capability.available, false);
+  assert.equal(idle.capability.authorized, false);
 
   // Once the cache is loaded the probe answers in time and the capability is ready.
   const loaded = await semantic(
@@ -208,7 +215,7 @@ try {
   }
 
   console.log(
-    "PASS semantic probe during a cold cache load: degraded semantic_index_loading with persisted evidence, unavailable without, timeout once stale, ready once loaded",
+    "PASS semantic probe during a cold cache load: usable semantic_index_loading with a validated index and buildable provider, probe_slow once stale",
   );
 } finally {
   await rm(root, { recursive: true, force: true });

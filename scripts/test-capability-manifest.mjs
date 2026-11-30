@@ -897,21 +897,58 @@ assert.equal(capability(projectCapabilityManifest(input({ operon: { state: "read
 console.log("PASS: R1-C unavailable and unknown observations are distinct from explicit Operon absence");
 
 const timeoutSemantic = capability(projectCapabilityManifest(input({ semanticIndex: {state: "timed_out"} })), "semantic-search");
+assert.equal(timeoutSemantic.state, "degraded");
 assert.equal(timeoutSemantic.available, false);
 assert.equal(timeoutSemantic.authorized, false);
-assert.equal(timeoutSemantic.reasonCode, "semantic_probe_timed_out");
+assert.equal(timeoutSemantic.reasonCode, "probe_slow");
 assert.equal(timeoutSemantic.nextAction, "retry_capability_probe");
 
-for (const [probeName, ids, reason] of [
-  ['localRest', ['local-rest'], 'local_rest_probe_timed_out'],
-  ['atomicWrite', ['governed-note-write','governed-frontmatter-write','governed-native-move','governed-note-delete','governed-note-create','governed-base-create','governed-canvas-create','governed-canvas-write'], 'bridge_probe_timed_out'],
-  ['baseAtomicWrite', ['governed-base-rows','governed-base-write'], 'bridge_probe_timed_out'],
-  ['operon', ['operon-read','operon-write'], 'bridge_probe_timed_out'],
+for (const [probeName, ids] of [
+  ["localRest", ["local-rest"]],
+  ["atomicWrite", ["governed-note-write", "governed-frontmatter-write", "governed-native-move",
+    "governed-note-delete", "governed-note-create", "governed-base-create",
+    "governed-canvas-create", "governed-canvas-write", "governed-base-rows"]],
+  ["baseAtomicWrite", ["governed-base-rows", "governed-base-write"]],
+  ["operon", ["operon-read", "operon-write"]],
 ]) {
-  const manifest=projectCapabilityManifest(input({[probeName]:{state:'timed_out'}}));
-  for(const id of ids){const c=capability(manifest,id);assert.equal(c.available,false);assert.equal(c.authorized,false);assert.equal(c.reasonCode,reason);assert.equal(c.nextAction,'retry_capability_probe');}
+  const manifest = projectCapabilityManifest(input({ [probeName]: { state: "timed_out" } }));
+  for (const id of ids) {
+    const cap = capability(manifest, id);
+    assert.equal(cap.state, "degraded", id);
+    assert.equal(cap.available, false, id);
+    assert.equal(cap.authorized, false, id);
+    assert.equal(cap.reasonCode, "probe_slow", id);
+    assert.equal(cap.nextAction, "retry_capability_probe", id);
+  }
 }
-console.log('PASS REST, Atomic, Base and Operon deadlines are distinguished from missing services, without permission promotion');
+
+for (const [settings, reason, action] of [
+  [{ operonMutationsEnabled: false }, "mcp_operon_mutations_disabled", "enable_mcp_operon_mutations"],
+  [{ writeMode: "readonly" }, "write_policy_blocked", "enable_write_policy"],
+]) {
+  const manifest = projectCapabilityManifest(input({ ...settings, operon: { state: "timed_out" } }));
+  const write = capability(manifest, "operon-write");
+  assert.equal(write.state, "blocked");
+  for (const item of [write, ...write.operations.filter((operation) => operation.discoverable)]) {
+    assert.equal(item.available, false);
+    assert.equal(item.authorized, false);
+    assert.equal(item.reasonCode, reason);
+    assert.equal(item.nextAction, action);
+  }
+  assert.equal(capability(manifest, "operon-read").reasonCode, "probe_slow");
+}
+const guardedDelay = projectCapabilityManifest(input({
+  writeMode: "guarded",
+  atomicWrite: { state: "timed_out" },
+  operon: { state: "timed_out" },
+}));
+assert.equal(capability(guardedDelay, "governed-note-delete").reasonCode, "write_policy_blocked");
+assert.equal(capability(guardedDelay, "governed-note-write").reasonCode, "probe_slow");
+assert.equal(
+  capability(guardedDelay, "operon-write").operations.find((operation) => operation.id === "recovery").reasonCode,
+  "operation_policy_blocked",
+);
+console.log("PASS slow probes withhold availability and preserve local write restrictions");
 
 const coldPins = capability(
   projectCapabilityManifest(

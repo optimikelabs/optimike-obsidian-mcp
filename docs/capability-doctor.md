@@ -19,7 +19,7 @@ capability reports three independent facts:
 
 - `discoverable`: at least one preferred tool for the capability is present in
   the active MCP profile and concrete server instance;
-- `available`: the required backend contract is currently usable;
+- `available`: the current check confirms the backend or a documented fallback is usable;
 - `authorized`: the current credentials, Bridge switch, or Operon grant allows
   the capability.
 
@@ -38,27 +38,23 @@ Each entry also provides:
 
 The manifest covers Local REST, vault reads, semantic search, the governed
 Note replacement, body text patch, Frontmatter, Canvas and Base lifecycles, and Operon reads and writes.
-Semantic search is usable only when its index runtime and query embedder are
-enabled and a bounded live probe loads at least one valid vector from the
+Semantic search requires its index runtime and query embedder to be enabled.
+A completed readiness probe must observe at least one valid vector from the
 current source. `semantic_query_embedding_disabled` reports an intentionally
 disabled `ENABLE_QUERY_EMBEDDING` switch, while `semantic_index_unavailable`
 and `refresh_semantic_index` cover a missing, empty, malformed or stale index.
-A probe that exceeds its 2.5 s deadline reports `semantic_probe_timed_out`
-with `retry_capability_probe`. `semantic_embedder_unavailable` and
-`configure_query_embedder` separately report a query provider that cannot be
-constructed from the current non-secret configuration, including a Smart
-Connections built-in model index when the optional `@huggingface/transformers`
-package is not installed. A probe that exceeds its deadline while the
-semantic cache is still loading (typically the first load after a restart)
-reports `semantic_index_loading` with `wait_for_semantic_index`: `degraded`
-and usable when this cache already persisted a validated index and the query
-provider can be built now, since a query waits for the load and answers;
-`unavailable` on a first load without that evidence. A persisted index whose
-query provider cannot be built reports `semantic_embedder_unavailable` with
-`configure_query_embedder`. It becomes `ready` once the load completes. A load older than two
-minutes, or a timeout with no load in flight, stays `semantic_probe_timed_out`.
-The doctor never sends
-a test embedding request.
+`semantic_embedder_unavailable` and `configure_query_embedder` report a
+query provider that cannot be built or has failed its latest query check.
+For example, a Smart Connections built-in model index requires the optional
+`@huggingface/transformers` package.
+During a cache load younger than two minutes, a deadline reports
+`semantic_index_loading` with `wait_for_semantic_index`. The capability is
+`degraded` and usable when it has a previously validated persisted index and
+a buildable query provider. A search can wait for the in-flight load. Without
+that evidence, `available` remains false. A known unusable query provider for
+a persisted index reports `semantic_embedder_unavailable`.
+Other deadlines report `probe_slow`. The doctor never sends a test embedding
+request.
 
 **Cold semantic cache.** Semantic search reads Smart Connections vectors through
 a derived SQLite cache. After a restart or an upgrade, the first load reads them
@@ -103,10 +99,24 @@ discoverable when the corresponding Bridge runtime was not actually mounted.
 
 ## Bounded live probes
 
-One status call probes Local REST, Atomic Write, Bases Atomic and Operon in
-parallel. Every probe has a 2.5-second request timeout. A failed probe is
-projected to a closed state; raw HTTP errors, backend payloads and exception
-messages never enter the manifest.
+One status call starts the configured Local REST, Atomic Write, Bases Atomic,
+Operon and semantic probes in parallel. Each probe has 2.5 seconds. A deadline
+normally gives `degraded`, `probe_slow`, `retry_capability_probe` and both
+`available: false` and `authorized: false`. `degraded` can also describe a
+usable fallback. Read the reason and both flags before acting.
+
+A known local write restriction still gives `blocked` with its own reason
+when a probe is slow. Local REST authentication refusal also remains
+`blocked`. An observed Bridge failure gives `unavailable` for operations
+requiring that Bridge. Operon can still report `operon_snapshot_fallback` for
+reads when a live check returns a failure and an existing read snapshot is
+usable. A successful authorized check is `ready`, and a profile that omits the
+tools reports `hidden`.
+
+A slow check is evaluated for the current status call. For a read, retry the
+check or call the read tool directly. For a write, consult the exact plan or
+dry-run and its authorization before applying. Raw HTTP errors, Bridge
+responses and exception messages stay outside the manifest.
 
 The HTTP admission projection contains aggregate counters only. `pressured`
 means queueing, rejection, timeout, or cancellation has been observed by the

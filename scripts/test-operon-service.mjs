@@ -1316,6 +1316,22 @@ try {
   assert.equal(offline.capabilities.create, false);
   assert.equal(offline.capabilities.update, false);
   assert.equal(offline.capabilities.relocate, false);
+
+  const { collectCapabilityManifest } = await import("../dist/services/capabilityManifest.js");
+  const manifest = await collectCapabilityManifest({
+    profile: "full",
+    registrationMode: "live",
+    runtimeStatus: {},
+    obsidianService: undefined,
+    vaultCacheAvailable: false,
+    governedRuntimes: { note: false, canvas: false, base: false, asset: false },
+  });
+  const cachedRead = manifest.capabilities.find(({ id }) => id === "operon-read");
+  assert.equal(cachedRead.state, "degraded");
+  assert.equal(cachedRead.available, true);
+  assert.equal(cachedRead.reasonCode, "operon_snapshot_fallback");
+  assert.equal(manifest.capabilities.find(({ id }) => id === "operon-write").available, false);
+
   state.mode = "duplicate";
   state.generation = 2;
   const afterDuplicate = await service.ensureSnapshot(true);

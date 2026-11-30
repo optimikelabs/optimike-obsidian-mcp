@@ -19,7 +19,7 @@ capacité expose trois faits indépendants :
 
 - `discoverable` : au moins un outil préféré de la capacité est présent dans le
   profil MCP actif et dans l’instance serveur concrète ;
-- `available` : le contrat backend requis est actuellement utilisable ;
+- `available` : la vérification en cours confirme que le backend ou un repli documenté est utilisable ;
 - `authorized` : les identifiants, le switch du Bridge ou le grant Operon
   courant autorisent la capacité.
 
@@ -40,28 +40,24 @@ Chaque entrée fournit également :
 Le manifeste couvre Local REST, les lectures du coffre, la recherche
 sémantique, les lifecycles gouvernés remplacement de note, patch texte du corps, Frontmatter, Canvas et Base, ainsi
 que les lectures et écritures Operon. La recherche sémantique n’est utilisable
-que si son runtime d’index et l’embedder de requête sont activés et qu’une
-sonde live bornée charge au moins un vecteur valide depuis la source actuelle.
+que si son runtime d’index et son fournisseur de requêtes sont activés. Une
+sonde terminée doit observer au moins un vecteur valide de la source actuelle.
 `semantic_query_embedding_disabled` signale un switch
 `ENABLE_QUERY_EMBEDDING` volontairement coupé ; `semantic_index_unavailable`
 et `refresh_semantic_index` couvrent un index absent, vide, malformé ou périmé.
-Une sonde qui dépasse son délai de 2,5 s signale `semantic_probe_timed_out`
-avec `retry_capability_probe`. `semantic_embedder_unavailable` et `configure_query_embedder`
-signalent séparément un provider de requête impossible à construire depuis la
-configuration non secrète actuelle, y compris un index du modèle intégré de
-Smart Connections quand le paquet optionnel `@huggingface/transformers` n’est
-pas installé. Une sonde qui dépasse son délai pendant que le cache sémantique
-se charge encore (typiquement le premier chargement après un redémarrage)
-signale `semantic_index_loading` avec `wait_for_semantic_index` : `degraded`
-et utilisable quand ce cache a déjà persisté un index validé et que le
-fournisseur de requêtes peut être construit, puisqu’une requête attend le
-chargement et répond ; `unavailable` lors d’un premier chargement sans cette
-preuve. Un index persisté dont le fournisseur de requêtes ne peut pas être
-construit signale `semantic_embedder_unavailable` avec `configure_query_embedder`. La capacité redevient `ready` dès la fin du
-chargement. Un chargement de plus de deux minutes, ou un délai dépassé sans
-chargement en cours, reste `semantic_probe_timed_out`.
-Le doctor n’envoie jamais de requête
-d’embedding de test.
+`semantic_embedder_unavailable` et `configure_query_embedder` signalent
+un fournisseur de requêtes impossible à construire ou dont la dernière
+vérification a échoué. Par exemple, un index du modèle intégré de Smart
+Connections exige le paquet optionnel `@huggingface/transformers`. Pendant
+un chargement de moins de deux minutes, un délai dépassé signale
+`semantic_index_loading` avec `wait_for_semantic_index`. La capacité est
+`degraded` et utilisable si un index déjà validé a été persisté et que le
+fournisseur de requêtes peut être initialisé. Une recherche attend alors le
+chargement. Sans ces preuves, `available` reste à `false`. Si un index a été
+persisté et que le fournisseur est inutilisable, la raison est
+`semantic_embedder_unavailable`. Dans les autres cas, un délai
+dépassé signale `probe_slow`. Le doctor n’envoie jamais de requête d’embedding
+de test.
 
 **Cache sémantique froid.** La recherche sémantique lit les vecteurs de Smart
 Connections à travers un cache SQLite dérivé. Après un redémarrage ou une mise
@@ -110,10 +106,26 @@ est découvrable lorsque le runtime du Bridge correspondant n’a pas réellemen
 
 ## Probes live bornés
 
-Un appel de statut sonde en parallèle Local REST, Atomic Write, Bases Atomic et
-Operon. Chaque probe possède un timeout de requête de 2,5 secondes. Un échec est
-projeté vers un état fermé ; les erreurs HTTP brutes, payloads backend et
-messages d’exception n’entrent jamais dans le manifeste.
+Un appel de statut lance en parallèle les sondes configurées de Local REST,
+Atomic Write, Bases Atomic, Operon et de l’index sémantique. Chaque sonde a
+2,5 secondes. Un délai dépassé donne en général `degraded`, `probe_slow`,
+`retry_capability_probe`, et les deux champs `available: false` et
+`authorized: false`. L’état `degraded` peut aussi signaler un repli
+utilisable. Lisez la raison et les deux champs avant d’agir.
+
+Une restriction d’écriture connue conserve `blocked` et sa raison même
+si la sonde est lente. Un refus d’authentification de Local REST conserve
+aussi `blocked`. Une panne constatée du Bridge donne `unavailable` pour les
+opérations qui en dépendent. En lecture, Operon peut toujours signaler
+`operon_snapshot_fallback` si le contrôle live renvoie un échec et qu’un
+instantané de lecture est utilisable. Une vérification réussie et autorisée
+donne `ready`. Un profil qui masque les outils donne `hidden`.
+
+Le résultat d’une sonde lente vaut pour l’appel de statut en cours. Pour
+une lecture, relancez le contrôle ou appelez directement l’outil. Pour une
+écriture, consultez le plan ou le dry-run exact et son autorisation avant
+l’apply. Les erreurs HTTP brutes, réponses des Bridges et messages
+d’exception restent hors du manifeste.
 
 La projection de l’admission HTTP contient uniquement des compteurs agrégés.
 `pressured` signifie que le processus courant a observé une mise en file, un

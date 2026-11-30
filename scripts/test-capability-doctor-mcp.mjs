@@ -49,6 +49,7 @@ const operonStatus = {
   source: "operon-live",
   stale: false,
   live: {
+    ok: true,
     bridge: { mode: "read-only", mutationsEnabled: false },
     operon: { present: true, compatible: true },
     index: { ready: true, duplicateConflictCount: 0 },

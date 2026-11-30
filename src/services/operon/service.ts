@@ -2371,9 +2371,15 @@ export class OperonService {
     }
   }
 
+  /** Preserve the read snapshot fallback and distinguish a diagnostic deadline. */
+  async probeStatus(timeoutMs: number): Promise<Record<string, unknown>> {
+    return this.status(false, timeoutMs, { diagnostic: true });
+  }
+
   async status(
     forceRefresh = false,
     probeTimeoutMs?: number,
+    { diagnostic = false } = {},
   ): Promise<Record<string, unknown>> {
     if (forceRefresh) {
       const snapshot = await this.ensureSnapshot(true);
@@ -2400,6 +2406,9 @@ export class OperonService {
           snapshot: cached ? this.snapshotSummary(cached) : null,
         };
       } catch (error) {
+        const timedOut = axios.isAxiosError(error) && !error.response &&
+          (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT");
+        if (diagnostic && (timedOut || !cached)) throw error;
         return {
           ok: Boolean(cached),
           source: cached ? "operon-cache" : "unavailable",
