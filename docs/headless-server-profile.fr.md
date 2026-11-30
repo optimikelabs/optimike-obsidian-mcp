@@ -130,22 +130,28 @@ décrit uniquement le déroulement du scan.
 
 Pour `obsidian_read_note`, le JSON et le Markdown avec `includeStat: true`
 incluent `statProvenance` à côté des statistiques formatées `stats`.
-En JSON, `content.stat` donne la taille en octets et les dates du fichier
-local en millisecondes Unix. `ctime` apparaît quand la date de naissance
-locale est identifiable. `mtime` et `size` sont toujours présents.
-`desktopFileTimesVerified: false` indique que le serveur ne peut pas
-confirmer que les dates correspondent au coffre Desktop source, même après
-une synchronisation réussie.
+`statProvenance.source: "filesystem"` décrit les valeurs numériques de
+`content.stat` en JSON. `mtime` donne la modification locale observée en
+millisecondes Unix et `size` la taille en octets. `ctime` reste numérique.
+Il utilise la naissance signalée par le système ou, si elle manque, la date
+de changement de l’inode. `statProvenance.ctime` précise la source et
+indique `local-only`. Le système peut substituer la date de changement
+de l’inode et un téléchargement Sync peut créer sa propre date de naissance.
 
-Avec une configuration Frontmatter Date Manager prise en charge et le fuseau
-`OPTIMIKE_VAULT_TIMEZONE` correspondant, chaque propriété de date gérée et
-valide prime pour la date formatée correspondante. La provenance nomme la
-propriété (`source: "frontmatter"`). Sinon, la source est
-`"local-filesystem"`, ou `"unavailable"` avec `"N/A"` si la date de
-naissance est indisponible. Les chiffres de `content.stat` décrivent
-toujours le fichier. Le JSON headless lit les propriétés et les tags dans
-le Markdown et omet les listes de liens natives de Local REST. Les
-métadonnées de liens sont accessibles via `obsidian_note_links`.
+`stats.modifiedTime` formate toujours le `mtime` observé, comme Desktop.
+Sync l’a conservé à la milliseconde près sur le banc. La parité reste à
+vérifier sur chaque copie. `stats.createdTime` utilise la propriété de
+création valide gérée par Frontmatter Date Manager et la qualifie de
+`recorded`. Cette propriété peut survivre à la recréation du fichier.
+Sinon, la création est `"N/A"` avec `policy_unavailable`,
+`note_not_managed` ou `property_missing_or_invalid`. Le serveur demande des réglages
+compatibles et le fuseau `OPTIMIKE_VAULT_TIMEZONE` correspondant, car le
+nom du champ, le périmètre et l’interprétation des heures locales dépendent
+de la politique du coffre. En lecture, la politique est mise en cache deux
+secondes.
+
+Le JSON headless lit les propriétés et les tags dans le Markdown.
+Les métadonnées de liens sont accessibles via `obsidian_note_links`.
 
 ## Preuve de synchronisation amont
 

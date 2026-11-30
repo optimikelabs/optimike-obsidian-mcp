@@ -13,8 +13,7 @@ import {
   parseContentFrontmatter,
   resolveReadFrontmatter,
 } from "../../../services/obsidianRestAPI/readFrontmatter.js";
-import type { LocalNoteStat } from "../../../services/obsidianRestAPI/types.js";
-import { readManagedFilesystemNoteDates } from "../../../services/operations/filesystemDatePolicy.js";
+import { readManagedFilesystemCreationDate, type ManagedCreationDate } from "../../../services/operations/filesystemDatePolicy.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
@@ -108,9 +107,8 @@ type FormattedStat = {
   tokenCountEstimate: number;
 };
 
-type ReadNoteJson = Omit<NoteJson, "stat"> & { stat: LocalNoteStat };
-type DateSource = { source: "frontmatter"; property: string } |
-  { source: "local-filesystem" | "unavailable" };
+type CreationSource = { source: "frontmatter"; reliability: "recorded"; property: string } |
+  { source: "unavailable"; reason: Exclude<ManagedCreationDate["status"], "recorded"> };
 
 /**
  * Defines the structure of the successful response returned by the `processObsidianReadNote` function.
@@ -124,17 +122,17 @@ export interface ObsidianReadNoteResponse {
    * If format='markdown', this is a string.
    * If format='json', this is a NoteJson object (which also contains the content string and stats).
    */
-  content: string | (ReadNoteJson & FrontmatterReadSignal);
+  content: string | (NoteJson & FrontmatterReadSignal);
   /**
    * Optional formatted file statistics.
    * Included if format='json', or if format='markdown' and includeStat=true.
    */
   stats?: FormattedStat;
   statProvenance?: {
-    source: "local-filesystem";
-    desktopFileTimesVerified: false;
-    createdTime: DateSource;
-    modifiedTime: DateSource;
+    source: "filesystem";
+    ctime: { source: "filesystem-reported-birthtime" | "filesystem-change-time"; reliability: "local-only" };
+    createdTime: CreationSource;
+    modifiedTime: { source: "filesystem"; reliability: "observed" };
   };
   readPath?: "direct-filesystem";
   observedAt?: string;
@@ -276,21 +274,17 @@ export const processObsidianReadNote = async (
     );
     let statProvenance: ObsidianReadNoteResponse["statProvenance"];
     if (diskEntry && formattedStat) {
-      const dates = config.obsidianVaultPath && Object.keys(noteJson.frontmatter).length
-        ? await readManagedFilesystemNoteDates(config.obsidianVaultPath, diskPath, noteJson.content, noteJson.frontmatter)
-        : {};
-      const { creation, modification } = dates;
-      if (creation) formattedStat.createdTime = formatTimestamp(creation.epochMs, context);
-      if (modification) formattedStat.modifiedTime = formatTimestamp(modification.epochMs, context);
+      const creation = await readManagedFilesystemCreationDate(
+        config.obsidianVaultPath, diskPath, noteJson.content, noteJson.frontmatter,
+      );
+      formattedStat.createdTime = creation.status === "recorded" ? formatTimestamp(creation.epochMs, context) : "N/A";
       statProvenance = {
-        source: "local-filesystem",
-        desktopFileTimesVerified: false,
-        createdTime: creation
-          ? { source: "frontmatter", property: creation.property }
-          : { source: noteJson.stat.ctime === undefined ? "unavailable" : "local-filesystem" },
-        modifiedTime: modification
-          ? { source: "frontmatter", property: modification.property }
-          : { source: "local-filesystem" },
+        source: "filesystem",
+        ctime: { source: diskEntry.ctimeSource, reliability: "local-only" },
+        createdTime: creation.status === "recorded"
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property }
+          : { source: "unavailable", reason: creation.status },
+        modifiedTime: { source: "filesystem", reliability: "observed" },
       };
     }
 
@@ -574,8 +568,8 @@ function buildNoteJsonFromCache(
     mtime: number;
     size: number;
   },
-  fileStat?: LocalNoteStat,
-): ReadNoteJson {
+  fileStat?: NoteJson["stat"],
+): NoteJson {
   const parsed = readMarkdownFrontmatter(entry.content);
   const frontmatter = fileStat ? parseContentFrontmatter(entry.content) ?? {} : parsed.frontmatter;
   return {

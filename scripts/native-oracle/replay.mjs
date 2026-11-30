@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -327,8 +327,11 @@ export function compare(native, headless) {
     const frontmatter = { ...note.frontmatter };
     if (current.fileStat) delete frontmatter.position;
     inspect("frontmatter", path, "medium", frontmatter, current.frontmatter);
-    // The re-materialized vault has its own file timestamps.
     if (note.stat) inspect("note-size", path, "medium", note.stat.size, current.fileStat?.size);
+    // Reapply a captured disk mtime to exercise Desktop's millisecond rounding.
+    if (Number.isFinite(note.diskStat?.mtimeMs) && Number.isFinite(note.stat?.mtime)) {
+      inspect("note-mtime", path, "medium", note.stat.mtime, current.fileStat?.mtime);
+    }
     if (headless.hasFrontmatterTool) inspect("frontmatter-key", path, "medium", note.frontmatter, current.frontmatterKeys);
     if (headless.baseProperties) inspect("base-frontmatter", path, "medium", note.frontmatter, headless.baseProperties[path]);
     inspect("tags", path, "medium", note.tags, current.tags);
@@ -456,6 +459,8 @@ export async function runReplay(values) {
       const target = join(vault, path);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content, { flag: "wx" });
+      const mtimeMs = native.notes[path]?.diskStat?.mtimeMs;
+      if (Number.isFinite(mtimeMs)) await utimes(target, mtimeMs / 1000, mtimeMs / 1000);
     }
     // Runtime config only permits log directories inside its package root.
     // Stage the build in the temporary package and read dependencies through a link.

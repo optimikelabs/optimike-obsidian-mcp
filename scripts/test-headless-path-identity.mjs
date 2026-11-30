@@ -148,8 +148,9 @@ try {
   assert.equal(instant.readPath, "direct-filesystem");
   assert.equal(instant.diskPath, afterStartup);
   assert.equal(instant.content.stat.size, Buffer.byteLength(instant.content.content));
-  assert.equal(instant.statProvenance.desktopFileTimesVerified, false);
-  assert.deepEqual(instant.statProvenance.modifiedTime, { source: "local-filesystem" });
+  assert.equal(instant.stats.createdTime, "N/A");
+  assert.equal(instant.statProvenance.ctime.reliability, "local-only");
+  assert.deepEqual(instant.statProvenance.modifiedTime, { source: "filesystem", reliability: "observed" });
   const cached = await call("obsidian_read_note", { filePath: afterStartup.normalize("NFC"), format: "json" });
   assert.deepEqual(cached.content, instant.content);
   assert.deepEqual(cached.statProvenance, instant.statProvenance);

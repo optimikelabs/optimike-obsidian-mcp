@@ -378,9 +378,6 @@ export interface NoteStat {
   size: number; // File size in bytes
 }
 
-/** Raw stats for the local file. Some filesystems do not expose its birthtime. */
-export type LocalNoteStat = Omit<NoteStat, "ctime"> & { ctime?: number };
-
 /**
  * JSON representation of an Obsidian note.
  * Returned when requesting with Accept: application/vnd.olrapi.note+json

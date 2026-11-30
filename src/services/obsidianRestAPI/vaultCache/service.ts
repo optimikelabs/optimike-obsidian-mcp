@@ -39,7 +39,7 @@ import {
   type VaultPathCollision,
 } from "../../vaultPathIdentity.js";
 import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
-import type { FilesystemNoteLinksResponse, LocalNoteStat } from "../types.js";
+import type { FilesystemNoteLinksResponse, NoteStat } from "../types.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import { MarkdownLinkIndex } from "./markdownLinkIndex.js";
 import { extractIndexedLinkSource } from "./boundedLinkReferences.js";
@@ -78,19 +78,22 @@ type CacheRow = CacheIndexEntry & { content: string; filesystemVersion?: Filesys
 type FileObservation = Pick<CacheIndexEntry, "mtime" | "size" | "hash">;
 type VerifiedFilesystemRead = CacheEntry & {
   path: string;
-  fileStat: LocalNoteStat;
+  fileStat: NoteStat;
+  ctimeSource: "filesystem-reported-birthtime" | "filesystem-change-time";
   observedAt?: string;
 };
 
-function filesystemReadStat(stat: FilesystemReadVersion): LocalNoteStat {
-  // On POSIX, ctime is the last inode change. libuv can also report it as
-  // birthtime on filesystems that do not expose a separate creation time.
-  const hasBirthtime = stat.birthtimeNs > 0n &&
-    (process.platform === "win32" || stat.birthtimeNs !== stat.ctimeNs);
+function filesystemReadStat(stat: FilesystemReadVersion): Pick<VerifiedFilesystemRead, "fileStat" | "ctimeSource"> {
+  // Birthtime and inode change time can legitimately agree. Treat any birthtime
+  // supplied by the runtime as a local observation, including libuv fallbacks.
+  const hasBirthtime = stat.birthtimeNs > 0n;
   return {
-    ...(hasBirthtime && { ctime: Math.round(Number(stat.birthtimeNs) / 1e6) }),
-    mtime: Math.round(Number(stat.mtimeNs) / 1e6),
-    size: Number(stat.size),
+    fileStat: {
+      ctime: Math.round(Number(hasBirthtime ? stat.birthtimeNs : stat.ctimeNs) / 1e6),
+      mtime: Math.round(Number(stat.mtimeNs) / 1e6),
+      size: Number(stat.size),
+    },
+    ctimeSource: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
   };
 }
 
@@ -683,7 +686,7 @@ export class VaultCacheService {
       } else if (previous && !sameFileObservation(previous, row)) {
         this.directFilesystemObservations.set(normalized, null);
       }
-      return { ...entry, fileStat: filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
+      return { ...entry, ...filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
     });
     this.directFilesystemReads.add(read);
     try {
@@ -755,7 +758,7 @@ export class VaultCacheService {
       if (!proof || !sameFilesystemVersion(proof.version, match.stat)) return undefined;
       const entry = this.getPhysicalEntry(match.path);
       if (entry?.hash === proof.hash) {
-        return { ...entry, path: match.path, fileStat: filesystemReadStat(match.stat) };
+        return { ...entry, path: match.path, ...filesystemReadStat(match.stat) };
       }
       return undefined;
     };
@@ -785,7 +788,7 @@ export class VaultCacheService {
         this.upsertRow(row);
         const { filesystemVersion, ...entry } = row;
         if (!filesystemVersion) throw unavailable();
-        return { ...entry, fileStat: filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
+        return { ...entry, ...filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
       });
     };
     // Retry outside of the cache write queue and after closing any file handle.

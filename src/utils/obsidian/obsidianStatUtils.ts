@@ -81,8 +81,6 @@ export interface ObsidianStat {
   size: number;
 }
 
-type ReadableStat = Omit<ObsidianStat, "ctime"> & { ctime?: number };
-
 /**
  * Represents formatted timestamp information derived from an Obsidian Stat object.
  */
@@ -103,7 +101,7 @@ export interface FormattedTimestamps {
  * @returns {FormattedTimestamps} An object containing `createdTime` and `modifiedTime` strings.
  */
 export function formatStatTimestamps(
-  stat: ReadableStat | undefined | null,
+  stat: ObsidianStat | undefined | null,
   context: RequestContext,
 ): FormattedTimestamps {
   const operation = "formatStatTimestamps";
@@ -119,7 +117,7 @@ export function formatStatTimestamps(
   }
   try {
     return {
-      createdTime: stat.ctime === undefined ? "N/A" : formatTimestamp(stat.ctime, context),
+      createdTime: formatTimestamp(stat.ctime, context),
       modifiedTime: formatTimestamp(stat.mtime, context),
     };
   } catch (error) {
@@ -159,7 +157,7 @@ export interface FormattedStatWithTokenCount extends FormattedTimestamps {
  *   if the input `stat` object was `null` or `undefined`, respectively.
  */
 export async function createFormattedStatWithTokenCount(
-  stat: ReadableStat | null | undefined,
+  stat: ObsidianStat | null | undefined,
   content: string,
   context: RequestContext,
 ): Promise<FormattedStatWithTokenCount | null | undefined> {

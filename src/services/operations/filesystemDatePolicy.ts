@@ -99,16 +99,21 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
 
 export type FilesystemDatePolicy = Awaited<ReturnType<typeof readFilesystemDatePolicy>>;
 
-/** Read date properties only under the same supported vault policy as writes. */
-export async function readManagedFilesystemNoteDates(
-  root: string,
-  path: string,
-  content: string,
-  frontmatter: Record<string, unknown>,
-) {
-  let policy: FilesystemDatePolicy;
-  try {
-    policy = await readFilesystemDatePolicy(async (relative, optional) => {
+const READ_DATE_POLICY_TTL_MS = 2_000;
+let cachedReadDatePolicy: {
+  root: string;
+  expiresAt: number;
+  policy: Promise<FilesystemDatePolicy | undefined>;
+} | undefined;
+
+function readCachedFilesystemDatePolicy(root: string) {
+  if (cachedReadDatePolicy?.root === root && performance.now() < cachedReadDatePolicy.expiresAt) {
+    return cachedReadDatePolicy.policy;
+  }
+  const cached = {
+    root,
+    expiresAt: Infinity,
+    policy: readFilesystemDatePolicy(async (relative, optional) => {
       try {
         const target = await resolveUniqueVaultDiskPath(root, relative);
         const stat = await lstat(target);
@@ -118,41 +123,54 @@ export async function readManagedFilesystemNoteDates(
         if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
         throw error;
       }
-    });
-    if (!managedNote(policy, path, content)) return {};
-  } catch {
-    return {};
+    }).catch(() => undefined),
+  };
+  cachedReadDatePolicy = cached;
+  void cached.policy.then(() => { cached.expiresAt = performance.now() + READ_DATE_POLICY_TTL_MS; });
+  return cached.policy;
+}
+
+export type ManagedCreationDate =
+  | { status: "recorded"; property: string; epochMs: number }
+  | { status: "policy_unavailable" | "note_not_managed" | "property_missing_or_invalid" };
+
+/** Use a stored creation date only when the settings identify the managed field. */
+export async function readManagedFilesystemCreationDate(
+  root: string | undefined,
+  path: string,
+  content: string,
+  frontmatter: Record<string, unknown>,
+): Promise<ManagedCreationDate> {
+  const policy = root ? await readCachedFilesystemDatePolicy(root) : undefined;
+  if (!policy) return { status: "policy_unavailable" };
+  if (!policy.fdm.enableCreateTime || !managedNote(policy, path, content, frontmatter)) {
+    return { status: "note_not_managed" };
   }
 
-  const dateProperty = (key: string) => {
-    const entries = Object.entries(frontmatter).filter(([name]) => normalizeDateKey(name) === normalizeDateKey(key));
-    if (entries.length !== 1) return undefined;
-    const [property, value] = entries[0];
-    if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/u.test(value)) return undefined;
-    const date = new Date(value);
-    // Reject invalid or normalized dates, including nonexistent local times.
-    if (!Number.isFinite(date.getTime()) || format(date, value.length === 16 ? "yyyy-MM-dd'T'HH:mm" : "yyyy-MM-dd'T'HH:mm:ss") !== value) {
-      return undefined;
-    }
-    return { property, epochMs: date.getTime() };
-  };
-  return {
-    creation: policy.fdm.enableCreateTime ? dateProperty(policy.fdm.headerCreated) : undefined,
-    modification: dateProperty(policy.fdm.headerUpdated),
-  };
+  const invalid = { status: "property_missing_or_invalid" } as const;
+  const key = normalizeDateKey(policy.fdm.headerCreated);
+  const entries = Object.entries(frontmatter).filter(([name]) => normalizeDateKey(name) === key);
+  if (entries.length !== 1) return invalid;
+  const [property, value] = entries[0];
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/u.test(value)) return invalid;
+  const date = new Date(value);
+  const pattern = value.length === 16 ? "yyyy-MM-dd'T'HH:mm" : "yyyy-MM-dd'T'HH:mm:ss";
+  // Round trip to catch invalid dates and wall times skipped by DST.
+  if (!Number.isFinite(date.getTime()) || format(date, pattern) !== value) return invalid;
+  return { status: "recorded", property, epochMs: date.getTime() };
 }
 
 function properties(content: string): Record<string, unknown> {
   return (load(frontmatterEnvelope(content)?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {}) as Record<string, unknown>;
 }
 
-function managedNote(policy: FilesystemDatePolicy, path: string, content: string): boolean {
+function managedNote(policy: FilesystemDatePolicy, path: string, content: string, frontmatter?: Record<string, unknown>): boolean {
   return policy.managed(path) && Boolean(content.replace(/^\uFEFF/u, "").trim()) &&
-    (policy.fdm.trackExcalidraw || !isDrawing(content));
+    (policy.fdm.trackExcalidraw || !isDrawing(frontmatter ?? properties(content)));
 }
 
-function isDrawing(content: string) {
-  const marker = properties(content)["excalidraw-plugin"];
+function isDrawing(frontmatter: Record<string, unknown>) {
+  const marker = frontmatter["excalidraw-plugin"];
   return marker !== undefined && marker !== null && marker !== false && marker !== "" && marker !== "false" && marker !== "null";
 }
 

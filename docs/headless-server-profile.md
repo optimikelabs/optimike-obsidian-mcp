@@ -118,21 +118,28 @@ read and before the scan completes. Files may be observed at different times,
 and this window describes scan timing only.
 
 With `obsidian_read_note`, JSON and Markdown with `includeStat: true`
-include `statProvenance` alongside the formatted `stats`. JSON
-`content.stat` uses bytes and Unix epoch milliseconds from the local file.
-It includes `ctime` when the local birthtime is distinguishable and always
-includes `mtime` and `size`. `desktopFileTimesVerified: false` means the
-server cannot confirm that the timestamps match the source Desktop vault,
-even after a successful pull.
+include `statProvenance` alongside the formatted `stats`. The top-level
+`statProvenance.source: "filesystem"` describes the numeric `content.stat`
+fields in JSON. `mtime` is the observed local modification time in Unix
+epoch milliseconds and `size` is in bytes. `ctime` remains numeric and is the
+runtime-reported local birthtime, or inode change time if birthtime is missing.
+`statProvenance.ctime` names the source and marks it `local-only`. The runtime
+can fall back to inode change time when the platform lacks birthtime, and
+a Sync download can create its own birthtime.
 
-With supported Frontmatter Date Manager settings and a matching
-`OPTIMIKE_VAULT_TIMEZONE`, each valid managed date property takes precedence
-for its formatted time. The corresponding provenance names the property
-(`source: "frontmatter"`). Otherwise the source is `"local-filesystem"`, or
-`"unavailable"` with `"N/A"` when birthtime is unavailable. The numeric
-`content.stat` always describes the file. The headless JSON projection reads
-frontmatter and tags from the Markdown and omits Local REST's native link
-lists. Use `obsidian_note_links` for link metadata.
+`stats.modifiedTime` always formats the observed file `mtime`, as Desktop
+does. Sync preserved it to millisecond precision on the tested replicas.
+That observation does not establish source parity for every replica.
+`stats.createdTime` uses a valid managed Frontmatter Date Manager creation
+property and marks it `recorded`. That property can outlive a recreated
+file. Otherwise creation is `"N/A"` with `policy_unavailable`,
+`note_not_managed` or `property_missing_or_invalid`. The server requires
+supported settings and a matching `OPTIMIKE_VAULT_TIMEZONE` because the
+property name, note scope and interpretation of local wall times depend
+on the vault's policy. The read-side policy is cached for two seconds.
+
+The headless JSON projection reads frontmatter and tags from Markdown.
+Use `obsidian_note_links` for link metadata.
 
 ## Upstream Sync evidence
 
