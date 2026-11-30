@@ -52,8 +52,12 @@ function writeCache<T>(
   }
 }
 
-function configureWriter(db: DatabaseSync, walLimit: number): void {
-  db.exec("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+function configureWriter(
+  db: DatabaseSync,
+  walLimit: number,
+  busyTimeoutMs = 5000,
+): void {
+  db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA synchronous = NORMAL;`);
   if (walLimit > 0)
     db.exec(`PRAGMA journal_size_limit = ${Math.floor(walLimit)};`);
 }
@@ -76,7 +80,9 @@ function copyLegacyTable(
   source: DatabaseSync,
   target: DatabaseSync,
   table: LegacyTable,
-): void {
+  deadlineAt: number,
+): boolean {
+  if (Date.now() >= deadlineAt) return false;
   const columns = legacyTables[table];
   const placeholders = columns
     .split(", ")
@@ -89,15 +95,18 @@ function copyLegacyTable(
   for (const row of source
     .prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`)
     .iterate()) {
+    if (Date.now() >= deadlineAt) return false;
     insert.run(...(Object.values(row) as SQLInputValue[]));
   }
+  return true;
 }
 
 function importFromWal(
   source: DatabaseSync,
   target: DatabaseSync,
   smartEnvDir: string,
-): void {
+  deadlineAt: number,
+): boolean {
   source.exec("BEGIN");
   const tableNames = new Set(
     source
@@ -116,7 +125,8 @@ function importFromWal(
       source.prepare("SELECT COUNT(*) AS count FROM semantic_vectors").get()!
         .count === manifest.vector_count
     ) {
-      for (const table of noteTables) copyLegacyTable(source, target, table);
+      for (const table of noteTables)
+        if (!copyLegacyTable(source, target, table, deadlineAt)) return false;
     }
   }
   const sectionTables = [
@@ -131,9 +141,11 @@ function importFromWal(
       source.prepare("SELECT COUNT(*) AS count FROM semantic_sections").get()!
         .count === manifest.section_count
     ) {
-      for (const table of sectionTables) copyLegacyTable(source, target, table);
+      for (const table of sectionTables)
+        if (!copyLegacyTable(source, target, table, deadlineAt)) return false;
     }
   }
+  return true;
 }
 
 export function migrateLegacySemanticCache(
@@ -141,19 +153,24 @@ export function migrateLegacySemanticCache(
 ): boolean {
   const target = new DatabaseSync(job.dbPath);
   try {
-    configureWriter(target, job.walLimit);
+    // Use the dedicated writer lock to elect one importer across processes.
+    // Wait inside the worker, then check whether the other importer finished.
+    configureWriter(target, job.walLimit, Math.max(0, job.deadlineAt - Date.now()));
     target.exec("BEGIN IMMEDIATE");
     if (Number(target.prepare("PRAGMA user_version").get()?.user_version) >= 1)
       return true;
+    if (Date.now() >= job.deadlineAt) return false;
     if (existsSync(job.legacyDbPath)) {
       const source = new DatabaseSync(job.legacyDbPath, { readOnly: true });
       try {
+        source.exec("PRAGMA busy_timeout = 500;");
         // A rollback-journal reader could stall a shared-cache writer. Leave
         // such legacy data alone and let queries refill the derived cache.
         if (
-          source.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal"
+          source.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal" &&
+          !importFromWal(source, target, job.smartEnvDir, job.deadlineAt)
         ) {
-          importFromWal(source, target, job.smartEnvDir);
+          return false;
         }
       } finally {
         source.close();

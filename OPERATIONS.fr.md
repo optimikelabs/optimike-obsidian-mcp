@@ -498,6 +498,22 @@ L’ancienne base est conservée pour un retour arrière. Les contrôles d’int
 et la maintenance WAL du cache partagé continuent de viser ce fichier. Le
 cache sémantique dédié utilise les checkpoints automatiques de SQLite.
 
+L’import a un budget de 30 secondes. S’il expire, la première recherche
+concernée réutilise un instantané dédié valide ou reconstruit le cache depuis
+Smart Environment. Le manifeste des capacités indique un chargement en cours
+pendant l’import et son repli. Les autres processus attendent le verrou SQLite
+dédié dans leurs workers. Lors de la création simultanée d’une base neuve,
+un backend peut encore recevoir un TIMEOUT transitoire pendant la création du
+schéma. La requête suivante réessaie.
+
+Pour environ 7 300 notes et 45 400 sections, prévoir environ 70 Mo pour le
+fichier dédié et autant pour son WAL temporaire pendant l’import. Conserver
+les tables sémantiques d’origine tant que le retour arrière doit réutiliser
+le cache. L’ancienne base contient aussi les données du cache du coffre et
+d’Operon. Après vérification de la migration, un nettoyage ultérieur peut
+cibler les seules tables sémantiques d’origine. Une version antérieure pourra
+les reconstruire depuis les sources, avec le coût d’un premier chargement.
+
 ### Recherche par sections
 
 `granularity: sections` ou `both` charge les vecteurs de sections à la première requête de ce type, jamais au préchauffage : un runtime qui ne cherche que des notes garde son empreinte mémoire précédente. Les vecteurs de sections restent en mémoire dans un seul tableau float32 pendant toute la vie du processus. Le premier chargement à froid lit une seule fois les enregistrements sources de Smart Connections pour les notes et les sections ; ensuite, les références des sections viennent du cache sémantique dédié et seuls les vecteurs sont relus dans `smart_blocks/<empreinte du modèle>`. Le cache des sections se rafraîchit quand les enregistrements sources, le modèle actif ou ce fichier de vecteurs de blocs (date de modification ou taille) changent, avec le même TTL que les notes. Chaque résultat de section lit sa note pour vérifier ses lignes, même sans `with_snippets`. La recherche d’une section déplacée est bornée par requête (200 000 lignes hachées) ; au-delà, les sections déplacées restantes indiquent `lines_verified: false` (une section encore à ses lignes indexées reste vérifiée). La recherche ne va jamais au-delà de la fin de la note.

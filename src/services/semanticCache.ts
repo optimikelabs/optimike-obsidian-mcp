@@ -16,6 +16,7 @@ import {
   summarizeSemanticReadiness,
   requireValidSemanticReadiness,
   runSemanticWorker,
+  SEMANTIC_WORKER_TIMEOUT_MS,
   semanticCacheDbPath,
   semanticSqliteError,
   transferableVectorBuffers,
@@ -196,7 +197,8 @@ async function scanSmartEnvSourceState(
 export class SemanticCacheService {
   private readonly db: DatabaseSync;
   private readonly dbPath: string;
-  private legacyImported = false;
+  private legacyImportAttempted = false;
+  private legacyImportFailed = false;
   private pendingLegacyImport: Promise<void> | null = null;
   private readonly ttlMs: number;
   private memorySnapshot: SemanticCacheSnapshot | null = null;
@@ -239,6 +241,7 @@ export class SemanticCacheService {
     private readonly smartEnvDir: string,
     private readonly legacyDbPath: string,
     ttlMs: number,
+    private readonly legacyImportTimeoutMs = SEMANTIC_WORKER_TIMEOUT_MS,
   ) {
     this.dbPath = semanticCacheDbPath(legacyDbPath);
     mkdirSync(path.dirname(this.dbPath), { recursive: true });
@@ -264,29 +267,25 @@ export class SemanticCacheService {
   }
 
   private ensureLegacyImport(): Promise<void> | undefined {
-    if (this.legacyImported) return;
     if (this.pendingLegacyImport) return this.pendingLegacyImport;
+    if (this.legacyImportAttempted) return;
+    this.legacyImportAttempted = true;
 
     const { user_version: version } = this.db.prepare("PRAGMA user_version").get()!;
-    if (Number(version) >= 1 || !existsSync(this.legacyDbPath)) {
-      this.legacyImported = true;
-      return;
-    }
+    if (Number(version) >= 1 || !existsSync(this.legacyDbPath)) return;
 
     this.pendingLegacyImport = runSemanticWorker("migrateCache", {
       dbPath: this.dbPath,
       legacyDbPath: this.legacyDbPath,
       smartEnvDir: this.smartEnvDir,
       walLimit: config.sqliteJournalSizeLimitBytes,
-    }).then((committed) => {
-      if (!committed) throw new McpError(BaseErrorCode.TIMEOUT, "Semantic cache migration expired.");
-      this.legacyImported = true;
-    }).catch((error: unknown) => {
-      if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
-      // The dedicated cache is always usable in its own right. Legacy data
-      // is derived and can be rebuilt if unreadable or otherwise unusable.
-      logger.warning("Legacy semantic cache could not be imported. Using the dedicated cache.");
-      this.legacyImported = true;
+    }, [], this.legacyImportTimeoutMs).catch(() => false).then((committed) => {
+      if (!committed) {
+        // A failed import is attempted once per process. Let the query reuse a
+        // valid dedicated snapshot or rebuild it from Smart Environment.
+        this.legacyImportFailed = true;
+        logger.warning("Legacy semantic cache import did not complete. Continuing from the dedicated cache or Smart Environment.");
+      }
     }).finally(() => {
       this.pendingLegacyImport = null;
     });
@@ -323,7 +322,8 @@ export class SemanticCacheService {
   }
 
   private releaseLoadMarker(): void {
-    if (!this.pendingSnapshot && !this.pendingReadiness)
+    if (!this.pendingSnapshot && !this.pendingSections) this.legacyImportFailed = false;
+    if (!this.pendingSnapshot && !this.pendingSections && !this.pendingReadiness)
       this.loadStartedAt = null;
   }
 
@@ -336,6 +336,7 @@ export class SemanticCacheService {
   public loadInProgress(): {
     startedAt: number;
     persistedVectorCount: number;
+    recoveringLegacyCache: boolean;
     dominantModel?: string;
     dominantDimension?: number;
   } | null {
@@ -344,6 +345,9 @@ export class SemanticCacheService {
     const own = manifest && manifest.smart_env_dir === this.smartEnvDir;
     return {
       startedAt: this.loadStartedAt,
+      recoveringLegacyCache:
+        this.pendingLegacyImport !== null ||
+        (this.legacyImportFailed && Boolean(this.pendingSnapshot || this.pendingSections)),
       persistedVectorCount: own ? Number(manifest.vector_count) || 0 : 0,
       dominantModel: own ? (manifest.dominant_model ?? undefined) : undefined,
       dominantDimension: own ? (manifest.dominant_dim ?? undefined) : undefined,
@@ -421,12 +425,14 @@ export class SemanticCacheService {
       return this.sectionSnapshot;
     }
     if (this.pendingSections) return this.pendingSections;
+    this.loadStartedAt ??= Date.now();
     const pending = this.refreshSections(context);
     this.pendingSections = pending;
     try {
       return await pending;
     } finally {
       if (this.pendingSections === pending) this.pendingSections = null;
+      this.releaseLoadMarker();
     }
   }
 

@@ -131,6 +131,7 @@ export function runSemanticWorker<K extends keyof WorkerInputs>(
   kind: K,
   input: WorkerInputs[K],
   transferList: ArrayBuffer[] = [],
+  timeoutMs = SEMANTIC_WORKER_TIMEOUT_MS,
 ): Promise<WorkerOutputs[K]> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(
@@ -139,7 +140,7 @@ export function runSemanticWorker<K extends keyof WorkerInputs>(
         workerData: {
           kind,
           ...input,
-          deadlineAt: Date.now() + SEMANTIC_WORKER_TIMEOUT_MS,
+          deadlineAt: Date.now() + timeoutMs,
         },
         transferList,
         execArgv: [],
@@ -153,10 +154,10 @@ export function runSemanticWorker<K extends keyof WorkerInputs>(
       reject(
         new McpError(
           BaseErrorCode.TIMEOUT,
-          "Semantic worker did not finish within 30 seconds.",
+          `Semantic worker did not finish within ${timeoutMs / 1000} seconds.`,
         ),
       );
-    }, SEMANTIC_WORKER_TIMEOUT_MS);
+    }, timeoutMs);
     worker.once("message", (result: WorkerOutputs[K]) => {
       clearTimeout(timeout);
       resolve(result);

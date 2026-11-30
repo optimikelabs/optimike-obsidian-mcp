@@ -481,6 +481,22 @@ as needed. The old file is kept for rollback. Shared-cache integrity and WAL
 maintenance continue to target the shared file. Normal semantic writes use
 SQLite's automatic checkpointing on the dedicated file.
 
+An import has a 30-second budget. If it cannot finish, the first affected
+search continues with a valid dedicated snapshot or rebuilds from Smart
+Environment. The capability manifest reports a load in progress while the
+import or its fallback is running. During the import, other processes sharing
+the file wait for the dedicated SQLite writer in their own workers. Two
+backends that initialize a brand-new database at the same time can still see
+a transient TIMEOUT while one creates the schema. A subsequent request retries.
+
+For a cache with about 7,300 notes and 45,400 sections, allow about 70 MB for
+the dedicated file and another 70 MB for its temporary WAL during import.
+Keep the legacy semantic tables while rollback without a rebuild matters.
+The old SQLite file also contains the vault cache and Operon data. Future
+cleanup can remove only the legacy semantic tables after verified migration.
+An older release can then rebuild those tables from the sources, but loses
+instant cache reuse on rollback.
+
 ### Section search
 
 `granularity: sections` or `both` loads the section vectors on the first such query, never at prewarm: a runtime that only searches notes keeps its previous memory footprint. The section vectors stay in memory as one float32 array for the life of the process. The first cold load reads the Smart Connections source records once for both notes and sections; afterwards, the section references come from the dedicated semantic cache and only the vectors are read again from `smart_blocks/<model fingerprint>`. The section cache is refreshed when the source records, the active model or that block vector file (modification time or size) change, with the same TTL as notes. Each section result reads its note to verify its lines, even without `with_snippets`. Finding a moved section is bounded per request (200,000 hashed lines); past that bound, the remaining moved sections report `lines_verified: false` (a section still at its indexed lines stays verified). The search never looks past the end of the note.
