@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
-import { detectOverwrites, prepareRepair, type DetectionInput, type Finding, type HistoryVersion, type LedgerWrite } from "./detect.js";
+import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
+import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
 import { SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
 
@@ -24,6 +25,13 @@ export type SyncReconcilerOptions = {
   pollMs?: number;
   /** History older than the first tracked write minus this margin is ignored. */
   historyMarginMs?: number;
+  /** Where detection runs; a worker keeps the MCP event loop free. Inline by default. */
+  runner?: DetectionRunner;
+  /** Minimum delay between two checks of the same note triggered by local changes. */
+  minCheckIntervalMs?: number;
+  /** Bounds of one check: newest versions kept and total bytes read. */
+  maxVersions?: number;
+  maxHistoryBytes?: number;
   now?: () => number;
 };
 
@@ -38,6 +46,7 @@ export type SyncReconcilerStatus = {
   openConflicts: number;
   checks: number;
   failedChecks: number;
+  truncatedChecks: number;
   lastCheckAt: string | null;
   lastError: string | null;
   applyPolicy: "never_automatic";
@@ -50,6 +59,7 @@ export type CheckOutcome = {
   proposalId?: string;
   proposalStatus?: ProposalRow["status"];
   error?: string;
+  truncated?: true;
 };
 
 const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000, 6 * 3_600_000];
@@ -73,6 +83,11 @@ export class SyncReconciler {
   private busy?: Promise<unknown>;
   private checks = 0;
   private failedChecks = 0;
+  private truncatedChecks = 0;
+  private readonly runner: DetectionRunner;
+  private readonly minIntervalMs: number;
+  private readonly maxVersions: number;
+  private readonly maxBytes: number;
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
 
@@ -85,6 +100,10 @@ export class SyncReconciler {
     this.marginMs = options.historyMarginMs ?? 10 * 60_000;
     this.now = options.now ?? Date.now;
     this.servers = new Set(options.serverDevices);
+    this.runner = options.runner ?? inlineRunner;
+    this.minIntervalMs = options.minCheckIntervalMs ?? 10_000;
+    this.maxVersions = options.maxVersions ?? 400;
+    this.maxBytes = options.maxHistoryBytes ?? 32 * 1024 * 1024;
   }
 
   start(): void {
@@ -97,6 +116,7 @@ export class SyncReconciler {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.options.history.close();
+    this.runner.close();
   }
 
   /** Called once a governed write is published on the local disk. */
@@ -127,6 +147,7 @@ export class SyncReconciler {
       ...this.options.ledger.counts(),
       checks: this.checks,
       failedChecks: this.failedChecks,
+      truncatedChecks: this.truncatedChecks,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
       applyPolicy: "never_automatic",
@@ -149,7 +170,7 @@ export class SyncReconciler {
       for (const row of this.options.ledger.watched()) {
         if (row.untilMs < now && row.nextCheckMs > row.untilMs) { this.options.ledger.unwatch(row.path); continue; }
         const stamp = await this.localStamp(row.path);
-        const changed = row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= 2_000;
+        const changed = row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= this.minIntervalMs;
         if (row.nextCheckMs <= now || changed) await this.check(row, stamp);
       }
       this.options.ledger.prune(now - this.watchMs - 7 * 24 * 3_600_000);
@@ -182,6 +203,34 @@ export class SyncReconciler {
     }
   }
 
+  /** Newest versions within the count and byte bounds; older ones are dropped. */
+  private bound(versions: HistoryVersion[]): HistoryVersion[] {
+    const sorted = [...versions].sort((a, b) => b.uid - a.uid);
+    const kept: HistoryVersion[] = [];
+    let bytes = 0;
+    for (const v of sorted) {
+      bytes += Buffer.byteLength(v.text ?? "", "utf8");
+      if (kept.length >= this.maxVersions || bytes > this.maxBytes) break;
+      kept.push(v);
+    }
+    return kept.reverse();
+  }
+
+  /** Other notes of the folder, read only when the watched note was deleted or moved upstream. */
+  private async siblingTexts(notePath: string): Promise<string[]> {
+    const directory = path.posix.dirname(notePath);
+    let names: string[] = [];
+    try { names = await readdir(path.join(this.options.vaultRoot, directory)); } catch { return []; }
+    const texts: string[] = [];
+    for (const name of names.filter(n => n.endsWith(".md")).slice(0, 200)) {
+      try {
+        const file = path.join(this.options.vaultRoot, directory, name);
+        if ((await stat(file)).size <= 1024 * 1024) texts.push(await readFile(file, "utf8"));
+      } catch { /* removed meanwhile */ }
+    }
+    return texts;
+  }
+
   private async conflictCopies(notePath: string, since: number) {
     const directory = path.posix.dirname(notePath);
     const stem = path.posix.basename(notePath, ".md");
@@ -207,15 +256,20 @@ export class SyncReconciler {
     const step = Math.min(row.step + 1, this.schedule.length - 1);
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
-      const { versions } = await this.options.history.list(row.path, since);
+      const listed = await this.options.history.list(row.path, since);
+      const versions = this.bound(listed.versions);
+      const truncated = !listed.complete || versions.length < listed.versions.length;
+      if (truncated) this.truncatedChecks++;
+      const last = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
       const input: DetectionInput = {
         path: row.path, versions, conflictCopies: await this.conflictCopies(row.path, since), ledger,
         serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: now - this.graceMs,
         managedKeys: await this.managedKeys(),
+        ...(last?.deleted ? { siblingTexts: await this.siblingTexts(row.path) } : {}),
       };
-      const detection = detectOverwrites(input);
+      const detection = await this.runner.run(input);
       const head = detection.head;
-      const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings };
+      const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}) };
       const open = this.options.ledger.openProposal(row.path);
       let proposal: ProposalRow | undefined;
       if (!detection.findings.length) {
@@ -223,7 +277,7 @@ export class SyncReconciler {
       } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings)) {
         proposal = open;
       } else {
-        const prepared = prepareRepair(input, detection);
+        const prepared = detection.repair;
         if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
         if (prepared) {
           proposal = {
@@ -235,11 +289,11 @@ export class SyncReconciler {
         }
       }
       if (proposal) Object.assign(outcome, { proposalId: proposal.id, proposalStatus: proposal.status });
-      this.recordOperations(ledger, detection.publishedOperations, detection.findings, versions, now, proposal?.id);
+      this.recordOperations(ledger, new Set(detection.publishedOperations), detection.findings, versions, now, proposal?.id);
       const settled = head?.uid === row.lastHeadUid;
       this.options.ledger.updateWatch({
         ...row, lastCheckedMs: now, lastHeadUid: head?.uid ?? null, lastHeadSha256: head?.sha256 ?? null,
-        lastLocalStamp: localStamp, lastError: null,
+        lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null,
         // A moving head is checked again soon; a quiet one backs off.
         step: settled ? step : Math.min(row.step, 1),
         nextCheckMs: now + this.schedule[settled ? step : Math.min(row.step, 1)],

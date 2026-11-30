@@ -1,6 +1,7 @@
 import path from "node:path";
 import { config } from "../../config/index.js";
 import { logger, requestContextService } from "../../utils/index.js";
+import { WorkerDetectionRunner } from "./detectRunner.js";
 import { AdapterHistorySource } from "./historyClient.js";
 import { SyncReconcilerLedger } from "./ledger.js";
 import { SyncReconciler, type SyncReconcilerStatus } from "./reconciler.js";
@@ -49,6 +50,7 @@ export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: stri
       env: { ...readerEnvironment(), HOME: settings.readerHome!, XDG_CONFIG_HOME: path.join(settings.readerHome!, ".config") },
     }),
     serverDevices: settings.serverDevices,
+    runner: new WorkerDetectionRunner(),
     deltaMs: settings.windowSeconds * 1000,
     watchMs: settings.watchHours * 3_600_000,
     ...(settings.scheduleSeconds ? { scheduleMs: settings.scheduleSeconds.map(seconds => seconds * 1000) } : {}),
@@ -60,7 +62,7 @@ export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: stri
 
 /** The adapter receives only what Node needs, never the server's secrets. */
 function readerEnvironment(): NodeJS.ProcessEnv {
-  const keep = ["PATH", "TZ", "LANG", "LC_ALL", "NODE_OPTIONS", "SystemRoot", "TEMP", "TMP", "TMPDIR"];
+  const keep = ["PATH", "TZ", "LANG", "LC_ALL", "SystemRoot", "TEMP", "TMP", "TMPDIR"];
   return Object.fromEntries(keep.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
 }
 

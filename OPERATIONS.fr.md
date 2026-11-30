@@ -633,26 +633,60 @@ après coup. Il n'applique jamais de réparation.
   hors du coffre. Au-delà de 1 Mio, seules les empreintes sont gardées.
 - **Historique.** Après chaque écriture, le réconciliateur relit l'historique
   Sync de la note à intervalles croissants (15 s, 45 s, 2 min, 5 min, 15 min,
-  1 h, puis 6 h) et à chaque changement du fichier local. Une note reste
-  surveillée `MCP_SYNC_RECONCILER_WATCH_HOURS` heures (24 par défaut).
-- **Détection.** La base d'une version du serveur vient du journal. Celle d'une
-  version d'un autre appareil est déduite : une version arrivée sur Sync plus de
-  `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) avant est supposée reçue. Une
-  version plus récente que cette base, dont les ajouts manquent ou dont les
-  suppressions reviennent, a été écrasée. Une ligne gardée dans une copie de
-  conflit compte comme présentée. Les clés de Frontmatter Date Manager ne sont
-  pas du contenu. Une note supprimée ou déplacée n'est pas jugée.
-- **Proposition.** Fusion à trois versions de la tête avec chaque version
-  écrasée. Quand les deux côtés ont inséré des lignes au même endroit, les deux
-  sont gardées. Tout autre recouvrement donne un `conflict` avec marqueurs diff3.
+  1 h, puis 6 h). Il relit aussi après un changement local, au plus toutes les
+  10 s, pendant `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h par défaut). Un
+  contrôle lit au plus les 400 versions les plus récentes (32 Mio) et signale
+  `history_truncated` au-delà.
+- **Détection.** Le réconciliateur reconstruit le document que Sync aurait dû
+  produire, puis le compare à la tête. Il rejoue chaque version sur le résultat
+  précédent, par une fusion à trois versions avec la base de cette version, et
+  compte les lignes par section.
+  - Une écriture gouvernée du serveur a pour base les octets exacts qu'elle a
+    remplacés.
+  - Une autre version part au moins de la version précédente du même appareil.
+    Une version plus ancienne que `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s)
+    est supposée reçue. Dans cette fenêtre, la plus proche par le contenu
+    l'emporte.
+  - Une fusion pure faite par un client Sync n'apporte rien et est ignorée.
+    Une version du serveur sans écriture gouvernée est une telle fusion, et ses
+    suppressions ne sont jamais rejouées.
+  - Une seconde lecture compare les versions deux à deux, comme dans l'étude.
+    Elle rattrape une fusion qui a perdu une ligne dans une chaîne que le rejeu
+    a crue. Un appareil n'écrase jamais sa propre version précédente, et une
+    ligne que son auteur a lui-même remplacée ensuite n'est pas perdue.
+  - Les répétitions ne comptent que pour les lignes répétables par intention :
+    présentes dans la première version, ou écrites deux fois par une écriture
+    gouvernée. Les autres lignes comptent par présence, car Sync duplique
+    lui-même des lignes.
+  - Une ligne gardée dans une copie de conflit compte comme présentée. Une copie
+    de conflit qui supprime une ligne encore présente dans la note est signalée
+    `conflict_copy_pending`.
+  - Une note supprimée ou déplacée moins d'une fenêtre après une écriture du
+    serveur est signalée `unknown`, sauf si les lignes écrites existent dans
+    une autre note du dossier.
+  - Les valeurs gérées par Frontmatter Date Manager ne sont pas du contenu. Leur
+    présence indique tout de même quelle version un appareil avait.
+- **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
+  Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
+  attente y sont fusionnées.
+- **Coût.** La détection tourne dans un worker avec un budget de 20 s : un
+  contrôle ne bloque jamais la boucle d'événements MCP. Mesuré sur une note
+  quotidienne synthétique :
+  - 0,3 s pour 2 000 lignes et 30 versions ;
+  - 1,4 s pour 100 versions ;
+  - 4 à 7 s environ pour 5 000 lignes.
 - **Exposition.** `/statusz` donne `syncReconciler`. Une écriture gouvernée
   validée donne `upstreamReconciliation.state` : `awaiting_upload`, `uploaded`,
   `overwritten` ou `never_published`, avec son `proposalId`.
-  `GET /sync-reconciler` liste les notes surveillées et les propositions
-  ouvertes, avec le texte proposé et `expectedBeforeSha256`.
-  `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
-  Les deux routes utilisent l'authentification de `/statusz`. Pour appliquer
-  une proposition, passez vous-même par un plan gouverné lié à cette empreinte.
+  - Un reçu lu au moment de la validation dit toujours `awaiting_upload` :
+    relisez-le avec `status`.
+  - `GET /sync-reconciler?limit=50&offset=0` liste les notes surveillées et les
+    propositions ouvertes, avec le texte proposé et `expectedBeforeSha256`.
+  - `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
+  - Les deux routes utilisent l'authentification de `/statusz` et renvoient le
+    contenu des notes : ne les ouvrez qu'aux clients autorisés à lire le coffre.
+  - Pour appliquer une proposition, passez vous-même par un plan gouverné lié à
+    cette empreinte.
 
 L'API d'historique est interne au client propriétaire `obsidian-headless`.
 L'adaptateur (`scripts/obsidian-sync-history-adapter.mjs`) charge le client
@@ -672,12 +706,21 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
 ```
 
-Limites : une modification écrasée sur un appareil avant son envoi n'est dans
-aucun historique. Une suppression volontaire envoyée dans la fenêtre après
-réception de la ligne supprimée est signalée comme perte (fausse alerte à
-écarter). Un appareil resté hors ligne plus longtemps que la fenêtre, qui
-envoie ensuite une fusion périmée, est pris pour un geste volontaire. Les
-modifications à l'intérieur d'une ligne sont comparées ligne entière.
+Limites : l'historique seul ne peut pas trancher ces cas.
+
+- Une modification perdue avant tout envoi. Par exemple, deux appareils
+  insèrent la même ligne au même endroit à quelques millisecondes d'écart, et
+  Sync les fusionne en une seule occurrence avant que l'un d'eux ne l'envoie.
+- Une suppression volontaire envoyée dans la fenêtre après réception de la
+  ligne. Elle est signalée comme perte : fausse alerte à écarter.
+- Un appareil resté hors ligne plus longtemps que la fenêtre, qui envoie ensuite
+  une fusion périmée. Elle est prise pour un geste volontaire.
+- Un appareil qui efface ou retape sa propre ligne. Dans la fenêtre, ce geste
+  est indiscernable d'une perte par Sync.
+
+Une valeur modifiée plusieurs fois sur une même ligne peut aussi donner de
+fausses alertes. Enfin, la proposition peut replacer une ligne restaurée dans
+une autre section que l'originale.
 
 ## Mode dégradé
 

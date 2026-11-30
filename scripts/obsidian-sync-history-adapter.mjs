@@ -26,6 +26,7 @@ const QUALIFIED = {
   },
 };
 const MAX_PAGES = 200;
+const CACHE_LIMIT = 4000;
 
 const emit = message => process.stdout.write(JSON.stringify(message) + "\n");
 function argument(name) {
@@ -88,6 +89,7 @@ async function history(server, request) {
           body = { sha256: createHash("sha256").update(bytes).digest("hex"), text: bytes.toString("utf8") };
         }
         cache.set(row.uid, body);
+        if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
       }
       versions.push({ uid: row.uid, device: row.device, ts: row.ts, deleted: !!row.deleted, size: row.size ?? null,
         relatedpath: row.relatedpath ?? null, ...body });

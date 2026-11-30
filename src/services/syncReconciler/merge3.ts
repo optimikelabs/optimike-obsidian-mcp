@@ -8,6 +8,43 @@
  */
 
 const MAX_LCS_CELLS = 4_000_000;
+const MAX_EDIT_DISTANCE = 1_500;
+
+/** Myers' shortest edit script, as matching index pairs; undefined beyond `maxD` edits. */
+function myersPairs(a: readonly string[], b: readonly string[], maxD: number): Array<[number, number]> | undefined {
+  const n = a.length;
+  const m = b.length;
+  const offset = maxD + 1;
+  const v = new Int32Array(2 * offset + 1);
+  const trace: Int32Array[] = [];
+  let found = -1;
+  for (let d = 0; d <= maxD && found < 0; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[offset + k] = x;
+      if (x >= n && y >= m) { found = d; break; }
+    }
+  }
+  if (found < 0) return undefined;
+  const pairs: Array<[number, number]> = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d > 0; d--) {
+    const prev = trace[d];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && prev[offset + k - 1] < prev[offset + k + 1]) ? k + 1 : k - 1;
+    const prevX = prev[offset + prevK];
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { x--; y--; pairs.push([x, y]); }
+    x = prevX;
+    y = prevY;
+  }
+  while (x > 0 && y > 0) { x--; y--; pairs.push([x, y]); }
+  return pairs.reverse();
+}
 
 export function splitLines(text: string): string[] {
   return text.split("\n");
@@ -22,10 +59,16 @@ export function lcsPairs(a: readonly string[], b: readonly string[]): Array<[num
   while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
   const n = endA - start;
   const m = endB - start;
-  if (n * m > MAX_LCS_CELLS) return undefined;
   const pairs: Array<[number, number]> = [];
   for (let i = 0; i < start; i++) pairs.push([i, i]);
-  if (n > 0 && m > 0) {
+  // Versions of one note differ by few lines: Myers' O((n+m)·d) search is cheap there. A dense
+  // table is the fallback for very different texts, within a fixed size.
+  const middle = n > 0 && m > 0 ? myersPairs(a.slice(start, endA), b.slice(start, endB), Math.min(MAX_EDIT_DISTANCE, n + m)) : [];
+  if (middle) {
+    for (const [i, j] of middle) pairs.push([start + i, start + j]);
+  } else if (n * m > MAX_LCS_CELLS) {
+    return undefined;
+  } else if (n > 0 && m > 0) {
     const width = m + 1;
     const table = new Uint32Array((n + 1) * width);
     for (let i = n - 1; i >= 0; i--) {
@@ -73,7 +116,7 @@ type Region =
 const same = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((line, index) => line === right[index]);
 
-function regions(ours: string[], base: string[], theirs: string[]): Region[] | undefined {
+function regions(ours: string[], base: string[], theirs: string[], keepIdenticalInsertions: (lines: string[]) => boolean = () => false): Region[] | undefined {
   const toOurs = lcsPairs(base, ours);
   const toTheirs = lcsPairs(base, theirs);
   if (!toOurs || !toTheirs) return undefined;
@@ -91,7 +134,8 @@ function regions(ours: string[], base: string[], theirs: string[]): Region[] | u
     const t = theirs.slice(it, et);
     if (!o.length && !b.length && !t.length) return;
     if (same(o, b)) out.push({ kind: "stable", lines: t });
-    else if (same(t, b) || same(o, t)) out.push({ kind: "stable", lines: o });
+    else if (same(t, b)) out.push({ kind: "stable", lines: o });
+    else if (same(o, t) && !(!b.length && keepIdenticalInsertions(o))) out.push({ kind: "stable", lines: o });
     else out.push({ kind: "conflict", ours: o, base: b, theirs: t });
   };
   for (let b = 0; b < base.length; b++) {
@@ -152,6 +196,108 @@ export function merge3(ours: string, base: string, theirs: string): MergeResult 
     out.push(...union.filter(line => !baseSet.has(line) || (region.ours.includes(line) && region.theirs.includes(line))));
   }
   return { text: dedupe(out, o, t).join("\n"), unresolved, insertionRuleUsed };
+}
+
+export type ReplayConflict = { ours: string[]; base: string[]; theirs: string[] };
+
+/**
+ * Replay `theirs` (an independent edit of `base`) onto `ours`, for rebuilding the
+ * document Sync should have produced. Unlike {@link merge3}, two insertions at
+ * the same place are both kept even when identical (two people adding the same
+ * "- [ ] Relire" are two lines), nothing is deduplicated, and an overlap keeps
+ * `ours` while reporting the overwritten side.
+ */
+export function replayMerge(ours: string, base: string, theirs: string, repeatableLines?: ReadonlySet<string>): { text: string; conflicts: ReplayConflict[] } | undefined {
+  const o = splitLines(ours);
+  const b = splitLines(base);
+  const t = splitLines(theirs);
+  // Lines that already occur in the base are repeatable ("- [ ] Relire", "---"): an insertion of
+  // such a line on both sides is two lines. Any other line inserted on both sides is the same edit.
+  const repeatable = repeatableLines ?? new Set(b.filter(line => line.trim()));
+  const merged = regions(o, b, t, lines => lines.some(line => repeatable.has(line)));
+  if (!merged) return undefined;
+  const out: string[] = [];
+  const conflicts: ReplayConflict[] = [];
+  const union = (left: string[], right: string[], skip: Map<string, number>) => {
+    const available = counts(left);
+    const result = [...left];
+    for (const line of right) {
+      const n = skip.get(line) ?? 0;
+      if (n > 0) { skip.set(line, n - 1); continue; }
+      const already = available.get(line) ?? 0;
+      if (already > 0 && (!line.trim() || !repeatable.has(line))) { available.set(line, already - 1); continue; }
+      result.push(line);
+    }
+    return result;
+  };
+  for (const region of merged) {
+    if (region.kind === "stable") { out.push(...region.lines); continue; }
+    if (!region.base.some(line => line.trim())) { out.push(...union(region.ours, region.theirs, new Map())); continue; }
+    const left = counts(region.ours);
+    const right = counts(region.theirs);
+    const kept = [...counts(region.base)].every(([line, n]) => (left.get(line) ?? 0) >= n && (right.get(line) ?? 0) >= n);
+    if (kept) {
+      out.push(...union(region.ours, region.theirs, counts(region.base)));
+      continue;
+    }
+    // Both sides changed this region. Merge by counts: keep what ours added, apply the lines
+    // theirs removed from the base, add the lines theirs wrote. Each side's edit applies once.
+    const removed = counts(region.base);
+    for (const line of region.theirs) if ((removed.get(line) ?? 0) > 0) removed.set(line, removed.get(line)! - 1);
+    const oursKept = region.ours.filter(line => {
+      const n = removed.get(line) ?? 0;
+      if (n > 0 && line.trim()) { removed.set(line, n - 1); return false; }
+      return true;
+    });
+    const fresh = counts(region.base);
+    const added = region.theirs.filter(line => {
+      const n = fresh.get(line) ?? 0;
+      if (n > 0) { fresh.set(line, n - 1); return false; }
+      return true;
+    });
+    // Place each added line in the section it was written in (after the same heading), not at
+    // the end of the region: a region can span several headings.
+    const merged = union(oursKept, [], new Map());
+    const available = counts(merged);
+    const isHeading = (line: string) => /^#{1,6}\s/u.test(line);
+    let context: string | null = null;
+    const contexts = new Map<number, string | null>();
+    region.theirs.forEach((line, index) => { if (isHeading(line)) context = line; contexts.set(index, context); });
+    let cursor = 0;
+    const placed: Array<{ line: string; heading: string | null }> = [];
+    for (const line of added) {
+      while (cursor < region.theirs.length && region.theirs[cursor] !== line) cursor++;
+      placed.push({ line, heading: contexts.get(cursor) ?? null });
+      cursor++;
+    }
+    for (const { line, heading } of placed) {
+      const already = available.get(line) ?? 0;
+      if (already > 0 && (!line.trim() || !repeatable.has(line))) { available.set(line, already - 1); continue; }
+      let at = heading === null ? 0 : merged.indexOf(heading) + 1;
+      if (heading !== null && at === 0) at = merged.length;
+      while (at < merged.length && !isHeading(merged[at])) at++;
+      while (at > 0 && !merged[at - 1].trim()) at--;
+      merged.splice(at, 0, line);
+    }
+    out.push(...merged);
+  }
+  // A line moved by one side and kept in place by the other must not end up twice. A line that
+  // is not repeatable keeps the count of the richer side; a repeatable one adds both sides' insertions.
+  const left = counts(o);
+  const right = counts(t);
+  const baseCount = counts(b);
+  const seen = new Map<string, number>();
+  const capped = out.filter(line => {
+    if (!line.trim()) return true;
+    const n = (seen.get(line) ?? 0) + 1;
+    seen.set(line, n);
+    // Three-way count: each side's change of occurrences applies once (a move changes nothing).
+    const limit = (baseCount.get(line) ?? 0) > 0 && repeatable.has(line)
+      ? Math.max(0, (left.get(line) ?? 0) + (right.get(line) ?? 0) - (baseCount.get(line) ?? 0))
+      : Math.max(left.get(line) ?? 0, right.get(line) ?? 0);
+    return n <= limit;
+  });
+  return { text: capped.join("\n"), conflicts };
 }
 
 /** A non-blank line never appears more often than in the richer of both inputs. */

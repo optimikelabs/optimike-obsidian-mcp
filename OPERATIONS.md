@@ -649,25 +649,49 @@ detects both cases after the fact. It never applies a repair.
   outside the vault. Writes larger than 1 MiB keep hashes only.
 - **History.** After each write, the reconciler reads the note's Sync version
   history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, 1 h, then
-  6 h) and whenever the local file changes. A watched note stays watched for
-  `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h by default).
-- **Detection.** The base of a server version comes from the ledger. The base
-  of another device's version is inferred: a version that reached Sync more than
-  `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) earlier is assumed received. A
-  version newer than that base whose additions are missing, or whose deletions
-  are back, was overwritten. Lines kept in a conflict copy count as presented.
-  Frontmatter Date Manager keys are not content. A deleted or moved note is not
-  judged.
-- **Proposal.** A three-way merge of the head with each overwritten version.
-  When both sides inserted lines at the same place, both are kept. Any other
-  overlapping change is a `conflict` with diff3 markers.
+  6 h), and on a local change at most every 10 s, for
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h by default). A check reads at most
+  the 400 newest versions (32 MiB) and reports `history_truncated` beyond.
+- **Detection.** The reconciler rebuilds the document Sync should have
+  produced, then compares it with the head. It replays each version onto the
+  previous result by a three-way merge with that version's base, and counts
+  lines per section.
+  - A governed server write uses the exact bytes it replaced as its base.
+  - Another version uses at least its own device's previous version. A version
+    older than `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) is assumed received.
+    Inside that window, the closest version by content wins.
+  - A pure merge by a Sync client brings nothing new and is skipped. A server
+    version without a governed write is such a merge, and its removals are
+    never replayed.
+  - A second reading compares versions pairwise, as in the feasibility study.
+    It catches a merge that dropped a line inside a chain the replay trusted.
+    A device never overwrites its own earlier version, and a line its author
+    replaced later is not lost.
+  - Repetition is counted only for lines that are repeatable by intent:
+    present in the first version, or written twice by a governed write. Other
+    lines count by presence, because Sync itself duplicates lines.
+  - Lines kept in a conflict copy count as presented. A conflict copy whose
+    edit removed a line still in the note is reported as
+    `conflict_copy_pending`. A note deleted or moved less than the window after
+    a server write is reported as `unknown`, unless the written lines exist in
+    another note of the folder. Frontmatter Date Manager values are not
+    content, but their presence still shows which version a device had.
+- **Proposal.** The rebuilt document with the head's managed dates. A line
+  that is not repeatable appears once. Pending conflict copies are merged in.
+- **Cost.** Detection runs in a worker thread with a 20 s budget, so a check
+  never blocks the MCP event loop. Measured on a synthetic daily note: 0.3 s
+  for 2,000 lines and 30 versions, 1.4 s for 100 versions, about 4 to 7 s for
+  5,000 lines.
 - **Exposure.** `/statusz` reports `syncReconciler`. A committed governed write
   reports `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
-  `overwritten` or `never_published`, with its `proposalId`.
-  `GET /sync-reconciler` lists watched notes and open proposals, including the
-  proposed text and `expectedBeforeSha256`. `POST /sync-reconciler/check`
-  checks every watched note now. Both routes use `/statusz` authentication.
-  Apply a proposal yourself through a governed plan bound to that hash.
+  `overwritten` or `never_published`, with its `proposalId`. A receipt read at
+  commit time always says `awaiting_upload`; read it again with `status`.
+  `GET /sync-reconciler?limit=50&offset=0` lists watched notes and open
+  proposals, including the proposed text and `expectedBeforeSha256`.
+  `POST /sync-reconciler/check` checks every watched note now. Both routes use
+  `/statusz` authentication and return note content: grant them only to
+  clients allowed to read the vault. Apply a proposal yourself through a
+  governed plan bound to that hash.
 
 The history API is internal to the proprietary `obsidian-headless` client. The
 adapter (`scripts/obsidian-sync-history-adapter.mjs`) loads the installed client
@@ -686,11 +710,20 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
 ```
 
-Limits: an edit overwritten on a device before it uploaded it is in no
-history. A deliberate deletion uploaded within the window after it received
-the deleted line is reported as a loss (a false alert to dismiss). A device
-that stays offline longer than the window and then uploads a stale merge is
-taken as deliberate. Edits inside one line are compared as whole lines.
+Limits. The history alone cannot settle these cases:
+
+- An edit lost before any upload. For example, two devices insert the same
+  line at the same place within milliseconds, and Sync merges both into one
+  occurrence before either uploads.
+- A deliberate deletion uploaded within the window after receiving the line.
+  It is reported as a loss, a false alert to dismiss.
+- A device offline longer than the window that then uploads a stale merge. It
+  is taken as deliberate.
+- A device that deletes or retypes its own line. Inside the window, this is
+  indistinguishable from Sync dropping it.
+
+Values changed several times on one line can also yield false alerts, and the
+proposal may place a restored line in another section than the original.
 
 ## Degraded Mode
 

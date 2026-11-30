@@ -692,14 +692,18 @@ export function createHttpObservability(options: HealthOptions = {}) {
     const reconciler = activeSyncReconciler();
     if (!reconciler) return c.json({ status: syncReconcilerStatus(), watched: [], proposals: [] }, 404);
     const state = c.req.query("state");
+    const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
+    const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
+    const all = reconciler.proposals(state === "all" ? undefined : state === "superseded" || state === "cleared" ? state : "open");
     return c.json({
+      page: { offset, limit, total: all.length },
       status: syncReconcilerStatus(),
       watched: reconciler.watched().map(row => ({
         path: row.path, nextCheckAt: new Date(row.nextCheckMs).toISOString(), watchUntil: new Date(row.untilMs).toISOString(),
         lastCheckedAt: row.lastCheckedMs === null ? null : new Date(row.lastCheckedMs).toISOString(),
         lastHeadUid: row.lastHeadUid, lastHeadSha256: row.lastHeadSha256, lastError: row.lastError,
       })),
-      proposals: reconciler.proposals(state === "all" ? undefined : state === "superseded" || state === "cleared" ? state : "open")
+      proposals: all.slice(offset, offset + limit)
         .map(row => ({
           id: row.id, path: row.path, status: row.status, state: row.state, headUid: row.headUid,
           expectedBeforeSha256: row.headSha256, findings: row.findings, text: row.text,

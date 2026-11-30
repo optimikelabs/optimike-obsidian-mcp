@@ -75,7 +75,79 @@ const detect = (versions, ledger, extra = {}) => {
   const v2 = version(SERVER, t + 25_000, base);
   const { detection } = detect([v0, v1, v2], [write("op-1b", human, base, t + 24_000)]);
   assert.deepEqual(detection.findings, []);
-  assert.equal(detection.bases.get(v2.uid).uid, v1.uid);
+  assert.equal(detection.bases.get(v2.uid), human);
+}
+
+// A person completing or erasing their own line seconds later is no loss (own previous version is known).
+{
+  const t = 1_600_000;
+  const s1 = insertAfter(base, "Titre", "Ligne serveur.");
+  const typed = insertAfter(s1, "Ancre.", "Idée : appeler Paul");
+  const v = [version(HUMAN, t, base), version(SERVER, t + 100_000, s1), version(HUMAN, t + 200_000, typed),
+    version(HUMAN, t + 208_000, typed.replace("Paul", "Paul demain matin")), version(HUMAN, t + 214_000, s1)];
+  assert.deepEqual(detect(v, [write("op-1c", base, s1, t + 99_000)]).detection.findings, []);
+}
+
+// One lost occurrence of a repeated line is a loss; the repair restores the count.
+{
+  const t = 1_700_000;
+  const start = insertAfter(base, "Titre", "- [ ] Relire");
+  const s1 = insertAfter(start, "Ancre.", "- [ ] Relire");
+  const h1 = insertAfter(start, "Dernière section.", "Ajout humain.");
+  const { detection, repair } = detect([version(HUMAN, t, start), version(SERVER, t + 100_000, s1), version(HUMAN, t + 100_500, h1)],
+    [write("op-1d", start, s1, t + 99_000)]);
+  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["- [ ] Relire"]);
+  assert.equal(repair.text.split("\n").filter(line => line === "- [ ] Relire").length, 2);
+}
+
+// A value its author replaced later is not lost; only the last value overwritten is.
+{
+  const t = 1_800_000;
+  const start = insertAfter(base, "Ancre.", "Budget : 100 €");
+  const s1 = start.replace("100 €", "120 €");
+  const s2 = s1.replace("120 €", "130 €");
+  const h1 = insertAfter(start, "Titre", "Ajout humain.");
+  const { detection } = detect([version(HUMAN, t, start), version(SERVER, t + 60_000, s1), version(SERVER, t + 120_000, s2),
+    version(HUMAN, t + 120_400, h1)], [write("op-1e", start, s1, t + 59_000), write("op-1f", s1, s2, t + 119_000)]);
+  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["Budget : 130 €"]);
+}
+
+// A server write based on a state the Sync client merged (never uploaded as such) uses the ledger
+// bytes as its base: the server correcting its own line is no loss.
+{
+  const t = 1_900_000;
+  const s1 = insertAfter(base, "Ancre.", "Ligne serveur v1.");
+  const h1 = insertAfter(base, "Titre", "Ajout humain.");
+  const merged = insertAfter(s1, "Titre", "Ajout humain.");
+  const s2 = merged.replace("v1.", "v2.");
+  const { detection } = detect([version(HUMAN, t, base), version(SERVER, t + 60_000, s1), version(HUMAN, t + 90_000, h1),
+    version(SERVER, t + 150_000, s2)], [write("op-1g", base, s1, t + 59_000), write("op-1h", merged, s2, t + 149_000)]);
+  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), []);
+}
+
+// A note deleted or renamed right after a server write: unknown when the write is nowhere else.
+{
+  const t = 1_950_000;
+  const s1 = insertAfter(base, "Ancre.", "Écriture serveur.");
+  const before = [version(HUMAN, t, base), version(SERVER, t + 100_000, s1)];
+  const history = [...before, { ...version(HUMAN, t + 101_000, null), deleted: true }];
+  const unknown = detect(history, [write("op-1i", base, s1, t + 99_500)]).detection.findings;
+  assert.deepEqual(unknown.map(f => [f.kind, f.certainty, f.missingLines]), [["deleted_after_server_write", "unknown", ["Écriture serveur."]]]);
+  assert.deepEqual(detect(history, [write("op-1i", base, s1, t + 99_500)], { siblingTexts: [s1] }).detection.findings, []);
+}
+
+// A conflict copy whose edit removed a line still in the note is presented for a person to settle.
+{
+  const t = 1_980_000;
+  const start = insertAfter(base, "Ancre.", "Statut : en ligne");
+  const s1 = insertAfter(start, "Titre", "Écriture serveur.");
+  const offline = start.replace("en ligne", "hors ligne");
+  const copyPath = "note (Conflicted copy phone 202611301420).md";
+  const copy = { path: copyPath, versions: [version(HUMAN, t + 200_000, offline)], localText: offline };
+  const { detection, repair } = detect([version(HUMAN, t, start), version(SERVER, t + 100_000, s1)], [write("op-1j", start, s1, t + 99_000)],
+    { conflictCopies: [copy] });
+  assert.deepEqual(detection.findings.map(f => [f.kind, f.revivedLines]), [["conflict_copy_pending", ["Statut : en ligne"]]]);
+  assert.ok(repair.text.includes("Statut : hors ligne") && !repair.text.includes("Statut : en ligne") && repair.text.includes("Écriture serveur."));
 }
 
 // Another device overwrites a published server write.
@@ -162,7 +234,7 @@ const detect = (versions, ledger, extra = {}) => {
   const c2 = version(SERVER, t + 30_200, insertAfter(base, "Titre", "Autre conflit."));
   const lost = detect([v0, v1, v2], [write("op-6", base, server, t + 29_000)],
     { conflictCopies: [{ path: copyPath, versions: [c1, c2], localText: c2.text }] });
-  assert.ok(lost.detection.findings.some(f => f.kind === "conflict_copy_overwritten" && f.missingLines.includes("Ajout serveur.")));
+  assert.ok(lost.detection.findings.some(f => f.missingLines.includes("Ajout serveur.")));
 }
 
 // Service: one proposal per head, never applied, cleared once the head is repaired.
@@ -225,6 +297,29 @@ const detect = (versions, ledger, extra = {}) => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+// Detection runs off the MCP event loop: the loop keeps turning during a long check, and the worker's
+// result is the inline result.
+{
+  const { WorkerDetectionRunner, inlineRunner } = await import("../dist/services/syncReconciler/detectRunner.js");
+  const lines = Array.from({ length: 2000 }, (_, i) => `Ligne ${i} du journal quotidien.`);
+  const versions = [];
+  for (let k = 0; k < 40; k++) {
+    lines.splice((k * 7919) % lines.length, 0, `Ajout ${k}`);
+    versions.push(version(k % 2 ? SERVER : HUMAN, 10_000_000 + k * 60_000, lines.join("\n")));
+  }
+  const input = { path: "note.md", versions, ledger: [], serverDevices: new Set([SERVER]), deltaMs: 12_000, unpublishedBeforeMs: Number.MAX_SAFE_INTEGER };
+  const runner = new WorkerDetectionRunner({ timeoutMs: 60_000 });
+  let turns = 0;
+  let spinning = true;
+  const spin = () => { turns++; if (spinning) setImmediate(spin); };
+  setImmediate(spin);
+  const fromWorker = await runner.run(input);
+  spinning = false;
+  runner.close();
+  assert.ok(turns > 1, "the event loop turned while the worker checked");
+  assert.deepEqual(fromWorker, await inlineRunner.run(input));
 }
 
 console.log("sync reconciler: ok");
