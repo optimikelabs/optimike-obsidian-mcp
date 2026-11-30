@@ -11,6 +11,7 @@ import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { readSnapshotInput } from "./snapshot-input.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -36,7 +37,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files, rename }) {
+async function provision(work, archive, { bases, corpusId, files, probe, rename }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -46,12 +47,12 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
   });
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, probe, rename });
   if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
     await mkdir(dirname(target), { recursive: true });
-    const materialized = path.endsWith(".base") ? content.replace("  - type: table\n", "  - type: " + viewType + "\n") : content;
+    const materialized = path.endsWith(".base") ? content.replace(/^(\s*- type: )table(?=\r?$)/mu, "$1" + viewType) : content;
     await writeFile(target, materialized);
   }
   await mkdir(join(work, "home"));
@@ -74,15 +75,16 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
+    out: { type: "string" }, input: { type: "string" }, "snapshot-input": { type: "string" }, "rename-probe": { type: "boolean" },
     "rename-property-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" },
     deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input];
+  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["snapshot-input"]];
   if (chosen.filter(Boolean).length > 1) throw new Error("Choose one corpus");
   const corpus = values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
-    : values["rename-property-probe"] ? renamePropertyProbe : await loadCorpus(values.input);
+    : values["rename-property-probe"] ? renamePropertyProbe : values["snapshot-input"]
+      ? await readSnapshotInput(values["snapshot-input"]) : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
   const localRoot = await realpath(root);
