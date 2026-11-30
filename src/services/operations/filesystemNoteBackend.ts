@@ -342,7 +342,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       const plan = this.journal.get(operationId);
       if (!plan || plan.bindingFingerprint !== this.bindingFingerprint) continue;
       // A currently unavailable path can be reconciled when status is next called.
-      await this.locks.run(this.pathLock(plan.path), async () => {
+      await this.locks.tryRun(this.pathLock(plan.path), async () => {
         if (await this.verifyPublication(plan) && this.journal.get(operationId)?.status !== "committed") {
           this.journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"]);
         }

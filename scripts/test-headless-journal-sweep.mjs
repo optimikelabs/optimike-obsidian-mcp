@@ -103,24 +103,22 @@ async function testSweep() {
     symlinkSync(state, path.join(vault, "Linked"), process.platform === "win32" ? "junction" : "dir");
     for (const file of [unknown, unrelated, probe, recentProbe, outOfScope, viaLink]) writeFileSync(file, "");
     for (const file of [probe, viaLink]) utimesSync(file, old / 1000, old / 1000);
-    // The sweep needs an explicit path check. Ordinary writers should still
-    // be able to use SQLite when an OS metadata query hits a sharing violation.
-    const stateRoot = isolation.isolatedStateDirectory;
-    const physicalStateRoot = realpathSync.native(stateRoot);
-    const alias = path.join(root, "State Alias");
-    symlinkSync(physicalStateRoot, alias, process.platform === "win32" ? "junction" : "dir");
+    // The lock is derived from the physical vault, independent of the server's
+    // state directory. A failure to verify the one lock must block writers.
+    const physicalParent = path.dirname(realpathSync.native(vault));
+    const alias = path.join(root, "Vault Alias");
+    symlinkSync(vault, alias, process.platform === "win32" ? "junction" : "dir");
     // On Windows the JS resolver can retain a short-path spelling that the
     // native resolver expands. Simulate the split on both test platforms.
     const originalRealpath = fs.realpathSync;
     fs.realpathSync = Object.assign(filename =>
-      path.relative(stateRoot, String(filename)) === "" ? alias : originalRealpath(filename),
+      path.relative(vault, String(filename)) === "" ? alias : originalRealpath(filename),
     { native: originalRealpath.native });
     syncBuiltinESMExports();
     let lockDirectory;
     try {
       lockDirectory = filesystemLockDirectory(vault, binding);
-      const relative = path.relative(physicalStateRoot, lockDirectory);
-      assert.ok(!path.isAbsolute(relative) && !relative.startsWith(".."), "The lock is below the physical state directory");
+      assert.equal(path.dirname(lockDirectory), physicalParent, "The lock is beside the physical vault");
     } finally {
       fs.realpathSync = originalRealpath;
       syncBuiltinESMExports();
@@ -135,7 +133,7 @@ async function testSweep() {
     };
     syncBuiltinESMExports();
     try {
-      assert.equal(await locks.run(filesystemPathLock("Locked.md"), async () => "acquired"), "acquired");
+      await assert.rejects(locks.run(filesystemPathLock("Locked.md"), async () => assert.fail("Unverified lock")), { code: "EPERM" });
       await assert.rejects(locks.tryRun(filesystemPathLock("Locked.md"), async () => assert.fail("Unverified lock")), { code: "EPERM" });
     } finally {
       fs.lstatSync = originalLstat;
@@ -152,12 +150,14 @@ async function testSweep() {
     holder = fork(new URL(import.meta.url), ["hold", vault, "Locked.md"], { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
     const [ready] = await once(holder, "message");
     assert.equal(ready, "ready");
-    assert.deepEqual(call("--apply", preview.planDigest), { mode: "apply", removed: 1, skipped: 1, skipReasons: { lock_busy: 1 } });
+    assert.deepEqual(call("--apply", preview.planDigest), { mode: "apply", removed: 0, skipped: 2, skipReasons: { lock_busy: 2 } });
     const released = once(holder, "exit");
     holder.send("release");
     assert.deepEqual(await released, [0, null]);
     assert.equal(existsSync(locked.witness), true);
+    assert.equal(existsSync(probe), true, "A held vault lock also protects unrelated probes");
     assert.equal(rowStatus(locked.id), "committed");
+    rmSync(probe);
 
     const beforeCrash = call("--dry-run");
     const child = fork(new URL(import.meta.url), ["interrupt", vault, journalPath, beforeCrash.planDigest],

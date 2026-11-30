@@ -8,7 +8,7 @@ import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
 import { normalizeVaultPathIdentity, uniqueVaultDiskName } from "../vaultPathIdentity.js";
-import { vaultIdentity } from "./headlessWriteAuthority.js";
+import { vaultIdentity } from "./filesystemVaultIdentity.js";
 
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 export const foldedPath = (value: string) => normalizeVaultPathIdentity(value).toLowerCase();

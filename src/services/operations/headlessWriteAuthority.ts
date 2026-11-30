@@ -1,24 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { lstatSync, mkdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { HEADLESS_VAULT_LOCK_BUSY, operationDigest } from "./contract.js";
+import { vaultIdentity } from "./filesystemVaultIdentity.js";
+export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
 
-export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
-
-// NTFS may preserve a replaced entry's creation time (file name tunneling).
-export const filesystemIdentity = (stat: BigIntStats) => process.platform === "win32"
-  ? `${stat.dev}:${stat.ino}` : `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-
-export function vaultIdentity(root: string) {
-  return operationDigest({ backend: FILESYSTEM_AUTHORITY,
-    root: process.platform === "win32" ? root.toLowerCase() : root,
-    identity: filesystemIdentity(statSync(root, { bigint: true })) });
-}
 
 /** Resolve existing ancestors before creating state so a configured junction
  * or symlink cannot place the journal (including before images) in the vault. */
