@@ -575,6 +575,8 @@ async function integration() {
     OBSIDIAN_ENABLE_CACHE: "true",
     OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(privateDirectory, "cache.sqlite"),
     OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(privateDirectory, "heartbeat.json"),
+    OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "180",
+    OBSIDIAN_SYNC_CURRENT_SECONDS: "180",
     MCP_TRANSPORT_TYPE: "stdio",
     MCP_WRITE_MODE: "full",
     MCP_VAULT_INSTRUCTIONS: "enforce",
@@ -705,6 +707,50 @@ async function integration() {
     assert.equal(syncStatus.outcome, "failed");
     assert.equal(syncStatus.postflight.reason, "upstream_sync_write_blocked");
     assert.equal(await read(raced), initial);
+    await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
+
+    // The last pull remains valid evidence for reads but is too old for writes.
+    // Text, frontmatter and creation use the same guarded mode as the server bench.
+    const newPath = "SyncBlockedCreate.md";
+    const writeCases = [
+      [guarded, "text_patch", patch(raced, "lagging-text")],
+      [guarded, "frontmatter_patch", { path: raced, idempotencyKey: "lagging-frontmatter",
+        operations: [{ op: "set", key: "label", value: "changed" }] }],
+      [guarded, "note_create", { path: newPath, idempotencyKey: "lagging-create", content: "New note.\n" }],
+      [first, "note_replace", { path: raced, idempotencyKey: "lagging-replace", nextContent: published }],
+    ];
+    const sealed = [];
+    for (const [client, family, input] of writeCases) {
+      sealed.push(await call(client, family + "_plan", input));
+    }
+    const ageHeartbeat = async seconds => {
+      await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE, Date.now() - seconds * 1000);
+      const status = await guarded.callTool({ name: "obsidian_runtime_status", arguments: {} });
+      const sync = JSON.parse(status.content[0].text).headlessRead;
+      assert.equal(sync.upstreamSync, "lagging");
+      assert.ok(sync.lagSecondsUpperBound >= seconds);
+    };
+    const expectSyncRefusal = receipt => {
+      assert.equal(receipt.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(receipt.error.details.reasonCode, "upstream_sync_write_blocked");
+    };
+    await ageHeartbeat(212);
+    for (const [index, [client, family, input]] of writeCases.entries()) {
+      expectSyncRefusal(await call(client, family + "_apply",
+        { planRef: sealed[index].planRef, idempotencyKey: input.idempotencyKey }, true));
+      const status = await call(client, family + "_status", { planRef: sealed[index].planRef });
+      assert.equal(status.outcome, "failed", family);
+      assert.equal(status.reasonCode ?? status.postflight?.reason, "upstream_sync_write_blocked", family);
+    }
+    assert.equal(await read(raced), initial);
+    await assert.rejects(read(newPath), { code: "ENOENT" });
+
+    await ageHeartbeat(181);
+    for (const [client, family, input] of writeCases) {
+      expectSyncRefusal(await call(client, family + "_plan", { ...input, idempotencyKey: input.idempotencyKey + "-plan" }, true));
+    }
+    assert.equal(await read(raced), initial);
+    await assert.rejects(read(newPath), { code: "ENOENT" });
     await syntheticSyncHeartbeat(vault, env.OBSIDIAN_SYNC_HEARTBEAT_FILE);
 
     // Both plans read the same BOM+CRLF snapshot, then two independent

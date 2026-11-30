@@ -242,6 +242,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   async seal(relative: string, proposed: string, source: AtomicWriteReadResponse, requireAtomicExchange = false, previewOnly = false) {
+    await this.requireFreshSync();
     const policy = await this.policy();
     const snapshot = await this.snapshot(relative);
     if (snapshot.sha256 !== source.sha256) throw conflict("The note changed during plan preparation.");
@@ -306,7 +307,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   private async withWriteLock<T>(plan: ObsidianNoteReplacePlan, write: () => Promise<T>): Promise<T> {
     try {
       return await this.locks.run(this.pathLock(plan.path), async () => {
-        await assertHeadlessSyncWriteAllowed(this.context, this.root);
+        await this.requireFreshSync();
         return write();
       });
     }
@@ -847,6 +848,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
   }
 
   async sealCreate(relative: string, content: string) {
+    await this.requireFreshSync();
     const policy = await this.policy();
     const keys = Object.keys(load(frontmatterEnvelope(content)?.yaml ?? "") ?? {}).map(normalizeDateKey);
     if (policy.keys.some(key => keys.includes(normalizeDateKey(key)))) {

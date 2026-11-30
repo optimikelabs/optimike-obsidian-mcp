@@ -9,6 +9,14 @@ par identifiant du coffre distant. Réutiliser un HOME pour un autre dossier
 local peut reprendre cet état et annoncer une réussite trompeuse.
 Un reçu v2 peut renseigner la lecture. Seul un reçu v3 lié autorise l’écriture.
 
+Les patches du corps ou du frontmatter, le remplacement et la création de
+note, ainsi qu’Operon vérifient le reçu avant de sceller l’intention, puis
+de nouveau sous le verrou du coffre avant l’écriture. Un nouveau plan
+refusé ne fournit aucune référence. Si le reçu expire entre le plan et
+l’application, l’opération échoue avec `upstream_sync_write_blocked` avant
+toute écriture. Relancez Sync et utilisez une nouvelle clé d’idempotence
+pour soumettre un nouveau plan. La consultation du statut reste disponible.
+
 Utilisez `OPTIMIKE_VAULT_TIMEZONE` pour Markdown et Operon. L’ancienne
 variable `OPERON_TIMEZONE` fournit encore le fuseau avec un avertissement.
 En cas de désaccord, l’opération renvoie `vault_timezone_conflict`.

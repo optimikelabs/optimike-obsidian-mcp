@@ -10,6 +10,13 @@ reuse the old state and report a misleading success. A version 2 heartbeat
 can still describe read freshness. Only bound version 3 evidence authorizes
 a write.
 
+Text patches, frontmatter patches, note replacement, note creation and Operon
+check the receipt before sealing intent and again before the disk effect under
+the vault lock. A refused new plan publishes no plan reference. If Sync ages out
+after planning, apply reports `upstream_sync_write_blocked` and settles the
+attempt as failed before writing. Refresh Sync and use a new idempotency key
+to submit a new plan. Status remains available while Sync is stale.
+
 Use `OPTIMIKE_VAULT_TIMEZONE` for both Markdown and Operon. The old
 `OPERON_TIMEZONE` can still supply the zone with a deprecation warning.
 Different configured zones refuse the operation with `vault_timezone_conflict`.
