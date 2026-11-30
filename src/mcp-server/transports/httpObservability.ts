@@ -12,7 +12,9 @@ import {
 } from "./httpProtection.js";
 import { httpErrorHandler } from "./httpErrorHandler.js";
 import { getHttpRequestState } from "./httpRequestState.js";
-import { readUpstreamSync, type UpstreamSyncEvidence } from "../../services/upstreamSyncEvidence.js";
+import { assertHeadlessSyncWriteAllowed, readUpstreamSync, unknownUpstreamSync, type UpstreamSyncEvidence } from "../../services/upstreamSyncEvidence.js";
+import type { AtomicWriteStatusResponse } from "../../services/obsidianRestAPI/types.js";
+import { McpError } from "../../types-global/errors.js";
 import { externalSemanticGenerationConfigured } from "../../services/externalSemanticGeneration.js";
 import { readSemanticIndexStatus } from "../../services/semanticIndexStatus.js";
 
@@ -59,6 +61,7 @@ export type HealthSnapshot = {
     filesystemReads: boolean;
     cacheReads: boolean;
     mutations: boolean;
+    mutationsReason?: HeadlessMutationRefusal;
     temporarilyUnavailable: string[];
   };
   reasons: string[];
@@ -92,7 +95,19 @@ export type LiveApiObservation = {
   observedAt?: number | string | Date;
 };
 
+type HeadlessMutationRefusal =
+  | "runtime_readonly"
+  | "write_policy_readonly"
+  | "vault_unavailable"
+  | "write_backend_unavailable"
+  | "date_policy_unavailable"
+  | "sync_evidence_unavailable"
+  | "sync_stale"
+  | "sync_stalled"
+  | "sync_error";
+
 type HealthOptions = {
+  getFilesystemWriteStatus?: () => Promise<AtomicWriteStatusResponse>;
   vaultCacheService?: VaultCacheService;
   getLiveApiObservation?: () => LiveApiObservation;
   getSessionStats?: () => HttpSessionStats;
@@ -414,10 +429,12 @@ export function buildHealthSnapshot(
   }
 
   const liveRequired = !headless;
-  const mutationCapable =
-    writeMode !== "readonly" &&
-    liveObserved &&
-    !runtimeMode.includes("readonly");
+  const mutationsReason = !headless ? undefined
+    : runtimeMode === "headless-readonly" ? "runtime_readonly"
+    : writeMode === "readonly" ? "write_policy_readonly"
+    : !vaultAvailable ? "vault_unavailable"
+    : "write_backend_unavailable";
+  const mutationCapable = !headless && writeMode !== "readonly" && liveObserved;
   const unavailable: string[] = [];
   if (!liveObserved) unavailable.push("live-obsidian-reads");
   if (!filesystemReads) unavailable.push("filesystem-reads");
@@ -455,7 +472,7 @@ export function buildHealthSnapshot(
       ...(headless ? {
         readSource: "filesystem",
         freshnessScope: "local-cache",
-        upstreamSync: "unknown",
+        ...unknownUpstreamSync,
       } : {}),
     },
     dependencies: {
@@ -499,6 +516,7 @@ export function buildHealthSnapshot(
       filesystemReads,
       cacheReads: cacheReady,
       mutations: mutationCapable,
+      ...(mutationsReason && { mutationsReason }),
       temporarilyUnavailable: unavailable,
     },
     reasons,
@@ -560,6 +578,32 @@ export function wrapResponseForCompletion(
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+async function observeHeadlessMutationRefusal(
+  status: NonNullable<HealthOptions["getFilesystemWriteStatus"]>,
+): Promise<HeadlessMutationRefusal | undefined> {
+  try {
+    if (!(await status()).backend?.writeEnabled) return "write_backend_unavailable";
+  } catch (error) {
+    return error instanceof McpError && error.details?.reasonCode === "headless_date_policy_unavailable"
+      ? "date_policy_unavailable" : "write_backend_unavailable";
+  }
+  try {
+    await assertHeadlessSyncWriteAllowed(requestContextService.createRequestContext({
+      operation: "httpHeadlessMutationReadiness",
+    }));
+  } catch (error) {
+    if (!(error instanceof McpError) || error.details?.reasonCode !== "upstream_sync_write_blocked") {
+      return "write_backend_unavailable";
+    }
+    switch (error.details.syncWriteRefusal) {
+      case "pull_too_old": return "sync_stale";
+      case "stalled": return "sync_stalled";
+      case "error": return "sync_error";
+      default: return "sync_evidence_unavailable";
+    }
+  }
 }
 
 export function createHttpObservability(options: HealthOptions = {}) {
@@ -653,7 +697,25 @@ export function createHttpObservability(options: HealthOptions = {}) {
   const observedSnapshot = async () => {
     const snapshot = healthSnapshot();
     if (snapshot.runtimeMode.startsWith("headless-")) {
-      Object.assign(snapshot.provenance, await readUpstreamSync());
+      const { capabilities } = snapshot;
+      const probe = capabilities.mutationsReason === "write_backend_unavailable"
+        ? options.getFilesystemWriteStatus : undefined;
+      const [sync, refusal] = await Promise.all([
+        readUpstreamSync(),
+        probe && observeHeadlessMutationRefusal(probe),
+      ]);
+      Object.assign(snapshot.provenance, sync);
+      if (probe) {
+        if (refusal) {
+          capabilities.mutationsReason = refusal;
+        } else {
+          capabilities.mutations = true;
+          delete capabilities.mutationsReason;
+          capabilities.temporarilyUnavailable = capabilities.temporarilyUnavailable.filter(
+            capability => capability !== "mutations",
+          );
+        }
+      }
     }
     return snapshot;
   };

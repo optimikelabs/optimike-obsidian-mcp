@@ -69,6 +69,7 @@ import {
   HTTP_OBSERVABILITY_STALE_AFTER_MS,
   type LiveApiObservation,
 } from "./httpObservability.js";
+import type { AtomicWriteStatusResponse } from "../../services/obsidianRestAPI/types.js";
 import {
   httpErrorHandler,
   InvalidHttpSessionError,
@@ -685,6 +686,7 @@ export async function startHttpTransport(
   parentContext: RequestContext,
   _obsidianService?: ObsidianRestApiService,
   _vaultCacheService?: VaultCacheService,
+  getFilesystemWriteStatus?: () => Promise<AtomicWriteStatusResponse>,
 ): Promise<ServerType> {
   const protocolMode = mcpProtocolMode();
   const modern =
@@ -718,6 +720,7 @@ export async function startHttpTransport(
   const liveApiProbe = createLiveApiProbe(_obsidianService);
   const observability = createHttpObservability({
     vaultCacheService: _vaultCacheService,
+    getFilesystemWriteStatus,
     getLiveApiObservation: liveApiProbe.getObservation,
     writeMode: config.mcpWriteMode,
     getSessionStats: () => ({

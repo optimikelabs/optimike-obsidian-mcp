@@ -236,7 +236,15 @@ try {
         else assert.match(health.timeZoneWarning, /server's time zone/u);
         if (!timeZone && processTimeZone) assert.equal(health.timeZone, "UTC");
         if (mode !== "headless-readonly") return;
-        const read = (name, args, allowError) => callOperon(fs, "operon_" + name, args, allowError);
+        const read = async (name, args, allowError) => {
+          const payload = await callOperon(fs, "operon_" + name, args, allowError);
+          assert.ok(payload.provenance?.source, name);
+          assert.equal(payload.provenance.upstreamSync, "unknown", name);
+          assert.equal(payload.provenance.lastSuccessfulPullAt, null, name);
+          assert.equal(payload.provenance.lagSecondsUpperBound, null, name);
+          assert.equal(payload.provenance.evidenceSource, null, name);
+          return payload;
+        };
         const config = await read("get_configuration");
         assert.equal(config.configuration.creation.fileTasksFolder, "_Operon");
         assert.deepEqual(config.configuration.keys.slice(0, 7), virtualMappings);

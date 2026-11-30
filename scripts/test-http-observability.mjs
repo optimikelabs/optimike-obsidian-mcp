@@ -7,6 +7,7 @@ process.env.OBSIDIAN_RUNTIME_MODE ??= "headless-readonly";
 process.env.OBSIDIAN_VAULT ??= process.cwd();
 const {
   buildHealthSnapshot,
+  createHttpObservability,
   sanitizeExternalCorrelationId,
   sanitizeLoggedOperationName,
   wrapResponseForCompletion,
@@ -359,6 +360,26 @@ assert.equal(headlessWithRestSnapshot.provenance.freshnessScope, "local-cache");
 assert.equal(headlessWithRestSnapshot.provenance.upstreamSync, "unknown");
 assert.equal(headlessWithRestSnapshot.capabilities.liveObsidianReads, false);
 assert.equal(headlessWithRestSnapshot.capabilities.mutations, false);
+
+for (const [configuredPath, reason, status] of [
+  [vaultPath, "write_backend_unavailable", 200],
+  [missingVault, "vault_unavailable", 503],
+]) {
+  const app = new Hono();
+  const { readinessHandler } = createHttpObservability({
+    now: () => now,
+    runtimeMode: "headless-guarded",
+    vaultPath: configuredPath,
+    writeMode: "guarded",
+    vaultCacheService: cache({ status: "ready", refreshSource: "filesystem" }),
+  });
+  app.get("/readyz", readinessHandler);
+  const response = await app.request("/readyz");
+  assert.equal(response.status, status);
+  const { capabilities } = await response.json();
+  assert.equal(capabilities.mutations, false);
+  assert.equal(capabilities.mutationsReason, reason);
+}
 
 const degradedCache = buildHealthSnapshot({
   now: () => now,

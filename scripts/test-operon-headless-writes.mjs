@@ -145,6 +145,12 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
 async function tool(client, name, args = {}) {
   const result = await client.callTool({ name, arguments: args });
   const payload = JSON.parse(result.content[0].text);
+  const provenance = payload.provenance;
+  assert.ok(provenance?.source, name);
+  assert.equal(provenance.upstreamSync, "unknown", name);
+  for (const key of ["lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"]) {
+    assert.equal(provenance[key], null, `${name} ${key}`);
+  }
   return { error: Boolean(result.isError), payload, code: payload.error?.code, reason: payload.error?.details?.reasonCode };
 }
 

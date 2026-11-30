@@ -1434,6 +1434,8 @@ async function startTransport(
       context,
       obsidianService,
       vaultCacheService,
+      governedNoteReplaceRuntime?.isFilesystem
+        ? () => governedNoteReplaceRuntime.filesystemStatus() : undefined,
     );
     return httpServerInstance; // Return the http.Server instance.
   }

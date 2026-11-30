@@ -604,6 +604,11 @@ async function integration() {
     const payload = JSON.parse(result.content[0].text);
     assert.equal(Boolean(result.isError), error, `${name}: ${JSON.stringify(payload)}`);
     if (!error) assert.equal(payload.backend?.kind, "headless-filesystem", name);
+    const fromJournal = name.endsWith("_status") || name === "list_pending_operations";
+    assert.deepEqual(payload.provenance, {
+      source: error ? "unknown" : fromJournal ? "operation-journal" : "filesystem",
+      upstreamSync: "unknown", lastSuccessfulPullAt: null, lagSecondsUpperBound: null, evidenceSource: null,
+    }, name);
     return payload;
   }
   const read = relative => readFile(path.join(vault, relative), "utf8");

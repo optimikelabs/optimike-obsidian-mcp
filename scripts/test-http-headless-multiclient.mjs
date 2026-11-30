@@ -308,7 +308,7 @@ async function waitForEndpoint(url, expectedStatus, child, timeoutMs = 30_000) {
   );
 }
 
-async function startBackend(sandbox, vaultPath) {
+async function startBackend(sandbox, vaultPath, overrides = {}) {
   const port = await unusedPort();
   const logDir = path.join(
     process.cwd(),
@@ -355,6 +355,7 @@ async function startBackend(sandbox, vaultPath) {
       MCP_HTTP_MAX_QUEUED: "8",
       MCP_HTTP_MAX_QUEUED_PER_IDENTITY: "4",
       MCP_OBSERVABILITY_STALE_AFTER_MS: "60000",
+      ...overrides,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -694,6 +695,40 @@ try {
   });
   assertToolIncludes(baseQuery, "Projects/Pilot.md", "Bases query");
 
+  for (const [tool, result] of [
+    ["bases_query", baseQuery], ["bases_list", bases], ["bases_get_schema", schema],
+    ["list_all_tasks", tasks], ["query_tasks", queriedTasks],
+  ]) {
+    const { provenance } = JSON.parse(toolText(result));
+    assert.equal(provenance?.source, "filesystem", tool);
+    assert.equal(provenance.upstreamSync, "current", tool);
+    assert.equal(provenance.lastSuccessfulPullAt, pullAt);
+    assert.equal(provenance.evidenceSource, "heartbeat-file");
+    assert.ok(Number.isInteger(provenance.lagSecondsUpperBound));
+  }
+  assert.equal(JSON.parse(toolText(baseQuery)).source, "local-fallback");
+  const nativeView = await callTool(clientB, backend.baseUrl, "bases_query", {
+    base_id: "Pilot.base", view: "Pilot",
+  });
+  assert.equal(nativeView.result?.isError, true);
+  const refused = JSON.parse(toolText(nativeView));
+  assert.equal(refused.error.details.reasonCode, "base_query_requires_obsidian");
+  assert.equal(refused.provenance.lastSuccessfulPullAt, pullAt);
+
+  const markdownTasks = await callTool(clientA, backend.baseUrl, "list_all_tasks", {
+    path: "/", responseFormat: "markdown",
+  });
+  assertToolIncludes(markdownTasks, "Verify concurrent agents", "Markdown tasks");
+  assert.equal(markdownTasks.result._meta["optimike/provenance"].lastSuccessfulPullAt, pullAt);
+
+  const semantic = await callTool(clientB, backend.baseUrl, "smart_semantic_search", {
+    query: "multiclient-headless-proof", hybrid: true,
+  });
+  assert.equal(semantic.result?.isError, false, toolText(semantic));
+  const semanticPayload = JSON.parse(toolText(semantic));
+  assert.equal(semanticPayload.provenance.mode, "lexical");
+  assert.equal(semanticPayload.provenance.lastSuccessfulPullAt, pullAt);
+
   await proveConcurrentClients(backend.baseUrl, clientA, clientB, monitorToken);
 
   assert.equal(
@@ -701,6 +736,90 @@ try {
     vaultHashBefore,
     "headless-readonly pilot changed the disposable vault",
   );
+  assert.equal(readinessBody.capabilities.mutationsReason, "runtime_readonly");
+  const guardedOverrides = {
+    OBSIDIAN_RUNTIME_MODE: "headless-guarded",
+    MCP_WRITE_MODE: "guarded",
+    OBSIDIAN_SYNC_CURRENT_SECONDS: "180",
+    OBSIDIAN_SYNC_STALL_SECONDS: "60",
+    OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "20",
+    TZ: "UTC",
+    OPTIMIKE_VAULT_TIMEZONE: "UTC",
+  };
+  const guardedSandbox = path.join(sandbox, "guarded");
+  const heartbeat = path.join(guardedSandbox, "sync-heartbeat.json");
+  const guarded = await startBackend(guardedSandbox, vaultPath, guardedOverrides);
+  const probe = async (instance, reason) => {
+    const readiness = await fetch(new URL("/readyz", instance.baseUrl));
+    assert.equal(readiness.status, 200);
+    for (const { capabilities, dependencies } of [await readiness.json(), await status(instance.baseUrl, monitorToken)]) {
+      assert.equal(dependencies.obsidianDesktop.required, false);
+      assert.equal(dependencies.obsidianDesktop.available, false);
+      assert.equal(capabilities.mutations, reason === undefined);
+      assert.equal(capabilities.mutationsReason, reason);
+      assert.equal(capabilities.temporarilyUnavailable.includes("mutations"), reason !== undefined);
+    }
+  };
+  try {
+    await probe(guarded, "date_policy_unavailable");
+    const fdm = path.join(vaultPath, ".obsidian", "plugins", "frontmatter-date-manager");
+    await mkdir(fdm, { recursive: true });
+    await writeFile(path.join(vaultPath, ".obsidian", "community-plugins.json"), '["frontmatter-date-manager"]');
+    await writeFile(path.join(fdm, "data.json"), JSON.stringify({
+      enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at",
+      headerUpdated: "updated_at", dateFormat: "yyyy-MM-dd'T'HH:mm:ss",
+      filterRules: "", timezone: "UTC",
+    }));
+    await probe(guarded, "sync_evidence_unavailable");
+    const vaultBinding = await syncVaultBinding(vaultPath);
+    const receipt = async (age, state = "ok", heartbeatAge = 0) => {
+      const now = Date.now();
+      const at = (seconds) => new Date(now - seconds * 1000).toISOString();
+      const pull = at(age);
+      await writeFile(heartbeat, JSON.stringify({
+        version: 2, vaultBinding, heartbeatAt: at(heartbeatAge), state,
+        lastSuccessfulPull: { startedAt: pull, completedAt: pull },
+      }));
+    };
+    // This pull is still "current" for reads but too old for writes.
+    await receipt(40);
+    await probe(guarded, "sync_stale");
+    await receipt(75, "ok", 70);
+    await probe(guarded, "sync_stalled");
+    await receipt(1, "error");
+    await probe(guarded, "sync_error");
+    await receipt(1);
+    await probe(guarded);
+    const writer = await initializeClient(guarded.baseUrl, tokenA, "headless-write-readiness", 3);
+    const relative = "Readiness-write.md";
+    const idempotencyKey = "readiness-write";
+    const planned = await callTool(writer, guarded.baseUrl, "obsidian_note_create_plan", {
+      path: relative, content: "Synthetic write readiness.\n", idempotencyKey,
+    });
+    assert.equal(planned.result?.isError, false, toolText(planned));
+    const { planRef } = JSON.parse(toolText(planned));
+    const applied = await callTool(writer, guarded.baseUrl, "obsidian_note_create_apply", { planRef, idempotencyKey });
+    assert.equal(applied.result?.isError, false, toolText(applied));
+    const write = JSON.parse(toolText(applied));
+    assert.equal(write.outcome, "committed");
+    assert.equal(write.postflight.status ?? write.postflight, "verified");
+    assert.equal(write.provenance.upstreamSync, "current");
+    assert.equal(write.provenance.evidenceSource, "heartbeat-file");
+    assert.match(await readFile(path.join(vaultPath, relative), "utf8"), /Synthetic write readiness/u);
+    await writeFile(path.join(fdm, "data.json"), "{}");
+    await probe(guarded, "date_policy_unavailable");
+  } finally {
+    await stopBackend(guarded);
+  }
+  const readOnlyGuarded = await startBackend(path.join(sandbox, "guarded-readonly"), vaultPath, {
+    ...guardedOverrides, MCP_WRITE_MODE: "readonly",
+  });
+  try {
+    await probe(readOnlyGuarded, "write_policy_readonly");
+  } finally {
+    await stopBackend(readOnlyGuarded);
+  }
+
   const allLogs = await readAllLogs(backend.logDir);
   const completionLogs = allLogs
     .split(/\r?\n/u)
