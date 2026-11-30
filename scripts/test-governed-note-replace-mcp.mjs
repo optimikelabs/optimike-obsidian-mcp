@@ -1398,7 +1398,7 @@ try {
     for (const strict of [true, false]) {
       const result = await call(session, "obsidian_note_replace_plan", {
         path: FIXTURE_PATH,
-        nextContent: read.payload.content.replace("before", "après"),
+        nextContent: INITIAL_CONTENT.replace("before", "après"),
         idempotencyKey: "old-bridge-" + strict,
         ...(strict ? { expectedBeforeSha256: read.payload.sha256 } : {}),
       }, true);
