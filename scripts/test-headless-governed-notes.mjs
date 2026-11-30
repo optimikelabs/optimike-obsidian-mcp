@@ -5,7 +5,7 @@ import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
-import fsp, { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import fsp, { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -640,12 +640,15 @@ async function integration() {
     const journals = (await readdir(journalDirectory)).filter(name => /^[a-f0-9]{64}\.sqlite$/u.test(name));
     assert.equal(journals.length, 1, "Both headless modes share one default journal on this vault");
     const state = path.join(journalDirectory, journals[0]);
-    const inject = async (mode, planRef, key, exit = 0) => {
-      const worker = fork(new URL(import.meta.url), [mode, vault, state, planRef, key],
+    const inject = async (mode, planRef, key, exit = 0, journalPath = state) => {
+      const worker = fork(new URL(import.meta.url), [mode, vault, journalPath, planRef, key],
         { env: { ...env, OBSIDIAN_RUNTIME_MODE: "headless-filesystem" }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
       assert.deepEqual(await once(worker, "exit"), [exit, null], mode);
     };
-    await inject("probe-failure-cleanup", "unused", "unused");
+    // A second process may reach the same journal through an alias, as on macOS with /var.
+    const journalAlias = path.join(root, "journal-alias");
+    await symlink(journalDirectory, journalAlias, process.platform === "win32" ? "junction" : "dir");
+    await inject("probe-failure-cleanup", "unused", "unused", 0, path.join(journalAlias, journals[0]));
     for (const client of [guarded, first]) {
       const tools = (await client.listTools()).tools.map(tool => tool.name);
       for (const hidden of ["obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_update_note", "obsidian_manage_tags", "obsidian_batch_frontmatter", "bases_upsert_rows"]) {

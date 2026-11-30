@@ -11,21 +11,22 @@ export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./files
 
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
+function resolveStatePath(target: string): string {
+  try { return realpathSync.native(target); } catch (error) {
+    if (!absent(error) || path.dirname(target) === target) throw error;
+    try { lstatSync(target); } catch (missing) {
+      if (absent(missing)) return path.join(resolveStatePath(path.dirname(target)), path.basename(target));
+      throw missing;
+    }
+    throw new Error("A headless journal path contains an unresolved link.");
+  }
+}
+
 /** Resolve existing ancestors before creating state so a configured junction
  * or symlink cannot place the journal (including before images) in the vault. */
 export function filesystemJournalPath(vaultRoot: string, candidate: string, fallback?: string): string {
   const root = realpathSync.native(vaultRoot);
-  const resolve = (target: string): string => {
-    try { return realpathSync.native(target); } catch (error) {
-      if (!absent(error) || path.dirname(target) === target) throw error;
-      try { lstatSync(target); } catch (missing) {
-        if (absent(missing)) return path.join(resolve(path.dirname(target)), path.basename(target));
-        throw missing;
-      }
-      throw new Error("A headless journal path contains an unresolved link.");
-    }
-  };
-  const resolved = resolve(path.resolve(candidate));
+  const resolved = resolveStatePath(path.resolve(candidate));
   const relative = path.relative(root, resolved);
   if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) return resolved;
   if (fallback) return filesystemJournalPath(vaultRoot, fallback);
@@ -55,14 +56,19 @@ const held = new AsyncLocalStorage<Map<string, { active: boolean; journal?: stri
  * from the journal so durable journal commits can run while the lock is held. */
 export class VaultWriteLock {
   private readonly filename: string;
+  private readonly journal?: string;
 
-  constructor(private readonly directory: string, private readonly journal?: string) {
+  constructor(private readonly directory: string, journal?: string) {
+    if (journal) {
+      const canonicalJournal = resolveStatePath(path.resolve(journal));
+      this.journal = process.platform === "win32" ? canonicalJournal.toLowerCase() : canonicalJournal;
+    }
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.filename = path.join(directory, "vault.sqlite");
   }
 
   async run<T>(work: () => Promise<T>, waitMs = 15_000): Promise<T> {
-    const journal = process.platform === "win32" ? this.journal?.toLowerCase() : this.journal;
+    const journal = this.journal;
     const inherited = held.getStore()?.get(this.filename);
     const mismatch = () => new McpError(BaseErrorCode.CONFLICT, "The vault already uses another write journal.",
       { reasonCode: "headless_vault_journal_mismatch" });
