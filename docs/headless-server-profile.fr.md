@@ -128,6 +128,25 @@ SQLite. Un fichier peut changer entre sa lecture et la fin du scan. Les
 fichiers peuvent être observés à des moments différents. Cette fenêtre
 décrit uniquement le déroulement du scan.
 
+Pour `obsidian_read_note`, le JSON et le Markdown avec `includeStat: true`
+incluent `statProvenance` à côté des statistiques formatées `stats`.
+En JSON, `content.stat` donne la taille en octets et les dates du fichier
+local en millisecondes Unix. `ctime` apparaît quand la date de naissance
+locale est identifiable. `mtime` et `size` sont toujours présents.
+`desktopFileTimesVerified: false` indique que le serveur ne peut pas
+confirmer que les dates correspondent au coffre Desktop source, même après
+une synchronisation réussie.
+
+Avec une configuration Frontmatter Date Manager prise en charge et le fuseau
+`OPTIMIKE_VAULT_TIMEZONE` correspondant, chaque propriété de date gérée et
+valide prime pour la date formatée correspondante. La provenance nomme la
+propriété (`source: "frontmatter"`). Sinon, la source est
+`"local-filesystem"`, ou `"unavailable"` avec `"N/A"` si la date de
+naissance est indisponible. Les chiffres de `content.stat` décrivent
+toujours le fichier. Le JSON headless lit les propriétés et les tags dans
+le Markdown et omet les listes de liens natives de Local REST. Les
+métadonnées de liens sont accessibles via `obsidian_note_links`.
+
 ## Preuve de synchronisation amont
 
 Le statut runtime, la provenance des lectures et les deux endpoints HTTP

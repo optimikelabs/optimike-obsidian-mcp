@@ -1,11 +1,13 @@
+import { lstat, readFile } from "node:fs/promises";
 import { posix } from "node:path";
+import { format } from "date-fns/format";
 import { JSON_SCHEMA, load } from "js-yaml";
 import picomatch from "picomatch/posix.js";
 import { z } from "zod/v3";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { compileFrontmatterPatch, nativeFrontmatterPatchKeys, type FrontmatterPatchOperation } from "../frontmatterPatchCompiler.js";
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
-import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 
 const property = z.string().max(128)
@@ -96,6 +98,49 @@ export async function readFilesystemDatePolicy(readConfig: (path: string, option
 }
 
 export type FilesystemDatePolicy = Awaited<ReturnType<typeof readFilesystemDatePolicy>>;
+
+/** Read date properties only under the same supported vault policy as writes. */
+export async function readManagedFilesystemNoteDates(
+  root: string,
+  path: string,
+  content: string,
+  frontmatter: Record<string, unknown>,
+) {
+  let policy: FilesystemDatePolicy;
+  try {
+    policy = await readFilesystemDatePolicy(async (relative, optional) => {
+      try {
+        const target = await resolveUniqueVaultDiskPath(root, relative);
+        const stat = await lstat(target);
+        if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid date configuration file.");
+        return await readFile(target, "utf8");
+      } catch (error) {
+        if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    });
+    if (!managedNote(policy, path, content)) return {};
+  } catch {
+    return {};
+  }
+
+  const dateProperty = (key: string) => {
+    const entries = Object.entries(frontmatter).filter(([name]) => normalizeDateKey(name) === normalizeDateKey(key));
+    if (entries.length !== 1) return undefined;
+    const [property, value] = entries[0];
+    if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?$/u.test(value)) return undefined;
+    const date = new Date(value);
+    // Reject invalid or normalized dates, including nonexistent local times.
+    if (!Number.isFinite(date.getTime()) || format(date, value.length === 16 ? "yyyy-MM-dd'T'HH:mm" : "yyyy-MM-dd'T'HH:mm:ss") !== value) {
+      return undefined;
+    }
+    return { property, epochMs: date.getTime() };
+  };
+  return {
+    creation: policy.fdm.enableCreateTime ? dateProperty(policy.fdm.headerCreated) : undefined,
+    modification: dateProperty(policy.fdm.headerUpdated),
+  };
+}
 
 function properties(content: string): Record<string, unknown> {
   return (load(frontmatterEnvelope(content)?.yaml ?? "", { schema: JSON_SCHEMA }) ?? {}) as Record<string, unknown>;

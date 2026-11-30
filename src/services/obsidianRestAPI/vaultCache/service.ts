@@ -39,7 +39,7 @@ import {
   type VaultPathCollision,
 } from "../../vaultPathIdentity.js";
 import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
-import type { FilesystemNoteLinksResponse } from "../types.js";
+import type { FilesystemNoteLinksResponse, LocalNoteStat } from "../types.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import { MarkdownLinkIndex } from "./markdownLinkIndex.js";
 import { extractIndexedLinkSource } from "./boundedLinkReferences.js";
@@ -73,10 +73,26 @@ type VisibleCacheIndexEntry = (CacheIndexEntry & { diskPath?: string; normalizat
   { path: string; normalizationCollision: VaultPathCollision };
 
 type FilesystemVersion = Pick<BigIntStats, "dev" | "ino" | "mtimeNs" | "ctimeNs" | "size">;
-type CacheRow = CacheIndexEntry & { content: string; filesystemVersion?: FilesystemVersion };
+type FilesystemReadVersion = FilesystemVersion & Pick<BigIntStats, "birthtimeNs">;
+type CacheRow = CacheIndexEntry & { content: string; filesystemVersion?: FilesystemReadVersion };
 type FileObservation = Pick<CacheIndexEntry, "mtime" | "size" | "hash">;
-type DirectFilesystemRead = Omit<CacheRow, "filesystemVersion"> & { observedAt: string };
-type VerifiedFilesystemRead = Omit<CacheRow, "filesystemVersion"> & { observedAt?: string };
+type VerifiedFilesystemRead = CacheEntry & {
+  path: string;
+  fileStat: LocalNoteStat;
+  observedAt?: string;
+};
+
+function filesystemReadStat(stat: FilesystemReadVersion): LocalNoteStat {
+  // On POSIX, ctime is the last inode change. libuv can also report it as
+  // birthtime on filesystems that do not expose a separate creation time.
+  const hasBirthtime = stat.birthtimeNs > 0n &&
+    (process.platform === "win32" || stat.birthtimeNs !== stat.ctimeNs);
+  return {
+    ...(hasBirthtime && { ctime: Math.round(Number(stat.birthtimeNs) / 1e6) }),
+    mtime: Math.round(Number(stat.mtimeNs) / 1e6),
+    size: Number(stat.size),
+  };
+}
 
 function sameFilesystemVersion(left: FilesystemVersion, right: FilesystemVersion): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size &&
@@ -206,7 +222,7 @@ export class VaultCacheService {
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
   private readonly db: DatabaseSync;
-  private readonly directFilesystemReads = new Set<Promise<DirectFilesystemRead | undefined>>();
+  private readonly directFilesystemReads = new Set<Promise<VerifiedFilesystemRead | undefined>>();
   // Null records that more than one version was directly observed.
   private readonly directFilesystemObservations = new Map<string, FileObservation | null>();
   private acceptingDirectFilesystemReads = false;
@@ -636,7 +652,7 @@ export class VaultCacheService {
   public async readExactFilesystemNote(
     filePath: string,
     context: RequestContext,
-  ): Promise<DirectFilesystemRead | undefined> {
+  ): Promise<VerifiedFilesystemRead | undefined> {
     if (
       !this.acceptingDirectFilesystemReads ||
       config.obsidianRuntimeMode !== "headless-readonly" ||
@@ -658,7 +674,7 @@ export class VaultCacheService {
     }
 
     const read = this.readExactFilesystemRow(root, normalized, context).then((row) => {
-      if (!row) return undefined;
+      if (!row?.filesystemVersion) return undefined;
       const { filesystemVersion, ...entry } = row;
       const { mtime, size, hash } = entry;
       const previous = this.directFilesystemObservations.get(normalized);
@@ -667,7 +683,7 @@ export class VaultCacheService {
       } else if (previous && !sameFileObservation(previous, row)) {
         this.directFilesystemObservations.set(normalized, null);
       }
-      return { ...entry, observedAt: new Date().toISOString() };
+      return { ...entry, fileStat: filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
     });
     this.directFilesystemReads.add(read);
     try {
@@ -739,7 +755,7 @@ export class VaultCacheService {
       if (!proof || !sameFilesystemVersion(proof.version, match.stat)) return undefined;
       const entry = this.getPhysicalEntry(match.path);
       if (entry?.hash === proof.hash) {
-        return { ...entry, path: match.path };
+        return { ...entry, path: match.path, fileStat: filesystemReadStat(match.stat) };
       }
       return undefined;
     };
@@ -768,7 +784,8 @@ export class VaultCacheService {
         if (priorPath && priorPath !== row.path) this.deleteRow(priorPath);
         this.upsertRow(row);
         const { filesystemVersion, ...entry } = row;
-        return { ...entry, observedAt: new Date().toISOString() };
+        if (!filesystemVersion) throw unavailable();
+        return { ...entry, fileStat: filesystemReadStat(filesystemVersion), observedAt: new Date().toISOString() };
       });
     };
     // Retry outside of the cache write queue and after closing any file handle.
@@ -1314,6 +1331,7 @@ export class VaultCacheService {
         content,
         filesystemVersion: {
           dev: after.dev, ino: after.ino, mtimeNs: after.mtimeNs, ctimeNs: after.ctimeNs, size: after.size,
+          birthtimeNs: after.birthtimeNs,
         },
       };
     }

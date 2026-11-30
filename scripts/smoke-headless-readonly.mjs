@@ -12,6 +12,7 @@ import {
   mkdir,
   readFile,
   stat,
+  utimes,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -108,8 +109,8 @@ async function createTempVault() {
   await mkdir(dateDirectory, { recursive: true });
   await writeFile(path.join(vaultRoot, ".obsidian", "community-plugins.json"), '["frontmatter-date-manager"]');
   await writeFile(path.join(dateDirectory, "data.json"), JSON.stringify({
-    enableAutoUpdate: true, enableCreateTime: true, headerCreated: "created_at",
-    headerUpdated: "updated_at", dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "",
+    enableAutoUpdate: true, enableCreateTime: true, headerCreated: "création",
+    headerUpdated: "modification", dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "Root.md",
   }));
   await writeFile(
     path.join(vaultRoot, "Projects", "Headless.md"),
@@ -118,6 +119,9 @@ async function createTempVault() {
       "type: smoke",
       "due: 2026-12-01",
       "started: 2026-11-28T12:30:00Z",
+      "création: 2020-02-03T04:05",
+      "modification: 2021-03-04T05:06:07",
+      "position: reserved in note JSON",
       "tags:",
       "  - headless",
       "---",
@@ -144,6 +148,8 @@ async function createTempVault() {
       "type: root",
       "due: 2026-11-28",
       "started: 2026-11-28T09:00:00Z",
+      "création: 2020-02-03T04:05",
+      "modification: 2021-03-04T05:06:07",
       "---",
       "",
       "Root smoke note with searchable keyword alphasmoke.",
@@ -710,7 +716,67 @@ async function main() {
       }),
       "read note",
     );
-    assertTextIncludes(read, "Headless runtime smoke note", "read note");
+    const plainNote = jsonOf(read, "read note");
+    assert.match(plainNote.content, /Headless runtime smoke note/u);
+    assert.equal(plainNote.stats, undefined);
+    assert.equal(plainNote.statProvenance, undefined);
+
+    if (runtimeMode.startsWith("headless-")) {
+      const filePath = "Projects/Headless.md";
+      const diskFile = path.join(vaultRoot, filePath);
+      const observedMtime = new Date("2024-08-09T10:11:12.345Z");
+      await utimes(diskFile, observedMtime, observedMtime);
+      const disk = await stat(diskFile, { bigint: true });
+      const readNote = async (args) => {
+        const result = await withTimeout(client.callTool({
+          name: "obsidian_read_note", arguments: { filePath, ...args },
+        }), "read note statistics");
+        assert.equal(result.isError, false, result.content[0].text);
+        return jsonOf(result, "read note statistics");
+      };
+      const json = await readNote({ format: "json" });
+      const markdown = await readNote({ includeStat: true });
+      assert.equal(json.content.content, plainNote.content);
+      assert.equal(json.content.path, filePath);
+      assert.equal(json.content.stat.size, Number(disk.size));
+      assert.equal(json.content.stat.mtime, observedMtime.getTime());
+      if (disk.birthtimeNs > 0n && (process.platform === "win32" || disk.birthtimeNs !== disk.ctimeNs)) {
+        assert.equal(json.content.stat.ctime, Math.round(Number(disk.birthtimeNs) / 1e6));
+      } else {
+        assert.equal(json.content.stat.ctime, undefined);
+      }
+      assert.equal(json.content.frontmatter["création"], "2020-02-03T04:05");
+      assert.equal(json.content.frontmatter.modification, "2021-03-04T05:06:07");
+      assert.equal(json.content.frontmatter.position, undefined);
+      assert.deepEqual(json.content.tags, ["headless"]);
+      assert.equal(json.stats.createdTime, "04:05:00 AM | 02-03-2020");
+      assert.equal(json.stats.modifiedTime, "05:06:07 AM | 03-04-2021");
+      assert.ok(json.stats.tokenCountEstimate > 0);
+      assert.deepEqual(json.statProvenance, {
+        source: "local-filesystem", desktopFileTimesVerified: false,
+        createdTime: { source: "frontmatter", property: "création" },
+        modifiedTime: { source: "frontmatter", property: "modification" },
+      });
+      assert.equal(markdown.content, plainNote.content);
+      assert.equal(markdown.sha256, json.sha256);
+      assert.deepEqual(markdown.stats, json.stats);
+      assert.deepEqual(markdown.statProvenance, json.statProvenance);
+      assert.equal(json.provenance.source, "filesystem");
+
+      const excluded = await readNote({ filePath: "Root.md", format: "json" });
+      assert.deepEqual(excluded.statProvenance.modifiedTime, { source: "local-filesystem" });
+      assert.notEqual(excluded.stats.modifiedTime, json.stats.modifiedTime);
+
+      // Valid modification keeps its own provenance when creation is invalid.
+      await writeFile(diskFile, plainNote.content.replace("2020-02-03T04:05", "2020-02-31T04:05"));
+      const invalid = await readNote({ format: "json" });
+      assert.notEqual(invalid.stats.createdTime, json.stats.createdTime);
+      assert.deepEqual(invalid.statProvenance.modifiedTime, json.statProvenance.modifiedTime);
+      assert.deepEqual(invalid.statProvenance.createdTime, {
+        source: invalid.content.stat.ctime === undefined ? "unavailable" : "local-filesystem",
+      });
+      await writeFile(diskFile, plainNote.content);
+    }
 
     if (modeArg === 'headless-readonly') {
       const call = async (name, args, fails = false) => {

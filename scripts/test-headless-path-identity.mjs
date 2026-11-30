@@ -147,8 +147,12 @@ try {
   assert.equal(instant.content.content, "# Arrived on disk\n");
   assert.equal(instant.readPath, "direct-filesystem");
   assert.equal(instant.diskPath, afterStartup);
-  const cached = await call("obsidian_read_note", { filePath: afterStartup.normalize("NFC") });
-  assert.equal(cached.content, instant.content.content);
+  assert.equal(instant.content.stat.size, Buffer.byteLength(instant.content.content));
+  assert.equal(instant.statProvenance.desktopFileTimesVerified, false);
+  assert.deepEqual(instant.statProvenance.modifiedTime, { source: "local-filesystem" });
+  const cached = await call("obsidian_read_note", { filePath: afterStartup.normalize("NFC"), format: "json" });
+  assert.deepEqual(cached.content, instant.content);
+  assert.deepEqual(cached.statProvenance, instant.statProvenance);
   assert.equal(cached.readPath, undefined);
   const newSiblings = ["External/Twin\u202fPath.md", "External/Twin Path.md"];
   for (const spelling of newSiblings) await writeFile(path.join(vault, spelling), "# Competing file\n", { flag: "wx" });

@@ -9,7 +9,7 @@ export interface FrontmatterReadSignal {
 const OPENING_FENCE = /^\uFEFF?---\r?\n/u;
 const CLOSING_FENCE = /^---[ \t]*\r?$/mu;
 
-function parseContentFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
+export function parseContentFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
   const opening = OPENING_FENCE.exec(content);
   if (!opening) return {};
 

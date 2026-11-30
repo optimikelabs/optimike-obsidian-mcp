@@ -117,6 +117,23 @@ restart that reuses its SQLite snapshot. A file can change after its own
 read and before the scan completes. Files may be observed at different times,
 and this window describes scan timing only.
 
+With `obsidian_read_note`, JSON and Markdown with `includeStat: true`
+include `statProvenance` alongside the formatted `stats`. JSON
+`content.stat` uses bytes and Unix epoch milliseconds from the local file.
+It includes `ctime` when the local birthtime is distinguishable and always
+includes `mtime` and `size`. `desktopFileTimesVerified: false` means the
+server cannot confirm that the timestamps match the source Desktop vault,
+even after a successful pull.
+
+With supported Frontmatter Date Manager settings and a matching
+`OPTIMIKE_VAULT_TIMEZONE`, each valid managed date property takes precedence
+for its formatted time. The corresponding provenance names the property
+(`source: "frontmatter"`). Otherwise the source is `"local-filesystem"`, or
+`"unavailable"` with `"N/A"` when birthtime is unavailable. The numeric
+`content.stat` always describes the file. The headless JSON projection reads
+frontmatter and tags from the Markdown and omits Local REST's native link
+lists. Use `obsidian_note_links` for link metadata.
+
 ## Upstream Sync evidence
 
 Runtime status, note provenance and both HTTP status endpoints expose
