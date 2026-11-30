@@ -570,8 +570,8 @@ function semanticCapability(
     );
   }
   if (input.semanticIndex.state === "timed_out" && input.semanticIndexLoading) {
-    // The cache is still loading. A known unusable query provider is a
-    // separate failure from the index deadline.
+    // Queries wait for the in-flight load. Confirm usability with a validated
+    // persisted index and a provider that can be built now.
     const { persistedVectorCount, queryProvider } = input.semanticIndexLoading;
     if (persistedVectorCount > 0 && queryProvider === "unusable") {
       return entry(
@@ -583,13 +583,16 @@ function semanticCapability(
         "configure_query_embedder",
       );
     }
+    const usable = persistedVectorCount > 0 &&
+      (queryProvider === "verified" || queryProvider === "unverified");
     return entry(
       input,
       "semantic-search",
-      false,
-      false,
+      usable,
+      usable,
       "semantic_index_loading",
       "wait_for_semantic_index",
+      usable,
     );
   }
   if (input.semanticIndex.state === "timed_out") {
@@ -1233,7 +1236,6 @@ function projectSlowObservation(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
   const { id, reasonCode } = capability;
-  if (reasonCode === "semantic_index_loading") return { ...capability, state: "degraded" };
   if (reasonCode !== "probe_slow") return capability;
 
   const governed = id.startsWith("governed-");

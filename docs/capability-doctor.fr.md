@@ -40,8 +40,8 @@ Chaque entrée fournit également :
 Le manifeste couvre Local REST, les lectures du coffre, la recherche
 sémantique, les lifecycles gouvernés remplacement de note, patch texte du corps, Frontmatter, Canvas et Base, ainsi
 que les lectures et écritures Operon. La recherche sémantique n’est utilisable
-que si son runtime d’index et l’embedder de requête sont activés et qu’une
-sonde live bornée charge au moins un vecteur valide depuis la source actuelle.
+que si son runtime d’index et son fournisseur de requêtes sont activés. Une
+sonde terminée doit observer au moins un vecteur valide de la source actuelle.
 `semantic_query_embedding_disabled` signale un switch
 `ENABLE_QUERY_EMBEDDING` volontairement coupé ; `semantic_index_unavailable`
 et `refresh_semantic_index` couvrent un index absent, vide, malformé ou périmé.
@@ -51,9 +51,11 @@ vérification a échoué. Par exemple, un index du modèle intégré de Smart
 Connections exige le paquet optionnel `@huggingface/transformers`. Pendant
 un chargement de moins de deux minutes, un délai dépassé signale
 `semantic_index_loading` avec `wait_for_semantic_index`. La capacité est
-`degraded` et sa disponibilité et son autorisation restent à confirmer.
-Si un index a été persisté et que le fournisseur est inutilisable, la
-raison est `semantic_embedder_unavailable`. Dans les autres cas, un délai
+`degraded` et utilisable si un index déjà validé a été persisté et que le
+fournisseur de requêtes peut être initialisé. Une recherche attend alors le
+chargement. Sans ces preuves, `available` reste à `false`. Si un index a été
+persisté et que le fournisseur est inutilisable, la raison est
+`semantic_embedder_unavailable`. Dans les autres cas, un délai
 dépassé signale `probe_slow`. Le doctor n’envoie jamais de requête d’embedding
 de test.
 

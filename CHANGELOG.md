@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `obsidian_runtime_status` reports a slow capability probe as `degraded` with reason `probe_slow` and both `available: false` and `authorized: false`. This means `degraded` can now describe unconfirmed availability as well as a usable fallback. Read the reason and flags together. Known write restrictions keep their `blocked` state. A semantic index that is still loading uses `semantic_index_loading`. (PR #286)
+- `obsidian_runtime_status` reports a slow capability probe as `degraded` with reason `probe_slow` and both `available: false` and `authorized: false`. The new reason replaces `local_rest_probe_timed_out`, `bridge_probe_timed_out`, and `semantic_probe_timed_out`. Read the reason and flags together. Known write restrictions keep their `blocked` state. During `semantic_index_loading`, search remains usable with a previously validated persisted index and a buildable query provider. (PR #286)
+- The capability manifest now requires `ok: true` in the live Operon Bridge status before reporting live `operon-read` as ready. (PR #286)
 
 ## [3.23.2] - 2026-11-30
 

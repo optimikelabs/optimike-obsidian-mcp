@@ -38,8 +38,8 @@ Each entry also provides:
 
 The manifest covers Local REST, vault reads, semantic search, the governed
 Note replacement, body text patch, Frontmatter, Canvas and Base lifecycles, and Operon reads and writes.
-Semantic search is usable only when its index runtime and query embedder are
-enabled and a bounded live probe loads at least one valid vector from the
+Semantic search requires its index runtime and query embedder to be enabled.
+A completed readiness probe must observe at least one valid vector from the
 current source. `semantic_query_embedding_disabled` reports an intentionally
 disabled `ENABLE_QUERY_EMBEDDING` switch, while `semantic_index_unavailable`
 and `refresh_semantic_index` cover a missing, empty, malformed or stale index.
@@ -49,8 +49,10 @@ For example, a Smart Connections built-in model index requires the optional
 `@huggingface/transformers` package.
 During a cache load younger than two minutes, a deadline reports
 `semantic_index_loading` with `wait_for_semantic_index`. The capability is
-`degraded` with availability and authorization unconfirmed. A known unusable
-query provider for a persisted index reports `semantic_embedder_unavailable`.
+`degraded` and usable when it has a previously validated persisted index and
+a buildable query provider. A search can wait for the in-flight load. Without
+that evidence, `available` remains false. A known unusable query provider for
+a persisted index reports `semantic_embedder_unavailable`.
 Other deadlines report `probe_slow`. The doctor never sends a test embedding
 request.
 

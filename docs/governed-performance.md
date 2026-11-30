@@ -11,8 +11,10 @@ in-flight result with the source refresh generation. Returned metadata is copied
 A bounded capability probe deadline reports `degraded` / `probe_slow` with
 `retry_capability_probe`. While a semantic index load is in flight and younger
 than two minutes it reports `semantic_index_loading` / `wait_for_semantic_index`.
-Both deadline results leave availability and authorization unconfirmed. An
-unusable provider for a persisted index reports `semantic_embedder_unavailable`.
+A search can join that load when a validated index has been persisted and the
+query provider can be built. A generic `probe_slow` leaves availability and
+authorization unconfirmed. An unusable provider for a persisted index reports
+`semantic_embedder_unavailable`.
 See the [Capability Doctor](capability-doctor.md).
 
 FDM 1.6.0 exposes private modify/new-file timers and processing sets, including editor
