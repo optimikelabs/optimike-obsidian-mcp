@@ -108,20 +108,35 @@ utiliser le même dossier d'autorité physique, même si leurs profils ont des
 dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
 Un consommateur qui fournit un dossier explicite doit le partager entre profils.
 
-Un processus dédié détient le verrou pendant 60 secondes au maximum. À
-l'échéance, le superviseur arrête ce processus et attend sa sortie. Si un effet
-a pu commencer, consulter le journal commun avant de relancer. Les effets
-restent dans le processus supervisé et doivent être précédés d'une preuve de
-récupération durable.
-Le verrou reste détenu si le système ne peut pas encore arrêter le processus.
+Un processus dédié détient le verrou. Après 60 secondes par défaut, le
+superviseur demande une annulation coopérative. Le worker s'arrête entre deux
+étapes. Les nouvelles écritures reçoivent `headless_vault_lock_overdue` tant que
+le détenteur en retard conserve le verrou. Un changement vérifié reste annoncé
+comme validé si l'échéance survient pendant sa validation. Le journal permet
+de retrouver l'état en cas de réponse perdue.
 
-Le fichier SQLite est limité à 8 Mio, auxquels s'ajoute le fichier temporaire
-de rollback de SQLite. Une transaction purge les résultats définitifs de plus
-de 30 jours. Les réservations et tentatives en attente restent disponibles.
-Le journal refuse de nouvelles opérations à sa limite. Il conserve les
-empreintes, horodatages, états et codes de motif. Il exclut les chemins et le
-contenu des notes. Les données de récupération d'un futur consommateur
-nécessiteront un stockage protégé dédié.
+Par défaut, aucun processus n'est arrêté de force à l'échéance. Un consommateur
+peut définir `forceAfterMs` après l'échéance coopérative, jusqu'à 30 minutes
+après la prise du verrou. L'arrêt forcé exige un reçu préalable durable. Le
+verrou reste détenu jusqu'à l'arrêt effectif du processus. Les commandes du
+worker couvrent le remplacement d'une note Markdown et sa reprise. Elles
+n'exécutent aucun handler, plugin ni sous-processus. Après vérification de
+l'empreinte observée, la reprise peut terminer ou abandonner l'opération.
+Une empreinte inattendue laisse l'opération en attente pour examen.
+
+Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
+après 30 jours et conserve les réservations en attente. Il exclut les chemins
+et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
+et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
+fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
+les images sont enregistrées avant la préparation du fichier temporaire ou
+le remplacement. La validation ou l'abandon vérifié efface les images.
+Conserver ce répertoire privé et hors synchronisation.
+
+L'exclusion s'applique à un seul utilisateur et espace d'état OS. Elle ne
+couvre pas deux écritures depuis Windows et WSL. WSL refuse les montages
+Windows habituels sous `/mnt/<lecteur>`. Avec un autre montage, un conteneur
+ou plusieurs comptes OS, désigner un seul processus d'écriture.
 
 ## Fonctions filesystem
 

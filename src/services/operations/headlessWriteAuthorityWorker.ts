@@ -1,17 +1,18 @@
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { executeFilesystemWrite } from "./filesystemWriteEffect.js";
 import { HEADLESS_VAULT_LOCK_BUSY } from "./contract.js";
 import {
-  filesystemJournalPath,
+  filesystemJournalPath, overdue,
   type FilesystemWriteWorkerContext,
   type FilesystemWriteWorkerMessage,
   type FilesystemWriteWorkerRequest,
 } from "./headlessWriteAuthority.js";
 
-async function execute(request: FilesystemWriteWorkerRequest): Promise<unknown> {
+async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => boolean) {
   const { lockDirectory, context, waitMs } = request;
   if (filesystemJournalPath(context.root, lockDirectory) !== lockDirectory) {
     throw new McpError(BaseErrorCode.CONFLICT, "The headless lock directory changed.");
@@ -25,12 +26,21 @@ async function execute(request: FilesystemWriteWorkerRequest): Promise<unknown> 
   if (entry && (!entry.isFile() || entry.nlink !== 1)) {
     throw new McpError(BaseErrorCode.CONFLICT, "The headless lock is not an ordinary file.");
   }
+  const ownerPath = path.join(lockDirectory, "owner.json");
   const db = new DatabaseSync(lockPath);
+  let ownerPublished = false;
   try {
     const deadline = performance.now() + waitMs;
     for (;;) {
       try { db.exec("BEGIN IMMEDIATE"); break; } catch (error) {
         if (((error as { errcode?: number }).errcode ?? 0) % 256 !== 5) throw error;
+        try {
+          const owner = JSON.parse(readFileSync(ownerPath, "utf8")) as { until: number };
+          if (Date.now() >= owner.until) throw overdue();
+        } catch (error) {
+          if (error instanceof McpError) throw error;
+          // A contender may race publication or removal of the marker.
+        }
         if (performance.now() >= deadline) {
           throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The headless vault lock is busy. No write was started.",
             { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true });
@@ -38,27 +48,39 @@ async function execute(request: FilesystemWriteWorkerRequest): Promise<unknown> 
         await delay(25);
       }
     }
+    const until = performance.now() + request.holdMs;
+    // The marker is read only after the kernel lock has refused admission.
+    rmSync(ownerPath, { force: true });
+    writeFileSync(ownerPath, JSON.stringify({ until: Date.now() + request.holdMs }), { flag: "wx", mode: 0o600 });
+    ownerPublished = true;
     process.send?.({ kind: "locked" } satisfies FilesystemWriteWorkerMessage);
-    const handler = (await import(request.module)).default as
-      (context: FilesystemWriteWorkerContext, input: unknown) => unknown;
-    return await handler(context, request.input);
+    return await executeFilesystemWrite(request.context, request.command, {
+      cancelled: () => cancelled() || performance.now() >= until,
+      prepared: () => { if (process.connected) process.send?.({ kind: "prepared" }, () => {}); },
+    });
   } finally {
+    if (ownerPublished) {
+      try { rmSync(ownerPath, { force: true }); } catch { /* The next owner clears its marker. */ }
+    }
     db.close();
   }
 }
 
 if (process.send) {
-  process.once("disconnect", () => process.exit(1));
+  let cancelled = false;
+  process.once("disconnect", () => { cancelled = true; });
   process.once("message", async (message: FilesystemWriteWorkerRequest) => {
+    process.on("message", (signal: { kind?: string }) => { if (signal.kind === "cancel") cancelled = true; });
     let reply: FilesystemWriteWorkerMessage;
     try {
-      reply = { kind: "ok", value: await execute(message) };
+      reply = { kind: "ok", value: await execute(message, () => cancelled) };
     } catch (error) {
       reply = error instanceof McpError
         ? { kind: "failure", code: error.code, message: error.message, details: error.details }
         : { kind: "failure", code: BaseErrorCode.SERVICE_UNAVAILABLE, message: "The filesystem write worker failed. Consult the operation journal before retrying.",
           details: { reasonCode: "headless_vault_lock_worker_stopped", retryable: false } };
     }
-    process.send?.(reply, () => process.exit(0));
+    if (process.connected) process.send?.(reply, () => process.exit(0));
+    else process.exit(0);
   });
 }

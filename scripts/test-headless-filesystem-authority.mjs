@@ -1,13 +1,17 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath, filesystemLockDirectory } from "../dist/services/operations/headlessWriteAuthority.js";
+import { createFilesystemWriteAuthority, defaultFilesystemAuthorityStateDirectory, filesystemJournalPath, filesystemLockDirectory, superviseFilesystemWrite } from "../dist/services/operations/headlessWriteAuthority.js";
+import { executeFilesystemWrite } from "../dist/services/operations/filesystemWriteEffect.js";
+import { operationDigest } from "../dist/services/operations/contract.js";
 import { HeadlessOperationJournal } from "../dist/services/operations/headlessOperationJournal.js";
 import { readFilesystemDatePolicy, sealFilesystemDates } from "../dist/services/operations/filesystemDatePolicy.js";
 import { vaultTimeZone } from "../dist/services/vaultTimeZone.js";
@@ -67,41 +71,135 @@ try {
   assert.throws(() => filesystemJournalPath(root, path.join(inside, "future", "journal.sqlite")), /outside the vault/u);
   assert.throws(() => createFilesystemWriteAuthority(root, inside), /outside the vault/u);
 
-  const handler = source => new URL("data:text/javascript," + encodeURIComponent(source));
-  const hold = handler(`
-    import { writeFileSync } from "node:fs";
-    export default (context, marker) => {
-      writeFileSync(marker, String(process.pid));
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);
-    };
-  `);
-  const noop = handler("export default context => context.binding");
-  const marker = path.join(scratch, "locked");
-  const started = performance.now();
-  const halted = assert.rejects(authority.lock.run(hold, marker, { holdMs: 3000 }), error =>
-    error.code === "TIMEOUT" && error.details.reasonCode === "headless_vault_lock_expired"
-      && error.details.retryable === false);
-  // Attach before awaiting the worker's readiness to keep on-time rejection handled.
-  halted.catch(() => {});
-  for (let retry = 0; retry < 250; retry++) {
-    if (await stat(marker).catch(() => undefined)) break;
-    await delay(20);
-  }
-  const ownerPid = Number(await readFile(marker, "utf8"));
-  assert.ok(ownerPid > 0);
-  assert.ok((await stat(path.join(state, "locks", authority.binding, "vault.sqlite")).catch(() => undefined))?.isFile(),
-    "the physical vault lock must live in the shared state folder");
-  assert.ok(!(await readdir(scratch)).some(name => name.startsWith(".optimike-lock-")));
-
   process.env.MCP_STATE_DIR = profileTwo;
   const second = createFilesystemWriteAuthority(alias);
-  await assert.rejects(second.lock.run(noop, null, { waitMs: 0 }), error =>
-    error.code === "SERVICE_UNAVAILABLE" && error.details.reasonCode === "headless_vault_lock_busy");
-  await halted;
-  assert.ok(performance.now() - started < 9000, "a live blocked owner must lose the lock before its own wait ends");
-  assert.equal(await second.lock.run(noop, null), authority.binding, "an alternate profile can take over after the worker exits");
   assert.equal(second.journal, authority.journal, "profiles must share recovery state for the same physical vault");
-  assert.throws(() => process.kill(ownerPid, 0), { code: "ESRCH" }, "a replacement must wait for the owner to exit");
+
+  const initialRow = { id: "1".repeat(64), key: "2".repeat(64),
+    phase: "planned", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const originalBytes = Buffer.from("# Original\n");
+  const replacement = Buffer.from("# Replacement\n");
+  const command = { kind: "replace", operationId: initialRow.id, relativePath: "Original.md",
+    expectedBefore: hash(originalBytes), bytes: replacement };
+  const plan = { ...initialRow, payload: { planDigest: operationDigest(["replace", command.relativePath, command.expectedBefore, hash(replacement)]) } };
+
+  class ProcessFixture extends EventEmitter {
+    connected = true;
+    signals = [];
+    kills = [];
+    send(message, callback) { this.signals.push(message); callback?.(); }
+    kill(signal) { this.kills.push(signal); }
+  }
+  const fixtureRequest = { command, context: authority, lockDirectory: lockPath, holdMs: 10, waitMs: 0 };
+  const captured = new ProcessFixture();
+  const cooperative = superviseFilesystemWrite(captured, fixtureRequest);
+  captured.emit("message", { kind: "locked" });
+  captured.emit("message", { kind: "prepared" });
+  await delay(30);
+  assert.ok(captured.signals.some(value => value.kind === "cancel"), "the first deadline requests cooperative cancellation");
+  assert.deepEqual(captured.kills, [], "the first deadline never kills the worker");
+  captured.emit("message", { kind: "ok", value: { phase: "committed", operationId: command.operationId } });
+  captured.emit("close");
+  assert.equal((await cooperative).phase, "committed", "a verified commit survives the first deadline");
+
+  const blocked = new ProcessFixture();
+  const secondDeadline = superviseFilesystemWrite(blocked, fixtureRequest, 35);
+  secondDeadline.catch(() => {});
+  blocked.emit("message", { kind: "locked" });
+  await delay(65);
+  assert.deepEqual(blocked.kills, [], "force requires durable recovery data");
+  blocked.emit("message", { kind: "prepared" });
+  assert.deepEqual(blocked.kills, ["SIGKILL"], "configured second deadline stops a recoverable worker");
+  blocked.emit("close");
+  await assert.rejects(secondDeadline, error => error.details?.reasonCode === "headless_vault_lock_worker_stopped");
+
+  const finished = new ProcessFixture();
+  const beforeClose = superviseFilesystemWrite(finished, fixtureRequest, 35);
+  finished.emit("message", { kind: "locked" });
+  finished.emit("message", { kind: "prepared" });
+  finished.emit("message", { kind: "ok", value: { phase: "committed", operationId: command.operationId } });
+  await delay(65);
+  assert.deepEqual(finished.kills, [], "a received commit clears the hard timer before process exit");
+  finished.emit("close");
+  assert.equal((await beforeClose).phase, "committed");
+
+  await mkdir(lockPath, { recursive: true });
+  const lockDatabase = path.join(lockPath, "vault.sqlite");
+  const lease = new DatabaseSync(lockDatabase);
+  try {
+    lease.exec("BEGIN IMMEDIATE;");
+    await writeFile(path.join(lockPath, "owner.json"), JSON.stringify({ until: Date.now() - 10 }));
+    await assert.rejects(second.lock.run(command, { waitMs: 0 }), error =>
+      error.details?.reasonCode === "headless_vault_lock_overdue" && error.details.retryable === false);
+  } finally { lease.close(); }
+  const aliasFile = path.join(lockPath, "alias.sqlite");
+  await link(lockDatabase, aliasFile);
+  try {
+    await assert.rejects(authority.lock.run(command), /lock is not an ordinary file/u);
+  } finally { await rm(aliasFile); }
+  await assert.rejects(authority.lock.run({ kind: "arbitrary-handler", module: "node:child_process", operationId: command.operationId }),
+    /Invalid filesystem write command/u, "worker only accepts fixed commands and cannot run a child handler");
+
+  const writes = new HeadlessOperationJournal(authority);
+  writes.transaction(tx => tx.insert(plan));
+  const processCrash = new Error("simulated stop after durable prepare");
+  await assert.rejects(executeFilesystemWrite(authority, command, {
+    cancelled: () => false, prepared: () => { throw processCrash; },
+  }), error => error === processCrash);
+  const image = writes.transaction(tx => tx.beforeWrite(plan.id), true);
+  assert.equal(image.relativePath, "Original.md");
+  assert.deepEqual(Buffer.from(image.before), originalBytes);
+  const staleStage = path.join(root, image.stageName);
+  await writeFile(staleStage, "partial temporary replacement");
+  // Simulate process loss after atomic publication but before settlement.
+  await writeFile(note, replacement);
+  await assert.rejects(second.lock.run({ kind: "recover", operationId: plan.id, disposition: "abandon",
+    expectedCurrent: hash(originalBytes) }), error => error.details?.reasonCode === "headless_operation_file_changed");
+  assert.deepEqual(await readFile(note), replacement, "mismatched recovery must not change the file");
+  assert.equal((await second.lock.run({ kind: "recover", operationId: plan.id, disposition: "abandon",
+    expectedCurrent: hash(replacement) })).phase, "abandoned");
+  assert.deepEqual(await readFile(note), originalBytes, "explicit abandonment restores verified original bytes");
+  await assert.rejects(access(staleStage), { code: "ENOENT" }, "abandonment removes the operation's staged file");
+  assert.equal(writes.transaction(tx => tx.beforeWrite(plan.id), true), undefined, "terminal backup is purged");
+
+  const soaked = { ...plan, id: "5".repeat(64), key: "6".repeat(64) };
+  writes.transaction(tx => tx.insert(soaked));
+  let checks = 0;
+  let staged;
+  await assert.rejects(executeFilesystemWrite(authority, { ...command, operationId: soaked.id }, {
+    cancelled: () => ++checks >= 4,
+    prepared: () => { staged = writes.transaction(tx => tx.beforeWrite(soaked.id), true); },
+  }), error => error.details?.reasonCode === "headless_vault_lock_overdue");
+  assert.deepEqual(await readFile(note), originalBytes, "cooperative cancellation never truncates the original");
+  await assert.rejects(access(path.join(root, staged.stageName)), { code: "ENOENT" },
+    "cooperation cleans the staged file before abandoning");
+  assert.equal(writes.transaction(tx => tx.read(soaked.id)).phase, "abandoned");
+
+  const nextPlan = { ...plan, id: "3".repeat(64), key: "4".repeat(64) };
+  writes.transaction(tx => tx.insert(nextPlan));
+  const nextCommand = { ...command, operationId: nextPlan.id };
+  assert.equal((await second.lock.run(nextCommand)).phase, "committed", "a verified abandonment releases admission");
+  assert.deepEqual(await readFile(note), replacement);
+  assert.equal((await authority.lock.run(nextCommand)).phase, "committed", "committed replay reports the durable result");
+  const lost = new ProcessFixture();
+  const reconcile = superviseFilesystemWrite(lost, { ...fixtureRequest, command: nextCommand });
+  lost.emit("message", { kind: "prepared" });
+  lost.emit("close");
+  assert.equal((await reconcile).phase, "committed", "a lost IPC result can be reconciled from the committed journal");
+
+  const finishPlan = { ...plan, id: "7".repeat(64), key: "8".repeat(64) };
+  await writeFile(note, originalBytes);
+  writes.transaction(tx => tx.insert(finishPlan));
+  await assert.rejects(executeFilesystemWrite(authority, { ...command, operationId: finishPlan.id }, {
+    cancelled: () => false, prepared: () => { throw processCrash; },
+  }), error => error === processCrash);
+  assert.equal((await authority.lock.run({ kind: "recover", operationId: finishPlan.id, disposition: "finish",
+    expectedCurrent: hash(originalBytes) })).phase, "committed", "verified recovery can finish a prepared replacement");
+  assert.deepEqual(await readFile(note), replacement);
+
+  assert.ok((await readdir(lockPath)).includes("vault.sqlite"), "the physical vault lock must live in shared state");
+  assert.ok(!(await readdir(scratch)).some(name => name.startsWith(".optimike-lock-")));
 
   const journal = new HeadlessOperationJournal(authority);
   const row = { id: "a".repeat(64), key: "b".repeat(64), phase: "planned",
@@ -124,11 +222,11 @@ try {
   }
   const audit = new DatabaseSync(authority.journal, { readOnly: true });
   try {
-    assert.deepEqual(audit.prepare("SELECT state FROM headless_write_history ORDER BY sequence").all().map(row => row.state),
+    assert.deepEqual(audit.prepare("SELECT state FROM headless_write_history WHERE operation_id=? ORDER BY sequence").all(row.id).map(row => row.state),
       ["requested", "applying", "confirmed"]);
     const proof = audit.prepare("SELECT payload FROM headless_file_operations WHERE id=?").get(row.id).payload;
     assert.deepEqual(JSON.parse(proof), { planDigest: row.payload.planDigest, beforeHash: row.payload.beforeHash });
-    const recorded = audit.prepare("SELECT proof_json FROM headless_write_history WHERE state='requested'").get().proof_json;
+    const recorded = audit.prepare("SELECT proof_json FROM headless_write_history WHERE state='requested' AND operation_id=?").get(row.id).proof_json;
     assert.deepEqual(JSON.parse(recorded), { planDigest: row.payload.planDigest });
   } finally {
     audit.close();
@@ -148,13 +246,20 @@ try {
     journal.transaction(tx => {
       assert.equal(tx.read(row.id), undefined, "terminal history expires after 30 days");
       assert.equal(tx.read(pending.id).phase, "applying", "recovery state survives retention");
-      assert.equal(tx.revision(), 1, "purge does not rewind the operation revision");
+      assert.equal(tx.revision(), 5, "purge does not rewind the operation revision");
       assert.throws(() => tx.ensureVaultAvailable(), { code: "CONFLICT" });
     });
     assert.equal(fixtureDb.prepare("SELECT count(*) AS n FROM headless_write_history WHERE operation_id=?").get(row.id).n, 0);
-    fixtureDb.exec("CREATE TABLE oversized_fixture(data BLOB); INSERT INTO oversized_fixture VALUES (zeroblob(8388608));");
-    assert.throws(() => journal.transaction(() => assert.fail("an oversized journal must fail closed")),
-      error => error.details?.reasonCode === "headless_operation_journal_full");
+    const countBefore = fixtureDb.prepare("SELECT count(*) AS n FROM headless_file_operations").get().n;
+    assert.throws(() => journal.transaction(tx => {
+      for (let i = 0; i < 40_000; i++) {
+        const id = hash("fixture operation " + i);
+        tx.insert({ ...row, id, key: id, payload: { ...row.payload, afterHash: "e".repeat(64) } });
+      }
+    }), error => error.details?.reasonCode === "headless_operation_journal_full", "journal growth must stop at 8 MiB");
+    assert.equal(fixtureDb.prepare("SELECT count(*) AS n FROM headless_file_operations").get().n, countBefore,
+      "overflow rolls back the admission transaction");
+    assert.ok((await readFile(authority.journal)).length <= 8 * 1024 * 1024);
   } finally { fixtureDb.close(); }
 
   process.env.TZ = "UTC";
@@ -173,7 +278,7 @@ try {
   const updated = sealFilesystemDates(policy, "Original.md", "\ufeff# Original\r\n", Date.parse(row.createdAt));
   assert.match(updated, /^\ufeff---\r\n[\s\S]*created: 2026-03-01T10:00\r\n/u);
   assert.match(updated, /modified: 2026-03-01T10:00\r\n/u);
-  assert.equal(await readFile(note, "utf8"), "# Original\n");
+  assert.equal(await readFile(note, "utf8"), "# Replacement\n");
   assert.throws(() => vaultTimeZone("UTC", "Europe/Paris"), error =>
     error.code === "SERVICE_UNAVAILABLE" && error.details.reasonCode === "vault_timezone_conflict");
   files.set(pluginPath, "{}");

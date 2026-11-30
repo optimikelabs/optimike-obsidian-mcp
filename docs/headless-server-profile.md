@@ -105,20 +105,33 @@ physical authority root, including profiles that have separate application
 state. Use a private local, nonsynchronized directory. A consumer supplying an
 explicit root must give the same one to all profiles using that vault.
 
-A dedicated process holds the lock for up to 60 seconds. At expiration the
-supervisor terminates that process and waits for it to exit. If an effect may
-have started, consult the shared journal before retrying. Authority handlers
-must perform effects in the owned process and must leave durable recovery
-evidence before applying an effect. They must not delegate writes to detached
-processes.
-The lock stays held if the operating system cannot yet stop the worker.
+A dedicated process owns the lock. After 60 seconds by default, the supervisor
+requests cooperative cancellation. The worker stops at a clean boundary.
+Contending writes receive `headless_vault_lock_overdue` while the overdue worker
+still owns the lock. A verified commit is reported as committed even if the
+deadline passed during its completion. A lost response can be reconciled via
+the durable operation state.
 
-The SQLite journal has an 8 MiB data file limit, plus SQLite's transient rollback
-file. Settled records older than 30 days are purged during transactions. Pending
-reservations and recovery attempts remain. At capacity, admission fails closed.
-The journal retains operation digests, timestamps, state and reason codes. It
-keeps neither note paths nor note bodies. Recovery data needed by a future
-consumer requires its own protected storage.
+By default no process is killed at the deadline. A consumer can explicitly
+configure `forceAfterMs` after the cooperative deadline, up to 30 minutes from
+acquisition. This only applies after a durable before-write record exists. The
+lock stays held until the OS stops the worker. Commands are fixed, single-file
+Markdown replacement and recovery. They cannot run handlers, subprocesses or
+plugins. Recovery can explicitly finish or abandon an operation after checking
+the observed digest. A different file digest leaves recovery pending for review.
+
+The 8 MiB metadata journal purges terminal records after 30 days and retains
+pending reservations. It excludes paths and bodies. A separate local SQLite
+file holds the pending vault-relative path and before/after images, capped at
+2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
+The reservation and images are committed before staging or replacing the note.
+Settlement clears the images. Pending evidence is retained until verified
+recovery. Keep the directory private and outside synchronization.
+
+Exclusion covers one OS user and state namespace. Windows and WSL cannot
+coordinate writes to the same vault with this primitive. WSL refuses standard
+Windows drive mounts under `/mnt/<drive>`. Other mount layouts, containers, and
+different OS accounts require a single designated writer.
 
 ## Filesystem Features
 
