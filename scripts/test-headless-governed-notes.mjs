@@ -671,8 +671,8 @@ async function integration() {
     assert.ok(!write.preferredTools.includes("obsidian_note_replace_plan"));
 
     const waiting = await call(first, "text_patch_plan", patch(lockTimeout, "lock-busy"));
-    const { filesystemLockDirectory } = await import("../dist/services/operations/headlessWriteAuthority.js");
-    const lockFile = path.join(filesystemLockDirectory(vault, path.basename(journals[0], ".sqlite")), "vault.sqlite");
+    const lockFile = path.join(path.dirname(realpathSync.native(vault)),
+      ".optimike-lock-" + path.basename(journals[0], ".sqlite"), "vault.sqlite");
     const holder = fork(new URL(import.meta.url), ["hold-vault-lock", lockFile],
       { env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
     const exited = once(holder, "exit");
