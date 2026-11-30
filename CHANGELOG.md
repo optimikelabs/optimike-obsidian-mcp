@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.23.4] - 2026-11-30
+
+Updating from 3.23.3 only requires updating the MCP server. The Windows bundle ships the same Atomic Write Bridge 0.10.1, Bases Bridge 1.3.2 and Operon Bridge 0.9.9 files byte for byte. No Bridge reinstall is needed. See the [English](docs/releases/3.23.4.md) and [French](docs/releases/3.23.4.fr.md) release notes.
+
+### Fixed
+
+- A cold semantic index could stall unrelated MCP calls for 4 to 6 seconds. Note-vector reads, cache rebuilds and section-index loading now run in a worker so other calls can respond while the first search waits for the index. The dedicated semantic SQLite file also separates its write lock from the vault cache and Operon. (PRs #289 and #295)
+
+### Changed
+
+- Node.js 22.13.0 is the new minimum because the worker uses the built-in SQLite module without a flag. (PR #289)
+- The first startup warmup, search or refresh imports compatible entries from the old shared WAL database into `<OBSIDIAN_SHARED_CACHE_DB_PATH>.semantic.sqlite`. For about 7,300 notes and 45,400 sections, allow roughly 70 MB of persistent space and 70 MB for the temporary WAL during import. Retain the old semantic tables for rollback. If import cannot complete, the MCP reuses a valid dedicated cache or rebuilds from Smart Environment as needed. (PR #295)
+
+### Added
+
+- Headless timestamps can be verified on disk when `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` and a full note read requests `includeStat: true`. `OPTIMIKE_VAULT_TIMEZONE` supplies the timezone for creation dates from Frontmatter Date Manager. A separate opt-in, `OBSIDIAN_SYNC_HEARTBEAT_FILE`, adds a diagnostic from an absolute path to a local Sync receipt. Both features are inactive by default. The vault path identity helper has no runtime integration or setting in this release. (PRs #290, #291 and #292)
+
 ## [3.23.3] - 2026-11-30
 
 Updating from 3.23.2 only requires updating the MCP server. The Windows bundle ships the same Atomic Write Bridge 0.10.1, Bases Bridge 1.3.2 and Operon Bridge 0.9.9 files byte for byte. No Bridge reinstall is needed. See the [English](docs/releases/3.23.3.md) and [French](docs/releases/3.23.3.fr.md) release notes.
