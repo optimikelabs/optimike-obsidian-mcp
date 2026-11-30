@@ -107,8 +107,10 @@ est découvrable lorsque le runtime du Bridge correspondant n’a pas réellemen
 ## Probes live bornés
 
 Un appel de statut lance en parallèle les sondes configurées de Local REST,
-Atomic Write, Bases Atomic, Operon et de l’index sémantique. Chaque sonde a
-2,5 secondes. Un délai dépassé donne en général `degraded`, `probe_slow`,
+Atomic Write, Bases Atomic et Operon. Il lance la sonde sémantique après la
+fin des sondes HTTP, pour qu’une validation sémantique à froid ne retarde pas
+les observations HTTP de cet appel. Chaque sonde a 2,5 secondes. Un délai
+dépassé donne en général `degraded`, `probe_slow`,
 `retry_capability_probe`, et les deux champs `available: false` et
 `authorized: false`. L’état `degraded` peut aussi signaler un repli
 utilisable. Lisez la raison et les deux champs avant d’agir.
