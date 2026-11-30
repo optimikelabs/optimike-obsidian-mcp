@@ -24,6 +24,7 @@
       "Bases/unicode-folder.base#Rows",
       "Bases/unicode-nbsp-path.base#Rows",
       "Bases/unicode-space-path.base#Rows",
+      "Bases/distinct-spaces.base#Rows",
       "Bases/path-case.base#Rows",
       "Bases/name-case.base#Rows",
       "Bases/name-with-extension.base#Rows",

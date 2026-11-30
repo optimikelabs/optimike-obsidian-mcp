@@ -19,6 +19,29 @@ const markdown = (path) => path.toLowerCase().endsWith(".md");
 // The capture is validated independently of the headless build being tested.
 const observedPathSpelling = (path) => path.replace(/[\u00a0\u202f]/gu, " ").normalize("NFC");
 const pathSpellings = (path) => [path, path.normalize("NFC"), observedPathSpelling(path)];
+class SelectorReplayError extends Error {
+  constructor(message, diagnostic) {
+    super(message);
+    this.diagnostic = { code: "SELECTOR_REPLAY_FAILED", ...diagnostic, message };
+  }
+}
+
+export function projectSelectorRows(paths, diskNotes, scope = {}) {
+  const candidates = new Set(diskNotes.map(observedPathSpelling));
+  if (!Array.isArray(paths)) throw new SelectorReplayError("Selector paths must be an array", scope);
+  const invalid = paths.findIndex(item => typeof item !== "string" || !candidates.has(observedPathSpelling(item)));
+  if (invalid !== -1) {
+    const item = paths[invalid];
+    // Only name a row spelling traceable to the synthetic corpus. An adapter
+    // may otherwise return an arbitrary local path.
+    const loose = name => name.replace(/\p{Zs}/gu, " ").normalize("NFC");
+    const path = typeof item === "string" && item.length <= 512 &&
+      diskNotes.some(note => loose(note) === loose(item)) ? item : undefined;
+    throw new SelectorReplayError("Selector returned a path outside its synthetic Markdown candidates",
+      { ...scope, row: invalid + 1, path });
+  }
+  return sorted(new Set(paths.map(observedPathSpelling)));
+}
 const context = { requestId: "native-oracle", operation: "nativeOracleReplay", timestamp: "2000-01-01T00:00:00Z" };
 const canonical = (value) => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
@@ -113,12 +136,6 @@ function projectLinks(result) {
 async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
   const diskNotes = Object.keys(files).filter(markdown);
   const entry = (path) => pathToFileURL(join(dist, path)).href;
-  const identityModule = join(dist, "services/vaultPathIdentity.js");
-  // Comparing historical builds is supported, including builds predating shared path identity.
-  const normalizePath = await moduleExists(identityModule)
-    ? (await import(pathToFileURL(identityModule).href)).normalizeVaultPathIdentity
-    : observedPathSpelling;
-  const candidatePaths = new Set(diskNotes.map(normalizePath));
   const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
   const { LocalBasesService } = await import(entry("services/localBasesService.js"));
   const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
@@ -218,17 +235,17 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       }
       let selection;
       if (select) {
-        selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
+        try {
+          selection = await select({ basePath: path, view, yaml: files[path], markdownPaths: [...diskNotes] });
+        } catch {
+          throw new SelectorReplayError("The selector threw while evaluating the view", { basePath: path, view });
+        }
         if (selection?.status === "selected") {
-          if (!Array.isArray(selection.paths) || selection.paths.some((item) =>
-            typeof item !== "string" || !candidatePaths.has(normalizePath(item)))) {
-            throw new Error("Selector returned a path outside its synthetic Markdown candidates");
-          }
-          selection = { status: "selected", paths: sorted(new Set(selection.paths.map(normalizePath))) };
+          selection = { status: "selected", paths: projectSelectorRows(selection.paths, diskNotes, { basePath: path, view }) };
         } else if (selection?.status === "refused" && typeof selection.reason === "string") {
           selection = { status: "refused", reason: selection.reason, feature: selection.feature };
         } else {
-          throw new Error("Invalid selector response");
+          throw new SelectorReplayError("Invalid selector response", { basePath: path, view });
         }
       }
       queries.push({ query, selection });
@@ -468,7 +485,7 @@ if (process.argv[2] === "--collect") {
     await collect(dist, work, adapter, selectorDist, JSON.parse(await readFile(join(work, "corpus.json"), "utf8")));
   } catch (error) {
     const code = typeof error.code === "string" && /^[A-Z_]+$/u.test(error.code) ? error.code : "REPLAY_ERROR";
-    await writeFile(join(work, "error.json"), JSON.stringify(code));
+    await writeFile(join(work, "error.json"), JSON.stringify(error instanceof SelectorReplayError ? error.diagnostic : code));
     process.exitCode = 1;
   }
 } else if (process.argv[1] && resolve(process.argv[1]) === script) {

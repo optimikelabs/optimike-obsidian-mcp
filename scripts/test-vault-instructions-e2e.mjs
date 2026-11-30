@@ -206,8 +206,8 @@ try {
     assert.equal(rule.error.details.reasonCode, "path_normalization_collision");
     assert.deepEqual(rule.error.details.normalizationCollision, {
       code: "path_normalization_collision",
-      path: "/" + nfc + "/AGENTS.md",
-      diskPaths: [nfd, nfc].map(folder => "/" + folder + "/AGENTS.md").sort(),
+      path: "/" + nfc,
+      diskPaths: [nfd, nfc].map(folder => "/" + folder).sort(),
     });
   }
   assert.equal(readFileSync(path.join(twinsRoot, nfd, "N.md"), "utf8"), "before\n");

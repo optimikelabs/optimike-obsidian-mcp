@@ -49,9 +49,21 @@ Quand plusieurs graphies partagent la même identité, les lectures affichent
 un seul chemin canonique et signalent les graphies concurrentes avec
 `path_normalization_collision`. La lecture directe renvoie `CONFLICT`, avec
 le chemin canonique et les graphies concurrentes dans `error.details.normalizationCollision`.
-Quand le cache du disque est prêt et ne trouve pas la note, le serveur vérifie le chemin
-exact sur disque avant de répondre `NOT_FOUND`. Si la note existe, il la renvoie et
-actualise son entrée. La recherche, Tasks et les requêtes Bases locales
+Ce chemin peut être celui d’un dossier ancêtre ambigu. Chaque lecture headless vérifie
+les graphies sur disque. Elle sert le contenu du cache si l’identité, la taille et
+les horodatages précis de modification du fichier et de ses métadonnées concordent
+avec la dernière lecture vérifiée. Une note nouvelle ou
+modifiée est relue et actualisée dans le cache. Si une note indexée a été supprimée
+ou déplacée, lire son ancien chemin retire l’entrée périmée et renvoie `NOT_FOUND`.
+Le serveur réutilise le listing d’un dossier tant que son périphérique, son inode,
+son mtime et son ctime concordent. Si le fichier ou le dossier change pendant la
+vérification, la lecture réessaie brièvement. Si la vérification reste impossible,
+elle renvoie `SERVICE_UNAVAILABLE` avec `retryable: true`.
+Sous Windows, Node ouvre le fichier avec le partage de suppression et le ferme
+avant la dernière vérification du chemin. Certains outils externes qui remplacent
+un fichier par renommage d’un temporaire peuvent encore recevoir `EPERM` ou
+`EBUSY` pendant les lectures concurrentes et doivent réessayer.
+La recherche, Tasks et les requêtes Bases locales
 filtrées écartent le contenu ambigu et signalent la collision. Une requête
 Bases locale sans filtre peut afficher l’identité avec des propriétés vides.
 Une collision sur un dossier ancêtre rend aussi ses descendants ambigus.

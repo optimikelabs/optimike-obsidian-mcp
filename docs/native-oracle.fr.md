@@ -41,7 +41,7 @@ La CI vérifie la [liste d’exceptions de l’identité des chemins](../scripts
 
 ## Observations vérifiées et inférences
 
-La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, vérifie les observations Desktop suivantes pour cet échantillon.
+La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v5`, vérifie les observations Desktop suivantes pour cet échantillon.
 
 | Cas | Observation Desktop |
 |---|---|
@@ -50,7 +50,8 @@ La fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.1
 | `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | La vue du dossier renvoie les deux lignes accentuées. Le fichier avec espace insécable s’affiche avec une espace ordinaire et conserve son contenu. Seul le littéral avec espace ordinaire le sélectionne. Observé sous WSL ext4. |
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | L’égalité de chemin et de nom distingue la casse dans ces cas. `file.name` correspond à `Alpha` sans l’extension. `file.inFolder("Projets")` inclut ses descendants et exclut `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` sélectionne le Markdown. `.md` et `MD` donnent zéro ligne. |
-| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse les quatorze notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
+| `merge-root`, `merge-view`, `anchor-view` | L’ajout de `file.inFolder("Projets")` à la racine via `<<` laisse toutes les notes Markdown. Le même filtre explicite en sélectionne deux. Le filtre fusionné dans la vue est également ignoré. L’alias direct applique son filtre et sélectionne une ligne. |
+| `distinct-spaces` | Desktop conserve U+2007 et U+3000 dans les deux chemins sélectionnés par le filtre de dossier. Le rejeu principal signale tout changement de leur graphie par le sélecteur. |
 | `Properties.md` | Un scalaire entier contenant deux wikilinks produit une seule référence jointe. Une valeur avec du texte autour ne produit aucun lien. Les clés de liens d’une liste incluent l’indice. Le lien vide pointe vers la note elle-même et la propriété embed ne produit aucun lien. La date seule reste une chaîne et la propriété `position` conserve la valeur `center`. |
 | `Comments.md` | MetadataCache inclut les liens du commentaire en ligne fermé, du bloc fermé et du bloc non fermé, ainsi que le tag de commentaire. Cette mesure porte sur les métadonnées. |
 | `ObjectProperties.md`, `InlineHtml.md` | Les liens des propriétés imbriquées portent la clé complète, indices de liste compris. Desktop indexe les wikilinks dans les balises en ligne et ignore le bloc et le commentaire HTML de ce cas. |
@@ -63,9 +64,9 @@ U+2007 et U+3000 et ne sélectionne les notes qu’avec leur graphie sur disque.
 Utiliser `--path-spaces-probe` pour la capture et le rejeu.
 
 Le rejeu enregistre une lecture ambiguë comme un refus explicite
-`path_normalization_collision`. Il projette les résultats du sélecteur sur
-l’identité commune du coffre, puis compare cet ensemble aux chemins observés
-dans Desktop.
+`path_normalization_collision`. Le banc projette les résultats du sélecteur selon
+les graphies observées dans les captures Desktop, puis compare cet ensemble aux
+chemins des lignes Desktop. Cette projection est indépendante du runtime testé.
 
 **Restent inférés ou hors corpus** les cas généraux de liens YAML et de rendu des commentaires, les autres versions et systèmes de fichiers Desktop, et la normalisation Operon de datetimeStart/End. Operon ne fait pas partie de l’API de base de Desktop et le coffre synthétique ne le charge pas.
 

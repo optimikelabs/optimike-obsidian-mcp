@@ -53,7 +53,7 @@ CI verifies the [path-identity exception list](../scripts/native-oracle/fixtures
 
 ## Verified observations and remaining inference
 
-The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v4`, records these **verified Desktop observations** for this sample.
+The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.15.1.json), corpus `paths-links-v5`, records these **verified Desktop observations** for this sample.
 
 | Fixture case | Desktop observation |
 |---|---|
@@ -62,7 +62,8 @@ The fixture [obsidian-1.15.1.json](../scripts/native-oracle/fixtures/obsidian-1.
 | `unicode-folder`, `unicode-nbsp-path`, `unicode-space-path` | The folder view returns both accented rows. The file with a non-breaking space appears with an ordinary space and retains its content. Only the ordinary-space literal matches that file. Observed on WSL ext4. |
 | `path-case`, `name-case`, `name-with-extension`, `folder-boundary` | Path and name equality are case-sensitive in these cases. `file.name` matches `Alpha` without the extension. `file.inFolder("Projets")` includes its descendants and excludes `Projets2`. |
 | `ext-bare`, `ext-dot`, `ext-case` | `md` matches Markdown. `.md` and `MD` select zero rows. |
-| `merge-root`, `merge-view`, `anchor-view` | Adding `file.inFolder("Projets")` at the root through `<<` leaves all fourteen Markdown rows. Setting the same root filter directly selects two. The view merge filter is also ignored. The direct alias supplies a filter and selects one row. |
+| `merge-root`, `merge-view`, `anchor-view` | Adding `file.inFolder("Projets")` at the root through `<<` leaves all Markdown rows. Setting the same root filter directly selects two. The view merge filter is also ignored. The direct alias supplies a filter and selects one row. |
+| `distinct-spaces` | Desktop preserves U+2007 and U+3000 in the two paths selected by the folder filter. The main replay flags a selector that rewrites either path. |
 | `Properties.md` | A whole scalar containing two wikilinks yields one joined reference. A value with surrounding prose yields none. Native property-link keys include array indices. The empty property link resolves to itself, and the embed property yields no link. The bare date remains a date string and the `position` property retains the value `center`. |
 | `Comments.md` | MetadataCache includes the links in the paired inline comment, the closed block comment and the unclosed block comment. It also records the comment's tag. This measures metadata, with no observation of Reading View. |
 | `ObjectProperties.md`, `InlineHtml.md` | Nested property links report the full key, including array indices. Desktop indexes wikilinks inside inline tags and skips the HTML block and comment in this fixture. |
@@ -74,8 +75,9 @@ matches only the ordinary-space literal. It preserves U+2007 and U+3000 and
 matches only their physical spelling. Use `--path-spaces-probe` for capture and replay.
 
 The replay records an ambiguous note read as an explicit `path_normalization_collision`
-refusal. It projects selector results to the shared vault identity and compares
-the resulting set with Desktop's observed row paths.
+refusal. The harness projects selector results using the spellings observed in the
+Desktop captures and compares the set with Desktop's row paths. This projection is
+independent of the runtime being tested.
 
 **Still inferred or outside this corpus:** general YAML link recognition and comment rendering beyond the captured cases, other Desktop versions and filesystems, and Operon scheduling normalization for datetimeStart/End. Operon is not a core Desktop API and the synthetic vault does not load it.
 

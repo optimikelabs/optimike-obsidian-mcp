@@ -18,6 +18,8 @@
       "Projets2/alpha.md",
       "Properties.md",
       "Ready.md",
+      "Spaces/Figure\u2007Space.md",
+      "Spaces/Ideographic\u3000Space.md",
       "Target.md",
       "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
       "Unicode/Solo/Cafe\u0301 NFD.md"
@@ -127,6 +129,7 @@
       "Bases/unicode-folder.base#Rows",
       "Bases/unicode-nbsp-path.base#Rows",
       "Bases/unicode-space-path.base#Rows",
+      "Bases/distinct-spaces.base#Rows",
       "Bases/path-case.base#Rows",
       "Bases/name-case.base#Rows",
       "Bases/name-with-extension.base#Rows",
@@ -151,6 +154,8 @@
       "Projets2/alpha.md",
       "Properties.md",
       "Ready.md",
+      "Spaces/Figure\u2007Space.md",
+      "Spaces/Ideographic\u3000Space.md",
       "Target.md",
       "Unicode/R\u00e9sum\u00e9\u00a0NFC.md",
       "Unicode/Solo/Cafe\u0301 NFD.md"

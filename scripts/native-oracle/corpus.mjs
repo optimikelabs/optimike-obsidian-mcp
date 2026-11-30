@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const corpusId = "paths-links-v4";
+export const corpusId = "paths-links-v5";
 export const viewType = "native-oracle-rows";
 export const pinnedVersion = "1.15.1";
 export const pinnedDigest = "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec";
@@ -15,6 +15,8 @@ export const files = {
   [decomposed]: "---\noracle: true\nspelling: NFD\n---\n# Decomposed\n",
   [standaloneNfd]: "---\nspelling: NFD-only\n---\n# Standalone decomposed source\n",
   [nfcWithNbsp]: "---\nspelling: NFC-with-NBSP\n---\n# Composed accented source\n",
+  "Spaces/Figure\u2007Space.md": "# Figure space\n",
+  "Spaces/Ideographic\u3000Space.md": "# Ideographic space\n",
   "Projets/Alpha.md": "---\noracle: true\n---\n# Alpha\n",
   "Projets2/alpha.md": "---\noracle: true\n---\n# Lower case\n",
   "Projets/Nested/Leaf.md": "---\noracle: true\n---\n# Leaf\n",
@@ -70,6 +72,7 @@ export const bases = [
   add("unicode-folder", scalar('file.inFolder("Unicode")')),
   add("unicode-nbsp-path", scalar(`file.path == ${literal(nfcWithNbsp)}`)),
   add("unicode-space-path", scalar(`file.path == ${literal(nfcWithNbsp.replace("\u00a0", " "))}`)),
+  add("distinct-spaces", scalar('file.inFolder("Spaces")')),
   add("path-case", scalar('file.path == "projets/alpha.md"')),
   add("name-case", scalar('file.name == "Alpha"')),
   add("name-with-extension", scalar('file.name == "Alpha.md"')),

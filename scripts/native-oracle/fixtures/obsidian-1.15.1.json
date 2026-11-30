@@ -2,11 +2,12 @@
   "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
-  "corpus": "paths-links-v4",
+  "corpus": "paths-links-v5",
   "basesApi": "Plugin.registerBasesView/BasesView.data.data",
   "files": [
     "Asset.txt",
     "Bases/anchor-view.base",
+    "Bases/distinct-spaces.base",
     "Bases/ext-bare.base",
     "Bases/ext-case.base",
     "Bases/ext-dot.base",
@@ -39,6 +40,8 @@
     "Projets2/alpha.md",
     "Properties.md",
     "Ready.md",
+    "Spaces/Figure Space.md",
+    "Spaces/Ideographic　Space.md",
     "Target.md",
     "Unicode/Résumé NFC.md",
     "Unicode/Solo/Café NFD.md"
@@ -586,6 +589,26 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Spaces/Figure Space.md": {
+      "contentSha256": "b8c62145924729ba3705bde959389910a61b5255f0d10347d87ef03f5c623396",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Spaces/Ideographic　Space.md": {
+      "contentSha256": "b212a32ed9fe3298e5d3c668083a54bc5da81992ee15c7e856ab89bd7727794d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Target.md": {
       "contentSha256": "a400399bd5f0dd9da434e5d4be7d428d79c3c46c634503bcfa3f114931bb6cb5",
       "frontmatter": {},
@@ -646,6 +669,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -667,6 +692,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -687,6 +714,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -708,6 +737,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -765,6 +796,15 @@
       ]
     },
     {
+      "path": "Bases/distinct-spaces.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md"
+      ]
+    },
+    {
       "path": "Bases/path-case.base",
       "view": "Rows",
       "status": "observed",
@@ -809,6 +849,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -833,6 +875,7 @@
       "paths": [
         "Asset.txt",
         "Bases/anchor-view.base",
+        "Bases/distinct-spaces.base",
         "Bases/ext-bare.base",
         "Bases/ext-case.base",
         "Bases/ext-dot.base",
@@ -865,6 +908,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -886,6 +931,8 @@
         "Projets2/alpha.md",
         "Properties.md",
         "Ready.md",
+        "Spaces/Figure Space.md",
+        "Spaces/Ideographic　Space.md",
         "Target.md",
         "Unicode/Résumé NFC.md",
         "Unicode/Solo/Café NFD.md"
@@ -900,7 +947,7 @@
       ]
     }
   ],
-  "corpusDigest": "82454edfe5a21f6274c933cb49da9dc64c5f18bc8e620a39879becb4ca8b2fff",
+  "corpusDigest": "cbf847c5364b971c7205c4656708a6649329cdd48c764e71006e74e336010108",
   "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",

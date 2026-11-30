@@ -7,10 +7,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import type { Dirent } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { setImmediate as yieldToEventLoop, setTimeout as delay } from "node:timers/promises";
 import ignore from "ignore";
 import { config } from "../../../config/index.js";
 import { isSyncConflictPath, SYNC_CONFLICT_LIMIT } from "../../upstreamSyncEvidence.js";
@@ -35,6 +35,7 @@ import {
   normalizeVaultPathIdentity,
   parseFilesystemCollidingPaths,
   resolveUniqueVaultDiskPath,
+  VaultDirectoryReadCache,
   type VaultPathCollision,
 } from "../../vaultPathIdentity.js";
 import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
@@ -71,9 +72,23 @@ export interface CacheIndexEntry {
 type VisibleCacheIndexEntry = (CacheIndexEntry & { diskPath?: string; normalizationCollision?: never }) |
   { path: string; normalizationCollision: VaultPathCollision };
 
-type CacheRow = CacheIndexEntry & { content: string };
+type FilesystemVersion = Pick<BigIntStats, "dev" | "ino" | "mtimeNs" | "ctimeNs" | "size">;
+type CacheRow = CacheIndexEntry & { content: string; filesystemVersion?: FilesystemVersion };
 type FileObservation = Pick<CacheIndexEntry, "mtime" | "size" | "hash">;
-type DirectFilesystemRead = CacheRow & { observedAt: string };
+type DirectFilesystemRead = Omit<CacheRow, "filesystemVersion"> & { observedAt: string };
+type VerifiedFilesystemRead = Omit<CacheRow, "filesystemVersion"> & { observedAt?: string };
+
+function sameFilesystemVersion(left: FilesystemVersion, right: FilesystemVersion): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.size === right.size &&
+    left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function canRetryFilesystemRead(error: unknown): boolean {
+  if (!(error instanceof Error) || error instanceof McpError) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return error.message === "read_changed" || error.message === "directory_changed" ||
+    code === "ENOENT" || code === "EBUSY" || (process.platform === "win32" && code === "EPERM");
+}
 
 function sameFileObservation(left: FileObservation, right: FileObservation): boolean {
   return left.mtime === right.mtime && left.size === right.size && left.hash === right.hash;
@@ -218,6 +233,8 @@ export class VaultCacheService {
   private isCacheReady = false;
   private isBuilding = false;
   private filesystemProjection?: ReturnType<typeof indexVaultPathIdentities>;
+  private readonly filesystemReadDirectories = new VaultDirectoryReadCache();
+  private readonly filesystemReadVersions = new Map<string, { hash: string; version: FilesystemVersion }>();
   private filesystemInventory = false;
   private filesystemCollidingPaths: string[] = [];
   private lastRefreshStartedAt: number | null = null;
@@ -642,14 +659,15 @@ export class VaultCacheService {
 
     const read = this.readExactFilesystemRow(root, normalized, context).then((row) => {
       if (!row) return undefined;
-      const { mtime, size, hash } = row;
+      const { filesystemVersion, ...entry } = row;
+      const { mtime, size, hash } = entry;
       const previous = this.directFilesystemObservations.get(normalized);
       if (previous === undefined) {
         this.directFilesystemObservations.set(normalized, { mtime, size, hash });
       } else if (previous && !sameFileObservation(previous, row)) {
         this.directFilesystemObservations.set(normalized, null);
       }
-      return { ...row, observedAt: new Date().toISOString() };
+      return { ...entry, observedAt: new Date().toISOString() };
     });
     this.directFilesystemReads.add(read);
     try {
@@ -679,38 +697,93 @@ export class VaultCacheService {
     return await this.readCacheRow(filePath, "filesystem", context);
   }
 
-  /** A ready inventory can lag behind disk. Verify an exact miss before reporting absence. */
-  public async readFilesystemNoteOnMiss(filePath: string, context: RequestContext): Promise<DirectFilesystemRead | undefined> {
-    if (!this.filesystemInventory) return undefined;
+  /** Verify the current identity and metadata before serving cached Markdown bytes. */
+  public async readVerifiedFilesystemNote(filePath: string, context: RequestContext): Promise<VerifiedFilesystemRead | undefined> {
     const root = getVaultRoot();
     const normalized = normalizedCacheFilePath(filePath);
     if (!normalized || isVaultPathExcluded(normalized, this.vaultExclusionMatcher)) return undefined;
     const unavailable = () => new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
       "The filesystem could not verify the note.", { retryable: true });
-    if (!root || this.closing || this.closed || this.queuedCacheWrites >= 1024) throw unavailable();
-    return this.serializeCacheWrite(async () => {
+    if (!root || this.closing || this.closed) throw unavailable();
+
+    const resolve = async (requested: string) => {
       try {
-        // A missing vault is unavailable, even though lookup would also see ENOENT.
+        const absolute = await resolveUniqueVaultDiskPath(root, requested.slice(1), this.filesystemReadDirectories);
+        const physical = vaultRelativePathFromAbsolute(absolute, root);
+        if (isVaultPathExcluded(physical, this.vaultExclusionMatcher)) return undefined;
+        const stat = await fs.lstat(absolute, { bigint: true });
+        return stat.isFile() ? { path: physical, stat } : undefined;
+      } catch (error) {
+        if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) return undefined;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+        // An unavailable root is different from an absent note.
         await fs.access(root);
-        try {
-          const row = await this.readVisibleFilesystemRow(root, normalized, context);
-          if (!row) return undefined;
-          this.upsertRow(row);
-          return { ...row, observedAt: new Date().toISOString() };
-        } catch (error) {
-          if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) return undefined;
-          const code = (error as NodeJS.ErrnoException)?.code;
-          if (code === "ENOENT" || code === "ENOTDIR") {
-            await fs.access(root);
-            return undefined;
+        return undefined;
+      }
+    };
+    const inspect = async () => {
+      const identity = normalizeVaultPathIdentity(normalized);
+      const exact = await resolve(normalized);
+      const fallback = !exact ? this.findMatchingPath(normalized) : undefined;
+      const match = exact ?? (fallback && fallback !== identity ? await resolve(fallback) : undefined);
+      const priorPath = this.pathProjection()?.paths.get(normalizeVaultPathIdentity(match?.path ?? fallback ?? normalized));
+      return { match, priorPath };
+    };
+
+    const cached = (match: { path: string; stat: BigIntStats }, priorPath?: string | null): VerifiedFilesystemRead | undefined => {
+      if (!this.filesystemInventory || (priorPath && priorPath !== match.path)) return undefined;
+      // The persisted cache uses whole milliseconds and is shared with other
+      // processes. Trust cached bytes only with an exact local observation.
+      const proof = this.filesystemReadVersions.get(match.path);
+      if (!proof || !sameFilesystemVersion(proof.version, match.stat)) return undefined;
+      const entry = this.getPhysicalEntry(match.path);
+      if (entry?.hash === proof.hash) {
+        return { ...entry, path: match.path };
+      }
+      return undefined;
+    };
+    const attempt = async () => {
+      const { match, priorPath } = await inspect();
+      const hit = match && cached(match, priorPath);
+      if (hit) return hit;
+      if (!match && !priorPath) return undefined;
+
+      // Recheck after waiting for refresh/events. An earlier observation must
+      // not overwrite or delete an entry that a newer cache writer settled.
+      return await this.serializeCacheWrite(async () => {
+        const { match, priorPath } = await inspect();
+        if (!match) {
+          if (priorPath) {
+            this.deleteRow(priorPath);
+            this.checkedFilesystemVersion = undefined;
+            if (this.markdownLinks && !this.isBuilding) this.scheduleFilesystemLinkIndex();
           }
-          throw error;
+          return undefined;
         }
+        // Another reader may already have settled this version while we were queued.
+        const hit = cached(match, priorPath);
+        if (hit) return hit;
+        const row = await this.readCacheRow(match.path, "filesystem", context);
+        if (priorPath && priorPath !== row.path) this.deleteRow(priorPath);
+        this.upsertRow(row);
+        const { filesystemVersion, ...entry } = row;
+        return { ...entry, observedAt: new Date().toISOString() };
+      });
+    };
+    // Retry outside of the cache write queue and after closing any file handle.
+    let deadline: number | undefined;
+    for (const pause of [3, 5, 8, 13, 21, 34, 0]) {
+      try {
+        return await attempt();
       } catch (error) {
         if (error instanceof McpError) throw error;
-        throw unavailable();
+        deadline ??= performance.now() + 110;
+        if (!pause || !canRetryFilesystemRead(error) || performance.now() + pause >= deadline) throw unavailable();
+        await delay(pause);
       }
-    });
+    }
+    throw unavailable();
   }
 
   public async getEntry(filePath: string): Promise<CacheEntry | undefined> {
@@ -727,6 +800,10 @@ export class VaultCacheService {
       if (!physical) return undefined;
       filePath = physical;
     }
+    return this.getPhysicalEntry(filePath);
+  }
+
+  private getPhysicalEntry(filePath: string): CacheEntry | undefined {
     // This version changes for commits from another connection. Local
     // writes invalidate their own entries in upsertRow and deleteRow.
     const version = this.readDataVersion();
@@ -1204,36 +1281,41 @@ export class VaultCacheService {
         if ((await fs.lstat(component)).isSymbolicLink())
           throw new Error("filesystem_link_refused");
       }
+      // libuv opens ordinary reads with FILE_SHARE_DELETE on Windows. Release
+      // the handle before the final path lookup and content hashing.
       const handle = await fs.open(absolutePath, "r");
-      try {
-        const before = await handle.stat();
+      const { before, after, bytes } = await (async () => {
+        const before = await handle.stat({ bigint: true });
         if (!before.isFile()) throw new Error("not_a_file");
-        const content = await handle.readFile("utf8");
-        const [after, current] = await Promise.all([
-          handle.stat(),
-          fs.stat(absolutePath),
-        ]);
-        if (
-          before.ino !== current.ino ||
-          before.dev !== current.dev ||
-          before.mtimeMs !== after.mtimeMs ||
-          before.size !== after.size ||
-          after.mtimeMs !== current.mtimeMs ||
-          after.size !== current.size
-        ) {
-          throw new Error("read_changed");
+        let bytes: Buffer;
+        if (process.platform === "win32" && before.size <= 128n * 1024n) {
+          // The size is already known. Avoid readFile's additional fstat on
+          // the small notes most likely to be edited in quick succession.
+          const buffer = Buffer.allocUnsafe(Number(before.size));
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+          bytes = bytesRead === buffer.length ? buffer : await handle.readFile();
+        } else {
+          bytes = await handle.readFile();
         }
-        return {
-          path: filePath,
-          ctime: Math.round(after.ctimeMs),
-          mtime: Math.round(after.mtimeMs),
-          size: after.size,
-          hash: computeContentHash(content),
-          content,
-        };
-      } finally {
-        await handle.close();
+        return { before, after: await handle.stat({ bigint: true }), bytes };
+      })().finally(() => handle.close());
+      const current = await fs.stat(absolutePath, { bigint: true });
+      if (!sameFilesystemVersion(before, after) || !sameFilesystemVersion(after, current) ||
+          BigInt(bytes.length) !== after.size) {
+        throw new Error("read_changed");
       }
+      const content = bytes.toString("utf8");
+      return {
+        path: filePath,
+        ctime: Math.round(Number(after.ctimeNs) / 1e6),
+        mtime: Math.round(Number(after.mtimeNs) / 1e6),
+        size: Number(after.size),
+        hash: computeContentHash(content),
+        content,
+        filesystemVersion: {
+          dev: after.dev, ino: after.ino, mtimeNs: after.mtimeNs, ctimeNs: after.ctimeNs, size: after.size,
+        },
+      };
     }
     if (!this.obsidianService) throw new Error("rest_unavailable");
     const note = (await this.obsidianService.getFileContent(
@@ -1654,6 +1736,7 @@ export class VaultCacheService {
     this.metadataGeneration++;
     this.filesystemProjection = undefined;
     this.metadataCache.clear();
+    this.filesystemReadVersions.clear();
     for (const row of rows) {
       if (
         !normalizedCacheFilePath(row.path) ||
@@ -1690,6 +1773,11 @@ export class VaultCacheService {
   private upsertRow(row: CacheRow): void {
     this.fileUpsert.run(row.path, row.ctime, row.mtime, row.size, row.hash, row.content, Date.now());
 
+    if (row.filesystemVersion) {
+      this.filesystemReadVersions.set(row.path, { hash: row.hash, version: row.filesystemVersion });
+    } else {
+      this.filesystemReadVersions.delete(row.path);
+    }
     const indexEntry: CacheIndexEntry = {
       path: row.path,
       ctime: row.ctime,
@@ -1742,6 +1830,7 @@ export class VaultCacheService {
   private deleteRow(filePath: string): void {
     const stmt = this.db.prepare("DELETE FROM file_cache WHERE path = ?");
     stmt.run(filePath);
+    this.filesystemReadVersions.delete(filePath);
     if (this.metadataCache.delete(filePath)) {
       this.metadataGeneration++;
       this.filesystemProjection = undefined;

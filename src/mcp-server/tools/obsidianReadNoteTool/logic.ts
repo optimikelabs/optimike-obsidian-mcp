@@ -1,4 +1,5 @@
 import { normalizeVaultPathIdentity, refuseVaultPathCollision } from "../../../services/vaultPathIdentity.js";
+import { config } from "../../../config/index.js";
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { z } from "zod/v3";
 import {
@@ -211,44 +212,45 @@ export const processObsidianReadNote = async (
   ): Promise<ObsidianReadNoteResponse | null> => {
     if (!vaultCacheService) return null;
 
-    let direct = vaultCacheService.isReady()
+    const cold = vaultCacheService.isReady()
       ? undefined
       : await vaultCacheService.readExactFilesystemNote(requestedPath, context);
-    if (!direct && !vaultCacheService.isReady()) {
+    if (!cold && !vaultCacheService.isReady()) {
       await vaultCacheService.buildVaultCache();
       await vaultCacheService.waitUntilReady();
     }
-    if (!direct && !vaultCacheService.isReady()) {
+    if (!cold && !vaultCacheService.isReady()) {
       return null;
     }
 
-    const cachedPath = vaultCacheService.findMatchingPath(requestedPath);
-    const collision = vaultCacheService.getPathNormalizationCollision(cachedPath ?? requestedPath);
-    if (collision) refuseVaultPathCollision(collision);
-    const cachedEntry = cachedPath && !direct ? await vaultCacheService.getEntry(cachedPath) : undefined;
-    if (!direct && !cachedEntry) {
-      direct = await vaultCacheService.readFilesystemNoteOnMiss(requestedPath, context);
+    const headless = config.obsidianRuntimeMode.startsWith("headless-");
+    const diskEntry = cold ?? (headless
+      ? await vaultCacheService.readVerifiedFilesystemNote(requestedPath, context) : undefined);
+    const matchedPath = diskEntry?.path ?? (!headless ? vaultCacheService.findMatchingPath(requestedPath) : undefined);
+    if (!headless) {
+      const collision = vaultCacheService.getPathNormalizationCollision(matchedPath ?? requestedPath);
+      if (collision) refuseVaultPathCollision(collision);
     }
+    const cacheEntry = diskEntry ?? (matchedPath ? await vaultCacheService.getEntry(matchedPath) : undefined);
+    const observedAt = diskEntry?.observedAt;
 
-    const cacheEntry = direct ?? cachedEntry;
-    const matchedPath = direct?.path ?? cachedPath;
     if (!cacheEntry || !matchedPath) return null;
 
     effectiveFilePath = matchedPath;
-    const diskPath = (direct?.path ?? vaultCacheService.getDiskPath(matchedPath) ?? matchedPath).replace(/^\//u, "");
-    const normalizedPath = vaultCacheService.isFilesystemBacked() || direct
-      ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
-    const useAlias = normalizedPath !== diskPath && (vaultCacheService.isFilesystemBacked() ||
+    const filesystemBacked = !!diskEntry || vaultCacheService.isFilesystemBacked();
+    const diskPath = (diskEntry?.path ?? vaultCacheService.getDiskPath(matchedPath) ?? matchedPath).replace(/^\//u, "");
+    const normalizedPath = filesystemBacked ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
+    const useAlias = normalizedPath !== diskPath && (filesystemBacked ||
       vaultCacheService.findMatchingPath(normalizedPath) === matchedPath);
     const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry);
-    const pathDetails = useAlias && (vaultCacheService.isFilesystemBacked() || direct) ? { diskPath } : {};
+    const pathDetails = useAlias && filesystemBacked ? { diskPath } : {};
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",
       { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
     ) : undefined;
 
-    const source = direct ? "filesystem" : "shared-cache";
+    const source = observedAt ? "filesystem" : "shared-cache";
     logger.info(`Serving ${matchedPath} from ${source}.`, {
       ...context,
       fallbackMode: source,
@@ -258,9 +260,9 @@ export const processObsidianReadNote = async (
       ...pathDetails,
       content: requestedFormat === "json" ? noteJson : (noteJson.content ?? ""),
       stats: formattedStat ?? undefined,
-      ...(direct && {
+      ...(observedAt && {
         readPath: "direct-filesystem" as const,
-        observedAt: direct.observedAt,
+        observedAt,
       }),
     };
   };

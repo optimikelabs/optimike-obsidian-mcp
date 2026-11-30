@@ -1,6 +1,6 @@
 import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +48,12 @@ const fixture = new Map([
   [nbspCanonical, "Second spelling.\n"],
   [syncOnly, "- [ ] nfcfixture Sync path\n"],
   [emptyTwinNote, "- [ ] hidden by empty ancestor twin\n"],
+  ["External/Deleted.md", "# Old deleted note\n"],
+  ["External/Old.md", "# Renamed note\n"],
+  ["External/Changed.md", "# Original\n"],
+  ["External/Caf\u00e9.md", "# Cached NFC\n"],
+  ["External/Fine\u202fSpace.md", "# Cached narrow space\n"],
+  ["External/Et\u00e9/Note.md", "# Cached child\n"],
   ["Inventory.base", "views:\n  - type: table\n    name: All\n"],
   [".obsidian/community-plugins.json", '["frontmatter-date-manager"]'],
   [".obsidian/plugins/frontmatter-date-manager/data.json", JSON.stringify({
@@ -93,7 +99,7 @@ try {
       diskPaths: diskPaths.map(spelling => "/" + spelling).sort(),
     });
   }
-  await readCollision(nfdTwin, nfcTwin, [nfcTwin, nfdTwin]);
+  await readCollision(nfdTwin, nfc, [nfc, nfd]);
   await readCollision(canonicalEmptyTwin, "A\u00e9-empty", ["A\u00e9-empty", "Ae\u0301-empty"], "markdown");
   const missing = await call("obsidian_read_note", { filePath: "Definitely Absent.md" }, true);
   assert.equal(missing.error.code, "NOT_FOUND");
@@ -123,7 +129,7 @@ try {
     assert.equal(busy.error.details.reasonCode, "headless_destination_exists");
   }
   const rows = await call("bases_query", { base_id: "Inventory.base", property_only: true, limit: 20 });
-  assert.deepEqual(rows.rows.map(row => row.file.path.replace(/^\//u, "")).sort(),
+  assert.deepEqual(rows.rows.map(row => row.file.path.replace(/^\//u, "")).filter(p => !p.startsWith("External/")).sort(),
     [nfcTwin, mixed.normalize("NFC"), canonicalSync, canonicalEmptyTwin, "Space Only.md", nbspCanonical].sort());
   const collidedRow = rows.rows.find(row => row.file.path.endsWith("Item.md"));
   assert.equal(collidedRow.file.normalizationCollision.code, "path_normalization_collision");
@@ -135,8 +141,7 @@ try {
   const allTasks = await call("list_all_tasks", { responseMode: "compact" });
   assert.deepEqual(allTasks.tasks.map(task => task.description), ["nfcfixture Sync path"]);
   assert.ok(allTasks.tasks[0].filePath.replaceAll("\\", "/").endsWith("/" + canonicalSync));
-  const afterStartup = "External/Cafe\u0301.md";
-  await mkdir(path.join(vault, "External"));
+  const afterStartup = "External/Re\u0301sum\u00e9.md";
   await writeFile(path.join(vault, afterStartup), "# Arrived on disk\n", { flag: "wx" });
   const instant = await call("obsidian_read_note", { filePath: afterStartup.normalize("NFC"), format: "json" });
   assert.equal(instant.content.content, "# Arrived on disk\n");
@@ -148,6 +153,34 @@ try {
   const newSiblings = ["External/Twin\u202fPath.md", "External/Twin Path.md"];
   for (const spelling of newSiblings) await writeFile(path.join(vault, spelling), "# Competing file\n", { flag: "wx" });
   await readCollision(newSiblings[0], newSiblings[1], newSiblings);
+
+  for (const name of ["Deleted.md", "Old.md", "Changed.md", "Caf\u00e9.md", "Fine\u202fSpace.md", "Et\u00e9/Note.md"]) {
+    const cached = await call("obsidian_read_note", { filePath: "External/" + name });
+    assert.equal(cached.readPath, undefined);
+  }
+  const external = path.join(vault, "External");
+  await unlink(path.join(external, "Deleted.md"));
+  await rename(path.join(external, "Old.md"), path.join(external, "New.md"));
+  await writeFile(path.join(external, "Changed.md"), "# Current contents\n");
+  assert.equal((await call("obsidian_read_note", { filePath: "External/New.md" })).content, "# Renamed note\n");
+  for (const filePath of ["External/Deleted.md", "External/Old.md"]) {
+    assert.equal((await call("obsidian_read_note", { filePath }, true)).error.code, "NOT_FOUND");
+  }
+  const entries = await call("obsidian_list_notes", { dirPath: "External", responseMode: "compact" });
+  const listed = entries.entries.map(entry => entry.name);
+  assert.ok(listed.includes("New.md"));
+  assert.ok(!listed.includes("Deleted.md") && !listed.includes("Old.md"));
+  assert.equal((await call("obsidian_read_note", { filePath: "External/Changed.md" })).content, "# Current contents\n");
+  for (const [cached, added, identity] of [
+    ["Caf\u00e9.md", "Cafe\u0301.md", "Caf\u00e9.md"],
+    ["Fine\u202fSpace.md", "Fine\u00a0Space.md", "Fine Space.md"],
+  ]) {
+    await writeFile(path.join(external, added), "# New competing entry\n", { flag: "wx" });
+    const spellings = [cached, added].map(name => "External/" + name);
+    for (const spelling of spellings) await readCollision(spelling, "External/" + identity, spellings);
+  }
+  await mkdir(path.join(external, "Ete\u0301"));
+  await readCollision("External/Et\u00e9/Note.md", "External/Et\u00e9", ["External/Et\u00e9", "External/Ete\u0301"]);
   const collision = "path_normalization_collision";
   const refused = async (tool, args) => {
     const reply = await call(tool, args, true);

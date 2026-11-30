@@ -45,9 +45,19 @@ at its original disk spelling and displayed in NFC.
 When multiple disk spellings share an identity, reads show one canonical
 path and report the competing spellings with `path_normalization_collision`.
 A direct read returns `CONFLICT` with the canonical path and competing spellings in
-`error.details.normalizationCollision`. When the ready filesystem cache misses a note, the server
-checks the exact path on disk before returning `NOT_FOUND`. If present, it returns the note and
-refreshes that entry. Search, Tasks, and
+`error.details.normalizationCollision`. That path can be an ambiguous ancestor directory.
+Each headless note read checks the path on disk for competing spellings. The server
+serves cached bytes when the file identity, size and full-precision modification
+and change timestamps match the last verified read.
+It rereads and updates the cache for a new or changed file. If an indexed note was
+deleted or moved, reading its old path removes the stale entry and returns `NOT_FOUND`.
+The directory listing is reused while its device, inode, mtime and ctime match.
+When the file or directory changes during verification, the reader briefly retries.
+If it still cannot verify the file, it returns a retryable `SERVICE_UNAVAILABLE`.
+On Windows, Node opens the file with delete sharing and closes it before the
+final path check. Some external tools that replace a file by renaming a temporary
+file can still receive `EPERM` or `EBUSY` under concurrent reads and need to retry.
+Search, Tasks, and
 filtered local Bases queries leave ambiguous content out of their results
 and report the collision. An unfiltered local Bases query can show the
 identity with empty properties. A collision on an ancestor directory also
