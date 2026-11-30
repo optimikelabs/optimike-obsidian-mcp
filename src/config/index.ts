@@ -176,7 +176,7 @@ const EnvSchema = z
     MCP_SYNC_RECONCILER_READER_HOME: z.string().refine(path.isAbsolute).optional(),
     MCP_SYNC_RECONCILER_SERVER_DEVICES: z.string().optional(),
     MCP_SYNC_RECONCILER_WINDOW_SECONDS: z.coerce.number().int().min(1).max(600).default(12),
-    MCP_SYNC_RECONCILER_WATCH_HOURS: z.coerce.number().int().min(1).max(24 * 31).default(24),
+    MCP_SYNC_RECONCILER_WATCH_HOURS: z.coerce.number().int().min(1).max(24 * 31).default(168),
     MCP_SYNC_RECONCILER_SCHEDULE_SECONDS: z.string().regex(/^\d+(,\d+)*$/u).optional(),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()

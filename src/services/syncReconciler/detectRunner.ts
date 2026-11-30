@@ -46,7 +46,7 @@ export class WorkerDetectionRunner implements DetectionRunner {
   private spawn(): Worker {
     if (this.worker) return this.worker;
     const worker = new Worker(new URL("./detectWorker.js", import.meta.url), {
-      resourceLimits: { maxOldGenerationSizeMb: this.options.maxHeapMb ?? 256 },
+      resourceLimits: { maxOldGenerationSizeMb: this.options.maxHeapMb ?? 512 },
     });
     worker.unref();
     worker.on("exit", () => { if (this.worker === worker) this.worker = undefined; });

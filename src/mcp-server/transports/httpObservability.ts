@@ -695,6 +695,7 @@ export function createHttpObservability(options: HealthOptions = {}) {
     const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
     const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
     const all = reconciler.proposals(state === "all" ? undefined : state === "superseded" || state === "cleared" ? state : "open");
+    const notified = reconciler.notifiedProposals();
     return c.json({
       page: { offset, limit, total: all.length },
       status: syncReconcilerStatus(),
@@ -706,6 +707,8 @@ export function createHttpObservability(options: HealthOptions = {}) {
       proposals: all.slice(offset, offset + limit)
         .map(row => ({
           id: row.id, path: row.path, status: row.status, state: row.state, headUid: row.headUid,
+          severity: row.status === "unverified" ? "unverified" : row.findings.some(f => (f.severity ?? "alert") === "alert") ? "alert" : "digest",
+          notified: notified.has(row.id),
           expectedBeforeSha256: row.headSha256, findings: row.findings, text: row.text,
           createdAt: new Date(row.createdAtMs).toISOString(), updatedAt: new Date(row.updatedAtMs).toISOString(),
         })),

@@ -95,7 +95,7 @@ export class SyncReconciler {
     this.deltaMs = options.deltaMs ?? 12_000;
     this.graceMs = options.unpublishedGraceMs ?? 60_000;
     this.schedule = options.scheduleMs?.length ? options.scheduleMs : DEFAULT_SCHEDULE;
-    this.watchMs = options.watchMs ?? 24 * 3_600_000;
+    this.watchMs = options.watchMs ?? 7 * 24 * 3_600_000;
     this.pollMs = options.pollMs ?? 2_000;
     this.marginMs = options.historyMarginMs ?? 10 * 60_000;
     this.now = options.now ?? Date.now;
@@ -103,7 +103,7 @@ export class SyncReconciler {
     this.runner = options.runner ?? inlineRunner;
     this.minIntervalMs = options.minCheckIntervalMs ?? 10_000;
     this.maxVersions = options.maxVersions ?? 400;
-    this.maxBytes = options.maxHistoryBytes ?? 32 * 1024 * 1024;
+    this.maxBytes = options.maxHistoryBytes ?? 16 * 1024 * 1024;
   }
 
   start(): void {
@@ -132,6 +132,11 @@ export class SyncReconciler {
 
   proposals(state: ProposalRow["state"] | undefined = "open"): ProposalRow[] {
     return this.options.ledger.proposals(state ? { state } : {});
+  }
+
+  /** Proposals that triggered a notification (at most one per note and per day). */
+  notifiedProposals(): Set<string> {
+    return this.options.ledger.notifiedProposals();
   }
 
   watched(): WatchRow[] {
@@ -269,6 +274,10 @@ export class SyncReconciler {
         localText: await readFile(path.join(this.options.vaultRoot, row.path), "utf8").catch(() => null),
       };
       const detection = await this.runner.run(input);
+      if (truncated) {
+        detection.findings.push({ kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
+          severity: "alert", reason: "history_truncated" });
+      }
       const head = detection.head;
       const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}) };
       const open = this.options.ledger.openProposal(row.path);
@@ -278,7 +287,8 @@ export class SyncReconciler {
       } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings)) {
         proposal = open;
       } else {
-        const prepared = detection.repair;
+        const prepared = detection.repair ?? (detection.findings.some(f => f.kind === "check_unverified")
+          ? { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined);
         if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
         if (prepared) {
           proposal = {
@@ -287,6 +297,7 @@ export class SyncReconciler {
             createdAtMs: now, updatedAtMs: now,
           };
           this.options.ledger.insertProposal(proposal);
+          this.notify(proposal, now);
         }
       }
       if (proposal) Object.assign(outcome, { proposalId: proposal.id, proposalStatus: proposal.status });
@@ -308,20 +319,42 @@ export class SyncReconciler {
       this.failedChecks++;
       this.lastError = message;
       this.options.ledger.updateWatch({ ...row, lastError: message, nextCheckMs: now + this.schedule[0] });
-      return { path: row.path, headUid: null, findings: [], error: message };
+      // A check that cannot judge is visible as an unverified proposal, never silent.
+      const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
+        severity: "alert", reason: message };
+      const open = this.options.ledger.openProposal(row.path);
+      if (!open || open.status !== "unverified") {
+        if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
+        const proposal: ProposalRow = { id: randomUUID(), path: row.path, headUid: open?.headUid ?? 0, headSha256: open?.headSha256 ?? null,
+          status: "unverified", state: "open", text: "", findings: [...(open?.findings ?? []), finding], createdAtMs: now, updatedAtMs: now };
+        this.options.ledger.insertProposal(proposal);
+        this.notify(proposal, now);
+      }
+      return { path: row.path, headUid: null, findings: [finding], error: message };
     }
+  }
+
+  /** One notification per note and per day; digest-only proposals do not notify. */
+  private notify(proposal: ProposalRow, now: number): void {
+    if (!proposal.findings.some(f => (f.severity ?? "alert") === "alert")) return;
+    const last = this.options.ledger.notice(proposal.path);
+    if (last && now - last.notifiedAtMs < 24 * 3_600_000) return;
+    this.options.ledger.recordNotice(proposal.path, now, proposal.id);
   }
 
   private recordOperations(ledger: LedgerWrite[], published: Set<string>, findings: Finding[], versions: HistoryVersion[], now: number, proposalId?: string) {
     const lostServerShas = new Set(findings.filter(f => f.lostUid !== undefined && f.lostDevice && this.servers.has(f.lostDevice))
       .map(f => versions.find(v => v.uid === f.lostUid)?.sha256).filter(Boolean));
     const never = new Set(findings.filter(f => f.kind === "server_write_never_published").map(f => f.operationId));
+    const missingContent = new Set(findings.filter(f => f.kind === "server_content_missing" || f.kind === "deleted_after_server_write")
+      .map(f => f.operationId));
     const overwroteOthers = findings.some(f => f.kind === "server_overwrote_other");
     for (const write of ledger) {
       let state: OperationReconciliation["state"] = published.has(write.operationId) ? "uploaded" : "awaiting_upload";
       if (never.has(write.operationId)) state = "never_published";
       else if (lostServerShas.has(write.afterSha256)) state = "overwritten";
-      const involved = state === "never_published" || state === "overwritten" ||
+      else if (missingContent.has(write.operationId)) state = "content_missing";
+      const involved = state === "never_published" || state === "overwritten" || state === "content_missing" ||
         (overwroteOthers && findings.some(f => f.kind === "server_overwrote_other" &&
           versions.find(v => v.uid === f.overwriterUid)?.sha256 === write.afterSha256));
       this.options.ledger.setOperationState(write.operationId, state, now, involved ? proposalId : undefined);

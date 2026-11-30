@@ -634,9 +634,15 @@ après coup. Il n'applique jamais de réparation.
 - **Historique.** Après chaque écriture, le réconciliateur relit l'historique
   Sync de la note à intervalles croissants (15 s, 45 s, 2 min, 5 min, 15 min,
   1 h, puis 6 h). Il relit aussi après un changement local, au plus toutes les
-  10 s, pendant `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h par défaut). Un
-  contrôle lit au plus les 400 versions les plus récentes (32 Mio) et signale
-  `history_truncated` au-delà.
+  10 s, pendant `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture
+  du serveur (168 h, soit 7 jours, par défaut). Un contrôle lit au plus les
+  400 versions les plus récentes et 16 Mio de texte. Les versions plus
+  anciennes ne sont pas jugées, et le contrôle le dit (voir **Contrôles non
+  vérifiés**).
+- **Fins de ligne.** Les fins de ligne CRLF et la marque d'ordre des octets
+  sont normalisées avant comparaison : une note enregistrée en CRLF sur un
+  appareil et en LF sur un autre n'est pas une perte. Une proposition garde les
+  fins de ligne de la tête.
 - **Détection.** Le réconciliateur reconstruit le document que Sync aurait dû
   produire, puis le compare à la tête. Il rejoue chaque version sur le résultat
   précédent, par une fusion à trois versions avec la base de cette version, et
@@ -652,8 +658,10 @@ après coup. Il n'applique jamais de réparation.
     suppressions ne sont jamais rejouées.
   - Une seconde lecture compare les versions deux à deux, comme dans l'étude.
     Elle rattrape une fusion qui a perdu une ligne dans une chaîne que le rejeu
-    a crue. Un appareil n'écrase jamais sa propre version précédente, et une
-    ligne que son auteur a lui-même remplacée ensuite n'est pas perdue.
+    a crue. Un appareil n'écrase jamais sa propre version précédente.
+  - Une valeur n'est pas perdue quand son auteur l'a remplacée ensuite, en
+    partant d'une version qui la contenait encore. Une modification faite sur
+    une copie périmée ne compte pas comme un remplacement.
   - Les répétitions ne comptent que pour les lignes répétables par intention :
     présentes dans la première version, ou écrites deux fois par une écriture
     gouvernée. Les autres lignes comptent par présence, car Sync duplique
@@ -669,39 +677,75 @@ après coup. Il n'applique jamais de réparation.
 - **Contenu écrit par le serveur.** Le serveur vérifie aussi la note contre les
   octets exacts de ses propres écritures, pas seulement contre l'historique
   Sync.
-  - Une ligne qu'il a ajoutée, et qu'il n'a jamais retirée lui-même, doit
-    rester dans la note ou dans une copie de conflit.
-  - Pour une ligne répétable, le nombre d'occurrences ne doit pas baisser entre
-    le résultat d'une écriture serveur et les octets dont part l'écriture
-    suivante, ni dans la tête.
+  - Chaque ligne insérée par une écriture gouvernée, et qu'aucune écriture
+    gouvernée suivante n'a retirée, est suivie à sa place : entre les mêmes
+    lignes voisines. Elle doit y rester, dans la tête ou dans une copie de
+    conflit. Le même texte écrit par une personne ailleurs dans la note ne
+    masque pas sa perte.
+  - Quand des personnes ont écrit le même texte au même endroit, les
+    occurrences du serveur ne se distinguent pas des leurs. La copie du serveur
+    prouve tout de même une perte quand, entre deux de ses écritures, cet
+    endroit a perdu des occurrences qu'aucune écriture gouvernée n'a retirées.
+    La perte est signalée avec `reason: "ambiguous_occurrence"` : l'occurrence
+    perdue peut être celle d'une personne.
   - Une disparition est signalée `server_content_missing`, avec
-    `certainty: "intent_unknown"`. Sa gravité est basse : « une ligne ajoutée
-    par l'agent a disparu : voulu ? ».
+    `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
+    voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers
+    la proposition.
   - Ce signal part aussi quand une personne a supprimé la ligne exprès : une
     alerte de trop coûte un clic, une perte silencieuse casse la promesse. Le
     contenu écrit par des personnes garde la règle de la fenêtre et reste
     silencieux après une suppression volontaire.
+- **Gravité.** Un constat est une `alert`, sauf si l'historique prouve qu'une
+  personne a changé la ligne. Il va alors au récapitulatif quotidien
+  (`digest`). La preuve est l'une des deux suivantes :
+  - une version de cet appareil contenait la ligne à sa place, et la version
+    suivante du même appareil, sans rien reçu entre les deux, en contient
+    moins ;
+  - la base de la version contenait la ligne à sa place, et la version en
+    contient une variante modifiée (complétée ou raccourcie) ou le même nombre
+    d'occurrences ailleurs (déplacement).
+
+  Une fusion Sync perd ou duplique des lignes ; elle ne produit jamais une
+  telle variante. Une modification sans cette preuve reste une alerte.
+- **Notifications.** Une proposition qui contient au moins une alerte notifie
+  au plus une fois par note et par 24 heures. Une proposition qui ne contient
+  que des entrées du récapitulatif ne notifie pas.
+- **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
+  n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
+  d'octets, quand le lecteur renvoie un historique incomplet ou quand un
+  contrôle échoue, le réconciliateur ouvre une proposition `unverified` avec
+  un constat `check_unverified` (une alerte) et sa raison (`reason`) :
+  `history_too_large`, `history_truncated` ou l'erreur.
 - **Copie du serveur.** Quand la copie du serveur reste différente de la tête
   Sync, elle est comparée aussi et signalée `local_copy_diverged`. La stratégie
   `conflict` ne converge pas toujours.
 - **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
   Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
-  attente y sont fusionnées. Pour une note supprimée ou déplacée juste après
-  une écriture du serveur, la proposition est le dernier contenu écrit par le
-  serveur, en `conflict`.
-- **Coût.** La détection tourne dans un worker avec un budget de 20 s : un
-  contrôle ne bloque jamais la boucle d'événements MCP. Mesuré sur une note
+  attente y sont fusionnées. Quand seul du contenu du serveur manque, la
+  proposition est la tête avec les lignes perdues remises à leur place. Pour
+  une note supprimée ou déplacée juste après une écriture du serveur, la
+  proposition est le dernier contenu écrit par le serveur, en `conflict`.
+- **Coût.** La détection tourne dans un worker avec un budget de 20 s et un tas
+  de 512 Mo : un contrôle ne bloque jamais la boucle d'événements MCP, et une
+  grosse note ne peut pas épuiser la mémoire du serveur. Mesuré sur une note
   quotidienne synthétique :
   - 0,4 s pour 2 000 lignes et 30 versions ;
-  - 1,0 s pour 100 versions ;
-  - 5 à 6 s environ pour 5 000 lignes.
-- **Exposition.** `/statusz` donne `syncReconciler`. Une écriture gouvernée
-  validée donne `upstreamReconciliation.state` : `awaiting_upload`, `uploaded`,
-  `overwritten` ou `never_published`, avec son `proposalId`.
+  - 2,0 s pour 100 versions ;
+  - 6 à 8 s environ pour 5 000 lignes.
+
+  Une note d'environ 900 Ko avec un long historique épuisait la mémoire du
+  worker ; elle est désormais contrôlée sur ses 16 Mio les plus récents et
+  signalée `history_too_large`.
+- **Exposition.** `/statusz` donne `syncReconciler`, dont `openUnverified`.
+  Une écriture gouvernée validée donne `upstreamReconciliation.state` :
+  `awaiting_upload`, `uploaded`, `overwritten`, `content_missing` ou
+  `never_published`, avec son `proposalId`.
   - Un reçu lu au moment de la validation dit toujours `awaiting_upload` :
     relisez-le avec `status`.
   - `GET /sync-reconciler?limit=50&offset=0` liste les notes surveillées et les
-    propositions ouvertes, avec le texte proposé et `expectedBeforeSha256`.
+    propositions ouvertes, avec `severity` (`alert`, `digest` ou
+    `unverified`), `notified`, le texte proposé et `expectedBeforeSha256`.
   - `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
   - Les deux routes utilisent l'authentification de `/statusz` et renvoient le
     contenu des notes : ne les ouvrez qu'aux clients autorisés à lire le coffre.
@@ -726,6 +770,29 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
 ```
 
+Comportements à connaître :
+
+- **Une alerte peut se refermer seule.** Chaque contrôle juge l'historique
+  actuel. Si un contrôle suivant ne trouve plus rien (quelqu'un a remis la
+  ligne, ou une copie de conflit a été fusionnée), la proposition ouverte est
+  close avec `state: "cleared"` et reste listée. Lisez les propositions closes
+  avant de conclure qu'il ne s'est rien passé.
+- **La surveillance s'arrête.** Une note est surveillée pendant
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture du serveur
+  (7 jours par défaut). Un appareil qui revient en ligne plus tard et envoie
+  une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
+  restent hors ligne plus longtemps.
+- **Note supprimée ou renommée juste après une écriture du serveur.** Sync
+  peut ramener une note supprimée quelques secondes après une écriture du
+  serveur : l'envoi du serveur la recrée. Une note renommée dans les mêmes
+  secondes peut laisser l'ancien chemin recréé, en doublon. Le réconciliateur
+  signale la suppression ou le déplacement en `unknown` tant qu'il surveille,
+  mais ne signale ni la note revenue ni le doublon. Vérifiez le dossier après
+  avoir supprimé ou renommé une note que l'agent vient d'écrire.
+- **Grosses notes.** Un contrôle lit au plus 16 Mio d'historique (versions
+  récentes d'abord) dans un worker de 512 Mo. Au-delà, les versions anciennes
+  ne sont pas jugées et la proposition est `unverified`.
+
 Limites : pour le contenu écrit par des personnes, le serveur ne voit que
 l'historique Sync et sa propre copie.
 
@@ -747,7 +814,8 @@ l'historique Sync et sa propre copie.
   après réception, est signalée comme perte (fausse alerte).
 
 Par conception, une suppression volontaire du contenu du serveur est toujours
-signalée, avec une gravité basse.
+signalée : au récapitulatif quand l'historique prouve la suppression, en
+alerte sinon.
 
 Une valeur modifiée plusieurs fois sur une même ligne peut aussi donner de
 fausses alertes. Enfin, la proposition peut replacer une ligne restaurée dans

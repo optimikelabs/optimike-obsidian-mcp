@@ -650,8 +650,13 @@ detects both cases after the fact. It never applies a repair.
 - **History.** After each write, the reconciler reads the note's Sync version
   history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, 1 h, then
   6 h), and on a local change at most every 10 s, for
-  `MCP_SYNC_RECONCILER_WATCH_HOURS` (24 h by default). A check reads at most
-  the 400 newest versions (32 MiB) and reports `history_truncated` beyond.
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` after the last server write (168 h, that is
+  7 days, by default). A check reads at most the 400 newest versions and 16 MiB
+  of text. Older versions are not judged, and the check says so (see
+  **Unverified checks**).
+- **Line endings.** CRLF line endings and a byte order mark are normalised
+  before comparison, so a note saved with CRLF on one device and LF on another
+  is not a loss. A proposal keeps the head's line endings.
 - **Detection.** The reconciler rebuilds the document Sync should have
   produced, then compares it with the head. It replays each version onto the
   previous result by a three-way merge with that version's base, and counts
@@ -665,8 +670,10 @@ detects both cases after the fact. It never applies a repair.
     never replayed.
   - A second reading compares versions pairwise, as in the feasibility study.
     It catches a merge that dropped a line inside a chain the replay trusted.
-    A device never overwrites its own earlier version, and a line its author
-    replaced later is not lost.
+    A device never overwrites its own earlier version.
+  - A value is not lost when its own author replaced it later, starting from a
+    version that still held it. A later edit made on a stale copy does not
+    count as a replacement.
   - Repetition is counted only for lines that are repeatable by intent:
     present in the first version, or written twice by a governed write. Other
     lines count by presence, because Sync itself duplicates lines.
@@ -678,34 +685,67 @@ detects both cases after the fact. It never applies a repair.
     content, but their presence still shows which version a device had.
 - **Content written by the server.** The server also checks the note against
   the exact bytes of its own writes, not only against the Sync history.
-  - A line it added and never removed itself must still be in the note or a
-    conflict copy.
-  - For a repeatable line, the count must not drop between one server write's
-    result and the bytes the next write started from, or the head.
+  - Each line a governed write inserted, and no later governed write removed,
+    is tracked at its place: between the same neighbouring lines. It must still
+    be there in the head or in a conflict copy. The same text written by a
+    person elsewhere in the note does not hide its loss.
+  - When people wrote the same text at the same place, the server's
+    occurrences cannot be told apart from theirs. The server's own copy still
+    proves a loss when, between two of its writes, that place lost occurrences
+    that no governed write removed. This is reported with
+    `reason: "ambiguous_occurrence"`; the lost occurrence may be a person's.
   - A disappearance is reported as `server_content_missing`, with
-    `certainty: "intent_unknown"`. It is low severity: "a line added by the
-    agent disappeared: was it intended?"
+    `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
+    it intended?" The write's receipt moves to `content_missing` and links to
+    the proposal.
   - This also fires when a person deleted the line on purpose: one extra alert
     costs a click, while a silent loss breaks the promise. Content written by
     people keeps the time-window rule and stays silent after a deliberate
     deletion.
+- **Severity.** A finding is an `alert` unless the history proves a person
+  changed the line. It is then a `digest` entry, shown in the daily summary.
+  The proof is one of:
+  - a version of that device held the line at its place, and the device's
+    very next version, with nothing received in between, holds fewer;
+  - the version's own base held the line at its place, and the version holds
+    an edited variant of it (completed or shortened) or the same number of
+    occurrences elsewhere (moved).
+
+  A Sync merge drops or duplicates lines; it never produces such a variant. An
+  edit without that proof stays an alert.
+- **Notifications.** A proposal with at least one alert notifies at most once
+  per note per 24 hours. A digest-only proposal does not notify.
+- **Unverified checks.** A check that cannot judge says so; it is never silent.
+  When the history exceeds the version or byte budget, when the reader returns
+  an incomplete history, or when a check fails, the reconciler opens an
+  `unverified` proposal with a `check_unverified` finding (an alert) and its
+  `reason`: `history_too_large`, `history_truncated` or the error.
 - **Server copy.** When the server's own copy stays different from the Sync
   head, it is compared too and reported as `local_copy_diverged`. The
   `conflict` strategy does not always converge.
 - **Proposal.** The rebuilt document with the head's managed dates. A line
   that is not repeatable appears once. Pending conflict copies are merged in.
-  For a note deleted or moved right after a server write, the proposal is the
-  content the server last wrote, as a `conflict`.
-- **Cost.** Detection runs in a worker thread with a 20 s budget, so a check
-  never blocks the MCP event loop. Measured on a synthetic daily note: 0.4 s
-  for 2,000 lines and 30 versions, 1.0 s for 100 versions, about 5 to 6 s for
+  When only server content is missing, the proposal is the head with the lost
+  lines put back at their place. For a note deleted or moved right after a
+  server write, the proposal is the content the server last wrote, as a
+  `conflict`.
+- **Cost.** Detection runs in a worker thread with a 20 s budget and a 512 MB
+  heap, so a check never blocks the MCP event loop and a large note cannot
+  exhaust the server's memory. Measured on a synthetic daily note: 0.4 s for
+  2,000 lines and 30 versions, 2.0 s for 100 versions, about 6 to 8 s for
   5,000 lines.
-- **Exposure.** `/statusz` reports `syncReconciler`. A committed governed write
-  reports `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
-  `overwritten` or `never_published`, with its `proposalId`. A receipt read at
-  commit time always says `awaiting_upload`; read it again with `status`.
-  `GET /sync-reconciler?limit=50&offset=0` lists watched notes and open
-  proposals, including the proposed text and `expectedBeforeSha256`.
+
+  A note of about 900 KB with a long history used to exhaust the
+  worker's memory; it is now checked on its newest 16 MiB and reported
+  `history_too_large`.
+- **Exposure.** `/statusz` reports `syncReconciler`, including
+  `openUnverified`. A committed governed write reports
+  `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
+  `overwritten`, `content_missing` or `never_published`, with its
+  `proposalId`. A receipt read at commit time always says `awaiting_upload`;
+  read it again with `status`. `GET /sync-reconciler?limit=50&offset=0` lists
+  watched notes and open proposals, with `severity` (`alert`, `digest` or
+  `unverified`), `notified`, the proposed text and `expectedBeforeSha256`.
   `POST /sync-reconciler/check` checks every watched note now. Both routes use
   `/statusz` authentication and return note content: grant them only to
   clients allowed to read the vault. Apply a proposal yourself through a
@@ -728,6 +768,26 @@ MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
 ```
 
+Known behaviours to expect:
+
+- **An alert can clear by itself.** Each check judges the current history. If
+  a later check finds nothing (someone restored the line, or a conflict copy
+  was merged), the open proposal is closed with `state: "cleared"` and stays
+  listed. Read cleared proposals before concluding nothing happened.
+- **Watching ends.** A note is watched for `MCP_SYNC_RECONCILER_WATCH_HOURS`
+  after the last server write to it (7 days by default). A device that comes
+  back online later and uploads a stale copy is not judged. Raise the setting
+  if devices stay offline longer.
+- **Deleted or renamed right after a server write.** Sync may bring back a note
+  deleted within seconds of a server write: the server's upload recreates it.
+  A note renamed within seconds can leave the old path recreated as a
+  duplicate. The reconciler reports the deletion or move as `unknown` while it
+  watches, but does not report the resurrected note or the duplicate. Check the
+  folder after deleting or renaming a note the agent just wrote.
+- **Large notes.** A check reads at most 16 MiB of history (newest versions
+  first) in a 512 MB worker. Beyond, older versions are not judged and the
+  proposal is `unverified`.
+
 Limits. For content written by people, the server sees only the Sync history
 and its own copy:
 
@@ -745,8 +805,8 @@ and its own copy:
 - A deliberate deletion of a person's line within the window after receiving
   it is reported as a loss (a false alert).
 
-By design, a deliberate deletion of server content is always reported, with
-low severity.
+By design, a deliberate deletion of server content is always reported: as a
+digest entry when the history proves the deletion, as an alert otherwise.
 
 Values changed several times on one line can also yield false alerts, and the
 proposal may place a restored line in another section than the original.

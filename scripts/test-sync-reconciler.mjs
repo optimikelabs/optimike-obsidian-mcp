@@ -127,7 +127,7 @@ const detect = (versions, ledger, extra = {}) => {
   const h1 = insertAfter(start, "Titre", "Ajout humain.");
   const { detection } = detect([version(HUMAN, t, start), version(SERVER, t + 60_000, s1), version(SERVER, t + 120_000, s2),
     version(HUMAN, t + 120_400, h1)], [write("op-1e", start, s1, t + 59_000), write("op-1f", s1, s2, t + 119_000)]);
-  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["Budget : 130 €"]);
+  assert.deepEqual([...new Set(detection.findings.flatMap(f => f.missingLines))], ["Budget : 130 €"]);
 }
 
 // A server write based on a state the Sync client merged (never uploaded as such) uses the ledger
@@ -219,7 +219,8 @@ const detect = (versions, ledger, extra = {}) => {
   const server = insertAfter(base, "Ancre.", "Jamais envoyé.");
   const v1 = version(HUMAN, t + 60_000, insertAfter(base, "Titre", "Humain plus tard."));
   const { detection, repair } = detect([v0, v1], [write("op-4", base, server, t + 1_000)]);
-  assert.deepEqual(detection.findings.map(f => [f.kind, f.operationId]), [["server_write_never_published", "op-4"]]);
+  assert.ok(detection.findings.some(f => f.kind === "server_write_never_published" && f.operationId === "op-4"));
+  assert.ok(detection.findings.every(f => f.operationId === "op-4"));
   assert.ok(repair.text.includes("Jamais envoyé.") && repair.text.includes("Humain plus tard."));
   // Too recent to judge: the Sync client may not have uploaded it yet.
   assert.deepEqual(detect([v0, v1], [write("op-4", base, server, t + 1_000)], { unpublishedBeforeMs: t }).detection.findings, []);
@@ -236,9 +237,9 @@ const detect = (versions, ledger, extra = {}) => {
   const v2 = version(HUMAN, t + 30_050, human);
   const managed = { managedKeys: ["updated_at", "created_at"] };
   const { detection, repair } = detect([v0, v1, v2], [write("op-4b", v0.text, server, t + 29_000)], managed);
-  assert.deepEqual(detection.findings.flatMap(f => f.missingLines), ["Ajout serveur."]);
+  assert.deepEqual([...new Set(detection.findings.flatMap(f => f.missingLines))], ["Ajout serveur."]);
   assert.equal(repair.status, "proposed");
-  assert.ok(repair.text.startsWith("---\nupdated_at: 10:02\n---\n") && repair.text.includes("Ajout serveur."));
+  assert.ok(repair.text.startsWith("---\nupdated_at: 10:02\n---\n") && repair.text.split("\n").filter(l => l === "Ajout serveur.").length === 1);
   const onlyDates = version(HUMAN, t + 31_000, dated("10:03", insertAfter(base, "Ancre.", "Ajout serveur.")));
   assert.deepEqual(detect([v0, v1, onlyDates], [write("op-4b", v0.text, server, t + 29_000)], managed).detection.findings, []);
 }
@@ -329,6 +330,76 @@ const detect = (versions, ledger, extra = {}) => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+// Server lines are followed at their place: the same text written by a person elsewhere, even in the
+// same section, cannot hide a lost server occurrence (V3, V4b, repetee scenario).
+{
+  const B = "# N\n\n## A\nalpha\n\n## B\nbeta\n\n## C\ngamma\n";
+  const at = (text, anchor, line) => text.replace(anchor + "\n", anchor + "\n" + line + "\n");
+  const t = 8_000_000;
+  // V3: the server inserts under "## B", the head is a person's version with the same text after "beta".
+  {
+    const after = at(B, "## B", "- À relire");
+    const h = [version(HUMAN, t, B), version(SERVER, t + 31_000, after)];
+    h.push(version(HUMAN, t + 33_000, at(B, "beta", "- À relire")));
+    const { detection, repair } = detect(h, [write("v3", B, after, t + 30_000)]);
+    assert.ok(detection.findings.some(f => f.kind === "server_content_missing" && f.missingLines.includes("- À relire")));
+    assert.ok(repair.text.includes("## B\n- À relire\nbeta\n- À relire"));
+  }
+  // V4b: the line is already repeatable, the person's occurrence is in the same section.
+  {
+    const b0 = at(B, "beta", "- À relire");
+    const after = at(b0, "## B", "- À relire");
+    const h = [version(HUMAN, t, b0), version(SERVER, t + 31_000, after)];
+    h.push(version(HUMAN, t + 33_000, b0.replace("beta\n- À relire\n", "beta\n- À relire\n- À relire\n")));
+    assert.ok(detect(h, [write("v4b", b0, after, t + 30_000)]).detection.findings
+      .some(f => f.kind === "server_content_missing" && f.missingLines.includes("- À relire")));
+  }
+  // Repetee: four rounds; the server's copy loses one of its own occurrences between two writes while
+  // a person keeps adding the same text after "beta". One server occurrence is missing at its place.
+  {
+    let text = B;
+    const ledger = [];
+    const h = [version(HUMAN, t, B)];
+    for (let r = 0; r < 4; r++) {
+      const before = r === 2 ? text.replace("## B\n- Même texte\n", "## B\n") : text;
+      const after = at(before, "## B", "- Même texte");
+      ledger.push(write(`rep${r}`, before, after, t + 10_000 + r * 30_000));
+      text = at(after, "beta", "- Même texte");
+      h.push(version(SERVER, t + 11_000 + r * 30_000, after));
+      h.push(version(HUMAN, t + 12_000 + r * 30_000, text));
+    }
+    const missing = detect(h, ledger).detection.findings.filter(f => f.kind === "server_content_missing").flatMap(f => f.missingLines);
+    assert.deepEqual(missing, ["- Même texte"]);
+  }
+  // V5: note deleted 20 s after a server write that never reached Sync. V5b: the same line in another
+  // note of the folder, but not at its place, does not hide it; a renamed copy does.
+  {
+    const after = at(B, "## C", "Écriture serveur avant renommage.");
+    const h = [version(HUMAN, t, B)];
+    h.push({ ...version(HUMAN, t + 20_000, null), deleted: true });
+    assert.equal(detect(h, [write("v5", B, after, t)]).detection.findings[0]?.kind, "deleted_after_server_write");
+    assert.equal(detect(h, [write("v5", B, after, t)], { siblingTexts: ["# Autre\nÉcriture serveur avant renommage.\n"] }).detection.findings.length, 1);
+    assert.deepEqual(detect(h, [write("v5", B, after, t)], { siblingTexts: [after] }).detection.findings, []);
+  }
+  // V8b and D3: converting CRLF to LF (and dropping a BOM) is no loss; managed dates in CRLF frontmatter stay ignored.
+  {
+    const crlf = "﻿---\r\nupdated_at: 10:00\r\n---\r\n" + B.replace(/\n/g, "\r\n");
+    const after = crlf.replace("## C\r\n", "## C\r\nAjout serveur CRLF.\r\n").replace("10:00", "10:01");
+    const h = [version(HUMAN, t, crlf), version(SERVER, t + 31_000, after)];
+    h.push(version(HUMAN, t + 80_000, after.replace(/\r\n/g, "\n").replace("﻿", "").replace("10:01", "10:02")));
+    assert.deepEqual(detect(h, [write("v8b", crlf, after, t + 30_000)], { managedKeys: ["updated_at"] }).detection.findings, []);
+  }
+}
+
+// A history too large for one check keeps the newest versions and says so (never silent).
+{
+  const { MAX_DETECTION_BYTES } = await import("../dist/services/syncReconciler/detect.js");
+  const big = "x".repeat(Math.ceil(MAX_DETECTION_BYTES / 3));
+  const h = [0, 1, 2, 3, 4].map(k => version(HUMAN, 9_000_000 + k * 60_000, `${big}\n${k}\n`));
+  const findings = detect(h, []).detection.findings;
+  assert.ok(findings.some(f => f.kind === "check_unverified" && /history_too_large/.test(f.reason)));
 }
 
 // Detection runs off the MCP event loop: the loop keeps turning during a long check, and the worker's

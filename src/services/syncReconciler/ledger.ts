@@ -32,7 +32,7 @@ export type ProposalRow = {
 };
 
 export type OperationReconciliation = {
-  state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published";
+  state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published" | "content_missing";
   checkedAt?: string;
   proposalId?: string;
 };
@@ -64,6 +64,9 @@ export class SyncReconcilerLedger {
         created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS idx_sync_reconciler_proposals_open ON sync_reconciler_proposals(state, path);
+      CREATE TABLE IF NOT EXISTS sync_reconciler_notices (
+        path TEXT PRIMARY KEY, notified_at_ms INTEGER NOT NULL, proposal_id TEXT NOT NULL
+      ) STRICT;
     `);
     for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
       if (!existsSync(file)) continue;
@@ -147,6 +150,21 @@ export class SyncReconcilerLedger {
     }));
   }
 
+  /** Last notification for a note (one per note and per day). */
+  notice(notePath: string): { notifiedAtMs: number; proposalId: string } | undefined {
+    const row = this.db.prepare(`SELECT notified_at_ms, proposal_id FROM sync_reconciler_notices WHERE path = ?`).get(notePath);
+    return row ? { notifiedAtMs: Number(row.notified_at_ms), proposalId: String(row.proposal_id) } : undefined;
+  }
+
+  recordNotice(notePath: string, atMs: number, proposalId: string): void {
+    this.db.prepare(`INSERT INTO sync_reconciler_notices VALUES (?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET notified_at_ms = excluded.notified_at_ms, proposal_id = excluded.proposal_id`).run(notePath, atMs, proposalId);
+  }
+
+  notifiedProposals(): Set<string> {
+    return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notices`).all().map(row => String(row.proposal_id)));
+  }
+
   insertProposal(row: ProposalRow): void {
     this.db.prepare(`INSERT INTO sync_reconciler_proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs);
@@ -157,12 +175,13 @@ export class SyncReconcilerLedger {
       .run(state, nowMs, notePath);
   }
 
-  counts(): { watchedPaths: number; openProposals: number; openConflicts: number; trackedWrites: number } {
+  counts(): { watchedPaths: number; openProposals: number; openConflicts: number; openUnverified: number; trackedWrites: number } {
     const one = (sql: string) => Number(this.db.prepare(sql).get()!.n);
     return {
       watchedPaths: one(`SELECT count(*) AS n FROM sync_reconciler_watch`),
       openProposals: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'proposed'`),
       openConflicts: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'conflict'`),
+      openUnverified: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'unverified'`),
       trackedWrites: one(`SELECT count(*) AS n FROM sync_reconciler_writes`),
     };
   }

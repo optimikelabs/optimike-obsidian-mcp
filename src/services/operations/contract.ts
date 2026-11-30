@@ -55,7 +55,7 @@ export type OperationReceipt = {
   restoredByPlanRef?: string;
   /** Headless Sync reconciler view of a committed write. A repair is only proposed, never applied. */
   upstreamReconciliation?: {
-    state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published";
+    state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published" | "content_missing";
     checkedAt?: string;
     proposalId?: string;
   };
