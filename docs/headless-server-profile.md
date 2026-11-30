@@ -118,6 +118,32 @@ HEADLESS_SERVER_VAULT=/path/to/dedicated-or-copied-vault npm run snapshot:vault
 
 The snapshot is not a full backup strategy, but it gives a fast local rollback point for server tests.
 
+### Dormant filesystem authority
+
+The filesystem write authority is a library awaiting a governed consumer. For
+each physical vault, it uses one local directory for the lock and the journal,
+shared across profiles and outside the vault. The default root is
+`optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or
+`~/.local/state`. All processes allowed to govern the same vault need the same
+physical authority root, including profiles that have separate application
+state. Use a private local, nonsynchronized directory. A consumer supplying an
+explicit root must give the same one to all profiles using that vault.
+
+A dedicated process holds the lock for up to 60 seconds. At expiration the
+supervisor terminates that process and waits for it to exit. If an effect may
+have started, consult the shared journal before retrying. Authority handlers
+must perform effects in the owned process and must leave durable recovery
+evidence before applying an effect. They must not delegate writes to detached
+processes.
+The lock stays held if the operating system cannot yet stop the worker.
+
+The SQLite journal has an 8 MiB data file limit, plus SQLite's transient rollback
+file. Settled records older than 30 days are purged during transactions. Pending
+reservations and recovery attempts remain. At capacity, admission fails closed.
+The journal retains operation digests, timestamps, state and reason codes. It
+keeps neither note paths nor note bodies. Recovery data needed by a future
+consumer requires its own protected storage.
+
 ## Filesystem Features
 
 Only after the `headless-guarded` step, switch a copied or dedicated vault to `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.

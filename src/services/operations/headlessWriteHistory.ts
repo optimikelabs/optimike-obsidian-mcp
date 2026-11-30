@@ -17,9 +17,7 @@ export const headlessRelocationHistoryTriggers = `
   BEGIN
     INSERT INTO headless_write_history(family,operation_id,state,observed_at,proof_json)
       VALUES ('relocation',NEW.id,'requested',NEW.created_at,
-        json_object('source',json_extract(NEW.payload,'$.intent.source'),
-          'destination',json_extract(NEW.payload,'$.destination'),
-          'beforeSha256',json_extract(NEW.payload,'$.beforeHash')));
+        json_object('planDigest',json_extract(NEW.payload,'$.planDigest')));
     INSERT INTO headless_write_history(family,operation_id,state,observed_at)
       SELECT 'relocation',NEW.id,'failed',NEW.created_at WHERE NEW.phase = 'rejected';
   END;
