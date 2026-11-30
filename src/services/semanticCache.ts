@@ -8,7 +8,21 @@ import {
   requestContextService,
   type RequestContext,
 } from "../utils/index.js";
-import { loadSmartEnv, type SmartVec } from "./smartEnv.js";
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import type { SmartVec } from "./smartEnv.js";
+import {
+  pickDominantDimension,
+  pickDominantModel,
+  summarizeSemanticReadiness,
+  requireValidSemanticReadiness,
+  VECTOR_CACHE_ENCODING,
+  readInSemanticWorker,
+  readSemanticManifest,
+  unpackSemanticVectors,
+  type SemanticManifestRow,
+  type SemanticReadiness,
+  type SemanticSourceRead,
+} from "./semanticCacheReads.js";
 import {
   readSmartBlockVectors,
   readSmartEnvV3,
@@ -16,26 +30,6 @@ import {
   type SmartBlockRef,
 } from "./smartEnvV3.js";
 import { applyWalSizeLimit } from "./sqliteWal.js";
-
-type SemanticManifestRow = {
-  smart_env_dir: string;
-  source_signature: string;
-  source_file_count: number;
-  vector_count: number;
-  dominant_model: string | null;
-  dominant_dim: number | null;
-  refreshed_at: number;
-};
-
-type SemanticVectorRow = {
-  note_path: string;
-  title: string | null;
-  tags_json: string | null;
-  model: string | null;
-  dim: number;
-  vec_json: string;
-  source_id: string;
-};
 
 export type SemanticCacheSnapshot = {
   sourceSignature: string;
@@ -143,7 +137,6 @@ let semanticCacheServiceSingleton: SemanticCacheService | null = null;
 // The cache is derived data. Version its source signature with the row encoding
 // so an older release rebuilds from the source rather than reading an encoding
 // it cannot interpret. No source or public vector representation is changed.
-const VECTOR_CACHE_ENCODING = "float64le-base64-v1";
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 function encodeCachedVector(vec: readonly number[]): string {
   // Native typed-array conversion avoids formatting millions of decimals.
@@ -154,46 +147,6 @@ function encodeCachedVector(vec: readonly number[]): string {
     for (let i = 0; i < vec.length; i++) bytes.writeDoubleLE(vec[i]!, i * 8);
   return JSON.stringify({ encoding: VECTOR_CACHE_ENCODING, length: vec.length, data: bytes.toString("base64") });
 }
-function decodeCachedVector(json: string, dimension: number): number[] {
-  const value: unknown = JSON.parse(json);
-  // Compatibility with an existing cache, including historical numeric arrays.
-  if (Array.isArray(value)) return value as number[];
-  if (!value || typeof value !== "object") throw new Error("Invalid semantic vector cache encoding");
-  const row = value as Record<string, unknown>;
-  if (row.encoding !== VECTOR_CACHE_ENCODING || !Number.isSafeInteger(row.length) ||
-      row.length !== dimension || dimension < 0 || typeof row.data !== "string")
-    throw new Error("Invalid semantic vector cache encoding");
-  const bytes = Buffer.from(row.data, "base64");
-  if (bytes.length !== dimension * 8 || bytes.toString("base64") !== row.data)
-    throw new Error("Invalid semantic vector cache byte length or base64 encoding");
-  if (LITTLE_ENDIAN && bytes.byteOffset % 8 === 0)
-    return Array.from(new Float64Array(bytes.buffer, bytes.byteOffset, dimension));
-  const vec: number[] = [];
-  for (let i = 0; i < dimension; i++) vec.push(bytes.readDoubleLE(i * 8));
-  return vec;
-}
-
-function pickDominantDimension(items: SmartVec[]): number | undefined {
-  const counts = new Map<number, number>();
-  for (const item of items) {
-    const dim = item.vec.length;
-    if (!dim) continue;
-    counts.set(dim, (counts.get(dim) ?? 0) + 1);
-  }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  return ranked[0]?.[0];
-}
-
-function pickDominantModel(items: SmartVec[]): string | undefined {
-  const counts = new Map<string, number>();
-  for (const item of items) {
-    if (!item.model) continue;
-    counts.set(item.model, (counts.get(item.model) ?? 0) + 1);
-  }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  return ranked[0]?.[0];
-}
-
 function makeSourceSignature(
   entries: Array<{ path: string; mtimeMs: number; size: number }>,
 ): string {
@@ -284,7 +237,7 @@ export class SemanticCacheService {
   private pendingSource: {
     generation: number;
     signature: string;
-    promise: Promise<SmartVec[]>;
+    promise: Promise<SemanticSourceRead>;
   } | null = null;
   private readiness: {
     value: {
@@ -310,7 +263,7 @@ export class SemanticCacheService {
 
   constructor(
     private readonly smartEnvDir: string,
-    dbPath: string,
+    private readonly dbPath: string,
     ttlMs: number,
   ) {
     this.db = new DatabaseSync(dbPath);
@@ -404,7 +357,8 @@ export class SemanticCacheService {
       manifest.source_signature === sourceState.signature &&
       manifest.smart_env_dir === this.smartEnvDir
     ) {
-      const snapshot = this.tryLoadSnapshotFromDb(manifest, opContext);
+      const snapshot = await this.loadSnapshotFromDb(sourceState.signature, opContext);
+      if (generation !== this.refreshGeneration) return this.refreshSnapshot(context);
       if (snapshot) {
         this.memorySnapshot = snapshot;
         this.memorySnapshotLoadedAt = Date.now();
@@ -417,7 +371,9 @@ export class SemanticCacheService {
       smartEnvDir: this.smartEnvDir,
       sourceFileCount: sourceState.fileCount,
     });
-    const items = await this.loadSource(generation, sourceState.signature);
+    const source = await this.loadSource(generation, sourceState.signature);
+    if (generation !== this.refreshGeneration) return this.refreshSnapshot(context);
+    const items = await unpackSemanticVectors(source.items);
     // A maintenance invalidation during a read must not publish its old result.
     if (generation !== this.refreshGeneration)
       return this.refreshSnapshot(context);
@@ -736,10 +692,12 @@ export class SemanticCacheService {
       this.memorySnapshot &&
       (this.ttlMs === 0 || now - this.memorySnapshotLoadedAt < this.ttlMs)
     ) {
-      return this.projectReadiness(
-        this.memorySnapshot.items,
-        this.memorySnapshot.dominantModel,
-        this.memorySnapshot.dominantDim,
+      return requireValidSemanticReadiness(
+        await summarizeSemanticReadiness(
+          this.memorySnapshot.items,
+          this.memorySnapshot.dominantModel,
+          this.memorySnapshot.dominantDim,
+        ),
       );
     }
 
@@ -755,10 +713,12 @@ export class SemanticCacheService {
     // The probe itself still writes nothing.
     if (this.pendingSnapshot) {
       const snapshot = await this.pendingSnapshot;
-      return this.projectReadiness(
-        snapshot.items,
-        snapshot.dominantModel,
-        snapshot.dominantDim,
+      return requireValidSemanticReadiness(
+        await summarizeSemanticReadiness(
+          snapshot.items,
+          snapshot.dominantModel,
+          snapshot.dominantDim,
+        ),
       );
     }
     if (this.pendingReadiness) return { ...(await this.pendingReadiness) };
@@ -781,23 +741,30 @@ export class SemanticCacheService {
     const generation = this.refreshGeneration;
     const sourceState = await scanSmartEnvSourceState(this.smartEnvDir);
     const manifest = this.readManifest();
-    const snapshot =
-      manifest &&
-      manifest.source_signature === sourceState.signature &&
+    let value: SemanticReadiness | null = null;
+    if (
+      manifest?.source_signature === sourceState.signature &&
       manifest.smart_env_dir === this.smartEnvDir
-        ? this.tryLoadSnapshotFromDb(manifest)
-        : null;
-    // An unreadable derived cache falls back to the authoritative source,
-    // without writing: only an actual query republishes the cache.
-    const items =
-      snapshot?.items ??
-      (await this.loadSource(generation, sourceState.signature));
+    ) {
+      try {
+        value = await readInSemanticWorker("cacheReadiness", {
+          dbPath: this.dbPath,
+          smartEnvDir: this.smartEnvDir,
+          signature: sourceState.signature,
+        });
+      } catch (error) {
+        if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
+        this.logSemanticSourceFallback();
+      }
+    }
+    // A probe falls back to the authoritative source without writing.
     if (generation !== this.refreshGeneration) return this.validateReadiness();
-    const value = this.projectReadiness(
-      items,
-      snapshot?.dominantModel,
-      snapshot?.dominantDim,
-    );
+    if (!value) {
+      const source = await this.loadSource(generation, sourceState.signature);
+      value = source.readiness;
+      if (generation !== this.refreshGeneration) return this.validateReadiness();
+    }
+    requireValidSemanticReadiness(value);
     this.readiness = { value, observedAt: Date.now() };
     return value;
   }
@@ -810,7 +777,7 @@ export class SemanticCacheService {
   private async loadSource(
     generation: number,
     signature: string,
-  ): Promise<SmartVec[]> {
+  ): Promise<SemanticSourceRead> {
     if (
       this.pendingSource?.generation === generation &&
       this.pendingSource.signature === signature
@@ -819,7 +786,7 @@ export class SemanticCacheService {
     const pending = {
       generation,
       signature,
-      promise: loadSmartEnv(this.smartEnvDir),
+      promise: readInSemanticWorker("source", { smartEnvDir: this.smartEnvDir }),
     };
     this.pendingSource = pending;
     try {
@@ -873,100 +840,44 @@ export class SemanticCacheService {
   }
 
   private readManifest(): SemanticManifestRow | null {
-    const stmt = this.db.prepare(`
-      SELECT smart_env_dir, source_signature, source_file_count, vector_count, dominant_model, dominant_dim, refreshed_at
-      FROM semantic_manifest
-      WHERE singleton = 1
-    `);
-    return (stmt.get() as SemanticManifestRow | undefined) ?? null;
+    return readSemanticManifest(this.db);
   }
 
-  private countValidVectors(items: readonly SmartVec[]): number {
-    return items.filter(
-      (item) =>
-        Array.isArray(item.vec) &&
-        item.vec.length > 0 &&
-        item.vec.every((value) => Number.isFinite(value)),
-    ).length;
+  private logSemanticSourceFallback(context?: RequestContext): void {
+    logger.warning(
+      "Semantic cache could not be read. Trying Smart Environment sources.",
+      context ?? requestContextService.createRequestContext({
+        operation: "SemanticCacheService.loadSnapshotFromDb",
+      }),
+    );
   }
 
-  private projectReadiness(
-    items: readonly SmartVec[],
-    knownModel?: string,
-    knownDimension?: number,
-  ): {
-    vectorCount: number;
-    dominantModel?: string;
-    dominantDimension?: number;
-  } {
-    const vectorCount = this.countValidVectors(items);
-    if (vectorCount === 0) {
-      throw new Error("Semantic index contains no valid vectors");
-    }
-    const dominantDimension =
-      knownDimension ?? pickDominantDimension([...items]);
-    const dimensionItems = dominantDimension
-      ? items.filter((item) => item.vec.length === dominantDimension)
-      : items;
-    return {
-      vectorCount,
-      dominantModel: knownModel ?? pickDominantModel([...dimensionItems]),
-      dominantDimension,
-    };
-  }
-
-  /**
-   * The cache is derived data: an unreadable row (corrupt or unknown encoding)
-   * must lead to a rebuild from the source, never to a permanent failure.
-   * Logs only the failure kind, never paths or vector content.
-   */
-  private tryLoadSnapshotFromDb(
-    manifest: SemanticManifestRow,
-    context?: RequestContext,
-  ): SemanticCacheSnapshot | null {
+  private async loadSnapshotFromDb(
+    signature: string,
+    context: RequestContext,
+  ): Promise<SemanticCacheSnapshot | null> {
     try {
-      return this.loadSnapshotFromDb(manifest);
-    } catch {
-      logger.warning(
-        "Semantic cache rows are unreadable; rebuilding from .smart-env.",
-        {
-          ...(context ??
-            requestContextService.createRequestContext({
-              operation: "SemanticCacheService.tryLoadSnapshotFromDb",
-            })),
-        },
-      );
+      const result = await readInSemanticWorker("cacheSnapshot", {
+        dbPath: this.dbPath,
+        smartEnvDir: this.smartEnvDir,
+        signature,
+      });
+      if (!result) return null;
+      const { manifest, items } = result;
+      return {
+        sourceSignature: manifest.source_signature,
+        sourceFileCount: manifest.source_file_count,
+        vectorCount: manifest.vector_count,
+        dominantModel: manifest.dominant_model ?? undefined,
+        dominantDim: manifest.dominant_dim ?? undefined,
+        refreshedAt: manifest.refreshed_at,
+        items: await unpackSemanticVectors(items),
+      };
+    } catch (error) {
+      if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) throw error;
+      this.logSemanticSourceFallback(context);
       return null;
     }
-  }
-
-  private loadSnapshotFromDb(
-    manifest: SemanticManifestRow,
-  ): SemanticCacheSnapshot {
-    const stmt = this.db.prepare(`
-      SELECT note_path, title, tags_json, model, dim, vec_json, source_id
-      FROM semantic_vectors
-      ORDER BY note_path ASC
-    `);
-    const rows = stmt.all() as unknown as SemanticVectorRow[];
-    const items: SmartVec[] = rows.map((row) => ({
-      id: row.source_id,
-      notePath: row.note_path,
-      title: row.title ?? undefined,
-      tags: row.tags_json ? (JSON.parse(row.tags_json) as string[]) : undefined,
-      model: row.model ?? undefined,
-      vec: decodeCachedVector(row.vec_json, row.dim),
-    }));
-
-    return {
-      sourceSignature: manifest.source_signature,
-      sourceFileCount: manifest.source_file_count,
-      vectorCount: manifest.vector_count,
-      dominantModel: manifest.dominant_model ?? undefined,
-      dominantDim: manifest.dominant_dim ?? undefined,
-      refreshedAt: manifest.refreshed_at,
-      items,
-    };
   }
 
   private persistSnapshot(

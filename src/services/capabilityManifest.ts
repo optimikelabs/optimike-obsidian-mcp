@@ -1533,14 +1533,17 @@ export async function collectCapabilityManifest(options: {
   const unavailable = Promise.resolve<NormalizedProbe<never>>({
     state: "unavailable",
   });
-  const [localRest, semanticIndex, atomicWrite, baseAtomicWrite, operon] =
-    await Promise.all([
-      localRestProbe ? probe(localRestProbe) : unavailable,
-      semanticIndexProbe ? probe(semanticIndexProbe) : unavailable,
-      atomicWriteProbe ? probe(atomicWriteProbe) : unavailable,
-      baseAtomicWriteProbe ? probe(baseAtomicWriteProbe) : unavailable,
-      probe(operonProbe),
-    ]);
+  // Cold semantic validation can perform synchronous vector decoding on this
+  // event loop. Collect the HTTP observations before it can delay their replies.
+  const [localRest, atomicWrite, baseAtomicWrite, operon] = await Promise.all([
+    localRestProbe ? probe(localRestProbe) : unavailable,
+    atomicWriteProbe ? probe(atomicWriteProbe) : unavailable,
+    baseAtomicWriteProbe ? probe(baseAtomicWriteProbe) : unavailable,
+    probe(operonProbe),
+  ]);
+  const semanticIndex = await (semanticIndexProbe
+    ? probe(semanticIndexProbe)
+    : unavailable);
   // A probe that lost the race against a cold cache load is not a failure:
   // report the load while it is recent, and a timeout once it is stale.
   let semanticIndexLoading:

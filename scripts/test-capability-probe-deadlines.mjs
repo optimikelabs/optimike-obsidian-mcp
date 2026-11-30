@@ -1,3 +1,4 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
@@ -23,18 +24,24 @@ const probeResponses = {
     capabilities: { list: true, query: true } } },
   semanticIndex: { vectorCount: 4, embedderReady: true },
 };
+let semanticStarted = false;
+const bridgeResponses = Object.entries(probeResponses).filter(([name]) => name !== "semanticIndex");
 const started = new Set();
-const allStarted = Promise.withResolvers();
+const bridgesStarted = Promise.withResolvers();
 const release = Promise.withResolvers();
-const delayedProbes = Object.fromEntries(Object.entries(probeResponses).map(([name, value]) => [
+const delayedProbes = Object.fromEntries(bridgeResponses.map(([name, value]) => [
   name,
   async () => {
     started.add(name);
-    if (started.size === Object.keys(probeResponses).length) allStarted.resolve();
+    if (started.size === bridgeResponses.length) bridgesStarted.resolve();
     await release.promise;
     return value;
   },
 ]));
+delayedProbes.semanticIndex = async () => {
+  semanticStarted = true;
+  return probeResponses.semanticIndex;
+};
 const currentProbes = Object.fromEntries(Object.entries(probeResponses).map(([name, value]) => [
   name, async () => value,
 ]));
@@ -45,13 +52,16 @@ const keepAlive = setInterval(() => {}, 1_000);
 try {
   const pending = collectCapabilityManifest({ ...options, probes: delayedProbes });
   assert.ok(await Promise.race([
-    allStarted.promise.then(() => true),
+    bridgesStarted.promise.then(() => true),
     pending.then(() => false),
-  ]), "every probe must start while the other probes are still in flight");
+  ]), "the live HTTP probes must remain parallel");
+  assert.equal(semanticStarted, false, "cold semantic validation must not run while Bridge responses are pending");
 
   const current = await collectCapabilityManifest({ ...options, probes: currentProbes });
   const slow = await pending;
-  for (const id of ["local-rest", "governed-note-write", "governed-base-write", "operon-read", "semantic-search"]) {
+  assert.equal(semanticStarted, true, "semantic validation must still run after a slow HTTP phase");
+  assert.equal(lookup(slow, "semantic-search").available, true);
+  for (const id of ["local-rest", "governed-note-write", "governed-base-write", "operon-read"]) {
     assert.equal(lookup(current, id).available, true, id);
     const cap = lookup(slow, id);
     assert.equal(cap.state, "degraded", id);
@@ -69,4 +79,4 @@ try {
   clearInterval(keepAlive);
 }
 
-console.log("PASS parallel probes and overlapping manifests keep independent receipts");
+console.log("PASS parallel live probes finish before the semantic probe and concurrent calls keep independent receipts");
