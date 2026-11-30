@@ -255,6 +255,7 @@ const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"])
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_tool_arguments",
+  "path_normalization_collision",
   "base_query_invalid_filter",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,

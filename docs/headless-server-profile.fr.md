@@ -17,6 +17,20 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Ne pas promettre la parité Desktop. Move/delete, tags frontmatter ou inline, batch frontmatter, écritures Bases minimales, validation de format et helpers Canvas minimaux existent comme fonctions filesystem/locales bornées, pas comme comportement Obsidian Desktop.
 
+## Lecture directe facultative des notes
+
+Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
+que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
+les dossiers sur le disque, même avant que le cache partagé soit prêt. La
+recherche, Tasks et Bases gardent leurs sources actuelles.
+
+La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
+ordinaire. La casse est préservée. La liste omet les noms ambigus, les entrées
+cachées, les liens et les exclusions configurées. La lecture d'un nom ambigu
+renvoie un conflit. Les listes incluent les dossiers vides. Le réglage est
+désactivé par défaut. Les modes live, hybride et headless avec écriture
+l'ignorent.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.

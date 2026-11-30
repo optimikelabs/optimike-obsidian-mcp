@@ -9,6 +9,7 @@ import {
   ObsidianRestApiService,
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
+import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import {
   type FrontmatterReadSignal,
   parseContentFrontmatter,
@@ -172,6 +173,23 @@ export const processObsidianReadNote = async (
   const shouldRetryNotFound = (err: unknown) =>
     err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
+  const formatLocalRead = async (
+    matchedPath: string,
+    entry: { content: string; ctime: number; mtime: number; size: number },
+  ): Promise<ObsidianReadNoteResponse> => {
+    effectiveFilePath = matchedPath;
+    const noteJson = buildLocalNoteJson(matchedPath, entry);
+    const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
+      noteJson.stat,
+      noteJson.content ?? "",
+      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
+    ) : undefined;
+    if (requestedFormat === "json") {
+      return { content: noteJson, stats: formattedStat ?? undefined };
+    }
+    return { content: noteJson.content ?? "", stats: includeStat ? formattedStat ?? undefined : undefined };
+  };
+
   const readFromSharedCache = async (
     requestedPath: string,
   ): Promise<ObsidianReadNoteResponse | null> => {
@@ -201,7 +219,7 @@ export const processObsidianReadNote = async (
     if (needsFormattedStat && config.obsidianHeadlessNoteStatProvenance && !observation) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Could not verify note statistics on disk.", context);
     }
-    const noteJson = buildNoteJsonFromCache(matchedPath, observation ?? cacheEntry);
+    const noteJson = buildLocalNoteJson(matchedPath, observation ?? cacheEntry);
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",
@@ -248,6 +266,11 @@ export const processObsidianReadNote = async (
   };
 
   try {
+    const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
+    if (directReader) {
+      const file = await directReader.readNote(originalFilePath);
+      return await formatLocalRead(originalFilePath, file);
+    }
     let noteJson: NoteJson;
 
     // --- Step 1: Read File Content (always fetch JSON internally) ---
@@ -518,7 +541,7 @@ export const processObsidianReadNote = async (
   }
 };
 
-function buildNoteJsonFromCache(
+function buildLocalNoteJson(
   filePath: string,
   entry: {
     content: string;

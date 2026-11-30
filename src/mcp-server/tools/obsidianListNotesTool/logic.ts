@@ -7,6 +7,7 @@
 
 import path from "node:path";
 import { z } from "zod/v3";
+import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -210,7 +211,7 @@ function flattenTree(
  * @param {number} currentDepth - The current recursion depth.
  * @param {ObsidianListNotesInput} params - The original validated input parameters, including filters and max depth.
  * @param {RequestContext} context - The request context for logging.
- * @param {ObsidianRestApiService} obsidianService - The Obsidian API service instance.
+ * @param listDirectory - Provides names with trailing slashes for directories.
  * @returns {Promise<FileTreeNode[]>} A promise that resolves to an array of file tree nodes.
  */
 async function buildFileTree(
@@ -218,7 +219,7 @@ async function buildFileTree(
   currentDepth: number,
   params: ObsidianListNotesInput,
   context: RequestContext,
-  obsidianService: ObsidianRestApiService,
+  listDirectory: (path: string, context: RequestContext) => Promise<string[]>,
 ): Promise<FileTreeNode[]> {
   const { recursionDepth, fileExtensionFilter, nameRegexFilter } = params;
 
@@ -229,7 +230,7 @@ async function buildFileTree(
 
   let fileNames;
   try {
-    fileNames = await obsidianService.listFiles(dirPath, context);
+    fileNames = await listDirectory(dirPath, context);
   } catch (error) {
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
@@ -277,7 +278,7 @@ async function buildFileTree(
         currentDepth + 1,
         params,
         context,
-        obsidianService,
+        listDirectory,
       );
     }
 
@@ -335,8 +336,13 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
+    const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
-      if (!obsidianService) {
+      if (directReader) {
+        fileTree = await buildFileTree(
+          effectiveDirPath, 0, params, buildTreeContext, directory => directReader.listDirectory(directory),
+        );
+      } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
           await vaultCacheService?.buildVaultCache();
           await vaultCacheService?.waitUntilReady();
@@ -362,7 +368,7 @@ export const processObsidianListNotes = async (
               0, // Start at depth 0
               params,
               buildTreeContext,
-              obsidianService,
+              (directory, context) => obsidianService.listFiles(directory, context),
             ),
           {
             operationName: "buildFileTreeWithRetry",
@@ -377,6 +383,7 @@ export const processObsidianListNotes = async (
       if (
         error instanceof McpError &&
         error.code === BaseErrorCode.SERVICE_UNAVAILABLE &&
+        !directReader &&
         vaultCacheService?.isReady()
       ) {
         logger.info(

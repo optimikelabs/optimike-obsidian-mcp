@@ -15,6 +15,19 @@ This profile is for a dedicated server or copied Sync vault. It keeps the stable
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Do not claim Desktop parity. Move/delete, frontmatter or inline tags, batch frontmatter, minimal Bases writes, format validation, and minimal Canvas helpers exist as bounded filesystem/local features, not as Obsidian Desktop behavior.
 
+## Optional direct note reads
+
+Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
+`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
+from the local filesystem. They work before the shared cache is ready. This
+setting leaves search, Tasks and Bases on their existing backends.
+
+Lookups normalize Unicode NFC, NBSP and narrow NBSP, and preserve case.
+Listing omits ambiguous names, hidden entries, links and configured exclusions.
+Reading an ambiguous identity returns a conflict. Directory listings include
+empty folders. This setting is off by default and is ignored by live, hybrid
+and writable headless modes.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

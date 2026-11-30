@@ -130,7 +130,12 @@ export const registerObsidianReadNoteTool = async (
                     ? error.code
                     : BaseErrorCode.INTERNAL_ERROR,
                   `Error processing ${toolName} tool: ${error instanceof Error ? error.message : "Unknown error"}`,
-                  { ...handlerContext }, // Include context
+                  {
+                    ...handlerContext,
+                    ...(error instanceof McpError && error.details?.reasonCode === "path_normalization_collision"
+                      ? { reasonCode: error.details.reasonCode }
+                      : {}),
+                  },
                 ),
             },
           ); // End of inner ErrorHandler.tryCatch
