@@ -48,8 +48,8 @@ test("upstream Sync requires ordered, recent heartbeat evidence", async () => {
   const at = seconds => new Date(now - seconds * 1000).toISOString();
   const read = (expectedBinding = binding) =>
     observeUpstreamSync(heartbeatFileSource(file), { currentSeconds: 60, stallSeconds: 120 }, expectedBinding, () => now);
-  const put = (state, heartbeat, started, completed) => fs.writeFile(file, JSON.stringify({
-    version: 2, vaultBinding: binding, state, heartbeatAt: at(heartbeat),
+  const put = (state, heartbeat, started, completed, replicaBinding) => fs.writeFile(file, JSON.stringify({
+    version: 2, vaultBinding: binding, state, heartbeatAt: at(heartbeat), replicaBinding,
     lastSuccessfulPull: started === null ? null : { startedAt: at(started), completedAt: at(completed) },
   }));
   assert.equal((await read()).upstreamSync, "unknown");
@@ -59,6 +59,8 @@ test("upstream Sync requires ordered, recent heartbeat evidence", async () => {
   assert.deepEqual(await read(), {
     upstreamSync: "current", lastSuccessfulPullAt: at(5), lagSecondsUpperBound: 30, evidenceSource: "heartbeat-file",
   });
+  await put("ok", 5, 30, 5, "unusable-observation-binding");
+  assert.equal((await read()).upstreamSync, "current");
   const otherVault = path.join(root, "other-vault");
   await fs.mkdir(otherVault);
   assert.equal((await read(await syncVaultBinding(otherVault))).upstreamSync, "unknown");

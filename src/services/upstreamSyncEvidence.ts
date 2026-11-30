@@ -13,11 +13,10 @@ const timestamp = z.string().datetime({ precision: 3 }).refine(
 const receiptSchema = z.object({
   version: z.literal(2),
   vaultBinding: z.string().regex(/^[a-f0-9]{64}$/u),
-  replicaBinding: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   heartbeatAt: timestamp,
   state: z.enum(["ok", "running", "error"]),
   lastSuccessfulPull: z.object({ startedAt: timestamp, completedAt: timestamp }).nullable(),
-});
+}).passthrough();
 export const upstreamSyncSchema = z.object({
   upstreamSync: z.enum(["current", "lagging", "stalled", "error", "unknown"]),
   lastSuccessfulPullAt: timestamp.nullable(),
@@ -78,7 +77,7 @@ export async function readCompletedSyncPass(vault: string, filename: string, now
   const binding = await syncVaultBinding(vault).catch(() => undefined);
   const receipt = (await readBoundReceipt(heartbeatFileSource(filename), binding, now))?.receipt;
   // The running marker fences observations during a subsequent pass.
-  if (receipt?.state === "ok" && receipt.replicaBinding &&
+  if (receipt?.state === "ok" && typeof receipt.replicaBinding === "string" &&
       receipt.replicaBinding === await syncReplicaBinding(vault).catch(() => undefined) &&
       receipt.lastSuccessfulPull?.completedAt === receipt.heartbeatAt) {
     return receipt.lastSuccessfulPull;
