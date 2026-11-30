@@ -827,7 +827,10 @@ try {
 
     await assertToolSync("unknown", null, null);
     await assertToolSync("lagging", await receipt(300), 300);
-    const staleReadiness = await probe(guarded, "sync_stale", "sync_stale", "lagging");
+    await probe(guarded, "sync_stale", "sync_stale", "lagging");
+    // The write-age limit is stricter than the read-freshness window.
+    await receipt(40);
+    const staleReadiness = await probe(guarded, "sync_stale", "sync_stale", "current");
     if (process.argv.includes("--require-governed-sync-admission")) {
       // The review's stale-create counterexample must fail until the guarded
       // HTTP creation path enforces the same Sync admission as the probe.
