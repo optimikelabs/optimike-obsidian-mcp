@@ -753,7 +753,7 @@ async function integration() {
       const status = await call(second, "text_patch_status", { planRef: plan.planRef });
       expectVerified(status);
       assert.equal(status.planDigest, plan.planDigest);
-      expectVerified(await call(second, "text_patch_apply", apply));
+      expectVerified(await call(client, "text_patch_apply", apply));
       assert.equal(await read(relative), published, "Replaying apply preserves the published bytes");
     }
 
