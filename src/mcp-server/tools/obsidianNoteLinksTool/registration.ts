@@ -35,7 +35,7 @@ export async function registerObsidianNoteLinksTool(
         toolName,
         {
           description: !obsidianService && vaultCache
-            ? "Read a bounded link neighborhood from the shared filesystem cache. Reports approximate link resolution, backlinks, unresolved references and coverage. Anchor validation and live freshness are unavailable."
+            ? "Read links and backlinks from the persistent filesystem cache index. Reports unresolved references, incomplete source paths and index freshness relative to the filesystem cache. Anchor validation and live freshness are unavailable."
             : "Observe the bounded semantic neighborhood of one Markdown note from Obsidian Desktop public MetadataCache APIs. Returns outgoing links, embeds and frontmatter links with actual resolution; requested subpaths with honest anchor validation; unresolved aggregates; resolved backlinks; truncation; provenance; and cache-freshness limits. Read-only and no graph-preservation claim.",
           inputSchema: mcpSchema(ObsidianNoteLinksInputSchema.shape),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,

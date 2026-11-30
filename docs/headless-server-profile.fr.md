@@ -10,30 +10,41 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 
 ## Liens filesystem facultatifs
 
-Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly` pour
-exposer `obsidian_note_links` quand le cache filesystem partagé est activé.
-Une fois le cache prêt, un seul worker analyse l'inventaire à la fois. Les
-appels simultanés identiques partagent le résultat. Jusqu'à huit demandes
-distinctes peuvent être prises en charge, demande active comprise. La note
-demandée est analysée en premier. Une note du dossier source l'emporte sur les
-homonymes. Les liens ambigus et les pièces jointes sont signalés à part des liens cassés.
-Le worker cherche dans le dossier source, à la racine et ailleurs dans le coffre,
-sans tenir compte de la casse. En cas de doublon global, il retient le chemin
-le plus court. Il lit au plus 32 768 entrées et ignore les liens symboliques,
-.git et .obsidian. Une recherche incomplète donne une cible non indexée.
-Un point dans le nom ne suffit pas. Les ancres et la fraîcheur sur disque restent
-inconnues.
+Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`
+avec le cache filesystem partagé pour exposer `obsidian_note_links`. Le cache
+conserve l'index dans sa base SQLite locale. Un worker le construit après le
+premier rafraîchissement filesystem. Le reste du serveur continue de répondre.
+Les rafraîchissements suivants analysent les notes nouvelles ou modifiées et
+retirent les sources supprimées. Un redémarrage avec le même cache réutilise
+l'index. Le réglage est désactivé par défaut. Il n'affecte ni l'outil Desktop
+ni l'admission des écritures.
 
-L'inventaire accepte jusqu'à 12 000 notes Markdown et 2 Mio de chemins. Au-delà,
-`link_snapshot_capacity` renvoie `retryable: false`. Réduire le périmètre du
-cache avant de relancer. Le worker limite l'analyse à 128 Mio de texte, 2 Mio par
-note et 65 536 références. La réponse signale toute couverture partielle.
-Le worker dispose de huit secondes et de 96 Mio pour l'ancienne génération V8.
-Un délai dépassé ne se réessaie pas à périmètre identique.
-Il ne persiste pas d'index.
+L'outil renvoie `link_index_building` pendant la première construction.
+Ensuite, `indexFreshness` indique `current` ou `lagging` avec `lagNotes`.
+Cette fraîcheur est relative au cache, dont l'état est indiqué séparément.
+La fraîcheur sur disque et la validation des ancres restent inconnues.
+`incompleteSources` nomme les chemins et les motifs d'une couverture
+partielle. Éviter les réparations de liens à partir d'une source incomplète.
 
-Le réglage est désactivé par défaut. L'outil Desktop et les autres modes
-gardent leur comportement.
+Une note Markdown du dossier source l'emporte sur les homonymes. La recherche
+de pièces jointes par nom privilégie le dossier source, puis la racine et le
+chemin le plus court. L'inventaire des pièces jointes suit le rafraîchissement
+complet du cache. Il exclut les liens symboliques, les dossiers à point et les
+exclusions configurées. Un point dans un nom ne suffit pas à en faire une
+pièce jointe. Les liens ambigus, les recherches de pièces jointes incomplètes
+et les liens cassés ont des états distincts.
+
+L'inventaire des requêtes accepte 50 000 notes et 8 Mio de chemins. Au-delà,
+réduire le périmètre du cache après `link_snapshot_capacity`. Le nombre total
+de références n'est pas plafonné. Chaque note est limitée à 2 Mio de texte
+UTF-8 et à 8 192 références. L'inventaire des pièces jointes lit jusqu'à 32 768
+entrées et conserve jusqu'à 2 Mio de chemins. Chaque requête vérifie jusqu'à
+256 pièces jointes. Le délai des requêtes est de huit secondes, sans nouvel
+essai au même périmètre. Les requêtes identiques partagent leur résultat.
+Huit requêtes distinctes peuvent être en cours ou en attente. Chaque worker
+limite l'ancienne génération V8 à 96 Mio. Conserver le cache partagé dans un
+dossier privé. L'index contient aussi les chemins relatifs et le texte des
+liens extraits.
 
 ## Contrat
 

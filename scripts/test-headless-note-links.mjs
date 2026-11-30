@@ -4,11 +4,16 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { EventEmitter, once } from "node:events";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { extractMarkdownLinkReferences } from "../dist/services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
-import { readHeadlessNoteLinks } from "../dist/services/obsidianRestAPI/headlessNoteLinks.js";
+import { scanAttachments } from "../dist/services/obsidianRestAPI/headlessLinkAttachments.js";
+import { createVaultExclusionMatcher } from "../dist/services/vaultExclusions.js";
+import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../dist/services/obsidianRestAPI/headlessNoteLinks.js";
 
 const focus = process.argv[2];
 if (focus && !["--mcp-only", "--snapshot-only", "--modes-only"].includes(focus)) {
@@ -22,6 +27,12 @@ try {
   await mkdir(path.join(vault, "B"));
   await mkdir(path.join(vault, "Assets", "Nested"), { recursive: true });
   await mkdir(path.join(vault, "LongerAttachmentFolder"));
+  await mkdir(path.join(vault, ".hidden"));
+  await mkdir(path.join(vault, "ExcludedAttachments"));
+  await writeFile(path.join(vault, ".hidden", "Hidden.png"), "hidden");
+  await writeFile(path.join(vault, ".hidden", "Secret.md"), "[[Report One]]");
+  await writeFile(path.join(vault, "ExcludedAttachments", "Excluded.png"), "excluded");
+  await writeFile(path.join(vault, "Budget.md"), Array.from({ length: 256 }, (_, i) => "![[no-" + i + ".png]]").join(" ") + " ![[image.png]]");
   const outside = path.join(scratch, "outside");
   await mkdir(outside);
   await writeFile(path.join(outside, "Leak.png"), "outside");
@@ -30,7 +41,7 @@ try {
     "Assets/Sketch.canvas", "Assets/Guide.pdf", "A/Local.png", "Local.png"]) {
     await writeFile(path.join(vault, file), "synthetic attachment");
   }
-  await writeFile(path.join(vault, "Report\u00a0One.md"), "---\nrelated: '[[Project]]'\n---\n[[Project#Heading]]\n[[Duplicate]]\n![[image.png]]\n![[absent.png]]\n![[PHOTO.PNG]]\n![[Recent.base]]\n![[Sketch.canvas]]\n![[Guide.pdf]]\n![[Redirect/Leak.png]]\n[[Node.js]]\n[[v3.23.3]]\n[[Missing]]\n`[[Ignored]]`\n", "utf8");
+  await writeFile(path.join(vault, "Report\u00a0One.md"), "---\nrelated: '[[Project]]'\n---\n[[Project#Heading]]\n[[Duplicate]]\n![[image.png]]\n![[absent.png]]\n![[PHOTO.PNG]]\n![[Recent.base]]\n![[Sketch.canvas]]\n![[Guide.pdf]]\n![[Redirect/Leak.png]]\n![[Hidden.png]]\n![[.hidden/Hidden.png]]\n![[Excluded.png]]\n[[Node.js]]\n[[v3.23.3]]\n[[Missing]]\n`[[Ignored]]`\n", "utf8");
   await writeFile(path.join(vault, "Project.md"), "# Heading\n[[Report One]]\n", "utf8");
   await writeFile(path.join(vault, "A", "Duplicate.md"), "# First\n", "utf8");
   await writeFile(path.join(vault, "B", "Duplicate.md"), "# Second\n", "utf8");
@@ -41,18 +52,36 @@ try {
   const { OBSIDIAN_HEADLESS_LINK_INDEX: _ignore, ...environment } = process.env;
   const tool = "obsidian_note_links";
   const cache = path.join(scratch, "opt-in.sqlite");
+  const observer = pathToFileURL(path.join(scratch, "observe-index.mjs"));
+  const coordinator = new URL("../dist/services/obsidianRestAPI/headlessNoteLinks.js", import.meta.url);
+  await writeFile(observer, [
+    "import { HeadlessLinkIndexer } from " + JSON.stringify(coordinator.href) + ";",
+    "const refresh = HeadlessLinkIndexer.prototype.refresh;",
+    "HeadlessLinkIndexer.prototype.refresh = function(...args) {",
+    "  const result = refresh.apply(this, args);",
+    "  void result.then(receipt => process.stderr.write('fixture-index:' + receipt.indexedNotes + '\\n'), () => undefined);",
+    "  return result;",
+    "};",
+  ].join("\n"));
+  function awaitIndexCommit(updates, label) {
+    return once(updates, "index", { signal: AbortSignal.timeout(10_000) })
+      .catch(() => { throw new Error(label); });
+  }
   async function run(enabled, test, mode = "headless-readonly") {
     const client = new Client({ name: "headless-note-link-fixture", version: "1" });
     try {
-      await client.connect(new StdioClientTransport({
+      const updates = new EventEmitter();
+      const transport = new StdioClientTransport({
         command: process.execPath,
-        args: ["dist/index.js"],
+        args: enabled && mode === "headless-readonly" ? ["--import", observer.href, "dist/index.js"] : ["dist/index.js"],
+        stderr: "pipe",
         env: {
           ...environment,
           OBSIDIAN_RUNTIME_MODE: mode,
           OBSIDIAN_VAULT: vault,
           OBSIDIAN_CACHE_SOURCE: "filesystem",
           OBSIDIAN_ENABLE_CACHE: "true",
+          OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "**/ExcludedAttachments/**",
           OBSIDIAN_SHARED_CACHE_DB_PATH: enabled ? cache : path.join(scratch, "default.sqlite"),
           OBSIDIAN_API_KEY: mode === "live" ? "fixture" : "",
           OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
@@ -67,8 +96,13 @@ try {
           OBSIDIAN_STARTUP_RETRY_DELAY_MS: "1",
           ...(enabled ? { OBSIDIAN_HEADLESS_LINK_INDEX: "true" } : {}),
         },
-      }));
-      return await test(client);
+      });
+      const lines = createInterface({ input: transport.stderr });
+      lines.on("line", line => { if (/^fixture-index:\d+$/u.test(line)) updates.emit("index"); });
+      try {
+        await client.connect(transport);
+        return await test(client, updates);
+      } finally { lines.close(); }
     } finally {
       await client.close();
     }
@@ -90,20 +124,29 @@ try {
     const defaultTools = await run(false, async client => {
       const names = (await client.listTools()).tools.map(entry => entry.name).sort();
       assert.ok(!names.includes(tool), "unset link opt-in must keep headless link tool absent");
+      const refresh = await client.callTool({ name: "obsidian_runtime_maintenance", arguments: { action: "refresh_vault_cache" } });
+      assert.ok(!refresh.isError, refresh.content[0].text);
+      const db = new DatabaseSync(path.join(scratch, "default.sqlite"), { readOnly: true });
+      try {
+        assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'headless_link_*'").get(),
+          undefined, "default refresh must not create persistent link tables");
+      } finally { db.close(); }
       return names;
     });
-    await run(true, async client => {
+    await run(true, async (client, updates) => {
       const tools = (await client.listTools()).tools;
       assert.deepEqual(tools.map(entry => entry.name).filter(name => name !== tool).sort(), defaultTools);
       assert.equal(tools.find(entry => entry.name === tool).annotations.readOnlyHint, true);
-      const refresh = await client.callTool({ name: "obsidian_runtime_maintenance", arguments: { action: "refresh_vault_cache" } });
+      const [refresh] = await Promise.all([
+        client.callTool({ name: "obsidian_runtime_maintenance", arguments: { action: "refresh_vault_cache" } }),
+        awaitIndexCommit(updates, "the initial runtime cache refresh schedules link indexing"),
+      ]);
       assert.ok(!refresh.isError, refresh.content[0].text);
 
       await assert.rejects(readHeadlessNoteLinks({ databasePath: path.join(scratch, "missing.sqlite"), path: "Report One.md", limit: 3 }),
         { code: "SERVICE_UNAVAILABLE" }, "worker failures release the parent slot");
-      const recovered = await readHeadlessNoteLinks({ databasePath: cache, path: "Report One.md", limit: 1 });
-      assert.equal(recovered.path, "Report One.md");
-      const result = await client.callTool({ name: tool, arguments: { filePath: "Report One.md", limit: 25 } });
+      const call = (filePath, limit) => client.callTool({ name: tool, arguments: { filePath, limit } });
+      const result = await call("Report One.md", 25);
       assert.ok(!result.isError, result.content[0].text);
       const response = JSON.parse(result.content[0].text);
       assert.equal(response.backend.kind, "filesystem");
@@ -112,8 +155,10 @@ try {
       assert.deepEqual(link.resolution, { status: "resolved", targetPath: "Project.md" });
       assert.equal(link.subpathValidation.status, "unknown");
       assert.ok(response.outgoing.some(entry => entry.kind === "frontmatter"));
+      assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "Hidden.png").resolution, { status: "unresolved" },
+        "point directories must never supply an attachment");
       assert.deepEqual(new Set(response.unresolved.map(entry => entry.linkText)),
-        new Set(["Missing", "Node.js", "v3.23.3", "absent.png", "Redirect/Leak.png"]), "missing dotted targets must remain broken links");
+        new Set(["Missing", "Node.js", "v3.23.3", "absent.png", "Redirect/Leak.png", "Hidden.png", ".hidden/Hidden.png", "Excluded.png"]), "missing dotted targets must remain broken links");
       assert.equal(response.outgoing.find(entry => entry.linkText === "Duplicate").resolution.status, "ambiguous");
       assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "image.png").resolution,
         { status: "attachment", targetPath: "image.png" });
@@ -124,12 +169,29 @@ try {
       }
       assert.equal(response.outgoing.find(entry => entry.linkPath === "Redirect/Leak.png").resolution.status, "unresolved",
         "a file reached through an outside junction is not a vault attachment");
-      const local = await readHeadlessNoteLinks({ databasePath: cache, vaultRoot: vault, path: "A/Local.md", limit: 3 });
+      const local = JSON.parse((await call("A/Local.md", 3)).content[0].text);
       assert.deepEqual(local.outgoing[0].resolution, { status: "resolved", targetPath: "A/Duplicate.md" });
       assert.deepEqual(local.outgoing[1].resolution, { status: "attachment", targetPath: "A/Local.png" },
         "the source folder must take priority for attachments");
       assert.deepEqual(response.backlinks, [{ sourcePath: "Project.md", count: 1 }]);
-      assert.deepEqual(response.indexCoverage, { sourceComplete: true, backlinksComplete: false });
+      assert.deepEqual(response.indexCoverage, {
+        sourceComplete: true, backlinksComplete: false,
+        incompleteSources: [{ path: "Large.md", reason: "note_size_limit" }],
+      }, "the index names every incomplete source");
+      assert.equal(response.indexFreshness.status, "current");
+      const budgeted = JSON.parse((await call("Budget.md", 300)).content[0].text);
+      assert.equal(budgeted.outgoing.at(-1).resolution.status, "non_markdown_target_unindexed",
+        "the 257th attachment candidate must not be probed");
+      assert.ok(budgeted.indexCoverage.incompleteSources.some(source => source.path === "Budget.md"));
+      await writeFile(path.join(vault, "Project.md"), "# Heading\n[[Report One]]\n[[Report One]]\n");
+      const [updated] = await Promise.all([
+        client.callTool({ name: "obsidian_runtime_maintenance", arguments: { action: "refresh_vault_cache" } }),
+        awaitIndexCommit(updates, "the runtime cache refresh schedules incremental indexing"),
+      ]);
+      assert.ok(!updated.isError);
+      const refreshed = await call("Report One.md", 25);
+      assert.equal(JSON.parse(refreshed.content[0].text).backlinks[0]?.count, 2,
+        "the runtime cache refresh schedules incremental indexing");
 
       const truncated = await client.callTool({ name: tool, arguments: { filePath: "Report One.md", limit: 1 } });
       assert.ok(!truncated.isError);
@@ -139,18 +201,6 @@ try {
       concurrent.forEach(result => assert.ok(!result.isError, result.content[0].text));
       assert.deepEqual(concurrent.map(result => JSON.parse(result.content[0].text).path),
         ["Report One.md", "Project.md", "A/Local.md"]);
-      const inventory = new DatabaseSync(cache);
-      try {
-        inventory.exec(`
-          WITH RECURSIVE suffix(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM suffix WHERE n<12000)
-          INSERT INTO file_cache SELECT '/Extra' || n || '.md', 1, 1, 0, 'test', '', 1 FROM suffix;
-        `);
-      } finally { inventory.close(); }
-      const full = await client.callTool({ name: tool, arguments: { filePath: "Report One.md" } });
-      assert.equal(full.isError, true);
-      assert.match(full.content[0].text, /link_snapshot_capacity/u);
-      assert.match(full.content[0].text, /"retryable"\s*:\s*false/u);
-
     });
   }
 
@@ -160,114 +210,107 @@ try {
       "Visit https://example.invalid and see `[[NoLink]]`. [Escaped path](A%20B.md) [[Real|label]]",
       "```md\n![[Hidden.png]]\n```", "![Picture](IMG.png) ![[Real.png]]", "Ordinary ending.",
     ].join("\n\n");
-    assert.deepEqual(extractMarkdownLinkReferences(richMarkdown),
-      extractMarkdownLinkReferences(richMarkdown, { forceMarkdownTree: true }),
-      "the read-only fast path preserves rich syntax and source positions");
+    for (const markdown of [richMarkdown, "[**gras**](X.md)"]) {
+      assert.deepEqual(extractMarkdownLinkReferences(markdown),
+        extractMarkdownLinkReferences(markdown, { forceMarkdownTree: true }),
+        "the read-only fast path preserves rich syntax and source positions");
+    }
 
-    const scaleDb = path.join(scratch, "scale.sqlite");
-    const db = new DatabaseSync(scaleDb);
+    const bounded = scanAttachments(vault, createVaultExclusionMatcher([]), 1);
+    assert.equal(bounded.complete, false, "the attachment scan must stop at its entry ceiling");
+
+    const databasePath = path.join(scratch, "queue.sqlite");
+    const db = new DatabaseSync(databasePath);
+    const index = new HeadlessLinkIndexer({ databasePath });
     try {
-      db.exec(`
-        CREATE TABLE shared_cache_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem');
-        CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL);
-      `);
-      const insert = db.prepare("INSERT INTO file_cache VALUES (?, 1, ?)");
-      db.exec("BEGIN");
-      insert.run("/Target.md", "# Target\n[[Note08836]]");
-      for (let n = 1; n <= 8_836; n++) {
-        const file = "/Note" + String(n).padStart(5, "0") + ".md";
-        insert.run(file, (n % 3 === 0 ? "---\nrelated: '[[Target]]'\n---\n\n" : "") + ("Fixture with ordinary paragraphs. Some representative text for the synthetic corpus.\n\n")
-          .repeat(n <= 8 ? 4600 : 125) + "\n[reference](Target.md) [[Target]] ![[picture.png]]\n" +
-          "See https://example.invalid/path and `[[IgnoredInline]]`.\n\n```md\n[[IgnoredFence]]\n```\n\n" +
-          "[[Target]] [external](https://example.invalid/)");
-      }
-      db.exec("COMMIT");
-      const request = { databasePath: scaleDb, path: "Target.md", limit: 10 };
-      const corpusMiB = db.prepare("SELECT sum(length(CAST(content AS BLOB))) AS bytes FROM file_cache").get().bytes / 1024 / 1024;
-      assert.ok(corpusMiB >= 90 && corpusMiB <= 100, `realistic corpus size: ${corpusMiB} MiB`);
-      const rssBefore = process.memoryUsage.rss();
-      let rssPeak = rssBefore;
-      const sampler = setInterval(() => { rssPeak = Math.max(rssPeak, process.memoryUsage.rss()); }, 10);
-      const start = performance.now();
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE shared_cache_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        + "INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem'), ('refresh_state','complete');"
+        + "CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);");
+      const add = db.prepare("INSERT OR REPLACE INTO file_cache VALUES (?, 1, ?, ?, ?)");
+      const put = (path, content) => add.run(path, content, content, Buffer.byteLength(content));
+      put("/Target.md", "[[0]]");
+      for (let i = 0; i < 9; i++) put("/" + i + ".md", "Fixture [[Target]]");
+      put("/.hidden/Ignore.md", "[[Target]]");
+      const query = (path) => readHeadlessNoteLinks({ databasePath, path, limit: 10 });
+      await assert.rejects(query("Target.md"), error => error.details?.indexFreshness?.status === "building",
+        "an unbuilt index is reported explicitly without a partial answer");
+      assert.equal((await index.refresh(false)).indexedNotes, 10, "index excludes hidden notes");
+      assert.equal((await query("Target.md")).coverage.backlinks.total, 9);
+      assert.equal((await index.refresh(false)).indexedNotes, 0, "an unchanged refresh must not parse notes again");
+      put("/1.md", "[[0]]");
+      const stale = await query("Target.md");
+      assert.equal(stale.indexFreshness.status, "lagging", "a changed cache hash is reported before worker catch-up");
+      assert.equal(stale.indexFreshness.lagNotes, 1);
+      assert.deepEqual(stale.indexCoverage.incompleteSources, [{ path: "1.md", reason: "pending" }]);
+      assert.equal(stale.coverage.backlinks.total, 8, "stale backlinks must be filtered while lagging");
+      assert.equal((await query("1.md")).outgoing.length, 0, "stale outgoing must be filtered while lagging");
+      assert.equal((await index.refresh(false)).indexedNotes, 1, "an incremental refresh must parse one modified note");
+      const current = await query("Target.md");
+      assert.equal(current.indexFreshness.status, "current");
+      assert.equal(current.coverage.backlinks.total, 8);
+      assert.deepEqual((await query("1.md")).outgoing[0].resolution, { status: "resolved", targetPath: "0.md" });
+      db.prepare("DELETE FROM file_cache WHERE path=?").run("/2.md");
+      assert.equal((await query("Target.md")).coverage.backlinks.total, 7, "a removed source cannot supply backlinks");
+      await index.refresh(false);
+      assert.equal(db.prepare("SELECT path FROM headless_link_refs WHERE path='/2.md'").get(), undefined, "refresh removes stale rows");
+      put("/2.md", "Restored.");
+      await index.refresh(false);
+      put("/OversizedParagraph.md", "x".repeat(300 * 1024) + " [[Target]] [Markdown](Target.md)");
+      await index.refresh(false);
+      const partial = await query("Target.md");
+      assert.deepEqual(partial.indexCoverage.incompleteSources, [{ path: "OversizedParagraph.md", reason: "region" }],
+        "a parser limit names the actual source with an unsafe region");
+      assert.equal(partial.indexCoverage.backlinksComplete, false);
+      put("/Attachment.md", "![[MissingFixture.png]]");
+      await index.refresh(false);
+      const unindexed = await readHeadlessNoteLinks({ databasePath, vaultRoot: vault, path: "Attachment.md", limit: 1 });
+      assert.equal(unindexed.outgoing[0].resolution.status, "non_markdown_target_unindexed",
+        "an incomplete attachment inventory must not claim a target is broken");
+      assert.deepEqual(unindexed.unresolved, []);
+
+      await closeHeadlessLinkQueries(databasePath);
+      const reopened = new HeadlessLinkIndexer({ databasePath });
       try {
-        const response = await readHeadlessNoteLinks(request);
-        assert.deepEqual(response.indexCoverage, { sourceComplete: true, backlinksComplete: true });
-        assert.equal(response.coverage.backlinks.total, 8836, "realistic corpus must find every backlink");
-        assert.deepEqual(response.backlinks[0], { sourcePath: "Note00001.md", count: 3 });
-        const addedMiB = (rssPeak - rssBefore) / 1024 / 1024;
-        assert.ok(addedMiB <= 160, "one worker should stay within the measured RSS allowance");
-        console.log(`8,837-note snapshot, ${corpusMiB.toFixed(1)} MiB, 100% backlinks, ${Math.round(performance.now() - start)} ms, peak RSS +${addedMiB.toFixed(1)} MiB`);
-      } finally {
-        clearInterval(sampler);
-      }
-      const liveWorkers = new Set();
-      let maximumWorkers = 0;
-      const originalOnce = Worker.prototype.once;
-      const originalTerminate = Worker.prototype.terminate;
-      Worker.prototype.once = function(event, listener) {
-        if (event === "message") {
-          liveWorkers.add(this);
-          maximumWorkers = Math.max(maximumWorkers, liveWorkers.size);
+        assert.equal((await reopened.refresh(false)).indexedNotes, 0, "the link index survives a worker restart");
+      } finally { await reopened.close(); }
+
+      let active = 0;
+      let maximum = 0;
+      const originalPost = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function(message) {
+        if (message.path) {
+          maximum = Math.max(maximum, ++active);
+          this.once("message", () => { active--; });
         }
-        return originalOnce.call(this, event, listener);
+        return originalPost.call(this, message);
       };
-      Worker.prototype.terminate = async function() {
-        try { return await originalTerminate.call(this); }
-        finally { liveWorkers.delete(this); }
-      };
-      const queueDb = path.join(scratch, "queue.sqlite");
-      const queue = new DatabaseSync(queueDb);
       try {
-        queue.exec(`
-          CREATE TABLE shared_cache_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-          INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem');
-          CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL);
-        `);
-        const add = queue.prepare("INSERT INTO file_cache VALUES (?, 1, ?)");
-        for (let i = 0; i < 9; i++) add.run(`/${i}.md`, "Fixture");
-        const enqueue = i => readHeadlessNoteLinks({ databasePath: queueDb, path: `${i}.md`, limit: 1 });
+        const enqueue = i => query(i + ".md");
         const first = enqueue(0);
         assert.equal(enqueue(0), first, "duplicate requests share a promise");
         const work = [first, ...Array.from({ length: 7 }, (_, i) => enqueue(i + 1))];
         try {
           await assert.rejects(enqueue(8), error => error.details?.reasonCode === "link_snapshot_busy"
             && error.details.retryable === true, "the ninth distinct request must be refused");
-        } finally {
-          await Promise.all(work);
-        }
-        assert.equal(maximumWorkers, 1, "there must never be overlapping snapshot workers");
-        for (let i = 0; i < 11; i++) {
-          add.run(`/Budget${String(i).padStart(2, "0")}.md`, "[[Target]] ".repeat(6000));
-        }
-        add.run("/Z-target.md", "[[0]]");
-        const targetFirst = await readHeadlessNoteLinks({ databasePath: queueDb, path: "Z-target.md", limit: 1 });
-        assert.equal(targetFirst.indexCoverage.backlinksComplete, false);
-        assert.equal(targetFirst.indexCoverage.sourceComplete, true, "the requested note has priority over the shared parsing budget");
-        assert.equal(targetFirst.outgoing[0].resolution.targetPath, "0.md");
-      } finally {
-        queue.close();
-        Worker.prototype.once = originalOnce;
-        Worker.prototype.terminate = originalTerminate;
-      }
+        } finally { await Promise.all(work); }
+        assert.equal(maximum, 1, "query workers must never overlap outstanding requests");
+      } finally { Worker.prototype.postMessage = originalPost; }
+
+      await closeHeadlessLinkQueries(databasePath);
       const originalTimeout = globalThis.setTimeout;
       try {
         globalThis.setTimeout = (handler, ms, ...args) => originalTimeout(handler, ms === 8000 ? 1 : ms, ...args);
-        await assert.rejects(readHeadlessNoteLinks(request), error => error.details?.reasonCode === "link_snapshot_timeout"
+        await assert.rejects(query("Target.md"), error => error.details?.reasonCode === "link_snapshot_timeout"
           && error.details.retryable === false, "an unchanged snapshot timeout must not be retried");
       } finally { globalThis.setTimeout = originalTimeout; }
-      db.exec("BEGIN");
-      for (let n = 8_837; n <= 12_000; n++) insert.run("/Extra" + n + ".md", "");
-      db.exec("COMMIT");
-      await assert.rejects(readHeadlessNoteLinks(request), error =>
-        error.code === "VALIDATION_ERROR" && error.details.reasonCode === "link_snapshot_capacity"
-          && error.details.retryable === false);
     } finally {
+      await closeHeadlessLinkQueries(databasePath);
+      await index.close();
       db.close();
     }
   }
 
-  console.log("PASS: optional headless link discovery, parallel worker reads, scale and coverage.");
+  console.log("PASS: optional headless link index modes, cache integration, coverage and bounded query queue.");
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }

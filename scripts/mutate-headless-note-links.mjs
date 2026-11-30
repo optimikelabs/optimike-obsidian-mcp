@@ -9,16 +9,31 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 const snapshot = "dist/services/obsidianRestAPI/headlessLinkSnapshotWorker.js";
 const queue = "dist/services/obsidianRestAPI/headlessNoteLinks.js";
+const attachments = "dist/services/obsidianRestAPI/headlessLinkAttachments.js";
+const index = "dist/services/obsidianRestAPI/headlessLinkIndexWorker.js";
+const parser = "dist/services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
+const server = "dist/mcp-server/server.js";
+const service = "dist/services/obsidianRestAPI/vaultCache/service.js";
 const cases = [
   ["dotted-names", snapshot, ": inconclusive", ": (inconclusive || !!extension)", /missing dotted targets must remain broken links/u, "--mcp-only"],
   ["attachment-existence", snapshot, ": checkedAttachment", ": false && checkedAttachment", /missing dotted targets must remain broken links/u, "--mcp-only"],
-  ["realistic-text-budget", snapshot, "const TOTAL_BYTES = 128 *", "const TOTAL_BYTES = 16 *", /backlinksComplete: false/u, "--snapshot-only"],
-  ["requested-note-last", snapshot, "[note, ...visible.filter(row => row !== note)]", "visible", /the requested note has priority/u, "--snapshot-only"],
+  ["review-p1-unbounded-attachment-probes", snapshot, "attachmentProbes < MAX_ATTACHMENT_PROBES", "true", /the 257th attachment candidate must not be probed/u, "--mcp-only"],
+  ["review-p2-follow-outside-junction", attachments, "file.isFile() && path.relative(root, realpathSync.native(absolute)) === inside", "file.isFile()", /missing dotted targets must remain broken links/u, "--mcp-only"],
+  ["review-p3-ignore-source-folder", attachments, "[local, relative]", "[relative]", /the source folder must take priority/u, "--mcp-only"],
+  ["review-q2-call-incomplete-attachment-broken", snapshot, "|| !attachmentsComplete", "", /an incomplete attachment inventory must not claim/u, "--snapshot-only"],
+  ["review-q3-unbounded-attachment-scan", attachments, "let left = maxEntries;", "let left = Infinity;", /the attachment scan must stop at its entry ceiling/u, "--snapshot-only"],
+  ["review-q6-fast-path-emphasis", parser, "/[*_`]/u.test(match[2]) || ", "", /the read-only fast path preserves rich syntax/u, "--snapshot-only"],
+  ["review-q7-scan-dot-roots", attachments, 'entry.name.startsWith(".") || ', '', /point directories must never supply an attachment/u, "--mcp-only"],
+  ["default-creates-index", server, "isHeadlessReadonly && config.obsidianHeadlessLinkIndex &&", "isHeadlessReadonly &&", /unset link opt-in must keep headless link tool absent/u, "--mcp-only"],
+  ["live-starts-index", server, "!obsidianService && isHeadlessReadonly && config.obsidianHeadlessLinkIndex", "config.obsidianHeadlessLinkIndex", /opt-in must be ignored in live|MCP error/u, "--modes-only"],
+  ["cache-refresh-does-not-index", service, 'if (this.isCacheReady && refreshSource === "filesystem")', "if (false)", /runtime cache refresh schedules .*indexing/u, "--mcp-only"],
+  ["reparse-unchanged-notes", index, "AND (s.hash IS NULL OR s.hash<>f.hash)", "", /an unchanged refresh must not parse notes again/u, "--snapshot-only"],
+  ["report-lag-as-current", snapshot, 'status: lagNotes ? "lagging" : "current"', 'status: "current"', /a changed cache hash is reported/u, "--snapshot-only"],
+  ["show-stale-links", snapshot, / AND f\.hash=s\.hash/gu, "", /stale backlinks must be filtered/u, "--snapshot-only"],
+  ["do-not-name-incomplete-sources", snapshot, " : incompleteSources,", " : [],", /the index names every incomplete source/u, "--mcp-only"],
   ["unbounded-queue", queue, "if (pending.size >= MAX_PENDING)", "if (false)", /the ninth distinct request must be refused/u, "--snapshot-only"],
-  ["review-p2-follow-outside-junction", snapshot, "file.isFile() && path.relative(root, realpathSync.native(absolute)) === inside", "file.isFile()", /missing dotted targets must remain broken links/u, "--mcp-only"],
-  ["review-p3-ignore-source-folder", snapshot, "[local, relative]", "[relative]", /the source folder must take priority/u, "--mcp-only"],
   ["timeout-retryable", queue, 'unavailable("link_snapshot_timeout", false)', 'unavailable("link_snapshot_timeout", true)', /an unchanged snapshot timeout must not be retried/u, "--snapshot-only"],
-  ["overlapping-workers", queue, "last.then(() => runSnapshot(query))", "Promise.resolve().then(() => runSnapshot(query))", /never be overlapping snapshot workers/u, "--snapshot-only"],
+  ["overlapping-workers", queue, "last.then(() => runSnapshot(query))", "Promise.resolve().then(() => runSnapshot(query))", /query workers must never overlap/u, "--snapshot-only"],
 ];
 const selected = cases.filter(([name]) => process.argv.length <= 2 || process.argv.slice(2).includes(name));
 if (!selected.length) throw new Error("No matching mutation");

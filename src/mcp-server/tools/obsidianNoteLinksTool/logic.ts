@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import { readHeadlessNoteLinks, type HeadlessNoteLinksResponse } from "../../../services/obsidianRestAPI/headlessNoteLinks.js";
+import type { HeadlessNoteLinksResponse } from "../../../services/obsidianRestAPI/headlessNoteLinks.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type {
   NoteLinksResponse,
@@ -43,16 +43,9 @@ export async function processObsidianNoteLinks(
   vaultCache?: VaultCacheService,
 ): Promise<NoteLinksResponse | HeadlessNoteLinksResponse> {
   if (!obsidianService) {
-    const databasePath = vaultCache?.isReady() ? vaultCache.getStats().dbPath : undefined;
-    if (typeof databasePath === "string") {
-      const parsed = ObsidianNoteLinksInputSchema.parse(input);
-      return readHeadlessNoteLinks({
-        databasePath,
-        vaultRoot: vaultCache?.getFilesystemVaultRoot(),
-        path: parsed.filePath,
-        limit: parsed.limit,
-      });
-    }
+    const parsed = ObsidianNoteLinksInputSchema.parse(input);
+    const response = vaultCache?.readHeadlessLinks(parsed.filePath, parsed.limit);
+    if (response) return response;
     throw new McpError(
       BaseErrorCode.SERVICE_UNAVAILABLE,
       vaultCache ? "The filesystem cache is not ready." : "obsidian_note_links requires a live Obsidian Desktop metadata cache.",

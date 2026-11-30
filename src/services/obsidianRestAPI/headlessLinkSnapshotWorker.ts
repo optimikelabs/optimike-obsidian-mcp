@@ -1,206 +1,129 @@
-import { lstatSync, opendirSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import { createVaultExclusionMatcher, isVaultPathExcluded } from "../vaultExclusions.js";
 import type { HeadlessNoteLinksResponse, LinkSnapshotQuery, LinkSnapshotResult } from "./headlessNoteLinks.js";
-import { defaultLinkExtraction, extractBoundedLinkSource } from "./vaultCache/boundedLinkReferences.js";
-import { extractMarkdownLinkReferences } from "./vaultCache/markdownLinkReferences.js";
-import { MarkdownLinkResolver } from "./vaultCache/markdownLinkResolver.js";
+import { VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
+import { attachment, attachmentExtensions, folded, preferredAttachment } from "./headlessLinkAttachments.js";
+import { basenameKey, MarkdownLinkResolver } from "./vaultCache/markdownLinkResolver.js";
 
-const MAX_NOTES = 12_000;
-const MAX_PATH_BYTES = 2 * 1024 * 1024;
-const TOTAL_BYTES = 128 * 1024 * 1024;
-const MAX_NOTE_BYTES = 2 * 1024 * 1024;
+const MAX_NOTES = 50_000;
+const MAX_PATH_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PROBES = 256;
-const MAX_REFERENCES = 65_536;
 const canonical = (path: string) => "/" + normalizeVaultPathIdentity(path.replace(/^\/+/, ""));
-const attachmentExtensions = new Set("avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav webm mkv mov mp4 ogv pdf canvas base".split(" "));
-const MAX_ATTACHMENT_ENTRIES = 32_768;
-const folded = (name: string) => normalizeVaultPathIdentity(name).toLowerCase();
+const prefixes = (name: string) => {
+  const parts = name.slice(1).split("/");
+  return parts.map((_, index) => "/" + parts.slice(0, index + 1).join("/"));
+};
 
-function attachment(root: string, source: string, target: string): string | undefined {
-  if (!target || target.includes("\\") || target.includes(":")) return;
-  const relative = target.replace(/^\/+/, "");
-  const local = path.posix.join(path.posix.dirname(source).slice(1), target);
-  const candidates = target.startsWith("/") ? [relative] : [local, relative];
-  for (const candidate of new Set(candidates)) {
-    const absolute = path.resolve(root, candidate);
-    const inside = path.relative(root, absolute);
-    if (!inside || path.isAbsolute(inside) || inside === ".." || inside.startsWith(".." + path.sep)) continue;
-    try {
-      const file = lstatSync(absolute);
-      if (file.isFile() && path.relative(root, realpathSync.native(absolute)) === inside) return inside.split(path.sep).join("/");
-    } catch (error) {
-      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+function inventory(db: DatabaseSync) {
+  const size = db.prepare("SELECT count(*) AS count, sum(length(CAST(path AS BLOB))) AS bytes FROM"
+    + " (SELECT f.path FROM file_cache f WHERE " + VISIBLE_NOTE + " LIMIT ?)").get(MAX_NOTES + 1);
+  if (Number(size?.count) > MAX_NOTES || Number(size?.bytes) > MAX_PATH_BYTES) return;
+  const rows = db.prepare("SELECT f.path FROM file_cache f WHERE " + VISIBLE_NOTE).all();
+  const physicalByIdentity = new Map<string, string>();
+  const collisions = new Set<string>();
+  for (const row of rows) {
+    for (const physical of prefixes(String(row.path))) {
+      const logical = canonical(physical);
+      const previous = physicalByIdentity.get(logical);
+      if (previous !== undefined && previous !== physical) collisions.add(logical);
+      else physicalByIdentity.set(logical, physical);
     }
   }
+  const collides = (name: string) => prefixes(name).some(prefix => collisions.has(prefix));
+  return {
+    collides, physicalByIdentity,
+    resolver: MarkdownLinkResolver.fromPaths(rows.map(row => canonical(String(row.path)))),
+    collisions: collisions.size ? rows.map(row => String(row.path)).filter(name => collides(canonical(name))) : [],
+  };
 }
 
-function scanAttachments(root: string, wanted: Set<string>) {
-  const found = new Map<string, string[]>();
-  let left = MAX_ATTACHMENT_ENTRIES;
-  let pathBytes = 0;
-  let complete = true;
-  function scan(relative: string, depth: number) {
-    if (depth > 64 || left <= 0) { complete = false; return; }
-    const absolute = path.join(root, relative);
-    if (path.relative(absolute, realpathSync.native(absolute))) { complete = false; return; }
-    const directory = opendirSync(absolute);
-    try {
-      while (left > 0) {
-        const entry = directory.readSync();
-        if (!entry) return;
-        left--;
-        const child = relative ? relative + "/" + entry.name : entry.name;
-        if (entry.isDirectory() && entry.name !== ".obsidian" && entry.name !== ".git") {
-          scan(child, depth + 1);
-        } else if (entry.isFile() && !entry.name.toLowerCase().endsWith(".md")) {
-          const key = folded(entry.name);
-          if (!wanted.has(key)) continue;
-          pathBytes += Buffer.byteLength(child);
-          if (pathBytes > MAX_PATH_BYTES) { complete = false; continue; }
-          const matches = found.get(key) ?? [];
-          matches.push(child);
-          found.set(key, matches);
-        }
-      }
-      complete = false;
-    } finally { directory.closeSync(); }
+function freshness(db: DatabaseSync, collisions: string[]) {
+  const incomplete = new Map<string, string>(collisions.map(name => [name, "path_collision"]));
+  const rows = db.prepare("SELECT f.path, CASE WHEN s.hash=f.hash THEN s.reason ELSE 'pending' END AS reason"
+    + " FROM file_cache f LEFT JOIN headless_link_sources s ON s.path=f.path"
+    + " WHERE " + VISIBLE_NOTE + " AND (s.hash IS NULL OR s.hash<>f.hash OR s.reason IS NOT NULL) ORDER BY f.path");
+  let lagNotes = 0;
+  for (const row of rows.iterate()) {
+    const reason = String(row.reason);
+    if (reason === "pending") lagNotes++;
+    if (!incomplete.has(String(row.path))) incomplete.set(String(row.path), reason);
   }
-  try { scan("", 0); } catch { complete = false; }
-  return { found, complete };
+  return { incomplete, lagNotes, incompleteSources: [...incomplete].map(([source, reason]) => ({ path: source.slice(1), reason })) };
 }
-
-function preferredAttachment(source: string, target: string, matches: readonly string[]) {
-  const local = folded(path.posix.join(path.posix.dirname(source).slice(1), target));
-  const relative = folded(path.posix.normalize(target.replace(/^\/+/, "")));
-  let best: string | undefined;
-  let bestRank = Infinity;
-  for (const candidate of matches) {
-    const key = folded(candidate);
-    const rank = key === local && !target.startsWith("/") ? 0 : key === relative ? 1
-      : !target.startsWith("/") && !target.startsWith(".") && key.endsWith("/" + relative) ? 2 : Infinity;
-    if (rank < bestRank || (best && rank === bestRank
-      && (candidate.length < best.length || (candidate.length === best.length && candidate < best)))) {
-      bestRank = rank;
-      best = candidate;
-    }
-  }
-  return best;
-}
-
-type Metadata = { path: string; mtime: number };
 
 function coverage(total: number, returned: number) {
   return { available: true as const, total, returned, truncated: total > returned };
 }
 
-function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
-  const db = new DatabaseSync(query.databasePath, { readOnly: true });
-  try {
-    // All reads use one committed generation of the existing filesystem cache.
+type Reference = Omit<HeadlessNoteLinksResponse["outgoing"][number], "resolution" | "subpathValidation" | "provenance">;
+
+class LinkSnapshot {
+  private db?: DatabaseSync;
+  private version = -1;
+  private indexedSnapshot?: { inventory: NonNullable<ReturnType<typeof inventory>>; freshness: ReturnType<typeof freshness> };
+
+  read(query: LinkSnapshotQuery): LinkSnapshotResult {
+    const db = this.db ??= new DatabaseSync(query.databasePath, { readOnly: true });
     db.exec("BEGIN");
-    if (db.prepare("SELECT value FROM shared_cache_metadata WHERE key='last_refresh_source'").get()?.value !== "filesystem") {
-      return { error: "unavailable" };
-    }
-    const inventory = db.prepare(`
-      SELECT count(*) AS count, sum(length(CAST(path AS BLOB))) AS bytes
-      FROM (SELECT path FROM file_cache LIMIT ?)
-    `).get(MAX_NOTES + 1);
-    if (Number(inventory?.count) > MAX_NOTES || Number(inventory?.bytes) > MAX_PATH_BYTES) {
-      return { error: "capacity" };
-    }
-    const rows = db.prepare("SELECT path, mtime FROM file_cache ORDER BY path").all() as unknown as Metadata[];
+    try {
+      const dataVersion = Number(db.prepare("PRAGMA data_version").get()?.data_version);
+      const cacheMeta = db.prepare("SELECT value FROM shared_cache_metadata WHERE key=?");
+      const hasIndex = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='headless_link_meta'").get();
+      if (cacheMeta.get("last_refresh_source")?.value !== "filesystem" || !hasIndex) return { error: "building" };
+      const indexMeta = db.prepare("SELECT value FROM headless_link_meta WHERE key=?");
+      if (!indexMeta.get("built")) return { error: "building" };
 
-    const physicalByIdentity = new Map<string, string>();
-    const collisions = new Set<string>();
-    const prefixes = (name: string) => {
-      const parts = name.slice(1).split("/");
-      return parts.map((_, index) => "/" + parts.slice(0, index + 1).join("/"));
-    };
-    for (const row of rows) {
-      for (const physical of prefixes(row.path)) {
-        const logical = canonical(physical);
-        const previous = physicalByIdentity.get(logical);
-        if (previous !== undefined && previous !== physical) collisions.add(logical);
-        else physicalByIdentity.set(logical, physical);
+      if (dataVersion !== this.version) {
+        const paths = inventory(db);
+        this.indexedSnapshot = paths ? { inventory: paths, freshness: freshness(db, paths.collisions) } : undefined;
+        this.version = dataVersion;
       }
-    }
-    const target = canonical(query.path);
-    if (prefixes(target).some(prefix => collisions.has(prefix))) return { error: "collision" };
-    const visible = rows.filter(row => !prefixes(canonical(row.path)).some(prefix => collisions.has(prefix)));
-    const note = visible.find(row => canonical(row.path) === target);
-    if (!note) return { error: "missing" };
+      const cached = this.indexedSnapshot;
+      if (!cached) return { error: "capacity" };
+      const { collides, physicalByIdentity, resolver } = cached.inventory;
+      const { incomplete, lagNotes, incompleteSources } = cached.freshness;
+      const target = canonical(query.path);
+      if (collides(target)) return { error: "collision" };
+      const physical = physicalByIdentity.get(target);
+      const note = physical && db.prepare("SELECT mtime FROM file_cache WHERE path=?").get(physical);
+      if (!note || !physical) return { error: "missing" };
 
-    const resolver = MarkdownLinkResolver.fromPaths(rows.map(row => canonical(row.path)));
-    const fetch = db.prepare("SELECT CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content END AS content FROM file_cache WHERE path=?");
-    const outgoing: HeadlessNoteLinksResponse["outgoing"] = [];
-    const backlinks: HeadlessNoteLinksResponse["backlinks"] = [];
-    const unresolvedCounts = new Map<string, number>();
-    const vaultRoot = query.vaultRoot ? realpathSync.native(query.vaultRoot) : undefined;
-    let attachmentProbes = 0;
-    let attachments: ReturnType<typeof scanAttachments> | undefined;
-    let outgoingCount = 0;
-    let backlinkCount = 0;
-    let bytes = 0;
-    let referencesSeen = 0;
-    let sourceComplete = true;
-    let backlinksComplete = collisions.size === 0;
-    for (const row of [note, ...visible.filter(row => row !== note)]) {
-      const source = canonical(row.path);
-      const isTarget = source === target;
-      const content = fetch.get(Math.min(MAX_NOTE_BYTES, TOTAL_BYTES - bytes), row.path)?.content;
-      if (typeof content !== "string") {
-        if (isTarget) sourceComplete = false;
-        backlinksComplete = false;
-        continue;
-      }
-
-      const length = Buffer.byteLength(content);
-      bytes += length;
-      const maxReferences = Math.min(defaultLinkExtraction.maxReferences, MAX_REFERENCES - referencesSeen);
-      if (maxReferences === 0) {
-        if (isTarget) sourceComplete = false;
-        backlinksComplete = false;
-        continue;
-      }
-      const parsed = length > defaultLinkExtraction.largeNoteBytes
-        ? extractBoundedLinkSource(content, { ...defaultLinkExtraction, maxReferences })
-        : { references: extractMarkdownLinkReferences(content, { maxReferences: maxReferences + 1 }), complete: true };
-      const complete = parsed.complete && parsed.references.length <= maxReferences;
-      if (!complete) {
-        if (isTarget) sourceComplete = false;
-        backlinksComplete = false;
-      }
-      referencesSeen += Math.min(parsed.references.length, maxReferences);
-      let incoming = 0;
-      const wantedAttachments = isTarget ? new Set(parsed.references.slice(0, maxReferences)
-        .map(reference => folded(path.posix.basename(reference.linkPath)))) : undefined;
-      for (const reference of parsed.references.slice(0, maxReferences)) {
-        const { edit: _edit, ...display } = reference;
-        const chosen = resolver.resolve(source, normalizeVaultPathIdentity(display.linkPath));
-        const resolvedPath = chosen && !chosen.ambiguous && !prefixes(chosen.path).some(prefix => collisions.has(prefix))
-          ? chosen.path : undefined;
-        if (resolvedPath === target && !isTarget) incoming++;
-        if (!isTarget) continue;
-
-        outgoingCount++;
+      const refreshState = String(cacheMeta.get("refresh_state")?.value ?? "unknown");
+      const attachmentList = db.prepare("SELECT path FROM headless_link_attachments WHERE name=?");
+      const matcher = createVaultExclusionMatcher(query.excludePatterns ?? []);
+      const vaultRoot = query.vaultRoot ? realpathSync.native(query.vaultRoot) : undefined;
+      const attachmentsComplete = indexMeta.get("attachments_complete")?.value === "1";
+      const chosenNote = (source: string, link: string) => resolver.resolve(source, normalizeVaultPathIdentity(link));
+      const outgoing: HeadlessNoteLinksResponse["outgoing"] = [];
+      const unresolvedCounts = new Map<string, number>();
+      let outgoingCount = 0;
+      let attachmentProbes = 0;
+      let unresolvedAttachment = false;
+      const outgoingRows = db.prepare("SELECT r.payload FROM headless_link_refs r JOIN headless_link_sources s ON s.path=r.path"
+        + " JOIN file_cache f ON f.path=r.path AND f.hash=s.hash WHERE r.path=? ORDER BY r.ordinal");
+      for (const row of outgoingRows.iterate(physical)) {
+        const display = JSON.parse(String(row.payload)) as Reference;
+        const chosen = chosenNote(target, display.linkPath);
+        const resolvedPath = chosen && !chosen.ambiguous && !collides(chosen.path) ? chosen.path : undefined;
         const extension = path.posix.extname(display.linkPath).toLowerCase();
-        const knownAttachment = attachmentExtensions.has(extension.slice(1));
         const name = folded(path.posix.basename(display.linkPath));
-        const canCheck = !!vaultRoot && !!name && extension !== ".md" && attachmentProbes < MAX_ATTACHMENT_PROBES;
+        const couldBeAttachment = !!name && extension !== ".md";
+        const canCheck = !!vaultRoot && couldBeAttachment && attachmentProbes < MAX_ATTACHMENT_PROBES;
         let checkedAttachment: string | undefined;
-        let inconclusive = (knownAttachment || !!vaultRoot && !!name && extension !== ".md") && !canCheck;
+        let inconclusive = couldBeAttachment && (vaultRoot ? !canCheck || !attachmentsComplete : attachmentExtensions.has(extension.slice(1)));
         if (!chosen && canCheck) {
           attachmentProbes++;
-          checkedAttachment = attachment(vaultRoot, source, display.linkPath);
-          if (!checkedAttachment && wantedAttachments?.has(name) && !display.linkPath.includes("\\")
-            && !display.linkPath.includes(":") && !display.linkPath.startsWith("../")) {
-            attachments ??= scanAttachments(vaultRoot, wantedAttachments);
-            const candidate = preferredAttachment(source, display.linkPath, attachments.found.get(name) ?? []);
-            if (candidate) checkedAttachment = attachment(vaultRoot, source, "/" + candidate);
-            inconclusive = !attachments.complete;
+          checkedAttachment = attachment(vaultRoot, target, display.linkPath);
+          if (checkedAttachment && isVaultPathExcluded(checkedAttachment, matcher)) checkedAttachment = undefined;
+          if (!checkedAttachment && !display.linkPath.includes("\\") && !display.linkPath.includes(":") && !display.linkPath.startsWith("../")) {
+            const matches = attachmentList.all(name).map(row => String(row.path));
+            const candidate = preferredAttachment(target, display.linkPath, matches);
+            if (candidate) checkedAttachment = attachment(vaultRoot, target, "/" + candidate);
+            if (candidate && !checkedAttachment) inconclusive = true;
           }
         }
         const resolution = resolvedPath
@@ -212,60 +135,86 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
               : inconclusive
                 ? { status: "non_markdown_target_unindexed" as const }
                 : { status: "unresolved" as const };
-        if (resolution.status === "unresolved") {
-          unresolvedCounts.set(display.linkText, (unresolvedCounts.get(display.linkText) ?? 0) + 1);
-        }
+        if (resolution.status === "non_markdown_target_unindexed") unresolvedAttachment = true;
+        if (resolution.status === "unresolved") unresolvedCounts.set(display.linkText, (unresolvedCounts.get(display.linkText) ?? 0) + 1);
+        outgoingCount++;
         if (outgoing.length < query.limit) {
           outgoing.push({
-            ...display,
-            resolution,
+            ...display, resolution,
             subpathValidation: display.subpath ? { status: "unknown", reason: "target_cache_unavailable" } : { status: "not_requested" },
             provenance: "filesystem-cache",
           });
         }
       }
-      if (incoming > 0) {
-        backlinkCount++;
-        if (backlinks.length < query.limit) backlinks.push({ sourcePath: source.slice(1), count: incoming });
-      }
-    }
 
-    const unresolved = [...unresolvedCounts].sort(([a], [b]) => a.localeCompare(b))
-      .slice(0, query.limit).map(([linkText, count]) => ({ linkText, count }));
-    return {
-      ok: true, contractVersion: 1, path: target.slice(1),
-      backend: { kind: "filesystem" },
-      cache: {
-        available: true, consistency: "best_effort_non_atomic_snapshot",
-        freshness: {
-          status: "unknown", observedAt: new Date().toISOString(), observedFileMtimeMs: note.mtime,
-          reason: "filesystem_cache_may_lag_disk",
+      const incomingRows = db.prepare("WITH matches AS MATERIALIZED (SELECT path, link_path, count(*) AS count"
+        + " FROM headless_link_refs INDEXED BY headless_link_ref_targets WHERE target_key=? AND path<>?"
+        + " GROUP BY path, link_path)"
+        + " SELECT r.path, r.link_path, r.count FROM matches r"
+        + " CROSS JOIN headless_link_sources s ON s.path=r.path"
+        + " CROSS JOIN file_cache f ON f.path=r.path AND f.hash=s.hash ORDER BY r.path");
+      const backlinks: HeadlessNoteLinksResponse["backlinks"] = [];
+      let backlinkCount = 0;
+      let previousSource: string | undefined;
+      let previousReturned: HeadlessNoteLinksResponse["backlinks"][number] | undefined;
+      for (const row of incomingRows.iterate(basenameKey(target), physical)) {
+        const source = canonical(String(row.path));
+        if (collides(source)) continue;
+        const chosen = resolver.resolve(source, String(row.link_path));
+        if (!chosen || chosen.ambiguous || chosen.path !== target) continue;
+        if (source !== previousSource) {
+          backlinkCount++;
+          previousSource = source;
+          previousReturned = undefined;
+          if (backlinks.length < query.limit) {
+            previousReturned = { sourcePath: source.slice(1), count: 0 };
+            backlinks.push(previousReturned);
+          }
+        }
+        if (previousReturned) previousReturned.count += Number(row.count);
+      }
+      const unresolved = [...unresolvedCounts].sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, query.limit).map(([linkText, count]) => ({ linkText, count }));
+      const sourceComplete = !incomplete.has(physical) && !unresolvedAttachment;
+      const backlinksComplete = incomplete.size === 0;
+
+      return {
+        ok: true, contractVersion: 1, path: target.slice(1),
+        backend: { kind: "filesystem" },
+        cache: {
+          available: true, consistency: "best_effort_non_atomic_snapshot",
+          freshness: {
+            status: "unknown", observedAt: new Date().toISOString(), observedFileMtimeMs: Number(note.mtime),
+            reason: "filesystem_cache_may_lag_disk",
+          },
         },
-      },
-      provenance: {
-        sourceMetadata: "filesystem", resolution: "filesystem", subpath: "unavailable",
-        backlinks: "filesystem", unresolved: "filesystem",
-      },
-      outgoing, unresolved, backlinks,
-      coverage: {
-        outgoing: coverage(outgoingCount, outgoing.length),
-        unresolved: coverage(unresolvedCounts.size, unresolved.length),
-        backlinks: coverage(backlinkCount, backlinks.length),
-      },
-      indexCoverage: { sourceComplete, backlinksComplete },
-    };
-  } finally {
-    db.close();
+        provenance: {
+          sourceMetadata: "filesystem", resolution: "filesystem", subpath: "unavailable",
+          backlinks: "filesystem", unresolved: "filesystem",
+        },
+        outgoing, unresolved, backlinks,
+        coverage: {
+          outgoing: coverage(outgoingCount, outgoing.length),
+          unresolved: coverage(unresolvedCounts.size, unresolved.length),
+          backlinks: coverage(backlinkCount, backlinks.length),
+        },
+        indexFreshness: { status: lagNotes ? "lagging" : "current", lagNotes, relativeTo: "filesystem_cache", cacheRefreshState: refreshState },
+        indexCoverage: {
+          sourceComplete, backlinksComplete,
+          incompleteSources: unresolvedAttachment
+            ? [...incompleteSources, { path: target.slice(1), reason: "attachment_lookup_incomplete" }]
+            : incompleteSources,
+        },
+      };
+    } finally { db.exec("ROLLBACK"); }
   }
 }
 
-if (parentPort) {
-  const query = workerData as LinkSnapshotQuery;
-  let result: LinkSnapshotResult;
-  try {
-    result = snapshot(query);
-  } catch {
-    result = { error: "unavailable" };
-  }
-  parentPort.postMessage(result);
+if (parentPort && workerData?.role === "query") {
+  const snapshot = new LinkSnapshot();
+  const port = parentPort;
+  port.on("message", (query: LinkSnapshotQuery) => {
+    try { port.postMessage(snapshot.read(query)); }
+    catch { port.postMessage({ error: "unavailable" }); }
+  });
 }

@@ -24,6 +24,7 @@ import {
   retryWithDelay,
 } from "../../../utils/index.js";
 import { NoteJson, ObsidianRestApiService } from "../index.js";
+import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../headlessNoteLinks.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import {
   applyWalSizeLimit,
@@ -156,6 +157,7 @@ export class VaultCacheService {
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
   private readonly db: DatabaseSync;
+  private linkIndexer?: HeadlessLinkIndexer;
   private readonly vaultExclusionMatcher = createVaultExclusionMatcher(
     config.obsidianVaultExcludePatterns,
   );
@@ -304,6 +306,36 @@ export class VaultCacheService {
 
   public getFilesystemVaultRoot(): string | undefined {
     return getVaultRoot();
+  }
+
+  private linkIndexSetup() {
+    return {
+      databasePath: config.obsidianSharedCacheDbPath,
+      vaultRoot: this.getFilesystemVaultRoot(),
+      excludePatterns: config.obsidianVaultExcludePatterns,
+    };
+  }
+
+  public enableHeadlessLinkIndex(): void {
+    if (this.linkIndexer) return;
+    this.linkIndexer = new HeadlessLinkIndexer(this.linkIndexSetup());
+    if (this.readMetadataValue("last_refresh_source") === "filesystem") this.scheduleLinkRefresh(true);
+  }
+
+  public readHeadlessLinks(path: string, limit: number) {
+    const index = this.linkIndexer;
+    if (!index) return;
+    return readHeadlessNoteLinks({ ...this.linkIndexSetup(), path, limit }).catch(error => {
+      if (index.lastRefreshFailed && error instanceof McpError && error.details?.reasonCode === "link_index_building") {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The initial link index build failed. Refresh the filesystem cache to try again.",
+          { reasonCode: "link_index_refresh_failed", retryable: false, indexFreshness: { status: "unavailable" } });
+      }
+      throw error;
+    });
+  }
+
+  private scheduleLinkRefresh(scanFiles: boolean): void {
+    if (!this.closing) void this.linkIndexer?.refresh(scanFiles).catch(() => undefined);
   }
 
   public getStats(): Record<string, unknown> {
@@ -483,6 +515,7 @@ export class VaultCacheService {
     if (!this.closed && !this.closing && !this.isBuilding && !this.refreshRun &&
         this.isCacheReady && this.lastRefreshError === null) {
       this.upsertMetadataValue("refresh_state", "complete");
+      this.scheduleLinkRefresh(false);
     }
   }
 
@@ -502,6 +535,7 @@ export class VaultCacheService {
         async (): Promise<CacheUpdateResult> => {
           if (isVaultPathExcluded(normalizedPath, this.vaultExclusionMatcher)) {
             this.deleteRow(normalizedPath);
+            if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
             return { ok: true, disposition: "excluded" };
           }
           try {
@@ -521,6 +555,7 @@ export class VaultCacheService {
                 })
               : await read();
             this.upsertRow(row);
+            if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
             return { ok: true, disposition: "updated" };
           } catch (error) {
             const missing =
@@ -529,6 +564,7 @@ export class VaultCacheService {
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
             if (missing) {
               this.deleteRow(normalizedPath);
+              if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
               return { ok: true, disposition: "absent" };
             }
             this.incrementalFailures++;
@@ -683,6 +719,10 @@ export class VaultCacheService {
     await this.eventStop;
     await this.refreshRun?.catch(() => undefined);
     await this.cacheWriteTail;
+    if (this.linkIndexer) {
+      await this.linkIndexer.close();
+      await closeHeadlessLinkQueries(config.obsidianSharedCacheDbPath);
+    }
     if (!this.closed) {
       this.db.close();
       this.closed = true;
@@ -916,6 +956,7 @@ export class VaultCacheService {
         this.db.exec("ROLLBACK");
         throw error;
       }
+      if (this.isCacheReady && refreshSource === "filesystem") this.scheduleLinkRefresh(true);
       logger.info(
         `${
           isInitialBuild ? "Initial vault cache build" : "Vault cache refresh"

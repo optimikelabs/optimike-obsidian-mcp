@@ -8,29 +8,39 @@ This profile is for a dedicated server or copied Sync vault. It keeps the stable
 
 ## Optional filesystem links
 
-Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` to expose
-`obsidian_note_links` when the shared filesystem cache is enabled. The tool
-uses one bounded worker at a time after the cache is ready. Identical concurrent
-requests share their result and up to eight distinct requests can be queued
-including the active one. It reports links, backlinks and coverage. The queried
-note is parsed first. A local Markdown target outranks other basenames. Ambiguous
-targets and attachments are separate from broken links. The worker checks
-attachments in the source directory, at the root and elsewhere in the vault,
-using case-insensitive names and the shortest matching path for duplicates.
-The bounded inventory reads up to 32,768 entries, skips symbolic links and
-ignores the .git and .obsidian subtrees. Incomplete searches are unindexed.
-A dotted name alone does not identify an attachment.
-Anchor validation and freshness relative to the disk remain unknown.
+Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
+shared filesystem cache enabled to expose `obsidian_note_links`. The cache
+stores the link index in its local SQLite database. A worker builds it after
+the first filesystem cache refresh. The rest of the server can answer while
+it builds. Later refreshes parse only new or changed notes and remove deleted
+sources. Restarting with the same cache reuses the saved index. The setting is
+off by default and has no effect on the Desktop tool or write admission.
 
-The inventory supports up to 12,000 cached Markdown notes and 2 MiB of paths.
-An inventory above either limit returns `link_snapshot_capacity` with
-`retryable: false`. Narrow the cache scope before retrying. Each worker limits
-parsing to 128 MiB of text, 2 MiB per note and 65,536 references. Partial reads
-report incomplete coverage. The worker has an eight-second deadline and a
-96 MiB V8 old-generation limit. A timeout is non-retryable for the same scope. It does not persist an index.
+The tool returns `link_index_building` while the first index is unavailable.
+After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
+Freshness is relative to the cache, whose own refresh state is reported
+separately. Disk freshness and anchor validation remain unknown.
+`incompleteSources` names paths and reasons for partial coverage. Treat
+sources marked incomplete as unsuitable for link repair.
 
-The setting is off by default. It leaves the Desktop tool and other runtime
-modes unchanged.
+An ordinary Markdown note in the source directory outranks other basenames.
+Attachments resolve by filename across the vault, preferring the source
+directory and then the root and shortest matching path. The attachment
+inventory refreshes with the full cache scan. It ignores symbolic links,
+dot directories and configured cache exclusions. A dotted name alone does
+not identify an attachment. Ambiguous links, incomplete attachment lookups and
+broken links have separate statuses.
+
+The query inventory supports 50,000 notes and 8 MiB of paths. Beyond those
+limits, narrow the cache scope after `link_snapshot_capacity`. There is no
+vault-wide reference count limit. Each note is bounded to 2 MiB of UTF-8 and
+8,192 references. The attachment inventory scans at most 32,768 entries and
+keeps up to 2 MiB of paths. There are at most 256 attachment lookups per query.
+The query worker has an eight-second deadline and a timeout is non-retryable
+at the same scope. Identical concurrent queries share a result and at most
+eight distinct queries can be active or queued. Each worker limits the V8 old
+generation to 96 MiB. Keep the shared cache private since the index also stores
+vault-relative paths and extracted link text.
 
 ## Contract
 
