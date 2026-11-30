@@ -187,8 +187,144 @@ function displayLabel(node: Nodes): string {
   return "alt" in node ? node.alt ?? "" : "";
 }
 
-function collectMarkdownLinks(body: string, editable: boolean, bodyOffset: number) {
-  const root = parseMarkdown(body);
+/**
+ * Keep every potentially meaningful block, but collapse isolated prose that
+ * cannot contribute a link, definition or block boundary. The projection is
+ * one forward pass over the source; micromark only sees retained syntax.
+ */
+function compactReadOnlyBody(body: string) {
+  // HTML, math and container fences can span blank blocks.
+  if (/[<$]/u.test(body) || /(?:^|\n)[ \t]*(?:>|[-+*] |\d+[.)] )[ \t]*(?:`{3,}|~{3,})/u.test(body)) return;
+  const blocks: string[] = [];
+  const offsets: { at: number; delta: number }[] = [];
+  const plain = /^[\p{L}\p{N}][^\r\n\[\]<>$`\\~\t]*$/u;
+  const fenceLine = /(?:^|\n) {0,3}(`{3,}|~{3,})([^\r\n]*)/gu;
+  let fence: string | undefined;
+  let start = 0;
+  let compactLength = 0;
+  let copied = 0;
+  let previousDrop = false;
+  const append = (end: number, separatorEnd: number) => {
+    const block = body.slice(start, end);
+    const insideFence = !!fence;
+    if (block.includes("```") || block.includes("~~~")) {
+      for (const match of block.matchAll(fenceLine)) {
+        const marker = match[1];
+        if (!fence && (marker[0] !== "`" || !match[2].includes("`"))) fence = marker;
+        else if (fence && marker[0] === fence[0] && marker.length >= fence.length && !match[2].trim()) fence = undefined;
+      }
+    }
+    const drop = !insideFence && !fence && block.length > 1 && plain.test(block)
+      && !/^\d+[.)] /u.test(block);
+    if (drop) {
+      // Retain a non-empty paragraph before the blank separator.
+      if (!previousDrop) {
+        const prefix = body.slice(copied, start);
+        blocks.push(prefix, "x");
+        compactLength += prefix.length + 1;
+        offsets.push({ at: compactLength, delta: end - compactLength });
+      } else {
+        offsets[offsets.length - 1].delta = end - compactLength;
+      }
+      copied = end;
+    }
+    previousDrop = drop;
+    start = separatorEnd;
+  };
+  for (const match of body.matchAll(/\r?\n(?:[ \t]*\r?\n)+/gu)) {
+    append(match.index, match.index + match[0].length);
+  }
+  append(body.length, body.length);
+  if (!offsets.length) return;
+  blocks.push(body.slice(copied));
+  return {
+    text: blocks.join(""),
+    original(offset: number) {
+      let low = 0;
+      let high = offsets.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (offsets[mid].at <= offset) low = mid + 1;
+        else high = mid;
+      }
+      return offset + (low ? offsets[low - 1].delta : 0);
+    },
+  };
+}
+
+/** Fast lexical path for the common inline grammar. Uncertain blocks,
+ * destinations and labels stay on the full parser. */
+function simpleReadOnlyLinks(source: string, original: (offset: number) => number) {
+  if (/[<$\\&\t]|~~(?!~)|\]\]\(|\][ \t]*:/u.test(source)
+    || /(?:^|\n)(?: {4}|[ \t]*(?:>|[-+*] |\d+[.)] )[ \t]*(?:`{3,}|~{3,}))/u.test(source)
+    || /(?:^|\n) *>(?: *>)* {5}/u.test(source)) return;
+  for (const match of source.matchAll(/(?:https?:\/\/|www\.)\S*/giu)) {
+    if (match[0].includes("[") || match[0].includes("]")) return;
+  }
+  const fenced: Span[] = [];
+  let openFence: { start: number; marker: string } | undefined;
+  for (const match of source.matchAll(/(?:^|\n) {0,3}(`{3,}|~{3,})([^\r\n]*)/gu)) {
+    const start = match.index + Number(match[0].startsWith("\n"));
+    const marker = match[1];
+    if (!openFence) {
+      if (marker[0] === "`" && match[2].includes("`")) return;
+      openFence = { start, marker };
+    } else if (marker[0] === openFence.marker[0] && marker.length >= openFence.marker.length && !match[2].trim()) {
+      fenced.push({ start: openFence.start, end: match.index + match[0].length });
+      openFence = undefined;
+    }
+  }
+  if (openFence) fenced.push({ start: openFence.start, end: source.length });
+  const inFence = spanFilter(fenced);
+  const inline: Span[] = [];
+  let pending: number | undefined;
+  for (const match of source.matchAll(/`+/gu)) {
+    if (inFence(match.index, match.index + match[0].length)) continue;
+    if (match[0].length !== 1) return;
+    if (pending === undefined) pending = match.index;
+    else {
+      const body = source.slice(pending + 1, match.index);
+      if (body.includes("\n")) return;
+      inline.push({ start: pending, end: match.index + 1 });
+      pending = undefined;
+    }
+  }
+  const opaque = [...fenced, ...inline].sort((a, b) => a.start - b.start);
+  const blocked = opaque.map(span => ({ start: original(span.start), end: original(span.end) }));
+  const inOpaque = spanFilter(opaque);
+  const located: LocatedReference[] = [];
+  const recognized = new Set<number>();
+  for (const match of source.matchAll(/(!?)\[([^\[\]\r\n]*)\]\(([^()\s]+)\)/gu)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (inOpaque(start, start + 1)) continue;
+    if (/[*_`]/u.test(match[2]) || match[3].includes(">")) return;
+    recognized.add(start + match[1].length + 1 + match[2].length);
+    const reference = makeReference(match[1] ? "embed" : "link", match[3], match[0], match[2], true);
+    const mapped = { start: original(start), end: original(end) };
+    blocked.push(mapped);
+    if (reference) located.push({ ...mapped, reference });
+  }
+  const opaqueDelimiter = spanFilter(opaque);
+  for (const match of source.matchAll(/\]\(/gu)) {
+    if (!recognized.has(match.index) && !opaqueDelimiter(match.index, match.index + 1)) return;
+  }
+  return { blocked, located };
+}
+
+function collectMarkdownLinks(body: string, editable: boolean, bodyOffset: number, forceMarkdownTree: boolean) {
+  const projection = editable || forceMarkdownTree ? undefined : compactReadOnlyBody(body);
+  if (!editable && !forceMarkdownTree) {
+    const simple = simpleReadOnlyLinks(projection?.text ?? body, projection?.original ?? (offset => offset));
+    if (simple) return simple;
+  }
+  const root = parseMarkdown(projection?.text ?? body);
+  if (projection) {
+    for (const node of walk(root)) {
+      if (node.position?.start.offset !== undefined) node.position.start.offset = projection.original(node.position.start.offset);
+      if (node.position?.end.offset !== undefined) node.position.end.offset = projection.original(node.position.end.offset);
+    }
+  }
   const blocked = /[`<$\t]| {4}|~~~/u.test(body) ? opaqueSpans(root, body) : [];
   const isOpaque = spanFilter(blocked.slice());
   const located: LocatedReference[] = [];
@@ -332,7 +468,7 @@ export function extractMarkdownLinkReferences(
   if (!body.includes("[")) return references;
   // MetadataCache includes links inside %% comments, so parse the original body.
   const { blocked, located } = !wikiOnly && (forceMarkdownTree || needsMarkdownTree.test(body))
-    ? collectMarkdownLinks(body, editable, bodyOffset)
+    ? collectMarkdownLinks(body, editable, bodyOffset, forceMarkdownTree)
     : { blocked: [], located: [] };
 
   const isBlocked = spanFilter(blocked.sort((a, b) => a.start - b.start));

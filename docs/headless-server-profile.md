@@ -15,9 +15,11 @@ requests share their result and up to eight distinct requests can be queued
 including the active one. It reports links, backlinks and coverage. The queried
 note is parsed first. A local Markdown target outranks other basenames. Ambiguous
 targets and attachments are separate from broken links. The worker checks
-attachment paths relative to the source directory or the vault root, up to 256
-references per response. It reports known attachment types as unindexed when
-it cannot probe them. A dotted name alone does not identify an attachment.
+attachments in the source directory, at the root and elsewhere in the vault,
+using case-insensitive names and the shortest matching path for duplicates.
+The bounded inventory reads up to 32,768 entries, skips symbolic links and
+ignores the .git and .obsidian subtrees. Incomplete searches are unindexed.
+A dotted name alone does not identify an attachment.
 Anchor validation and freshness relative to the disk remain unknown.
 
 The inventory supports up to 12,000 cached Markdown notes and 2 MiB of paths.
@@ -25,7 +27,7 @@ An inventory above either limit returns `link_snapshot_capacity` with
 `retryable: false`. Narrow the cache scope before retrying. Each worker limits
 parsing to 128 MiB of text, 2 MiB per note and 65,536 references. Partial reads
 report incomplete coverage. The worker has an eight-second deadline and a
-96 MiB V8 old-generation limit. It does not persist an index.
+96 MiB V8 old-generation limit. A timeout is non-retryable for the same scope. It does not persist an index.
 
 The setting is off by default. It leaves the Desktop tool and other runtime
 modes unchanged.

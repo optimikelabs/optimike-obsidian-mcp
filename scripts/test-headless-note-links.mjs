@@ -1,12 +1,13 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { extractMarkdownLinkReferences } from "../dist/services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
 import { readHeadlessNoteLinks } from "../dist/services/obsidianRestAPI/headlessNoteLinks.js";
 
 const focus = process.argv[2];
@@ -19,12 +20,22 @@ try {
   await mkdir(vault);
   await mkdir(path.join(vault, "A"));
   await mkdir(path.join(vault, "B"));
-  await writeFile(path.join(vault, "Report\u00a0One.md"), "---\nrelated: '[[Project]]'\n---\n[[Project#Heading]]\n[[Duplicate]]\n![[image.png]]\n![[absent.png]]\n[[Node.js]]\n[[v3.23.3]]\n[[Missing]]\n`[[Ignored]]`\n", "utf8");
+  await mkdir(path.join(vault, "Assets", "Nested"), { recursive: true });
+  await mkdir(path.join(vault, "LongerAttachmentFolder"));
+  const outside = path.join(scratch, "outside");
+  await mkdir(outside);
+  await writeFile(path.join(outside, "Leak.png"), "outside");
+  await symlink(outside, path.join(vault, "Redirect"), process.platform === "win32" ? "junction" : "dir");
+  for (const file of ["Assets/Photo.png", "LongerAttachmentFolder/Photo.png", "Assets/Nested/Recent.base",
+    "Assets/Sketch.canvas", "Assets/Guide.pdf", "A/Local.png", "Local.png"]) {
+    await writeFile(path.join(vault, file), "synthetic attachment");
+  }
+  await writeFile(path.join(vault, "Report\u00a0One.md"), "---\nrelated: '[[Project]]'\n---\n[[Project#Heading]]\n[[Duplicate]]\n![[image.png]]\n![[absent.png]]\n![[PHOTO.PNG]]\n![[Recent.base]]\n![[Sketch.canvas]]\n![[Guide.pdf]]\n![[Redirect/Leak.png]]\n[[Node.js]]\n[[v3.23.3]]\n[[Missing]]\n`[[Ignored]]`\n", "utf8");
   await writeFile(path.join(vault, "Project.md"), "# Heading\n[[Report One]]\n", "utf8");
   await writeFile(path.join(vault, "A", "Duplicate.md"), "# First\n", "utf8");
   await writeFile(path.join(vault, "B", "Duplicate.md"), "# Second\n", "utf8");
   await writeFile(path.join(vault, "image.png"), Buffer.from("fixture"));
-  await writeFile(path.join(vault, "A", "Local.md"), "[[Duplicate]]");
+  await writeFile(path.join(vault, "A", "Local.md"), "[[Duplicate]] ![[Local.png]]");
   await writeFile(path.join(vault, "Large.md"), "x".repeat(2 * 1024 * 1024 + 1), "utf8");
 
   const { OBSIDIAN_HEADLESS_LINK_INDEX: _ignore, ...environment } = process.env;
@@ -92,7 +103,7 @@ try {
         { code: "SERVICE_UNAVAILABLE" }, "worker failures release the parent slot");
       const recovered = await readHeadlessNoteLinks({ databasePath: cache, path: "Report One.md", limit: 1 });
       assert.equal(recovered.path, "Report One.md");
-      const result = await client.callTool({ name: tool, arguments: { filePath: "Report One.md", limit: 10 } });
+      const result = await client.callTool({ name: tool, arguments: { filePath: "Report One.md", limit: 25 } });
       assert.ok(!result.isError, result.content[0].text);
       const response = JSON.parse(result.content[0].text);
       assert.equal(response.backend.kind, "filesystem");
@@ -102,12 +113,21 @@ try {
       assert.equal(link.subpathValidation.status, "unknown");
       assert.ok(response.outgoing.some(entry => entry.kind === "frontmatter"));
       assert.deepEqual(new Set(response.unresolved.map(entry => entry.linkText)),
-        new Set(["Missing", "Node.js", "v3.23.3", "absent.png"]), "missing dotted targets must remain broken links");
+        new Set(["Missing", "Node.js", "v3.23.3", "absent.png", "Redirect/Leak.png"]), "missing dotted targets must remain broken links");
       assert.equal(response.outgoing.find(entry => entry.linkText === "Duplicate").resolution.status, "ambiguous");
       assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "image.png").resolution,
         { status: "attachment", targetPath: "image.png" });
-      const local = await readHeadlessNoteLinks({ databasePath: cache, path: "A/Local.md", limit: 3 });
+      for (const [label, targetPath] of [["PHOTO.PNG", "Assets/Photo.png"], ["Recent.base", "Assets/Nested/Recent.base"],
+        ["Sketch.canvas", "Assets/Sketch.canvas"], ["Guide.pdf", "Assets/Guide.pdf"]]) {
+        assert.deepEqual(response.outgoing.find(entry => entry.linkPath === label).resolution,
+          { status: "attachment", targetPath }, "nested attachments must resolve by basename and shortest path");
+      }
+      assert.equal(response.outgoing.find(entry => entry.linkPath === "Redirect/Leak.png").resolution.status, "unresolved",
+        "a file reached through an outside junction is not a vault attachment");
+      const local = await readHeadlessNoteLinks({ databasePath: cache, vaultRoot: vault, path: "A/Local.md", limit: 3 });
       assert.deepEqual(local.outgoing[0].resolution, { status: "resolved", targetPath: "A/Duplicate.md" });
+      assert.deepEqual(local.outgoing[1].resolution, { status: "attachment", targetPath: "A/Local.png" },
+        "the source folder must take priority for attachments");
       assert.deepEqual(response.backlinks, [{ sourcePath: "Project.md", count: 1 }]);
       assert.deepEqual(response.indexCoverage, { sourceComplete: true, backlinksComplete: false });
 
@@ -135,6 +155,15 @@ try {
   }
 
   if (!focus || focus === "--snapshot-only") {
+    const richMarkdown = [
+      "Prose without refs. ".repeat(200), "More prose.",
+      "Visit https://example.invalid and see `[[NoLink]]`. [Escaped path](A%20B.md) [[Real|label]]",
+      "```md\n![[Hidden.png]]\n```", "![Picture](IMG.png) ![[Real.png]]", "Ordinary ending.",
+    ].join("\n\n");
+    assert.deepEqual(extractMarkdownLinkReferences(richMarkdown),
+      extractMarkdownLinkReferences(richMarkdown, { forceMarkdownTree: true }),
+      "the read-only fast path preserves rich syntax and source positions");
+
     const scaleDb = path.join(scratch, "scale.sqlite");
     const db = new DatabaseSync(scaleDb);
     try {
@@ -148,8 +177,10 @@ try {
       insert.run("/Target.md", "# Target\n[[Note08836]]");
       for (let n = 1; n <= 8_836; n++) {
         const file = "/Note" + String(n).padStart(5, "0") + ".md";
-        insert.run(file, ("Fixture with ordinary paragraphs. Some representative text for the synthetic corpus.\n\n")
-          .repeat(n <= 8 ? 4600 : 128) + "[[Target]]");
+        insert.run(file, (n % 3 === 0 ? "---\nrelated: '[[Target]]'\n---\n\n" : "") + ("Fixture with ordinary paragraphs. Some representative text for the synthetic corpus.\n\n")
+          .repeat(n <= 8 ? 4600 : 125) + "\n[reference](Target.md) [[Target]] ![[picture.png]]\n" +
+          "See https://example.invalid/path and `[[IgnoredInline]]`.\n\n```md\n[[IgnoredFence]]\n```\n\n" +
+          "[[Target]] [external](https://example.invalid/)");
       }
       db.exec("COMMIT");
       const request = { databasePath: scaleDb, path: "Target.md", limit: 10 };
@@ -163,7 +194,7 @@ try {
         const response = await readHeadlessNoteLinks(request);
         assert.deepEqual(response.indexCoverage, { sourceComplete: true, backlinksComplete: true });
         assert.equal(response.coverage.backlinks.total, 8836, "realistic corpus must find every backlink");
-        assert.deepEqual(response.backlinks[0], { sourcePath: "Note00001.md", count: 1 });
+        assert.deepEqual(response.backlinks[0], { sourcePath: "Note00001.md", count: 3 });
         const addedMiB = (rssPeak - rssBefore) / 1024 / 1024;
         assert.ok(addedMiB <= 160, "one worker should stay within the measured RSS allowance");
         console.log(`8,837-note snapshot, ${corpusMiB.toFixed(1)} MiB, 100% backlinks, ${Math.round(performance.now() - start)} ms, peak RSS +${addedMiB.toFixed(1)} MiB`);
@@ -219,6 +250,12 @@ try {
         Worker.prototype.once = originalOnce;
         Worker.prototype.terminate = originalTerminate;
       }
+      const originalTimeout = globalThis.setTimeout;
+      try {
+        globalThis.setTimeout = (handler, ms, ...args) => originalTimeout(handler, ms === 8000 ? 1 : ms, ...args);
+        await assert.rejects(readHeadlessNoteLinks(request), error => error.details?.reasonCode === "link_snapshot_timeout"
+          && error.details.retryable === false, "an unchanged snapshot timeout must not be retried");
+      } finally { globalThis.setTimeout = originalTimeout; }
       db.exec("BEGIN");
       for (let n = 8_837; n <= 12_000; n++) insert.run("/Extra" + n + ".md", "");
       db.exec("COMMIT");

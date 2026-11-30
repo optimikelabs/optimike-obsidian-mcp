@@ -39,9 +39,9 @@ const pending = new Map<string, Promise<HeadlessNoteLinksResponse>>();
 let last = Promise.resolve();
 const MAX_PENDING = 8;
 
-function unavailable(reasonCode = "link_snapshot_unavailable") {
+function unavailable(reasonCode = "link_snapshot_unavailable", retryable = true) {
   return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The bounded filesystem link snapshot is unavailable.",
-    { reasonCode, retryable: true });
+    { reasonCode, retryable });
 }
 
 export function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksResponse> {
@@ -68,7 +68,7 @@ async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksR
       running.once("message", resolve);
       running.once("error", () => reject(unavailable()));
       running.once("exit", () => reject(unavailable()));
-      deadline = setTimeout(() => reject(unavailable("link_snapshot_timeout")), 8_000);
+      deadline = setTimeout(() => reject(unavailable("link_snapshot_timeout", false)), 8_000);
     });
     if (!("error" in result)) return result;
     if (result.error === "missing") {

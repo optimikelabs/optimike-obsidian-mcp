@@ -17,9 +17,11 @@ appels simultanés identiques partagent le résultat. Jusqu'à huit demandes
 distinctes peuvent être prises en charge, demande active comprise. La note
 demandée est analysée en premier. Une note du dossier source l'emporte sur les
 homonymes. Les liens ambigus et les pièces jointes sont signalés à part des liens cassés.
-Le worker vérifie jusqu'à 256 références dans le dossier source ou à la racine
-du coffre. Les types de pièces jointes connus restent non indexés si la
-vérification est indisponible. Un point dans le nom ne suffit pas. Les ancres et la fraîcheur sur disque restent
+Le worker cherche dans le dossier source, à la racine et ailleurs dans le coffre,
+sans tenir compte de la casse. En cas de doublon global, il retient le chemin
+le plus court. Il lit au plus 32 768 entrées et ignore les liens symboliques,
+.git et .obsidian. Une recherche incomplète donne une cible non indexée.
+Un point dans le nom ne suffit pas. Les ancres et la fraîcheur sur disque restent
 inconnues.
 
 L'inventaire accepte jusqu'à 12 000 notes Markdown et 2 Mio de chemins. Au-delà,
@@ -27,6 +29,7 @@ L'inventaire accepte jusqu'à 12 000 notes Markdown et 2 Mio de chemins. Au-del�
 cache avant de relancer. Le worker limite l'analyse à 128 Mio de texte, 2 Mio par
 note et 65 536 références. La réponse signale toute couverture partielle.
 Le worker dispose de huit secondes et de 96 Mio pour l'ancienne génération V8.
+Un délai dépassé ne se réessaie pas à périmètre identique.
 Il ne persiste pas d'index.
 
 Le réglage est désactivé par défaut. L'outil Desktop et les autres modes

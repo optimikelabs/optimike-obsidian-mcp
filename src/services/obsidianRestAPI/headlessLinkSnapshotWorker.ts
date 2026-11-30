@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
@@ -16,11 +16,14 @@ const MAX_ATTACHMENT_PROBES = 256;
 const MAX_REFERENCES = 65_536;
 const canonical = (path: string) => "/" + normalizeVaultPathIdentity(path.replace(/^\/+/, ""));
 const attachmentExtensions = new Set("avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav webm mkv mov mp4 ogv pdf canvas base".split(" "));
+const MAX_ATTACHMENT_ENTRIES = 32_768;
+const folded = (name: string) => normalizeVaultPathIdentity(name).toLowerCase();
 
 function attachment(root: string, source: string, target: string): string | undefined {
   if (!target || target.includes("\\") || target.includes(":")) return;
   const relative = target.replace(/^\/+/, "");
-  const candidates = target.startsWith("/") ? [relative] : [path.posix.join(path.posix.dirname(source).slice(1), target), relative];
+  const local = path.posix.join(path.posix.dirname(source).slice(1), target);
+  const candidates = target.startsWith("/") ? [relative] : [local, relative];
   for (const candidate of new Set(candidates)) {
     const absolute = path.resolve(root, candidate);
     const inside = path.relative(root, absolute);
@@ -32,6 +35,59 @@ function attachment(root: string, source: string, target: string): string | unde
       if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     }
   }
+}
+
+function scanAttachments(root: string, wanted: Set<string>) {
+  const found = new Map<string, string[]>();
+  let left = MAX_ATTACHMENT_ENTRIES;
+  let pathBytes = 0;
+  let complete = true;
+  function scan(relative: string, depth: number) {
+    if (depth > 64 || left <= 0) { complete = false; return; }
+    const absolute = path.join(root, relative);
+    if (path.relative(absolute, realpathSync.native(absolute))) { complete = false; return; }
+    const directory = opendirSync(absolute);
+    try {
+      while (left > 0) {
+        const entry = directory.readSync();
+        if (!entry) return;
+        left--;
+        const child = relative ? relative + "/" + entry.name : entry.name;
+        if (entry.isDirectory() && entry.name !== ".obsidian" && entry.name !== ".git") {
+          scan(child, depth + 1);
+        } else if (entry.isFile() && !entry.name.toLowerCase().endsWith(".md")) {
+          const key = folded(entry.name);
+          if (!wanted.has(key)) continue;
+          pathBytes += Buffer.byteLength(child);
+          if (pathBytes > MAX_PATH_BYTES) { complete = false; continue; }
+          const matches = found.get(key) ?? [];
+          matches.push(child);
+          found.set(key, matches);
+        }
+      }
+      complete = false;
+    } finally { directory.closeSync(); }
+  }
+  try { scan("", 0); } catch { complete = false; }
+  return { found, complete };
+}
+
+function preferredAttachment(source: string, target: string, matches: readonly string[]) {
+  const local = folded(path.posix.join(path.posix.dirname(source).slice(1), target));
+  const relative = folded(path.posix.normalize(target.replace(/^\/+/, "")));
+  let best: string | undefined;
+  let bestRank = Infinity;
+  for (const candidate of matches) {
+    const key = folded(candidate);
+    const rank = key === local && !target.startsWith("/") ? 0 : key === relative ? 1
+      : !target.startsWith("/") && !target.startsWith(".") && key.endsWith("/" + relative) ? 2 : Infinity;
+    if (rank < bestRank || (best && rank === bestRank
+      && (candidate.length < best.length || (candidate.length === best.length && candidate < best)))) {
+      bestRank = rank;
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 type Metadata = { path: string; mtime: number };
@@ -84,6 +140,7 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
     const unresolvedCounts = new Map<string, number>();
     const vaultRoot = query.vaultRoot ? realpathSync.native(query.vaultRoot) : undefined;
     let attachmentProbes = 0;
+    let attachments: ReturnType<typeof scanAttachments> | undefined;
     let outgoingCount = 0;
     let backlinkCount = 0;
     let bytes = 0;
@@ -118,6 +175,8 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
       }
       referencesSeen += Math.min(parsed.references.length, maxReferences);
       let incoming = 0;
+      const wantedAttachments = isTarget ? new Set(parsed.references.slice(0, maxReferences)
+        .map(reference => folded(path.posix.basename(reference.linkPath)))) : undefined;
       for (const reference of parsed.references.slice(0, maxReferences)) {
         const { edit: _edit, ...display } = reference;
         const chosen = resolver.resolve(source, normalizeVaultPathIdentity(display.linkPath));
@@ -129,17 +188,28 @@ function snapshot(query: LinkSnapshotQuery): LinkSnapshotResult {
         outgoingCount++;
         const extension = path.posix.extname(display.linkPath).toLowerCase();
         const knownAttachment = attachmentExtensions.has(extension.slice(1));
-        const canCheck = !!vaultRoot && !!extension && extension !== ".md" && attachmentProbes < MAX_ATTACHMENT_PROBES;
-        const checkedAttachment = !chosen && canCheck
-          ? (attachmentProbes++, attachment(vaultRoot, source, display.linkPath))
-          : undefined;
+        const name = folded(path.posix.basename(display.linkPath));
+        const canCheck = !!vaultRoot && !!name && extension !== ".md" && attachmentProbes < MAX_ATTACHMENT_PROBES;
+        let checkedAttachment: string | undefined;
+        let inconclusive = (knownAttachment || !!vaultRoot && !!name && extension !== ".md") && !canCheck;
+        if (!chosen && canCheck) {
+          attachmentProbes++;
+          checkedAttachment = attachment(vaultRoot, source, display.linkPath);
+          if (!checkedAttachment && wantedAttachments?.has(name) && !display.linkPath.includes("\\")
+            && !display.linkPath.includes(":") && !display.linkPath.startsWith("../")) {
+            attachments ??= scanAttachments(vaultRoot, wantedAttachments);
+            const candidate = preferredAttachment(source, display.linkPath, attachments.found.get(name) ?? []);
+            if (candidate) checkedAttachment = attachment(vaultRoot, source, "/" + candidate);
+            inconclusive = !attachments.complete;
+          }
+        }
         const resolution = resolvedPath
           ? { status: "resolved" as const, targetPath: resolvedPath.slice(1) }
           : chosen
             ? { status: "ambiguous" as const }
             : checkedAttachment
               ? { status: "attachment" as const, targetPath: checkedAttachment }
-              : knownAttachment && !canCheck
+              : inconclusive
                 ? { status: "non_markdown_target_unindexed" as const }
                 : { status: "unresolved" as const };
         if (resolution.status === "unresolved") {
