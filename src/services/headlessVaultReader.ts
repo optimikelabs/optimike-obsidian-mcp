@@ -1,8 +1,10 @@
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, opendir, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import type { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
@@ -10,12 +12,13 @@ import {
   resolveUniqueVaultDiskPath,
 } from "./vaultPathIdentity.js";
 
-type FileSnapshot = { content: string; ctime: number; mtime: number; size: number };
+const MAX_NOTE_BYTES = 16 * 1024 * 1024;
+type FileSnapshot = { path: string; content: string; ctime: number; mtime: number; size: number };
 
 function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
   return first.dev === second.dev && first.ino === second.ino &&
     first.ctimeNs === second.ctimeNs && first.mtimeNs === second.mtimeNs &&
-    first.size === second.size;
+    first.size === second.size && first.nlink === second.nlink;
 }
 
 function invalidSegment(part: string): boolean {
@@ -34,9 +37,25 @@ function missing(): McpError {
   return new McpError(BaseErrorCode.NOT_FOUND, "The requested vault entry is unavailable.");
 }
 
+const ENTRY_CHANGED = "headless_entry_changed";
+
 function changed(): McpError {
-  return new McpError(BaseErrorCode.CONFLICT, "The vault entry changed during a filesystem read.");
+  return new McpError(BaseErrorCode.CONFLICT, "The vault entry changed during a filesystem read.", {
+    reasonCode: ENTRY_CHANGED,
+  });
 }
+
+export function directVaultFreshness(sync: Awaited<ReturnType<typeof readConfiguredHeadlessSync>>) {
+  return {
+    source: "filesystem-direct" as const,
+    freshness: "local-disk" as const,
+    ...sync,
+    upstreamSync: sync?.upstreamSync ?? "unknown",
+    syncWarning: "The local disk can be behind Obsidian Sync.",
+  };
+}
+
+export type DirectVaultFreshness = ReturnType<typeof directVaultFreshness>;
 
 async function observe<T>(read: () => Promise<T>): Promise<T> {
   try {
@@ -65,6 +84,16 @@ class HeadlessVaultReader {
 
   constructor(private readonly vault: string) {}
 
+  async isAvailable(): Promise<boolean> {
+    try {
+      const directory = await opendir(this.vault);
+      await directory.close();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private visible(relative: string, directory: boolean): boolean {
     if (!relative) return directory;
     if (relative.split("/").some(part => part.startsWith("."))) return false;
@@ -73,44 +102,122 @@ class HeadlessVaultReader {
       !isVaultPathExcluded(normalizeVaultPathIdentity(relative) + suffix, this.exclusions);
   }
 
+  // The cache compares the full path after an exact miss. Search all matching
+  // directory spellings before deciding whether the note itself is ambiguous.
+  private async caseInsensitiveNote(root: string, relative: string): Promise<string> {
+    const parts = normalizeVaultPathIdentity(relative).toLowerCase().split("/");
+    let match: string | undefined;
+    const search = async (directory: string, prefix: string, depth: number): Promise<void> => {
+      await checkedStat(root, directory);
+      for (const child of await readdir(directory, { withFileTypes: true })) {
+        if (normalizeVaultPathIdentity(child.name).toLowerCase() !== parts[depth]) continue;
+        const isDirectory = depth < parts.length - 1;
+        if (!(isDirectory ? child.isDirectory() : child.isFile())) continue;
+        const diskPath = prefix + child.name;
+        if (!this.visible(diskPath, isDirectory)) continue;
+        const entry = path.join(directory, child.name);
+        if (isDirectory) {
+          await search(entry, diskPath + "/", depth + 1);
+        } else {
+          if (match !== undefined) {
+            throw new McpError(BaseErrorCode.CONFLICT, "Multiple notes match this case-insensitive vault path.", {
+              reasonCode: "headless_note_case_ambiguous",
+            });
+          }
+          match = diskPath;
+        }
+      }
+    };
+    await search(root, "", 0);
+    if (match === undefined) throw missing();
+    // Recheck the selected spelling against the normal path identity and link rules.
+    return resolveUniqueVaultDiskPath(root, match);
+  }
+
   private async target(requested: string, directory: boolean) {
     const relative = relativeVaultPath(requested);
     if (!this.visible(relative, directory) || (!directory && !/\.md$/iu.test(relative))) throw missing();
     const root = await (this.canonicalRoot ??= realpath(this.vault));
-    const entry = relative ? await resolveUniqueVaultDiskPath(root, relative) : root;
+    let entry = root;
+    if (relative) {
+      try {
+        entry = await observe(() => resolveUniqueVaultDiskPath(root, relative));
+        if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
+      } catch (error) {
+        if (directory || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+        entry = await this.caseInsensitiveNote(root, relative);
+      }
+    }
     const diskPath = path.relative(root, entry).split(path.sep).join("/");
     if (!this.visible(diskPath, directory)) throw missing();
     return { root, entry, diskPath };
   }
 
-  readNote(requested: string): Promise<FileSnapshot> {
-    return observe(async () => {
-      const { root, entry } = await this.target(requested, false);
-      const initial = await checkedStat(root, entry);
-      if (!initial.isFile()) throw missing();
-      const handle = await open(entry, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-      try {
-        const opened = await handle.stat({ bigint: true });
-        if (!sameVersion(initial, opened)) throw changed();
-        const bytes = await handle.readFile();
-        const [after, current] = await Promise.all([
-          handle.stat({ bigint: true }), checkedStat(root, entry),
-        ]);
-        if (!sameVersion(opened, after) || !sameVersion(after, current)) throw changed();
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-        return {
-          content,
-          ctime: Math.round(Number(after.ctimeNs) / 1e6),
-          mtime: Math.round(Number(after.mtimeNs) / 1e6),
-          size: Number(after.size),
-        };
-      } finally {
-        await handle.close();
-      }
-    });
+  async readNote(requested: string): Promise<FileSnapshot> {
+    try {
+      return await observe(() => this.readSnapshot(requested));
+    } catch (error) {
+      if (!(error instanceof McpError) || error.details?.reasonCode !== ENTRY_CHANGED) throw error;
+      await delay(25);
+      return observe(() => this.readSnapshot(requested));
+    }
   }
 
-  listDirectory(requested: string): Promise<string[]> {
+  private async readSnapshot(requested: string): Promise<FileSnapshot> {
+    const { root, entry, diskPath } = await this.target(requested, false);
+    const initial = await checkedStat(root, entry);
+    if (!initial.isFile()) throw missing();
+    if (initial.nlink > 1n) {
+      throw new McpError(BaseErrorCode.FORBIDDEN, "The note has multiple hard links.", {
+        reasonCode: "headless_note_hard_link",
+      });
+    }
+    if (initial.size > MAX_NOTE_BYTES) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The note exceeds the direct read size limit.", {
+        reasonCode: "headless_note_too_large",
+      });
+    }
+    const handle = await open(entry, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!sameVersion(initial, opened)) throw changed();
+      // Allow one extra byte to detect growth without loading an unbounded file.
+      const bytes = Buffer.allocUnsafe(Number(opened.size) + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      const [after, current] = await Promise.all([
+        handle.stat({ bigint: true }), checkedStat(root, entry),
+      ]);
+      if (!sameVersion(opened, after) || !sameVersion(after, current) || length !== Number(opened.size)) {
+        throw changed();
+      }
+      let content: string;
+      try {
+        const data = bytes.subarray(0, length);
+        if (data.includes(0)) throw new TypeError("NUL in Markdown");
+        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+      } catch {
+        throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Direct note reads require UTF-8 Markdown.", {
+          reasonCode: "headless_note_unsupported_encoding",
+        });
+      }
+      return {
+        path: "/" + diskPath,
+        content,
+        ctime: Math.round(Number(after.ctimeNs) / 1e6),
+        mtime: Math.round(Number(after.mtimeNs) / 1e6),
+        size: Number(after.size),
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  listDirectory(requested: string): Promise<{ entries: string[]; omittedAmbiguousEntries: number }> {
     return observe(async () => {
       const { root, entry, diskPath } = await this.target(requested, true);
       const before = await checkedStat(root, entry);
@@ -118,14 +225,20 @@ class HeadlessVaultReader {
       const children = await readdir(entry, { withFileTypes: true });
       if (!sameVersion(before, await checkedStat(root, entry))) throw changed();
       const collisions = findSiblingPathCollisions(children.map(child => child.name));
-      return children.flatMap(child => {
-        if (collisions.has(child.name) || invalidSegment(child.name)) return [];
+      let omittedAmbiguousEntries = 0;
+      const entries = children.flatMap(child => {
+        if (invalidSegment(child.name)) return [];
         const directory = child.isDirectory();
         if (!directory && !(child.isFile() && /\.md$/iu.test(child.name))) return [];
         const relative = diskPath ? `${diskPath}/${child.name}` : child.name;
         if (!this.visible(relative, directory)) return [];
+        if (collisions.has(child.name)) {
+          omittedAmbiguousEntries++;
+          return [];
+        }
         return [normalizeVaultPathIdentity(child.name) + (directory ? "/" : "")];
       });
+      return { entries, omittedAmbiguousEntries };
     });
   }
 }

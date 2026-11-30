@@ -22,11 +22,27 @@ Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
 from the local filesystem. They work before the shared cache is ready. This
 setting leaves search, Tasks and Bases on their existing backends.
 
-Lookups normalize Unicode NFC, NBSP and narrow NBSP, and preserve case.
-Listing omits ambiguous names, hidden entries, links and configured exclusions.
-Reading an ambiguous identity returns a conflict. Directory listings include
-empty folders. This setting is off by default and is ignored by live, hybrid
-and writable headless modes.
+Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
+case-sensitive path first, then accept a unique case-insensitive match. Multiple
+matches return a conflict. Use the exact path to disambiguate by case. Directory
+lists include empty folders and omit symbolic links, hidden entries and exclusions.
+`omittedAmbiguousEntries` counts entries omitted for normalization collisions
+across the directories visited, before response filters and pagination.
+
+Direct reads, listings and runtime status report `headlessRead.source` as
+`filesystem-direct` and `freshness` as `local-disk`. The local disk can be
+behind Sync. The optional Sync receipt described below supplies the last observed
+pull. With no valid evidence, `upstreamSync` is `unknown`.
+
+Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
+and line endings, and refuse notes over 16 MiB or with multiple hard links.
+A hard-linked file may still appear in a directory listing. If a change is
+detected during the read, the reader retries once and returns a conflict if
+the change persists. A writer that pauses on a partial file can leave an
+apparently stable snapshot. Recursive listings observe each directory separately.
+
+This setting is off by default and is ignored by live, hybrid and writable
+headless modes.
 
 ## Environment
 

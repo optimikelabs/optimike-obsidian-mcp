@@ -7,7 +7,10 @@
 
 import path from "node:path";
 import { z } from "zod/v3";
-import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
+import {
+  configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
+} from "../../../services/headlessVaultReader.js";
+import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -122,6 +125,8 @@ interface CompactFileEntry {
  * Defines the structure of the successful response returned by the core logic function.
  */
 export interface ObsidianListNotesResponse {
+  headlessRead?: DirectVaultFreshness;
+  omittedAmbiguousEntries?: number;
   directoryPath: string;
   tree?: string;
   entries?: CompactFileEntry[];
@@ -336,11 +341,16 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
+    let omittedAmbiguousEntries = 0;
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
       if (directReader) {
         fileTree = await buildFileTree(
-          effectiveDirPath, 0, params, buildTreeContext, directory => directReader.listDirectory(directory),
+          effectiveDirPath, 0, params, buildTreeContext, async directory => {
+            const result = await directReader.listDirectory(directory);
+            omittedAmbiguousEntries += result.omittedAmbiguousEntries;
+            return result.entries;
+          },
         );
       } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
@@ -400,6 +410,11 @@ export const processObsidianListNotes = async (
       }
     }
 
+    const directMetadata = directReader ? {
+      headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()),
+      omittedAmbiguousEntries,
+    } : undefined;
+
     // --- Step 2: Format the tree and count entries ---
     const formatContext = { ...context, operation: "formatResponse" };
     if (fileTree.length === 0) {
@@ -409,6 +424,7 @@ export const processObsidianListNotes = async (
       );
       return {
         directoryPath: dirPathForLog,
+        ...directMetadata,
         tree: "(empty or all items filtered)",
         totalEntries: 0,
         count: 0,
@@ -427,6 +443,7 @@ export const processObsidianListNotes = async (
       const hasMore = nextOffset < allEntries.length;
       return {
         directoryPath: dirPathForLog,
+        ...directMetadata,
         entries,
         totalEntries: allEntries.length,
         count: entries.length,
@@ -440,6 +457,7 @@ export const processObsidianListNotes = async (
     // --- Step 3: Construct and return the response ---
     const response: ObsidianListNotesResponse = {
       directoryPath: dirPathForLog,
+      ...directMetadata,
       tree: tree.trimEnd(), // Remove trailing newline
       totalEntries: count,
       responseMode: "tree",

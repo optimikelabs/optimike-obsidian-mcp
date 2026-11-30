@@ -256,6 +256,11 @@ const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"])
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_tool_arguments",
   "path_normalization_collision",
+  "headless_entry_changed",
+  "headless_note_case_ambiguous",
+  "headless_note_hard_link",
+  "headless_note_too_large",
+  "headless_note_unsupported_encoding",
   "base_query_invalid_filter",
   "base_query_filter_bridge_upgrade_required",
   BASE_FORMULA_ENGINE_REFUSAL,
@@ -719,6 +724,16 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  if (reasonCode === "headless_entry_changed")
+    return "The vault entry changed during a direct filesystem read.";
+  if (reasonCode === "headless_note_unsupported_encoding")
+    return "Direct note reads require UTF-8 Markdown without NUL bytes.";
+  if (reasonCode === "headless_note_too_large")
+    return "This note exceeds the 16 MiB limit for direct note reads.";
+  if (reasonCode === "headless_note_hard_link")
+    return "Direct reads refuse notes with multiple hard links.";
+  if (reasonCode === "headless_note_case_ambiguous")
+    return "Multiple notes match this case-insensitive vault path. Use the exact path.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")

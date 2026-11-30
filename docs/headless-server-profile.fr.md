@@ -25,11 +25,30 @@ les dossiers sur le disque, même avant que le cache partagé soit prêt. La
 recherche, Tasks et Bases gardent leurs sources actuelles.
 
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
-ordinaire. La casse est préservée. La liste omet les noms ambigus, les entrées
-cachées, les liens et les exclusions configurées. La lecture d'un nom ambigu
-renvoie un conflit. Les listes incluent les dossiers vides. Le réglage est
-désactivé par défaut. Les modes live, hybride et headless avec écriture
-l'ignorent.
+ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
+puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
+un conflit. Utiliser alors le chemin avec sa casse exacte. Les listes incluent
+les dossiers vides et ignorent les liens symboliques, les entrées cachées et
+les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
+collision de normalisation dans les dossiers parcourus, avant les filtres de
+réponse et la pagination.
+
+Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
+être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
+dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
+`unknown`.
+
+La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
+et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
+qui ont plusieurs liens physiques. Ces fichiers peuvent apparaître dans les
+listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
+renvoie un conflit si le changement persiste. Un fichier partiellement écrit
+peut sembler stable si l'écriture marque une pause. Les listes récursives
+observent chaque dossier séparément.
+
+Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
+écriture l'ignorent.
 
 ## Environnement
 

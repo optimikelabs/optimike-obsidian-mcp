@@ -110,6 +110,7 @@ export type CapabilityNextAction =
   | "configure_local_rest"
   | "start_obsidian_and_retry"
   | "verify_local_rest_credentials"
+  | "check_vault_filesystem"
   | "refresh_vault_cache"
   | "enable_semantic_search"
   | "enable_query_embedding"
@@ -205,6 +206,7 @@ export interface CapabilityManifestProjectionInput {
   visibleToolNames: readonly string[];
   transport: "stdio" | "http";
   cacheReady: boolean;
+  directVaultReadAvailable?: boolean;
   semanticEnabled: boolean;
   queryEmbeddingEnabled: boolean;
   semanticIndex: NormalizedProbe<{
@@ -515,6 +517,15 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.directVaultReadAvailable !== undefined) {
+    const available = input.directVaultReadAvailable;
+    return {
+      ...entry(input, "vault-read", available, available,
+        available ? "ready" : "vault_backend_unavailable",
+        available ? "none" : "check_vault_filesystem"),
+      preferredTools: ["obsidian_read_note", "obsidian_list_notes"],
+    };
+  }
   const restReady =
     input.localRest.state === "ready" &&
     input.localRest.value.authenticated === true;
@@ -1457,6 +1468,7 @@ export async function collectCapabilityManifest(options: {
   runtimeStatus: unknown;
   obsidianService: ObsidianRestApiService | undefined;
   vaultCacheAvailable: boolean;
+  directVaultReadAvailable?: boolean;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
@@ -1613,6 +1625,7 @@ export async function collectCapabilityManifest(options: {
     visibleToolNames,
     transport: config.mcpTransportType,
     cacheReady: runtimeBoolean(options.runtimeStatus, "sharedCache", "ready"),
+    directVaultReadAvailable: options.directVaultReadAvailable,
     semanticEnabled,
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,

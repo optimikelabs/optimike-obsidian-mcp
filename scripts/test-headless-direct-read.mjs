@@ -1,9 +1,11 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, open, readFile, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { mock } from "node:test";
+import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -11,6 +13,7 @@ const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-direct-read-"));
 try {
   const vault = path.join(scratch, "vault");
   await mkdir(vault);
+  const heartbeat = path.join(scratch, "heartbeat.json");
   for (const folder of ["Empty", "Project\u202fFolder", ".hidden", "Excluded"]) {
     await mkdir(path.join(vault, folder));
   }
@@ -27,7 +30,7 @@ try {
   const { OBSIDIAN_HEADLESS_DIRECT_READS: _ignore, ...environment } = process.env;
   const readArgs = { filePath: "Team Note.md" };
   const listArgs = { dirPath: "/", recursionDepth: 0 };
-  async function run(direct, test) {
+  async function run(direct, test, mode = "headless-readonly") {
     const client = new Client({ name: "headless-direct-reads-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -35,7 +38,8 @@ try {
         args: ["dist/index.js"],
         env: {
           ...environment,
-          OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+          OBSIDIAN_RUNTIME_MODE: mode,
+          OBSIDIAN_SYNC_HEARTBEAT_FILE: heartbeat,
           OBSIDIAN_VAULT: vault,
           OBSIDIAN_CACHE_SOURCE: "filesystem",
           OBSIDIAN_ENABLE_CACHE: "false",
@@ -72,24 +76,76 @@ try {
     return (await client.listTools()).tools.map(tool => tool.name).sort();
   });
 
+  for (const mode of ["headless-guarded", "headless-filesystem"]) {
+    await run(true, async client => {
+      const read = await call(client, "obsidian_read_note", readArgs);
+      const list = await call(client, "obsidian_list_notes", listArgs);
+      assert.equal(read.payload.error?.code, "SERVICE_UNAVAILABLE", `${mode} must ignore direct note reads`);
+      assert.equal(list.payload.error?.code, "SERVICE_UNAVAILABLE", `${mode} must ignore direct note listings`);
+      const status = await call(client, "obsidian_runtime_status", {});
+      assert.equal(status.payload.headlessRead?.source, undefined, mode);
+    }, mode);
+  }
+
   await run(true, async client => {
+    const status = await call(client, "obsidian_runtime_status", {});
+    assert.equal(status.failed, false);
+    assert.equal(status.payload.sharedCache.ready, false);
+    const capability = status.payload.capabilityManifest.capabilities.find(({ id }) => id === "vault-read");
+    assert.equal(capability.available, true);
+    assert.equal(capability.nextAction, "none");
+    assert.deepEqual(capability.preferredTools, ["obsidian_read_note", "obsidian_list_notes"]);
+    const freshness = status.payload.headlessRead;
+    assert.equal(freshness.source, "filesystem-direct");
+    assert.equal(freshness.freshness, "local-disk");
+    assert.equal(freshness.available, true);
+    assert.equal(freshness.upstreamSync, "unknown");
+    assert.match(freshness.syncWarning, /local disk can be behind Obsidian Sync/i);
+    const responseFreshness = { ...freshness };
+    delete responseFreshness.available;
     const published = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(published, inactive, "the reader does not register additional tools");
     assert.ok(!published.includes("obsidian_update_note") && !published.includes("obsidian_note_replace_apply"));
     const read = await call(client, "obsidian_read_note", { ...readArgs, format: "json" });
     assert.equal(read.failed, false, JSON.stringify(read.payload));
     assert.equal(read.payload.content.content, bytes.toString("utf8"));
+    assert.equal(read.payload.content.path, "/Team\u00a0Note.md");
+    assert.deepEqual(read.payload.headlessRead, responseFreshness);
     assert.deepEqual(read.payload.content.frontmatter, { label: "fixture" });
     assert.equal(read.payload.content.stat.size, bytes.length);
     assert.equal(read.payload.sha256, createHash("sha256").update(bytes).digest("hex"));
 
     const list = await call(client, "obsidian_list_notes", listArgs);
     assert.equal(list.failed, false);
+    assert.deepEqual(list.payload.headlessRead, responseFreshness);
+    assert.equal(list.payload.omittedAmbiguousEntries, 0);
     assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/", "Team Note.md"]);
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
     assert.ok(nested.payload.entries.some(entry => entry.path === "Project Folder/Child.md"));
-    const child = await call(client, "obsidian_read_note", { filePath: "Project Folder/Child.md" });
-    assert.equal(child.payload.content, "Nested fixture.");
+    const child = await call(client, "obsidian_read_note", { filePath: "project folder/child.md", format: "json" });
+    assert.equal(child.failed, false);
+    assert.equal(child.payload.content.content, "Nested fixture.");
+    assert.equal(child.payload.content.path, "/Project\u202fFolder/Child.md");
+    const completed = new Date(Date.now() - 10_000).toISOString();
+    await writeFile(heartbeat, JSON.stringify({
+      version: 3,
+      vaultBinding: await syncVaultBinding(vault),
+      heartbeatAt: new Date().toISOString(),
+      state: "ok",
+      lastSuccessfulPull: { startedAt: completed, completedAt: completed },
+    }));
+    for (const [tool, args] of [
+      ["obsidian_runtime_status", {}],
+      ["obsidian_read_note", readArgs],
+      ["obsidian_list_notes", listArgs],
+      ["obsidian_list_notes", { dirPath: "Empty", responseMode: "tree" }],
+    ]) {
+      const result = await call(client, tool, args);
+      assert.equal(result.failed, false, tool);
+      assert.equal(result.payload.headlessRead.upstreamSync, "current", tool);
+      assert.equal(result.payload.headlessRead.lastSuccessfulPullAt, completed, tool);
+      assert.match(result.payload.headlessRead.syncWarning, /local disk can be behind Obsidian Sync/i);
+    }
 
     for (const filePath of [".hidden/Hidden.md", "Excluded/Excluded.md", "Alias/Elsewhere.md", "../Elsewhere.md"]) {
       assert.equal((await call(client, "obsidian_read_note", { filePath })).failed, true, filePath);
@@ -102,10 +158,101 @@ try {
     assert.equal(conflict.payload.error.code, "CONFLICT");
     assert.equal(conflict.payload.error.details.reasonCode, "path_normalization_collision");
     assert.ok(!JSON.stringify(conflict.payload).includes("fixture bytes"));
-    assert.deepEqual((await call(client, "obsidian_list_notes", listArgs)).payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/"]);
+    const partialList = await call(client, "obsidian_list_notes", listArgs);
+    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/"]);
+    assert.equal(partialList.payload.omittedAmbiguousEntries, 2);
     assert.deepEqual(await readFile(physical), bytes);
     assert.equal(await readFile(colliding, "utf8"), "Distinct fixture bytes.");
+
+    const invalidNotes = new Map([
+      ["Latin1.md", Buffer.from("caf\xe9", "latin1")],
+      ["Utf16Bom.md", Buffer.from("\ufeffcontent", "utf16le")],
+      ["Utf16.md", Buffer.from("content", "utf16le")],
+    ]);
+    for (const [filePath, content] of invalidNotes) {
+      await writeFile(path.join(vault, filePath), content);
+      const invalid = await call(client, "obsidian_read_note", { filePath });
+      assert.equal(invalid.failed, true);
+      assert.equal(invalid.payload.error.code, "VALIDATION_ERROR");
+      assert.match(invalid.payload.error.message, /require UTF-8/);
+    }
+
+    const large = path.join(vault, "Large.md");
+    await writeFile(large, "");
+    await truncate(large, 16 * 1024 * 1024 + 1);
+    const oversized = await call(client, "obsidian_read_note", { filePath: "Large.md" });
+    assert.equal(oversized.payload.error.code, "VALIDATION_ERROR");
+    assert.match(oversized.payload.error.message, /16 MiB/);
+
+    await link(path.join(scratch, "Elsewhere.md"), path.join(vault, "Hardlink.md"));
+    const hardlink = await call(client, "obsidian_read_note", { filePath: "Hardlink.md" });
+    assert.equal(hardlink.payload.error.code, "FORBIDDEN");
+    assert.match(hardlink.payload.error.message, /hard links/);
+
+    const nestedDir = path.join(vault, "Dir");
+    await mkdir(nestedDir);
+    await writeFile(path.join(nestedDir, "B.md"), "Upper case");
+    const wrongCase = await call(client, "obsidian_read_note", { filePath: "dir/b.md" });
+    assert.equal(wrongCase.payload.content, "Upper case");
+
+    const alternate = path.join(nestedDir, "b.md");
+    const caseSensitive = await writeFile(alternate, "Lower case", { flag: "wx" }).then(
+      () => true,
+      error => {
+        if (error.code === "EEXIST") return false;
+        throw error;
+      },
+    );
+    if (caseSensitive) {
+      const exact = await call(client, "obsidian_read_note", { filePath: "Dir/b.md" });
+      assert.equal(exact.payload.content, "Lower case");
+      const ambiguous = await call(client, "obsidian_read_note", { filePath: "dir/b.md" });
+      assert.equal(ambiguous.payload.error.code, "CONFLICT");
+      assert.match(ambiguous.payload.error.message, /Use the exact path/);
+      const otherDir = path.join(vault, "dir");
+      await mkdir(otherDir);
+      const uniqueFullPath = await call(client, "obsidian_read_note", { filePath: "dir/B.md" });
+      assert.equal(uniqueFullPath.payload.error.code, "CONFLICT");
+      await writeFile(path.join(nestedDir, "Unique.md"), "Only full match");
+      const unique = await call(client, "obsidian_read_note", { filePath: "dir/unique.md" });
+      assert.equal(unique.payload.content, "Only full match");
+    }
   });
+  // Force equal-length edits after the bytes are captured and before the
+  // second stat. This exercises the check and retry without timing races.
+  process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
+  process.env.OBSIDIAN_VAULT = vault;
+  process.env.OBSIDIAN_HEADLESS_DIRECT_READS = "true";
+  const { configuredHeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
+  const reader = configuredHeadlessVaultReader();
+  const changing = path.join(vault, "Changing.md");
+  await writeFile(changing, "original");
+  const handle = await open(changing);
+  const prototype = Object.getPrototypeOf(handle);
+  await handle.close();
+  const readFileBytes = prototype.read;
+  let changesLeft = 1;
+  let changesMade = 0;
+  const patchedRead = mock.method(prototype, "read", async function (...args) {
+    const result = await readFileBytes.apply(this, args);
+    if (result.bytesRead && changesLeft > 0) {
+      changesLeft--;
+      changesMade++;
+      await writeFile(changing, "changed" + changesMade);
+      const timestamp = new Date(1_000_000 * changesMade);
+      await utimes(changing, timestamp, timestamp);
+    }
+    return result;
+  });
+  try {
+    assert.equal((await reader.readNote("Changing.md")).content, "changed1");
+    changesLeft = 3;
+    await assert.rejects(reader.readNote("Changing.md"), { code: "CONFLICT" });
+    assert.equal(changesLeft, 1, "at most one retry for an ongoing edit");
+  } finally {
+    patchedRead.mock.restore();
+  }
+
   console.log("PASS: optional direct headless reads, byte identity, inventory safety, and unchanged write surface.");
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });

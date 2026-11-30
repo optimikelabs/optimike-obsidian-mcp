@@ -9,7 +9,10 @@ import {
   ObsidianRestApiService,
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
-import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
+import {
+  configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
+} from "../../../services/headlessVaultReader.js";
+import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import {
   type FrontmatterReadSignal,
   parseContentFrontmatter,
@@ -111,6 +114,7 @@ type FormattedStat = {
  * This object is typically serialized to JSON and sent back to the client.
  */
 export interface ObsidianReadNoteResponse {
+  headlessRead?: DirectVaultFreshness;
   /**
    * The content of the file in the requested format.
    * If format='markdown', this is a string.
@@ -269,7 +273,8 @@ export const processObsidianReadNote = async (
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
       const file = await directReader.readNote(originalFilePath);
-      return await formatLocalRead(originalFilePath, file);
+      const response = await formatLocalRead(file.path, file);
+      return { ...response, headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()) };
     }
     let noteJson: NoteJson;
 
