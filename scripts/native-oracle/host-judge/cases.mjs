@@ -1,10 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { basesCases, linksNote, linkTarget, prefix, realBase, syntheticBaseCase, syntheticFiles,
+import { basesCases, benchAnchor, benchMarkers, benchTasks, linksNote, linkTarget, prefix, realBase, syntheticBaseCase, syntheticFiles,
   syntheticLinkCase, syntheticReadCase, syntheticTaskCase, taskNote, typedNote } from "./fixtures.mjs";
 import { expectedRefusals, refusalActive } from "./verdict.mjs";
 
-const anchor = "banc-acceptation/Aurore.md";
-const vaultTasks = "banc-acceptation/Echeances.md";
 const midnight = "2026-11-30";
 const sorted = (values) => [...values].sort();
 const relative = (path) => path.replace(/^\/+/u, "");
@@ -13,12 +11,12 @@ const empty = (value) => Object.keys(value).length === 0;
 const requireShape = (condition) => { if (!condition) throw new Error("invalid-reply"); };
 
 export function makeSample(files, offset) {
-  if (![anchor, vaultTasks, realBase.path].every((path) => Object.hasOwn(files, path))) {
+  if (!benchMarkers.every((path) => Object.hasOwn(files, path))) {
     throw new Error("missing-test-vault-markers");
   }
   if (Object.keys(files).some((path) => path.startsWith(prefix))) throw new Error("reserved-fixture-path");
-  const notes = sorted(Object.keys(files).filter((path) => /\.md$/iu.test(path) && path !== anchor));
-  const selected = [anchor, ...Array.from({ length: Math.min(notes.length, 3) }, (_, i) => notes[(offset + i) % notes.length])];
+  const notes = sorted(Object.keys(files).filter((path) => /\.md$/iu.test(path) && path !== benchAnchor));
+  const selected = [benchAnchor, ...Array.from({ length: Math.min(notes.length, 3) }, (_, i) => notes[(offset + i) % notes.length])];
   const bases = [
     { ...realBase, id: "vault" },
     ...basesCases.map((entry) => ({ id: entry.id, path: prefix + entry.file, view: entry.view, entry })),
@@ -41,7 +39,7 @@ export function makeSample(files, offset) {
   const tasks = (id, path, options = {}) => add(id, "operon_query_tasks", {
     pathIncludes: [path], sources: ["inline"], forceRefresh: true, limit: 500, ...options,
   });
-  tasks("operon-vault", vaultTasks);
+  tasks("operon-vault", benchTasks);
   tasks("operon-fixed", taskNote, { includeProperties: true });
   tasks("operon-midnight", taskNote, { dates: [{ field: "due", on: midnight }] });
   return { selected, requests, bases, files: { ...files, ...syntheticFiles } };
@@ -258,7 +256,7 @@ export function compareSample(sample, native, mcp, utcDate = new Date().toISOStr
       });
     }, fixture);
   }
-  tasks("operon-vault", vaultTasks);
+  tasks("operon-vault", benchTasks);
   tasks("operon-fixed", taskNote);
   tasks("operon-midnight", taskNote, midnight);
   return checks;

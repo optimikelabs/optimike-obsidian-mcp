@@ -24,6 +24,14 @@ bubblewrap, Docker Compose with volume subpaths, and either Xvfb installed with
 its Linux runtime dependencies or a portable Xvfb root. No cloud or MCP
 credentials are needed. The existing bench continues to run Sync.
 
+The snapshot permits 5,000 visible entries by default, counting the root, files and
+folders. Set `JUDGE_SNAPSHOT_MAX_ENTRIES` to a decimal integer from 1 through
+50,000 to override it. The separate 8 MiB content limit remains fixed.
+The snapshot checks the three `banc-acceptation` marker files before traversing
+or reading the vault. The publisher checks them again through a read-only mount.
+A refused snapshot exits with an error on the console before creating a work
+directory or writing a verdict. A previously published verdict can then age out.
+
 - The snapshot job mounts only the test volume's vault subpath, read-only.
   It sandwiches a bounded UTF-8 copy between inventories, checking file and
   directory identities and mutation times and retrying instability. This is

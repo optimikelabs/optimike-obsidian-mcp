@@ -3,7 +3,11 @@ export const typedNote = prefix + "Typed.md";
 export const linksNote = prefix + "Link source.md";
 export const linkTarget = prefix + "A/Judge twin.md";
 export const taskNote = prefix + "Tasks.md";
-export const realBase = { path: "banc-acceptation/Choix.base", view: "Retenus" };
+export const benchDirectory = "banc-acceptation";
+export const benchAnchor = benchDirectory + "/Aurore.md";
+export const benchTasks = benchDirectory + "/Echeances.md";
+export const realBase = { path: benchDirectory + "/Choix.base", view: "Retenus" };
+export const benchMarkers = [benchAnchor, benchTasks, realBase.path];
 
 const rows = (score, label, flag) => "---\njudge_score: " + score + "\njudge_label: " + label +
   "\njudge_flag: " + flag + "\njudge_case: parity_sample\n---\n";

@@ -17,6 +17,8 @@ services:
   snapshot:
     <<: *judge
     command: [/oracle/host-judge/snapshot.mjs]
+    environment:
+      JUDGE_SNAPSHOT_MAX_ENTRIES: "${JUDGE_SNAPSHOT_MAX_ENTRIES:-}"
     volumes:
       - "${JUDGE_ORACLE:?oracle path required}:/oracle:ro"
       - type: volume
@@ -38,6 +40,13 @@ services:
     <<: *judge
     command: [/oracle/host-judge/publish.mjs]
     volumes:
+      - type: volume
+        source: test-data
+        target: /source
+        read_only: true
+        volume:
+          subpath: vault
+          nocopy: true
       - "${JUDGE_ORACLE:?oracle path required}:/oracle:ro"
       - "${JUDGE_INPUT:?input path required}:/input:ro"
       - type: volume

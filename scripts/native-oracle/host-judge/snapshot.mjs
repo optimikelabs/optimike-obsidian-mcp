@@ -1,16 +1,27 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { safeRelativePath } from "../snapshot-input.mjs";
 
-const root = "/source";
+import { benchMarkers } from "./fixtures.mjs";
+import { requireBenchMarkers } from "./bench-markers.mjs";
+
 const maxBytes = 8 * 1024 * 1024;
-const maxEntries = 1000;
+
+function entryLimit(value) {
+  if (value === undefined || value === "") return 5_000;
+  const limit = Number(value);
+  if (!/^\d+$/u.test(value) || !Number.isInteger(limit) || limit < 1 || limit > 50_000) {
+    throw new Error("invalid-entry-limit");
+  }
+  return limit;
+}
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const signature = (stat) => [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 
-async function inventory() {
+async function inventory(root, maxEntries) {
   const manifest = new Map();
   let bytes = 0;
   async function visit(path) {
@@ -35,8 +46,11 @@ async function inventory() {
   return manifest;
 }
 
-async function copyStable() {
-  const before = await inventory();
+export async function copyStable(root, configuredLimit) {
+  const maxEntries = entryLimit(configuredLimit);
+  await requireBenchMarkers(root);
+  const before = await inventory(root, maxEntries);
+  if (!benchMarkers.every(path => before.has(path))) throw new Error("missing-test-vault-markers");
   const files = Object.create(null);
   let bytes = 0;
   for (const [path, expected] of before) {
@@ -63,24 +77,26 @@ async function copyStable() {
       await handle.close();
     }
   }
-  const after = await inventory();
+  const after = await inventory(root, maxEntries);
   if (after.size !== before.size || [...before].some(([path, stat]) => after.get(path) !== stat)) {
     throw new Error("snapshot-race");
   }
   return files;
 }
 
-for (let attempt = 0; attempt < 3; attempt++) {
-  try {
-    process.stdout.write(JSON.stringify(await copyStable()));
-    break;
-  } catch (error) {
-    if (!(["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code) || error.message === "snapshot-race") || attempt === 2) {
-      // Never put filenames or vault content on a console or in the journal.
-      console.error("Snapshot rejected");
-      process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      process.stdout.write(JSON.stringify(await copyStable("/source", process.env.JUDGE_SNAPSHOT_MAX_ENTRIES)));
       break;
+    } catch (error) {
+      if (!(["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code) || error.message === "snapshot-race") || attempt === 2) {
+        // Never put filenames or vault content on a console or in the journal.
+        console.error("Snapshot rejected");
+        process.exitCode = 1;
+        break;
+      }
+      await delay(250);
     }
-    await delay(250);
   }
 }

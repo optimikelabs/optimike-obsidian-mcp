@@ -39,9 +39,6 @@ const volume = "optimike-banc_donnees";
 const archive = resolve(values.deb);
 const captureScript = join(oracle, "capture.mjs");
 const tmp = join(homedir(), "tmp");
-await mkdir(tmp, { recursive: true });
-if (values["out-dir"]) await mkdir(values["out-dir"], { recursive: true });
-
 async function command(program, args, options = {}) {
   return (await execFile(program, args, { timeout: 110_000, maxBuffer: 40 * 1024 * 1024, ...options })).stdout;
 }
@@ -62,7 +59,7 @@ async function compose(service, work, env, override) {
 }
 
 async function cycle(offset) {
-  const work = await mkdtemp(join(tmp, "parity-judge-"));
+  let work;
   const runId = randomUUID();
   const start = performance.now();
   const startedAt = new Date().toISOString();
@@ -83,12 +80,14 @@ async function cycle(offset) {
       env = { JUDGE_IMAGE: image, JUDGE_ORACLE: oracle, JUDGE_TEST_VOLUME: volume };
       if (running !== "true") throw new Error("test-server-not-running");
       stage = "stable-snapshot";
-      const files = JSON.parse(await compose("snapshot", work, env));
+      const files = JSON.parse(await compose("snapshot", tmp, env));
       metrics.snapshotNotes = Object.keys(files).filter((path) => /\.md$/iu.test(path)).length;
       stage = "prepare-sample";
       const sample = makeSample(files, offset);
       if (Object.keys(readiness).some((path) => Object.hasOwn(sample.files, path))) throw new Error("reserved-probe-path");
       Object.assign(sample.files, readiness);
+      await mkdir(tmp, { recursive: true });
+      work = await mkdtemp(join(tmp, "parity-judge-"));
       const input = join(work, "snapshot.json");
       await writeFile(input, json({ files: sample.files, bases: sample.bases.map(({ path, view }) => ({ path, view })) }), { mode: 0o600 });
       const sealed = await readSnapshotInput(input);
@@ -133,13 +132,16 @@ async function cycle(offset) {
       faultInjection: Boolean(values["fault-file"]), ...(errorStage && { errorStage }),
       metrics: { ...metrics, elapsedSeconds: (performance.now() - start) / 1000 },
     };
-    await writeFile(join(work, "verdict.json"), json(report), { mode: 0o600 });
-    if (env && !values["fault-file"]) report = JSON.parse(await compose("publish", work, env));
-    if (values["out-dir"]) {
-      await writeFile(join(values["out-dir"], startedAt.replaceAll(":", "-") + "-" + runId + ".json"), json(report), { flag: "wx" });
+    if (work) {
+      await writeFile(join(work, "verdict.json"), json(report), { mode: 0o600 });
+      if (!values["fault-file"]) report = JSON.parse(await compose("publish", work, env));
+      if (values["out-dir"]) {
+        await mkdir(values["out-dir"], { recursive: true });
+        await writeFile(join(values["out-dir"], startedAt.replaceAll(":", "-") + "-" + runId + ".json"), json(report), { flag: "wx" });
+      }
     }
   } finally {
-    await rm(work, { recursive: true, force: true });
+    if (work) await rm(work, { recursive: true, force: true });
   }
   const { checks: _checks, ...summary } = report;
   console.log(JSON.stringify(summary));
