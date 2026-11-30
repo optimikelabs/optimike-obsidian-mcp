@@ -546,6 +546,9 @@ async function startClient(
     env: childEnv(writeMode, runtimeMode, overrides),
     stderr: "pipe",
   });
+  // The transport may return from close just after signalling the process.
+  // Wait for the process's close event before reusing or deleting its SQLite files.
+  const childClosed = new Promise((resolve) => { transport.onclose = resolve; });
   let stderr = "";
   transport.stderr?.on("data", (chunk) => {
     stderr += chunk.toString("utf8");
@@ -565,7 +568,8 @@ async function startClient(
     client,
     transport,
     async close() {
-      await client.close().catch(() => undefined);
+      await client.close();
+      await childClosed;
       stderrs.push(stderr);
     },
     stderr: () => stderr,
