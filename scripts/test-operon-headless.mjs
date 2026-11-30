@@ -15,9 +15,9 @@ const filePath = "_Operon/Synthetic project.md";
 const notes = [
   "# Synthetic fixture", "",
   "    - [ ] Indented code {{operonId:: ignore5}}",
-  "- [ ] Deliver #sample {{operonId:: child01}} {{État:: CN.Planifié}} {{priority:: A}} {{dateDue:: 2099-01-04}} {{dateScheduled:: 2099-01-03}} {{parentTask:: root001}} {{repeat:: every week}} {{repeatSeriesId:: rstest1}} {{repeatOccurrenceDate:: 2099-01-03}}",
+  "- [ ] Deliver #sample {{operonId:: child01}} {{État:: CN.Planifié}} {{priority:: A}} {{assignees:: Reader, Reviewer}} {{dateDue:: 2099-01-04}} {{dateScheduled:: 2099-01-03}} {{parentTask:: root001}} {{repeat:: every week}} {{repeatSeriesId:: rstest1}} {{repeatOccurrenceDate:: 2099-01-03}}",
   "  - [x] Plain checklist",
-  "  - [x] Review {{operonId:: child02}} {{État:: CN.Finished}} {{dateCompleted:: 2099-01-02}} {{parentTask:: child01}} {{blockedBy:: child01}} {{related:: root001}}",
+  "  - [x] Review {{operonId:: child02}} {{État:: CN.Finished}} {{dateCompleted:: 2099-01-02}} {{assignees:: Reader}} {{parentTask:: child01}} {{blockedBy:: child01}} {{related:: root001}}",
   "- [-] Drop {{operonId:: child03}} {{État:: CN.Cancelled}} {{dateCancelled:: 2099-01-02}}",
   "- [ ] Start {{operonId:: child04}} {{État:: CN.Active}} {{dateStarted:: 2099-01-02}}",
   "~~~markdown", "- [ ] Example {{operonId:: ignore1}}", "~~~",
@@ -91,13 +91,13 @@ function expectedTask({ id, statusIndex, description, fields = {}, dates = {}, .
 const expected = [
   expectedTask({ id: "child01", statusIndex: 1, description: "Deliver", priority: "pr_a", tags: ["sample"], parentTask: "root001",
     dates: { due: "2099-01-04", scheduled: "2099-01-03" },
-    fields: { priority: "pr_a", dateDue: "2099-01-04", dateScheduled: "2099-01-03", parentTask: "root001",
+    fields: { priority: "pr_a", assignees: ["Reader", "Reviewer"], dateDue: "2099-01-04", dateScheduled: "2099-01-03", parentTask: "root001",
       repeat: "every week", repeatSeriesId: "rstest1", repeatOccurrenceDate: "2099-01-03" },
     recurrence: { repeating: true, seriesId: "rstest1", occurrenceDate: "2099-01-03" },
   }),
   expectedTask({ id: "child02", statusIndex: 2, description: "Review", line: 6, checkbox: "done", tier: "warm", parentTask: "child01",
     dates: { completed: "2099-01-02" }, blockedBy: ["child01"],
-    fields: { dateCompleted: "2099-01-02", parentTask: "child01", blockedBy: ["child01"], related: ["root001"] } }),
+    fields: { dateCompleted: "2099-01-02", assignees: ["Reader"], parentTask: "child01", blockedBy: ["child01"], related: ["root001"] } }),
   expectedTask({ id: "child03", statusIndex: 3, description: "Drop", line: 7, checkbox: "cancelled", tier: "warm",
     dates: { cancelled: "2099-01-02" }, fields: { dateCancelled: "2099-01-02" } }),
   expectedTask({ id: "child04", statusIndex: 4, description: "Start", line: 8,
@@ -223,6 +223,8 @@ try {
         assert.deepEqual(parity.differences, []);
         assert.equal(parityHasUnexpectedDifferences(parity), false);
         assert.deepEqual(parity.surfaces, {
+          operon_list_tasks_fieldIncludes: { equal: 2, different: 0, unavailable: 0 },
+          operon_query_tasks_fieldIncludes: { equal: 2, different: 0, unavailable: 0 },
           operon_get_configuration: { equal: 0, different: 0, unavailable: 0, known: 1 },
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_find_tasks: { equal: 1, different: 0, unavailable: 0 },
@@ -230,6 +232,19 @@ try {
           operon_query_saved_filter: { equal: 2, different: 0, unavailable: 3 },
           operon_query_saved_filter_determinism: { equal: 2, different: 0, unavailable: 3 },
         });
+        for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
+          for (const [selector, ids] of [
+            ["reader", ["child01", "child02"]],
+            [["reviewer", "reader"], ["child01"]],
+            [["reviewer", "unknown"], []],
+          ]) {
+            for (const client of [liveClient, fs]) {
+              const page = await callOperon(client, name, { fieldIncludes: { assignees: selector } });
+              assert.deepEqual(page.tasks.map(row => row.operonId).sort(), ids, name);
+              assert.equal(page.total, ids.length, name);
+            }
+          }
+        }
         const health = await callOperon(fs, "operon_status");
         assert.doesNotThrow(() => new Intl.DateTimeFormat("en", { timeZone: health.timeZone }));
         assert.equal(health.timeZoneSource, timeZone ? "configured" : "server");
