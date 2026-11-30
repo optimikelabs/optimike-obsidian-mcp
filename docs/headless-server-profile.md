@@ -6,6 +6,18 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
+## Optional filesystem links
+
+Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` to expose
+`obsidian_note_links` when the shared filesystem cache is enabled. The tool
+uses a bounded worker snapshot after the cache is ready. It reports outgoing
+links, backlinks and unresolved references, with coverage for incomplete
+parses. Ambiguous targets are unresolved. Anchor validation and freshness
+relative to the disk are unavailable. The worker does not persist an index.
+
+The setting is off by default. It leaves the Desktop tool and other runtime
+modes unchanged.
+
 ## Contract
 
 - Use a dedicated or copied vault, not the live desktop vault.
