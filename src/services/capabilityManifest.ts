@@ -1,3 +1,4 @@
+import { isAxiosError } from "axios";
 import { config } from "../config/index.js";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
 import {
@@ -23,6 +24,12 @@ import {
 import { mcpProtocolMode } from "../mcp-server/protocolMode.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { requestContextService } from "../utils/index.js";
+import {
+  beginCapabilityObservation,
+  isRecentCapabilitySuccess,
+  lastCapabilitySuccess,
+  recordCapabilityObservation,
+} from "./capabilityObservations.js";
 import type { ObsidianRestApiService } from "./obsidianRestAPI/service.js";
 import type {
   AtomicWriteStatusResponse,
@@ -144,6 +151,8 @@ export interface CapabilityManifestEntry {
   nextAction: CapabilityNextAction;
   preferredTools: readonly string[];
   operations?: readonly CapabilityOperationEntry[];
+  /** Last usable observation in this runtime, included when a probe is slow. */
+  lastSuccessAt?: string;
 }
 
 export interface CapabilityOperationEntry {
@@ -228,6 +237,7 @@ export interface CapabilityManifestProjectionInput {
   atomicWrite: NormalizedProbe<AtomicWriteStatusResponse>;
   baseAtomicWrite: NormalizedProbe<BaseAtomicStatusResponse>;
   operon: NormalizedProbe<Record<string, unknown>>;
+  lastSuccessAt?: (id: CapabilityId) => number | undefined;
   admission: {
     inFlight: number;
     queued: number;
@@ -494,7 +504,7 @@ function localRestCapability(
     return entry(
       input,
       "local-rest",
-      true,
+      false,
       false,
       "local_rest_unauthorized",
       "verify_local_rest_credentials",
@@ -532,6 +542,10 @@ function vaultReadCapability(
       "refresh_vault_cache",
       true,
     );
+  }
+  if (input.localRest.state === "timed_out") {
+    return entry(input, "vault-read", false, false,
+      "local_rest_probe_timed_out", "retry_capability_probe");
   }
   return entry(
     input,
@@ -773,7 +787,8 @@ function baseRowsCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
   const note = atomicCapability(input, "governed-base-rows");
-  if (!note.available) return note;
+  const noteTimedOut = note.reasonCode === "bridge_probe_timed_out";
+  if (!note.available && !noteTimedOut) return note;
   const probe = input.baseAtomicWrite;
   if (probe.state === "timed_out") {
     return entry(input, "governed-base-rows", false, false,
@@ -787,10 +802,14 @@ function baseRowsCapability(
       false,
       probe.state === "unauthorized"
         ? "local_rest_unauthorized"
-        : "bridge_unavailable",
+        : probe.state === "incompatible"
+          ? "bridge_contract_incompatible"
+          : "bridge_unavailable",
       probe.state === "unauthorized"
         ? "verify_local_rest_credentials"
-        : "install_or_enable_bridge",
+        : probe.state === "incompatible"
+          ? "update_bridge_contract"
+          : "install_or_enable_bridge",
     );
   }
   const status = record(probe.value),
@@ -803,6 +822,7 @@ function baseRowsCapability(
     status.contractVersion === 1 &&
     backend.atomicCas === true &&
     baseRowsSnapshotBridgeReady(status);
+  if (available && noteTimedOut) return note;
   return entry(
     input,
     "governed-base-rows",
@@ -992,13 +1012,17 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   }
   if (input.operon.state !== "ready") {
     const reason: CapabilityReasonCode =
-      input.operon.state === "incompatible"
-        ? "operon_incompatible"
-        : "bridge_unavailable";
+      input.operon.state === "unauthorized"
+        ? "local_rest_unauthorized"
+        : input.operon.state === "incompatible"
+          ? "operon_incompatible"
+          : "bridge_unavailable";
     const action: CapabilityNextAction =
-      input.operon.state === "incompatible"
-        ? "load_or_update_operon"
-        : "start_obsidian_and_retry";
+      input.operon.state === "unauthorized"
+        ? "verify_local_rest_credentials"
+        : input.operon.state === "incompatible"
+          ? "load_or_update_operon"
+          : "start_obsidian_and_retry";
     return {
       read: entry(input, "operon-read", false, false, reason, action),
       write: unavailableOperonWrite(input, reason, action),
@@ -1033,6 +1057,8 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   }
   const operon = record(live.operon);
   const index = record(live.index);
+  const lifecycle = record(live.lifecycle);
+  const lifecycleReady = lifecycle.state === undefined || lifecycle.state === "ready";
   const capabilities = record(live.capabilities);
   const bridge = record(live.bridge);
   const present = boolean(operon.present);
@@ -1044,6 +1070,8 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
       : 0;
   const reads = boolean(capabilities.list) && boolean(capabilities.query);
   const readAvailable =
+    live.ok === true &&
+    lifecycleReady &&
     present &&
     compatible &&
     indexReady &&
@@ -1069,6 +1097,9 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   } else if (!reads) {
     readReason = "operon_read_capability_missing";
     readAction = "load_or_update_operon";
+  } else if (!lifecycleReady || live.ok !== true) {
+    readReason = "bridge_lifecycle_not_ready";
+    readAction = "wait_for_bridge";
   }
 
   const profileNames = new Set(input.profileToolNames);
@@ -1215,6 +1246,49 @@ function operonCapabilities(input: CapabilityManifestProjectionInput): {
   };
 }
 
+function isSlowObservation(reason: CapabilityReasonCode): boolean {
+  return reason === "bridge_probe_timed_out" ||
+    reason === "local_rest_probe_timed_out" ||
+    reason === "semantic_probe_timed_out" ||
+    reason === "semantic_index_loading";
+}
+
+function projectSlowObservation(
+  capability: CapabilityManifestEntry,
+  input: CapabilityManifestProjectionInput,
+): CapabilityManifestEntry {
+  if (!isSlowObservation(capability.reasonCode)) return capability;
+
+  // A confirmed refusal by the shared REST endpoint takes precedence over
+  // a Bridge timeout. Preserve the exact tool visibility of Operon operations.
+  const restUnauthorized = input.localRest.state === "unauthorized" ||
+    (input.localRest.state === "ready" && input.localRest.value.authenticated === false);
+  if (capability.reasonCode === "bridge_probe_timed_out" && restUnauthorized) {
+    const refusal = {
+      reasonCode: "local_rest_unauthorized",
+      nextAction: "verify_local_rest_credentials",
+    } as const;
+    return {
+      ...capability,
+      ...refusal,
+      ...(capability.operations && {
+        operations: capability.operations.map((operation) =>
+          operation.discoverable ? { ...operation, ...refusal } : operation,
+        ),
+      }),
+    };
+  }
+
+  const lastSuccess = input.lastSuccessAt?.(capability.id);
+  return {
+    ...capability,
+    state: "degraded",
+    available: capability.available || isRecentCapabilitySuccess(lastSuccess),
+    // A previous response is evidence of usability, not current permission.
+    ...(lastSuccess !== undefined && { lastSuccessAt: new Date(lastSuccess).toISOString() }),
+  };
+}
+
 export function projectCapabilityManifest(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifest {
@@ -1239,7 +1313,7 @@ export function projectCapabilityManifest(
       : []),
     operon.read,
     operon.write,
-  ];
+  ].map((capability) => projectSlowObservation(capability, input));
   const summary = {
     ready: capabilities.filter((item) => item.state === "ready").length,
     degraded: capabilities.filter((item) => item.state === "degraded").length,
@@ -1283,6 +1357,17 @@ function applyConfirmationManifest(): NonNullable<CapabilityManifest["applyConfi
 }
 
 function normalizeProbeError<T>(error: unknown): NormalizedProbe<T> {
+  if (isAxiosError(error)) {
+    if (!error.response && (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT")) {
+      return { state: "timed_out" };
+    }
+    if (error.response?.status === 401 || error.response?.status === 403) {
+      return { state: "unauthorized" };
+    }
+  }
+  if (error instanceof McpError && error.code === BaseErrorCode.TIMEOUT) {
+    return { state: "timed_out" };
+  }
   if (
     error instanceof McpError &&
     (error.code === BaseErrorCode.UNAUTHORIZED ||
@@ -1394,6 +1479,7 @@ export async function collectCapabilityManifest(options: {
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
+  const observation = beginCapabilityObservation();
   const context = requestContextService.createRequestContext({
     operation: "collectCapabilityManifest",
   });
@@ -1445,7 +1531,7 @@ export async function collectCapabilityManifest(options: {
       : undefined);
   const operonProbe =
     options.probes?.operon ??
-    (() => operonService.status(false, CAPABILITY_PROBE_TIMEOUT_MS));
+    (() => operonService.probeStatus(CAPABILITY_PROBE_TIMEOUT_MS));
   const semanticIndexProbe =
     semanticEnabled &&
     config.enableQueryEmbedding &&
@@ -1536,7 +1622,7 @@ export async function collectCapabilityManifest(options: {
     (name) => !unavailableGovernedNames.has(name),
   );
   const admission = httpAdmissionController.getSnapshot();
-  return projectCapabilityManifest({
+  const manifest = projectCapabilityManifest({
     profile: options.profile,
     registrationMode: options.registrationMode,
     profileToolNames,
@@ -1558,6 +1644,7 @@ export async function collectCapabilityManifest(options: {
     atomicWrite,
     baseAtomicWrite,
     operon,
+    lastSuccessAt: lastCapabilitySuccess,
     admission: {
       inFlight: admission.inFlight,
       queued: admission.queued,
@@ -1567,4 +1654,15 @@ export async function collectCapabilityManifest(options: {
       cancelled: admission.cancelled,
     },
   });
+  for (const capability of manifest.capabilities) {
+    if (!capability.discoverable || isSlowObservation(capability.reasonCode)) continue;
+    if (capability.reasonCode === "operon_snapshot_fallback" ||
+        capability.reasonCode === "cache_fallback") continue;
+    recordCapabilityObservation(
+      capability.id,
+      observation,
+      capability.available && capability.reasonCode !== "local_rest_unauthorized",
+    );
+  }
+  return manifest;
 }

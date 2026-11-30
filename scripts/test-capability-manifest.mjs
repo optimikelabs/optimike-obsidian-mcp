@@ -764,9 +764,9 @@ assert.deepEqual(
 const unauthorized = projectCapabilityManifest(
   input({ localRest: { state: "unauthorized" } }),
 );
-assert.equal(capability(unauthorized, "local-rest").available, true);
+assert.equal(capability(unauthorized, "local-rest").available, false);
 assert.equal(capability(unauthorized, "local-rest").authorized, false);
-assert.equal(capability(unauthorized, "local-rest").state, "blocked");
+assert.equal(capability(unauthorized, "local-rest").state, "unavailable");
 
 const incompatible = projectCapabilityManifest(
   input({
@@ -897,6 +897,7 @@ assert.equal(capability(projectCapabilityManifest(input({ operon: { state: "read
 console.log("PASS: R1-C unavailable and unknown observations are distinct from explicit Operon absence");
 
 const timeoutSemantic = capability(projectCapabilityManifest(input({ semanticIndex: {state: "timed_out"} })), "semantic-search");
+assert.equal(timeoutSemantic.state, "degraded");
 assert.equal(timeoutSemantic.available, false);
 assert.equal(timeoutSemantic.authorized, false);
 assert.equal(timeoutSemantic.reasonCode, "semantic_probe_timed_out");
@@ -909,7 +910,7 @@ for (const [probeName, ids, reason] of [
   ['operon', ['operon-read','operon-write'], 'bridge_probe_timed_out'],
 ]) {
   const manifest=projectCapabilityManifest(input({[probeName]:{state:'timed_out'}}));
-  for(const id of ids){const c=capability(manifest,id);assert.equal(c.available,false);assert.equal(c.authorized,false);assert.equal(c.reasonCode,reason);assert.equal(c.nextAction,'retry_capability_probe');}
+  for(const id of ids){const c=capability(manifest,id);assert.equal(c.state,"degraded");assert.equal(c.available,false);assert.equal(c.authorized,false);assert.equal(c.reasonCode,reason);assert.equal(c.nextAction,'retry_capability_probe');}
 }
 console.log('PASS REST, Atomic, Base and Operon deadlines are distinguished from missing services, without permission promotion');
 

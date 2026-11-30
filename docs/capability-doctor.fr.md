@@ -19,7 +19,7 @@ capacité expose trois faits indépendants :
 
 - `discoverable` : au moins un outil préféré de la capacité est présent dans le
   profil MCP actif et dans l’instance serveur concrète ;
-- `available` : le contrat backend requis est actuellement utilisable ;
+- `available` : une preuve actuelle ou récente indique que le backend est utilisable ;
 - `authorized` : les identifiants, le switch du Bridge ou le grant Operon
   courant autorisent la capacité.
 
@@ -45,23 +45,19 @@ sonde live bornée charge au moins un vecteur valide depuis la source actuelle.
 `semantic_query_embedding_disabled` signale un switch
 `ENABLE_QUERY_EMBEDDING` volontairement coupé ; `semantic_index_unavailable`
 et `refresh_semantic_index` couvrent un index absent, vide, malformé ou périmé.
-Une sonde qui dépasse son délai de 2,5 s signale `semantic_probe_timed_out`
-avec `retry_capability_probe`. `semantic_embedder_unavailable` et `configure_query_embedder`
-signalent séparément un provider de requête impossible à construire depuis la
-configuration non secrète actuelle, y compris un index du modèle intégré de
-Smart Connections quand le paquet optionnel `@huggingface/transformers` n’est
-pas installé. Une sonde qui dépasse son délai pendant que le cache sémantique
-se charge encore (typiquement le premier chargement après un redémarrage)
-signale `semantic_index_loading` avec `wait_for_semantic_index` : `degraded`
-et utilisable quand ce cache a déjà persisté un index validé et que le
-fournisseur de requêtes peut être construit, puisqu’une requête attend le
-chargement et répond ; `unavailable` lors d’un premier chargement sans cette
-preuve. Un index persisté dont le fournisseur de requêtes ne peut pas être
-construit signale `semantic_embedder_unavailable` avec `configure_query_embedder`. La capacité redevient `ready` dès la fin du
-chargement. Un chargement de plus de deux minutes, ou un délai dépassé sans
-chargement en cours, reste `semantic_probe_timed_out`.
-Le doctor n’envoie jamais de requête
-d’embedding de test.
+`semantic_embedder_unavailable` et `configure_query_embedder` signalent
+un fournisseur de requêtes impossible à construire ou dont la dernière
+vérification a échoué. Par exemple, un index du modèle intégré de Smart
+Connections exige le paquet optionnel `@huggingface/transformers`. Pendant
+un chargement de moins de deux minutes, un
+délai dépassé signale `semantic_index_loading` avec
+`wait_for_semantic_index`. La capacité est `degraded`. Un index persisté déjà
+validé et un fournisseur utilisable permettent à la recherche d’attendre le
+chargement. Sans ces deux éléments ni preuve récente de disponibilité,
+`available` vaut `false`. Si l’index a été persisté et que le fournisseur
+est inutilisable, la raison est `semantic_embedder_unavailable`. Dans les
+autres cas, un délai dépassé signale `semantic_probe_timed_out`. Le doctor
+n’envoie jamais de requête d’embedding de test.
 
 **Cache sémantique froid.** La recherche sémantique lit les vecteurs de Smart
 Connections à travers un cache SQLite dérivé. Après un redémarrage ou une mise
@@ -110,10 +106,30 @@ est découvrable lorsque le runtime du Bridge correspondant n’a pas réellemen
 
 ## Probes live bornés
 
-Un appel de statut sonde en parallèle Local REST, Atomic Write, Bases Atomic et
-Operon. Chaque probe possède un timeout de requête de 2,5 secondes. Un échec est
-projeté vers un état fermé ; les erreurs HTTP brutes, payloads backend et
-messages d’exception n’entrent jamais dans le manifeste.
+Un appel de statut lance en parallèle les sondes configurées de Local REST,
+Atomic Write, Bases Atomic, Operon et de l’index sémantique. Chaque sonde a
+2,5 secondes. Un délai dépassé donne `degraded` avec
+`retry_capability_probe` et l’une des raisons `local_rest_probe_timed_out`,
+`bridge_probe_timed_out` ou `semantic_probe_timed_out`. Un refus constaté,
+un Bridge absent, une connexion refusée ou un contrat incompatible donne
+`unavailable` pour la capacité concernée. Une restriction de politique ou de
+grant sur un service utilisable donne `blocked`. Une sonde réussie avec
+autorisation donne `ready`. Un profil qui masque les outils donne `hidden`.
+
+Pour une sonde lente, `lastSuccessAt` est une date UTC facultative. Une sonde
+réussie, un appel live à `operon_status` ou une recherche sémantique réussie
+peuvent fournir cette preuve dans le processus courant. Une preuve vieille
+d’au plus 60 secondes peut conserver `available: true`. Au-delà, ou si la
+preuve manque, `available` vaut `false` sauf si un repli actuel est
+utilisable. Un échec confirmé efface la preuve précédente de la capacité.
+Chaque appel de statut relance la vérification. Un délai dépassé ne prolonge
+jamais la validité de la preuve et ne donne aucune autorisation. Pour une
+lecture, vous pouvez relancer le contrôle ou appeler directement l’outil.
+Pour une écriture, passez par le plan ou le dry-run exact et vérifiez son
+autorisation avant l’apply.
+
+Les erreurs HTTP brutes, réponses des Bridges et messages d’exception restent
+hors du manifeste.
 
 La projection de l’admission HTTP contient uniquement des compteurs agrégés.
 `pressured` signifie que le processus courant a observé une mise en file, un

@@ -97,7 +97,7 @@ try {
       () => new Promise(() => {}),
     ),
   );
-  assert.equal(unknownProvider.capability.state, "unavailable");
+  assert.equal(unknownProvider.capability.state, "degraded");
   assert.equal(unknownProvider.capability.reasonCode, "semantic_index_loading");
   assert.equal(unknownProvider.capability.nextAction, "wait_for_semantic_index");
   clearInterval(keepAlive);
@@ -117,7 +117,8 @@ try {
   const firstLoad = await semantic(
     options(slowProbe, () => ({ startedAt: Date.now(), persistedVectorCount: 0 })),
   );
-  assert.equal(firstLoad.capability.state, "unavailable");
+  assert.equal(firstLoad.capability.state, "degraded");
+  assert.equal(firstLoad.capability.available, false);
   assert.equal(firstLoad.capability.reasonCode, "semantic_index_loading");
   assert.equal(firstLoad.capability.nextAction, "wait_for_semantic_index");
 
@@ -128,7 +129,7 @@ try {
       persistedVectorCount: 7459,
     })),
   );
-  assert.equal(stale.capability.state, "unavailable");
+  assert.equal(stale.capability.state, "degraded");
   assert.equal(stale.capability.reasonCode, "semantic_probe_timed_out");
 
   // No load in flight: the timeout contract is unchanged.
@@ -208,7 +209,7 @@ try {
   }
 
   console.log(
-    "PASS semantic probe during a cold cache load: degraded semantic_index_loading with persisted evidence, unavailable without, timeout once stale, ready once loaded",
+    "PASS semantic probe during a cold cache load: degraded semantic_index_loading with persisted evidence, degraded without readiness evidence, timeout once stale, ready once loaded",
   );
 } finally {
   await rm(root, { recursive: true, force: true });

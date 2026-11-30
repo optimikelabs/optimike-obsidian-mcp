@@ -268,10 +268,17 @@ export class ObsidianRestApiService {
               });
               throw new McpError(errorCode, errorMessage, { ...operationContext, ...publicReason });
             } else if (axiosError.request) {
-              // Network error (no response received)
-              errorCode = BaseErrorCode.SERVICE_UNAVAILABLE;
-              errorMessage =
-                "Obsidian API did not respond. Check that Obsidian and Local REST API are available.";
+              // Preserve deadline expiry for bounded status probes.
+              const boundedStatus = requestConfig.timeout !== undefined &&
+                (operationName === "checkStatus" ||
+                  operationName === "getAtomicWriteStatus" ||
+                  operationName === "getBaseAtomicStatus");
+              const timedOut = boundedStatus &&
+                (axiosError.code === "ECONNABORTED" || axiosError.code === "ETIMEDOUT");
+              errorCode = timedOut ? BaseErrorCode.TIMEOUT : BaseErrorCode.SERVICE_UNAVAILABLE;
+              errorMessage = timedOut
+                ? "Obsidian API status request exceeded its deadline."
+                : "Obsidian API did not respond. Check that Obsidian and Local REST API are available.";
               logger.error(errorMessage, {
                 ...operationContext,
                 ...errorDetails,

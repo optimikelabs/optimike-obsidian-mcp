@@ -49,6 +49,7 @@ const operonStatus = {
   source: "operon-live",
   stale: false,
   live: {
+    ok: true,
     bridge: { mode: "read-only", mutationsEnabled: false },
     operon: { present: true, compatible: true },
     index: { ready: true, duplicateConflictCount: 0 },
@@ -129,7 +130,6 @@ try {
       nextAction: "enable_operon_mutations",
     },
   );
-  assert.equal(write.operations.length, 13);
   for (const [id, tool] of [
     ["pinned", "operon_set_pinned"],
     ["update-batch", "operon_update_tasks"],
