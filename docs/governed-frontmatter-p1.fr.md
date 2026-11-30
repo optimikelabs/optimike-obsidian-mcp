@@ -60,9 +60,11 @@ valeurs trop grandes.
 P1 demande au Bridge la forme produite par `parseYaml` et `stringifyYaml`
 d’Obsidian. Si le frontmatter existant diffère, le plan annonce sa normalisation
 dans `frontmatterFormat.normalization`, avec les empreintes avant et après.
-Les commentaires, guillemets, listes inline, replis et fins de ligne du YAML
-peuvent changer ; cette étape ne normalise pas le corps. La capacité du Bridge
-est obligatoire et liée à son identité. Les écarts de type, les propriétés sans
+Les commentaires, guillemets, listes inline, replis et fins de ligne mixtes du
+YAML peuvent changer. Les CRLF uniformes, le corps Markdown et un BOM UTF-8
+existant sont conservés. P1 exige Atomic Write Bridge 0.10.1 ou plus récent.
+Une note avec BOM qui nécessite une date de création doit être datée dans
+Obsidian avant le plan. La capacité du Bridge est obligatoire et liée à son identité. Les écarts de type, les propriétés sans
 type et les widgets inconnus sont signalés sans refus.
 
 Après cette normalisation annoncée, P1 rend les valeurs ciblées avec Obsidian

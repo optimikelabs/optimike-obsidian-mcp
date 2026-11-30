@@ -38,6 +38,7 @@ import { DatePreparationPlanFailure, frontmatterEnvelope, inspectNativeFrontmatt
 import { DatePreparationFileStatSchema, dateMatchesFileTime, type DatePreparationCheck } from "../../../services/datePreparationProvenance.js";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
+import { requireNoteBomBridgeVersion } from "../../../services/atomicBridgeVersion.js";
 import { validateObsidianMarkdown } from "../../../services/obsidianFormatService.js";
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
@@ -282,11 +283,11 @@ function validateReplacement(
   // that those parsers cannot interpret unambiguously before any policy or CAS
   // decision, even when the configured protected-key set happens to be empty.
   assertSupportedMarkdownEnvelope(currentContent, phase, { allowBom: true });
-  assertSupportedMarkdownEnvelope(nextContent, phase);
+  assertSupportedMarkdownEnvelope(nextContent, phase, { allowBom: currentContent.startsWith("\uFEFF") });
 
   let validation: ReturnType<typeof validateObsidianMarkdown>;
   try {
-    validation = validateObsidianMarkdown(nextContent);
+    validation = validateObsidianMarkdown(nextContent.replace(/^\uFEFF/u, ""));
   } catch {
     throw new McpError(
       phase === "plan"
@@ -399,6 +400,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     let status = await measureGovernedPhase("bridgeStatus", () => this.delegate.status());
     const context = this.callContext.getStore();
     if (context) {
+      if (context.requireNativeFormat) requireNoteBomBridgeVersion(status);
       const scope = await this.delegate.read({ contractVersion: 1, path: context.path });
       if (scope.dateManagement?.managed === false) status = { ...status, protection: undefined, settlement: undefined };
     }
@@ -466,10 +468,14 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     callerExpectedBeforeSha256?: string;
     allowBomSource?: boolean;
   } = {}) {
+    const status = await this.delegate.status();
+    if (requireNativeFormat) requireNoteBomBridgeVersion(status);
     const source = await this.delegate.read({ contractVersion: 1, path });
     verifyPlanningRead(path, source);
     if (!allowBomSource && source.content.startsWith("\uFEFF")) {
-      assertSupportedMarkdownEnvelope(source.content, "plan");
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Governed Base row patches do not support BOM-bearing notes.", {
+        reasonCode: "markdown_bom_base_projection_unsupported",
+      });
     }
     const strictBase = callerExpectedBeforeSha256 !== undefined;
     if (strictBase) assertCallerBase(callerExpectedBeforeSha256, source.sha256);
@@ -492,7 +498,6 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
       throw new McpError(BaseErrorCode.CONFLICT, "The note changed before date preparation.");
     const originalFormat = requireNativeFormat ? await inspectNativeFrontmatter(this.delegate, source.content, source.bindingFingerprint) : undefined;
     if (source.dateManagement?.managed === false) return { ...source, datePreparation: { kind: "outside-date-management" as const, message: "Note hors gestion des dates." } };
-    const status = await this.delegate.status();
     const protection = effectiveAtomicWriteDateProtection(status);
     const created = [...new Set([...protection.createdPropertyNames,
       ...(protection.createdPropertyNames.length || !status.datePreparation?.supported ? [] : config.mcpProtectedFrontmatterKeys.filter(key => /^(création|creation|created)$/iu.test(key)))])];
@@ -510,6 +515,8 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     const fail = () => new McpError(BaseErrorCode.VALIDATION_ERROR,
       "Cette note n'a pas encore de date de création. Ouvrez-la dans Obsidian et enregistrez-la une fois, puis réessayez.",
       { reasonCode: "atomic_write_creation_property_missing" });
+    // The editor invoked by native dating can silently remove the BOM.
+    if (source.content.startsWith("\uFEFF")) throw fail();
     const offset = status.settlement?.modifiedTimeFrontmatter.utcOffsetMinutes;
     if (!status.backend.writeEnabled || !this.delegate.prepareDate || protection.unsupportedIntegrations.length || !protection.createdPropertyNames.length ||
         !Number.isInteger(offset) || Math.abs(offset!) > 840) throw fail();
@@ -953,7 +960,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   }
 
   readForProjection(path: string, requireNativeFormat = false) {
-    return this.backend.prepareForPlan ? this.backend.prepareForPlan(path, { requireNativeFormat }) : this.backend.read({ contractVersion: 1, path });
+    return this.backend.prepareForPlan ? this.backend.prepareForPlan(path, { requireNativeFormat, allowBomSource: requireNativeFormat }) : this.backend.read({ contractVersion: 1, path });
   }
 
   releasePreparation(source: { datePreparation?: OperationReceipt["datePreparation"] }) {
@@ -1080,16 +1087,17 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const existing = this.findPlanByIdempotencyKey(input.idempotencyKey);
     if (existing?.idempotencyIdentity === identity) return this.status(`${PLAN_REF_PREFIX}${existing.operationId}`);
     if (existing) return this.plan(existing.idempotencyIdentity || strictBase ? { ...input, idempotencyIdentity: identity } : input);
-    assertSupportedMarkdownEnvelope(input.nextContent, "plan");
-    if (!validateObsidianMarkdown(input.nextContent).ok) {
+    assertSupportedMarkdownEnvelope(input.nextContent, "plan", { allowBom: true });
+    if (!validateObsidianMarkdown(input.nextContent.replace(/^\uFEFF/u, "")).ok) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The sealed next content is not valid conservative Obsidian Markdown.", { reason: "markdown_validation_failed" });
     }
+    const status = await this.backend.status();
+    requireNoteBomBridgeVersion(status);
     const before = await this.backend.read({ contractVersion: 1, path: input.path });
     if (strictBase) {
       verifyPlanningRead(path, before);
       assertCallerBase(expectedBeforeSha256, before.sha256);
     }
-    const status = await this.backend.status();
     const keys = effectiveAtomicWriteProtectedFrontmatterKeys(status, config.mcpProtectedFrontmatterKeys);
     const beforeFormat = await inspectNativeFrontmatter(this.backend, before.content, before.bindingFingerprint);
     const format = await inspectNativeFrontmatter(this.backend, input.nextContent, before.bindingFingerprint);

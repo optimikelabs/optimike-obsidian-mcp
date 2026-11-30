@@ -20,11 +20,17 @@ const backend = { status: async () => status, inspectFrontmatterFormat: async ya
 test("normalizes only the YAML and preserves delimiters and body", async () => {
   const source = "---\r\na: 'été'\r\nitems: [a, b]\r\n---\r\ncorps\r\n";
   const result = await inspectNativeFrontmatter(backend, source, binding);
-  assert.equal(result.content, "---\r\na: été\nitems:\n  - a\n  - b\n---\r\ncorps\r\n");
+  assert.equal(result.content, "---\r\na: été\r\nitems:\r\n  - a\r\n  - b\r\n---\r\ncorps\r\n");
   assert.equal(result.normalized, true);
   assert.equal((await inspectNativeFrontmatter(backend, result.content)).normalized, false);
   assert.equal((await inspectNativeFrontmatter(backend, "texte\n")).content, "texte\n");
 });
+test("finds and normalizes frontmatter behind a BOM without changing the marker", async () => {
+  const result = await inspectNativeFrontmatter(backend, "\uFEFF---\r\na: 'été'\r\n---\r\ncorps\r\n");
+  assert.equal(result.normalized, true);
+  assert.equal(result.content, "\uFEFF---\r\na: été\r\n---\r\ncorps\r\n");
+});
+
 test("fails closed on missing capability, identity mismatch or invalid route response", async () => {
   for (const value of [
     { ...backend, status: async () => ({ ...status, frontmatterFormat: undefined }) },

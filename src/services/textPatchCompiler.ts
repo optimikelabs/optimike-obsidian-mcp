@@ -83,10 +83,10 @@ function assertNoBareCarriageReturns(value: string): void {
   }
 }
 
-function assertSupportedMarkdownEnvelope(value: string): void {
+function assertSupportedMarkdownEnvelope(value: string, allowBom: boolean): void {
   assertNoBareCarriageReturns(value);
-  if (value.startsWith("\uFEFF")) {
-    fail("P4 does not support UTF-8 byte order marks.", "markdown_bom_unsupported");
+  if (!allowBom && value.startsWith("\uFEFF")) {
+    fail("P4 cannot add a UTF-8 byte order mark.", "markdown_bom_unsupported");
   }
 }
 
@@ -98,9 +98,11 @@ function detectLineEnding(content: string): "lf" | "crlf" | "mixed" {
 }
 
 function parseMarkdownStructure(content: string): ParsedMarkdown {
-  const opening = content.match(/^---(?:\r\n|\n)/u);
+  const opening = content.match(/^\uFEFF?---(?:\r\n|\n)/u);
   if (!opening) {
-    return { bodyStart: 0, frontmatter: "", body: content };
+    // With no YAML, still keep the encoding marker outside the editable body.
+    const bodyStart = content.startsWith("\uFEFF") ? 1 : 0;
+    return { bodyStart, frontmatter: content.slice(0, bodyStart), body: content.slice(bodyStart) };
   }
 
   let cursor = opening[0].length;
@@ -127,7 +129,7 @@ function parseMarkdown(content: string): ParsedMarkdown {
   if (typeof content !== "string") {
     fail("An existing Markdown note is required.", "markdown_note_missing");
   }
-  assertSupportedMarkdownEnvelope(content);
+  assertNoBareCarriageReturns(content);
   if (byteLength(content) > MAX_NOTE_BYTES) {
     fail("The Markdown note exceeds the P4 compiler size limit.", "markdown_note_too_large", {
       maxBytes: MAX_NOTE_BYTES,
@@ -539,7 +541,7 @@ export function compileTextPatch(
   }
 
   const nextContent = markdown.frontmatter + body;
-  assertSupportedMarkdownEnvelope(nextContent);
+  assertSupportedMarkdownEnvelope(nextContent, content.startsWith("\uFEFF"));
   const beforeFrontmatterSha256 = sha256(markdown.frontmatter);
   let nextMarkdown: ParsedMarkdown;
   try {

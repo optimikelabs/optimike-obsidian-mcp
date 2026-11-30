@@ -46,7 +46,7 @@ const read = (p) => {
 const fake = {
   async getAtomicWriteStatus() {
     return {
-      ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: capability ? "0.9.2" : "0.9.1" },
+      ok: true, contractVersion: 1, plugin: { id: "obsidian-atomic-write-bridge", version: "0.10.1" },
       datePreparation: { contractVersion: 1, supported: true, ...(capability ? { fileStatProvenance: { contractVersion: 1 } } : {}) },
       frontmatterFormat: { contractVersion: 1, supported: true },
       backend: { kind: "obsidian-vault-process", bindingFingerprint: binding, atomicCas: true, writeEnabled: true },

@@ -55,8 +55,10 @@ P1 first asks the Atomic Write Bridge for the form produced by Obsidian's own
 `parseYaml` / `stringifyYaml`. If the existing frontmatter differs, the plan
 includes the complete normalization and reports `frontmatterFormat.normalization`
 with its reason and source/normalized digests. Comments, quotes, inline lists,
-line endings in the YAML and folding can therefore change. The body is not
-normalized by this step. The Bridge capability is mandatory and identity-bound;
+mixed line endings in the YAML and folding can therefore change. Uniform CRLF,
+the Markdown body and an existing UTF-8 BOM are preserved. P1 requires Atomic
+Write Bridge 0.10.1 or later. A BOM-bearing note that needs a creation date must
+be dated in Obsidian before planning. The Bridge capability is mandatory and identity-bound;
 an absent or invalid capability fails closed. Type declarations are warnings
 only, including untyped and unknown widgets, empty values and mismatches.
 

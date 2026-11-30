@@ -36,9 +36,11 @@ Pass `path`, the complete `nextContent`, the `idempotencyKey`, and optionally
 copy the top-level `sha256` from the same `obsidian_read_note` response. It is
 the SHA-256 of the returned Markdown encoded as UTF-8, with 64 lowercase hex
 characters, in both Markdown and JSON formats. It includes a leading UTF-8
-BOM and the original line endings. For BOM-bearing sources in live mode,
-use Atomic Write Bridge 0.10.1 or later with a Local REST version that serves raw
-vault bytes (verified with 5.5.2).
+BOM and the original line endings. Live replacement requires Atomic Write
+Bridge 0.10.1 or later. An older Bridge returns
+`note_write_bridge_upgrade_required` before the plan reads the source. For live
+reads of BOM-bearing notes, use a Local REST version that serves raw vault bytes
+(verified with 5.5.2).
 
 The server compares that hash with the Bridge's live read before any date preparation
 or plan sealing. A stale base returns `CONFLICT` with
@@ -117,8 +119,9 @@ vault-relative and content stays within configured limits.
 frontmatter is parsed as YAML and compared structurally, not by regular
 expression. The Markdown body is passed to the Bridge exactly as supplied.
 A leading UTF-8 BOM is supported in the current note and included in the
-sealed before hash. The replacement must be supplied without a BOM, so a
-successful replacement removes the source BOM. A BOM-bearing source that needs
+sealed before hash. Keep the leading BOM returned by the read in `nextContent`
+to preserve it, or omit it to remove it. Adding a BOM to a source that has none
+is refused. A BOM-bearing source that needs
 automatic date preparation must be dated in Obsidian and read again before
 planning. Bare CR line endings still cause a refusal in either input.
 LF, CRLF, and mixed LF/CRLF remain supported.

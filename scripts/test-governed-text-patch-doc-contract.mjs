@@ -38,7 +38,7 @@ for (const file of files) {
 const representationContracts = {
   "docs/governed-text-patch-p4.md": [
     "LF, CRLF, and mixed line endings are supported",
-    "bare CR or a UTF-8 BOM",
+    "patch preserves an existing UTF-8 BOM",
     "rejected fail-closed",
     "JavaScript UTF-16 code units",
     "UTF-8\nbytes",
@@ -48,7 +48,7 @@ const representationContracts = {
   ],
   "docs/governed-text-patch-p4.fr.md": [
     "LF, CRLF et mixtes sont supportées",
-    "CR nu ou un BOM UTF-8",
+    "patch conserve un BOM UTF-8 existant",
     "refusé fail-closed",
     "unités de code UTF-16 JavaScript",
     "octets UTF-8",

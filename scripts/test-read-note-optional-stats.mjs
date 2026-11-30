@@ -46,6 +46,14 @@ for(const service of [api,undefined]){
   }else assert.equal(out.stats,undefined);
  }
 }
+const cachedBom = '\uFEFF---\r\ntags: [cached-bom]\r\ncustom: élysia\r\n---\r\n# Body #inline\r\n';
+const cachedNote = await processObsidianReadNote(
+  ObsidianReadNoteInputSchema.parse({ filePath: 'Test.md', format: 'json' }),
+  context, undefined, { ...cache, getEntry: async () => ({ ...stat, content: cachedBom }) },
+);
+assert.equal(cachedNote.content.content, cachedBom);
+assert.deepEqual(cachedNote.content.frontmatter, { tags: ['cached-bom'], custom: 'élysia' });
+assert.deepEqual(cachedNote.content.tags, ['cached-bom', 'inline']);
 console.log('PASS live/cache Markdown, optional stats, JSON metadata and unchanged Unicode content');
 
 const { ObsidianRestApiService } = await import('../dist/services/obsidianRestAPI/service.js');

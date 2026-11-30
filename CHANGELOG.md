@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Live note reads and governed whole-note replacement agree on the original UTF-8 bytes, including a leading BOM and CRLF. Install Atomic Write Bridge 0.10.1 with the MCP server to replace BOM-bearing sources.
+- For notes with a UTF-8 BOM, live note reads now return the leading U+FEFF in `content` and a different `sha256` that includes those bytes. Re-read these notes before reusing a stored hash. Whole-note replacement accepts the BOM from the read, and governed text and frontmatter patches preserve it. Install Atomic Write Bridge 0.10.1 or later with the MCP server for these three write paths.
 - Live JSON note reads and frontmatter key reads use the YAML from the same Local REST response when cached properties disagree. They signal affected keys with `metadataCacheStale` and require no additional REST request (#230).
 - Whole-note replacement can now refuse edits that arrive between the caller's source read and plan creation. Pass the new `sha256` from `obsidian_read_note` as `expectedBeforeSha256` to `obsidian_note_replace_plan`. A stale base or required date preparation refuses without writing or sealing a plan. Apply still compares the sealed hash at the write boundary. (#221)
 - `bases_query` rejects unsupported request filter nodes before selecting rows and reports their position. A bare string yields `VALIDATION_ERROR`. Bases Bridge 1.3.2 applies property tables with the same operators as the headless scanner. Upgrade the Bridge to use property tables over REST. (#211)

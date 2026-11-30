@@ -503,7 +503,7 @@ function buildNoteJsonFromCache(
   };
 }
 
-const FRONTMATTER_BLOCK = /^\uFEFF?---\n([\s\S]*?)\n---\n?/u;
+const FRONTMATTER_BLOCK = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 
 function extractFrontmatter(content: string): {
   frontmatter: Record<string, any>;

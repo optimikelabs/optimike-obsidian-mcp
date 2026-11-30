@@ -183,7 +183,7 @@ class FakeObsidianAtomicWriteServer {
       json(res, 200, {
         ok: true,
         contractVersion: 1,
-        plugin: { id: "obsidian-atomic-write-bridge", version: "0.8.4" },
+        plugin: { id: "obsidian-atomic-write-bridge", version: this.legacyBridge ? "0.10.0" : "0.10.1" },
         frontmatterFormat: { contractVersion: 1, supported: true },
         backend: {
           kind: "obsidian-vault-process",
@@ -234,13 +234,14 @@ class FakeObsidianAtomicWriteServer {
         return;
       }
       this.readRequests += 1;
+      const content = this.legacyBridge ? this.content.replace(/^\uFEFF/u, "") : this.content;
       json(res, 200, {
         ok: true,
         contractVersion: 1,
         path: FIXTURE_PATH,
-        content: this.content,
-        sha256: sha256(this.content),
-        size: Buffer.byteLength(this.content, "utf8"),
+        content,
+        sha256: sha256(content),
+        size: Buffer.byteLength(content, "utf8"),
         bindingFingerprint: this.bindingFingerprint,
       });
       return;
@@ -1386,6 +1387,32 @@ try {
 
   session = await startClient("full", "live");
 
+  // Reproduce the older Bridge's BOM-stripping read with the real CAS input.
+  {
+    const source = "\uFEFF" + INITIAL_CONTENT.replace(/\n/g, "\r\n");
+    fake.reset(source);
+    fake.legacyBridge = true;
+    const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
+    assert.equal(read.payload.sha256, sha256(source));
+    const requestsBefore = [fake.readRequests, fake.casRequests];
+    for (const strict of [true, false]) {
+      const result = await call(session, "obsidian_note_replace_plan", {
+        path: FIXTURE_PATH,
+        nextContent: read.payload.content.replace("before", "après"),
+        idempotencyKey: "old-bridge-" + strict,
+        ...(strict ? { expectedBeforeSha256: read.payload.sha256 } : {}),
+      }, true);
+      assert.equal(result.payload.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(result.payload.error.details.reasonCode, "note_write_bridge_upgrade_required");
+      assert.equal(result.payload.error.details.mutationMayHaveApplied, false);
+      assert.match(result.payload.error.message, /Atomic Write Bridge.*0\.10\.1/u);
+      assert.equal(result.payload.planRef, undefined);
+      assert.deepEqual([fake.readRequests, fake.casRequests], requestsBefore);
+      assert.equal(fake.content, source);
+    }
+    fake.legacyBridge = false;
+  }
+
   for (const [variant, bom, eol] of [
     ["bom-crlf", "\uFEFF", "\r\n"],
     ["bom-lf", "\uFEFF", "\n"],
@@ -1401,7 +1428,7 @@ try {
     const casBefore = fake.casRequests;
     const writesBefore = fake.successfulWrites;
     const idempotencyKey = "strict-source-" + variant;
-    const nextContent = INITIAL_CONTENT.replace("before", "après");
+    const nextContent = read.payload.content.content.replace("before", "après");
     const plan = await call(session, "obsidian_note_replace_plan", {
       path: FIXTURE_PATH,
       nextContent,
@@ -1421,6 +1448,49 @@ try {
     assert.equal(after.payload.sha256, sha256(nextContent), variant);
     assert.deepEqual(Buffer.from(after.payload.content, "utf8"), Buffer.from(nextContent, "utf8"), variant);
     assert.equal(fake.content, nextContent, variant);
+  }
+
+  {
+    const source = "\uFEFF" + INITIAL_CONTENT.replace(/\n/g, "\r\n");
+    const fixtures = [
+      ["text", [{ op: "replace_literal", search: "before", replacement: "après" }], "before", "après"],
+      ["frontmatter", [{ op: "set", key: "statut", value: "révisé" }], "statut: actif", "statut: révisé"],
+    ];
+    for (const [family, operations, from, to] of fixtures) {
+      fake.reset(source);
+      const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
+      const expected = read.payload.content.replace(from, to);
+      const idempotencyKey = "bom-projection-" + family;
+      const casBefore = fake.casRequests;
+      const plan = await call(session, "obsidian_" + family + "_patch_plan", {
+        path: FIXTURE_PATH, operations, idempotencyKey,
+      });
+      assert.equal(plan.payload.phase, "planned");
+      assert.equal(fake.casRequests, casBefore);
+      const applied = await call(session, "obsidian_" + family + "_patch_apply", {
+        planRef: plan.payload.planRef, idempotencyKey, completionMode: "verified",
+      });
+      assertTerminal(applied.payload);
+      assert.equal(fake.casRequests, casBefore + 1);
+      const reread = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
+      assert.equal(reread.payload.content, expected);
+      assert.equal(reread.payload.sha256, sha256(Buffer.from(expected)));
+      assert.equal(fake.content, expected);
+    }
+
+    // The original recipe supplies a BOM-free whole replacement explicitly.
+    fake.reset(source);
+    const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
+    const nextContent = INITIAL_CONTENT.replace("before", "après");
+    const idempotencyKey = "explicitly-remove-bom";
+    const plan = await call(session, "obsidian_note_replace_plan", {
+      path: FIXTURE_PATH, nextContent, idempotencyKey, expectedBeforeSha256: read.payload.sha256,
+    });
+    const applied = await call(session, "obsidian_note_replace_apply", {
+      planRef: plan.payload.planRef, idempotencyKey, completionMode: "verified",
+    });
+    assertTerminal(applied.payload);
+    assert.equal(fake.content, nextContent);
   }
 
   fake.reset();

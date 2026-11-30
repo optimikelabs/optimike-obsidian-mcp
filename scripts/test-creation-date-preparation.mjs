@@ -66,7 +66,7 @@ const fake = {
       contractVersion: 1,
       datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: 1 } },
       frontmatterFormat: { contractVersion: 1, supported: formatAvailable },
-      plugin: { id: "atomic", version: "0.8.4" },
+      plugin: { id: "atomic", version: "0.10.1" },
       backend: {
         kind: "obsidian-vault-process",
         bindingFingerprint: binding,
@@ -177,6 +177,29 @@ try {
   assert.equal(preparations, 0);
   assert.equal(content, initial);
   assert.equal(runtime.findPlanByIdempotencyKey(strictRequest.idempotencyKey), undefined);
+
+  // BOM notes can be patched after dating. An undated source must never reach
+  // the editor-based preparation, which can remove its encoding marker.
+  content = "\uFEFF" + initial;
+  const bomSource = content;
+  for (const plan of [
+    () => runtime.planPublicDirect({
+      path: targetPath, nextContent: strictRequest.nextContent,
+      idempotencyKey: "undated-bom-replace",
+    }),
+    () => text.plan({
+      path: targetPath,
+      operations: [{ op: "replace_literal", search: "needle", replacement: "replacement" }],
+      idempotencyKey: "undated-bom-text",
+    }),
+    () => runtime.readForProjection(targetPath),
+  ]) {
+    await assert.rejects(plan, error =>
+      [error.details?.reason, error.details?.reasonCode].some(reason =>
+        ["atomic_write_creation_property_missing", "markdown_bom_base_projection_unsupported"].includes(reason)));
+    assert.equal(preparations, 0);
+    assert.equal(content, bomSource);
+  }
 
   content = "---\n{}\n---\nneedle\n";
   await assert.rejects(text.plan({ path: targetPath, operations: [{ op: "append_body", text: "blocked" }], idempotencyKey: "empty-mapping" }), error => error.details?.reasonCode === "frontmatter_empty_mapping_date_management");

@@ -9,6 +9,7 @@ import {
   type ToolProfileId,
 } from "../mcp-server/toolProfiles.js";
 import { getToolSurfaceEntry } from "../mcp-server/toolSurfaceRegistry.js";
+import { supportsNoteBomBridgeVersion } from "./atomicBridgeVersion.js";
 import type {
   ToolRegistrationMode,
   ToolStaticRequirement,
@@ -680,6 +681,10 @@ function atomicCapability(
     status.ok === true &&
     status.contractVersion === 1 &&
     backend.atomicCas === true;
+  if ((id === "governed-note-write" || id === "governed-frontmatter-write") &&
+      contractReady && lifecycleReady && !supportsNoteBomBridgeVersion(record(status.plugin).version)) {
+    return entry(input, id, false, false, "note_write_bridge_upgrade_required", "update_bridge_contract");
+  }
   const canvas = id === "governed-canvas-write";
   const native = id === "governed-native-move";
   const create = id === "governed-note-create" || id === "governed-base-create" || id === "governed-canvas-create";

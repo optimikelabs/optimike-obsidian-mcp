@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createDatePreparation,
+  DatePreparationError,
   MISSING_CREATION_MESSAGE,
   utcOffsetMinutesAt,
 } from "./datePreparation.js";
@@ -428,6 +429,25 @@ test("file-stat provenance: the stat observed just before the command is returne
   });
   // FDM moved mtime after the capture; the proof keeps the value observed before the command.
   assert.equal(f.file.stat.mtime, FDM_WRITE_MTIME);
+});
+
+test("undated BOM notes refuse native dating before opening the editor", async () => {
+  const f = fixture();
+  const content = "\uFEFF---\r\nstatut: actif\r\n---\r\nbody\r\n";
+  f.setContent(content);
+  await assert.rejects(f.prepare(f.request()), DatePreparationError);
+  assert.equal(f.content(), content);
+  assert.deepEqual(f.counts(), { commands: 0, opens: 0 });
+});
+
+test("a BOM does not hide an existing creation date from the native preparation route", async () => {
+  const f = fixture();
+  const content = "\uFEFF---\r\nstatut: actif\r\ncréation: 2020-01-02T03:04\r\n---\r\nbody\r\n";
+  f.setContent(content);
+  const result = await f.prepare(f.request());
+  assert.equal(result.content, content);
+  assert.equal(result.datePreparation, undefined);
+  assert.deepEqual(f.counts(), { commands: 0, opens: 0 });
 });
 
 test("file-stat provenance: an already dated note needs no stat and returns no provenance", async () => {
