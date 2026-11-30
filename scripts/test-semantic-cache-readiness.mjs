@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -27,10 +28,40 @@ process.env.SEMANTIC_SEARCH_PREWARM = "false";
 const { SemanticCacheService } = await import(
   "../dist/services/semanticCache.js"
 );
+const { runSemanticWorker, SEMANTIC_WORKER_TIMEOUT_MS } = await import(
+  "../dist/services/semanticCacheReads.js"
+);
 const { getQueryEmbedder } = await import("../dist/adapters/embed/index.js");
 const service = new SemanticCacheService(source, dbPath, 60_000);
 
 try {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pending = runSemanticWorker("source", { smartEnvDir: source });
+    const timedOut = assert.rejects(pending, {
+      code: "TIMEOUT",
+      message: "Semantic worker did not finish within 30 seconds.",
+    });
+    mock.timers.tick(SEMANTIC_WORKER_TIMEOUT_MS);
+    await timedOut;
+  } finally {
+    mock.timers.reset();
+  }
+
+  service.db.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(runSemanticWorker("persistNotes", {
+      ...service.cacheWriteInput("synthetic", service.refreshGeneration),
+      items: [],
+      fileCount: 0,
+    }), {
+      code: "TIMEOUT",
+      message: "The SQLite lock for the semantic cache did not clear.",
+    });
+  } finally {
+    service.db.exec("ROLLBACK");
+  }
+
   let validations = 0;
   const validate = service.validateReadiness.bind(service);
   service.validateReadiness = async () => { validations += 1; await new Promise(resolve => setTimeout(resolve, 20)); return validate(); };
