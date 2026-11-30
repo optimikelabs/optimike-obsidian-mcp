@@ -4,9 +4,17 @@ import {
   summarizeSemanticReadiness,
   VECTOR_CACHE_ENCODING,
   readSemanticManifest,
+  transferableVectorBuffers,
   type PackedVector,
-  type SemanticReadJob,
+  type SemanticWorkerJob,
 } from "./semanticCacheReads.js";
+import { readSmartEnvV3, type SmartBlockIndex } from "./smartEnvV3.js";
+import {
+  loadCachedSections,
+  migrateLegacySemanticCache,
+  persistNoteCache,
+  persistSectionCache,
+} from "./semanticCacheWorkerStorage.js";
 import { loadSmartEnv } from "./smartEnv.js";
 
 type SemanticVectorRow = {
@@ -54,7 +62,9 @@ function decodeCachedVector(
   return vec;
 }
 
-function readCache(job: Exclude<SemanticReadJob, { kind: "source" }>) {
+function readCache(
+  job: Extract<SemanticWorkerJob, { kind: "cacheSnapshot" | "cacheReadiness" }>,
+) {
   const db = new DatabaseSync(job.dbPath, { readOnly: true });
   try {
     // Observe the manifest and the rows from one committed SQLite snapshot.
@@ -111,13 +121,53 @@ function packVectors(items: PackedVector[]) {
   return flat.buffer;
 }
 
-const job = workerData as SemanticReadJob;
+function collectSectionBuffers(
+  blocks: Pick<SmartBlockIndex, "vectors" | "norms"> | null | undefined,
+  transfers: ArrayBuffer[],
+): void {
+  if (!blocks) return;
+  for (const { buffer } of [blocks.vectors, blocks.norms]) {
+    if (buffer instanceof ArrayBuffer) transfers.push(buffer);
+  }
+}
+
+const job = workerData as SemanticWorkerJob;
 if (!parentPort)
   throw new Error("Semantic cache reader requires a worker port");
-if (job.kind === "source") {
+if (job.kind === "migrateCache") {
+  parentPort.postMessage(migrateLegacySemanticCache(job));
+} else if (job.kind === "source") {
   const items = await loadSmartEnv(job.smartEnvDir);
   const readiness = await summarizeSemanticReadiness(items);
   parentPort.postMessage({ items, readiness }, [packVectors(items)]);
+} else if (job.kind === "sectionSource") {
+  const index = await readSmartEnvV3(job.smartEnvDir, {
+    blocks: true,
+    notes: job.includeNotes,
+  });
+  const transfers: ArrayBuffer[] = [];
+  if (index) {
+    transfers.push(packVectors(index.notes));
+    collectSectionBuffers(index.blocks, transfers);
+  }
+  parentPort.postMessage(index, transfers);
+} else if (job.kind === "sectionCache") {
+  const snapshot = await loadCachedSections(job);
+  const transfers: ArrayBuffer[] = [];
+  collectSectionBuffers(snapshot, transfers);
+  parentPort.postMessage(snapshot, transfers);
+} else if (job.kind === "persistNotes") {
+  const receipt = persistNoteCache(job);
+  if (!receipt) {
+    parentPort.postMessage(null);
+  } else {
+    parentPort.postMessage(
+      { receipt, items: job.items },
+      transferableVectorBuffers(job.items),
+    );
+  }
+} else if (job.kind === "persistSections") {
+  parentPort.postMessage(persistSectionCache(job));
 } else {
   const snapshot = readCache(job);
   if (!snapshot) {
