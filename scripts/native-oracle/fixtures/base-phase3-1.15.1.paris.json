@@ -1,0 +1,670 @@
+{
+  "clock": "2026-11-30T00:08:10.949Z",
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "base-phase3-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/clock.base",
+    "Bases/context.base",
+    "Bases/direct-alias.base",
+    "Bases/functions.base",
+    "Bases/has-link-short.base",
+    "Bases/has-link-value.base",
+    "Bases/has-link.base",
+    "Bases/has-property-case.base",
+    "Bases/has-property.base",
+    "Bases/has-tag-sigil.base",
+    "Bases/has-tag.base",
+    "Bases/root-merge.base",
+    "Bases/sort-subset.base",
+    "Bases/view-merge.base",
+    "Host.md",
+    "Probe.md",
+    "Ready.md",
+    "Rows/Body.md",
+    "Rows/Comment.md",
+    "Rows/Embed.md",
+    "Rows/None.md",
+    "Rows/Property.md",
+    "Types/B-Negative.md",
+    "Types/E-False.md"
+  ],
+  "notes": {
+    "Host.md": {
+      "contentSha256": "f2086037757781afefb3ea701f34d6dc3ee928e531f0873a8b67457dd90797c1",
+      "frontmatter": {
+        "selection": "Property"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [
+        {
+          "position": {
+            "start": {
+              "line": 3,
+              "col": 0,
+              "offset": 28
+            },
+            "end": {
+              "line": 3,
+              "col": 23,
+              "offset": 51
+            }
+          },
+          "link": "Bases/context.base",
+          "original": "![[Bases/context.base]]",
+          "displayText": "Bases/context.base"
+        }
+      ],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Bases/context.base": 1
+      },
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Rows/Body.md": {
+      "contentSha256": "aa882e87ce8d77bfa38cc0c23f0da097ed771fb14b60b15ded0d166c97f27eb8",
+      "frontmatter": {
+        "labels": [
+          "red",
+          "blue",
+          "green"
+        ],
+        "flag": false
+      },
+      "tags": [
+        "Topic/Child"
+      ],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 4,
+              "col": 0,
+              "offset": 47
+            },
+            "end": {
+              "line": 4,
+              "col": 9,
+              "offset": 56
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Rows/Comment.md": {
+      "contentSha256": "638093dcaa07af885e9d9f6bb855ec235874798a4984012781e8bb44821cb1e4",
+      "frontmatter": {},
+      "tags": [
+        "topic"
+      ],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 3,
+              "offset": 3
+            },
+            "end": {
+              "line": 0,
+              "col": 12,
+              "offset": 12
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Rows/Embed.md": {
+      "contentSha256": "3e6fa3a6441611d868e300159768a88fdedfd63e0fdaf7dc03075511584ac847",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 10,
+              "offset": 10
+            }
+          },
+          "link": "Ready",
+          "original": "![[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Rows/None.md": {
+      "contentSha256": "9c9afdb6d4ddd5482c177b829cfc5bada3a8b1bac3b3ec2befbf185a2b03f04e",
+      "frontmatter": {
+        "labels": []
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Rows/Property.md": {
+      "contentSha256": "64969e968c34605e2d32fefabf2a30e081339e7b26b9964b1beb1c5477113038",
+      "frontmatter": {
+        "labels": "red",
+        "related": "[[Ready|Label]]",
+        "tags": [
+          "topic"
+        ],
+        "flag": null
+      },
+      "tags": [
+        "topic"
+      ],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "related",
+          "link": "Ready",
+          "original": "[[Ready|Label]]",
+          "displayText": "Label"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Types/B-Negative.md": {
+      "contentSha256": "120053b650c560cfa580968b1a4985df12f27d77577e5ff9c858ff6ccb94c016",
+      "frontmatter": {
+        "value": -2
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Types/E-False.md": {
+      "contentSha256": "984826e5a1cc8f10b34cfb6fa928d9a3ff9cf72ea747ec31c62a69c136d07828",
+      "frontmatter": {
+        "value": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/has-link.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-link-short.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-link-value.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-tag.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-tag-sigil.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-property.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/has-property-case.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/functions.base",
+      "view": "Rows",
+      "columns": [
+        "formula.list",
+        "formula.filtered",
+        "formula.any",
+        "formula.stringAny",
+        "formula.empty",
+        "formula.listEmpty",
+        "formula.nullAny",
+        "formula.filterError",
+        "formula.filterNull",
+        "formula.conversionError",
+        "formula.literal",
+        "formula.date",
+        "formula.fileLink",
+        "formula.resolved",
+        "formula.unresolved",
+        "formula.fileCall"
+      ],
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/None.md",
+        "Rows/Property.md"
+      ],
+      "rows": [
+        {
+          "path": "Rows/Body.md",
+          "values": {
+            "formula.list": [
+              "red",
+              "blue",
+              "green"
+            ],
+            "formula.filtered": [
+              "green"
+            ],
+            "formula.any": true,
+            "formula.stringAny": true,
+            "formula.empty": {
+              "error": "Cannot find function \"isEmpty\" on type Boolean"
+            },
+            "formula.listEmpty": false,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.literal": [
+              5,
+              7
+            ],
+            "formula.date": "2026-02-03 at 17:07:09",
+            "formula.fileLink": "[[Rows/Body.md|Label]]",
+            "formula.resolved": "Ready.md",
+            "formula.unresolved": null,
+            "formula.fileCall": "[[Ready.md|Label]]"
+          }
+        },
+        {
+          "path": "Rows/Comment.md",
+          "values": {
+            "formula.list": null,
+            "formula.filtered": null,
+            "formula.any": null,
+            "formula.stringAny": true,
+            "formula.empty": true,
+            "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.literal": [
+              5,
+              7
+            ],
+            "formula.date": "2026-02-03 at 17:07:09",
+            "formula.fileLink": "[[Rows/Comment.md|Label]]",
+            "formula.resolved": "Ready.md",
+            "formula.unresolved": null,
+            "formula.fileCall": "[[Ready.md|Label]]"
+          }
+        },
+        {
+          "path": "Rows/Embed.md",
+          "values": {
+            "formula.list": null,
+            "formula.filtered": null,
+            "formula.any": null,
+            "formula.stringAny": true,
+            "formula.empty": true,
+            "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.literal": [
+              5,
+              7
+            ],
+            "formula.date": "2026-02-03 at 17:07:09",
+            "formula.fileLink": "[[Rows/Embed.md|Label]]",
+            "formula.resolved": "Ready.md",
+            "formula.unresolved": null,
+            "formula.fileCall": "[[Ready.md|Label]]"
+          }
+        },
+        {
+          "path": "Rows/None.md",
+          "values": {
+            "formula.list": [],
+            "formula.filtered": [],
+            "formula.any": false,
+            "formula.stringAny": true,
+            "formula.empty": true,
+            "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.literal": [
+              5,
+              7
+            ],
+            "formula.date": "2026-02-03 at 17:07:09",
+            "formula.fileLink": "[[Rows/None.md|Label]]",
+            "formula.resolved": "Ready.md",
+            "formula.unresolved": null,
+            "formula.fileCall": "[[Ready.md|Label]]"
+          }
+        },
+        {
+          "path": "Rows/Property.md",
+          "values": {
+            "formula.list": [
+              "red"
+            ],
+            "formula.filtered": [],
+            "formula.any": true,
+            "formula.stringAny": true,
+            "formula.empty": true,
+            "formula.listEmpty": false,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.literal": [
+              5,
+              7
+            ],
+            "formula.date": "2026-02-03 at 17:07:09",
+            "formula.fileLink": "[[Rows/Property.md|Label]]",
+            "formula.resolved": "Ready.md",
+            "formula.unresolved": null,
+            "formula.fileCall": "[[Ready.md|Label]]"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/clock.base",
+      "view": "Rows",
+      "columns": [
+        "formula.today",
+        "formula.nowDay",
+        "formula.after",
+        "formula.equalToMidnight",
+        "formula.todayType"
+      ],
+      "status": "observed",
+      "paths": [
+        "Ready.md"
+      ],
+      "rows": [
+        {
+          "path": "Ready.md",
+          "values": {
+            "formula.today": {
+              "date": "2026-11-29T23:00:00.000Z"
+            },
+            "formula.nowDay": "2026-11-30",
+            "formula.after": true,
+            "formula.equalToMidnight": true,
+            "formula.todayType": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/context.base",
+      "view": "Rows",
+      "columns": [
+        "formula.host"
+      ],
+      "host": "Host.md",
+      "status": "observed",
+      "paths": [
+        "Rows/Property.md"
+      ],
+      "rows": [
+        {
+          "path": "Rows/Property.md",
+          "values": {
+            "formula.host": "Host.md"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/root-merge.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Bases/clock.base",
+        "Bases/context.base",
+        "Bases/direct-alias.base",
+        "Bases/functions.base",
+        "Bases/has-link-short.base",
+        "Bases/has-link-value.base",
+        "Bases/has-link.base",
+        "Bases/has-property-case.base",
+        "Bases/has-property.base",
+        "Bases/has-tag-sigil.base",
+        "Bases/has-tag.base",
+        "Bases/root-merge.base",
+        "Bases/sort-subset.base",
+        "Bases/view-merge.base",
+        "Host.md",
+        "Probe.md",
+        "Ready.md",
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/None.md",
+        "Rows/Property.md",
+        "Types/B-Negative.md",
+        "Types/E-False.md"
+      ]
+    },
+    {
+      "path": "Bases/view-merge.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Rows/Body.md",
+        "Rows/Comment.md",
+        "Rows/Embed.md",
+        "Rows/None.md",
+        "Rows/Property.md"
+      ]
+    },
+    {
+      "path": "Bases/direct-alias.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Ready.md"
+      ]
+    },
+    {
+      "path": "Bases/sort-subset.base",
+      "view": "Rows",
+      "columns": [
+        "note.value"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Types/B-Negative.md",
+        "Types/E-False.md"
+      ],
+      "rows": [
+        {
+          "path": "Types/E-False.md",
+          "values": {
+            "note.value": false
+          }
+        },
+        {
+          "path": "Types/B-Negative.md",
+          "values": {
+            "note.value": -2
+          }
+        }
+      ]
+    }
+  ],
+  "timeZone": "Europe/Paris",
+  "corpusDigest": "ac7c9976bdc271c3ba011229afca99e3ae96655fd08e4024ba90c004f21ecf2c",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

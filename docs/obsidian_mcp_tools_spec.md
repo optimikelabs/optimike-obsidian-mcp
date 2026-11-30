@@ -360,6 +360,9 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
   `SERVICE_UNAVAILABLE` with reason `base_query_selection_unavailable`. If a
   selected file disappears during the query, retry on `base_query_row_disappeared`.
   An unknown view returns `NOT_FOUND` with reason `base_view_not_found`.
+- A named headless table view can use `host_note` to bind `this` to a Markdown
+  path in the vault. Missing host context and unsupported functions produce
+  explicit refusals. See the [headless Bases contract](headless-server-profile.md#base-queries-and-edits).
 - The optional `bases_query.filter` is a JSON object. A property table such as
   `{"status":"open","priority":{"gte":2}}` requires all its conditions.
   Values can be scalars, non-empty scalar arrays (any match), or operator objects with
@@ -390,7 +393,7 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
   through `obsidian_frontmatter_patch_plan/apply`.
 
 Without REST, set `view` to evaluate a [supported table](headless-server-profile.md#base-queries-and-edits)
-over cached Markdown. It combines the saved Base and view filters and applies
+over visible vault files. It combines the saved Base and view filters and applies
 the saved formulas and sort. Unsupported named views return
 `base_query_requires_obsidian` with the unsupported `feature`.
 

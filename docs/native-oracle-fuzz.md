@@ -6,6 +6,8 @@ The [Desktop oracle](native-oracle.md) accepts a generated input spec with a 32-
 
 Version 2 adds a CRLF note, a UTF-8 BOM note, an uppercase Markdown extension, an empty note, the sibling folders `Group` and `Groupie`, and an `or` view using supported filters. Saved specs without a version still materialize their original corpus.
 
+Version 5 adds file and metadata predicates, list operations, link conversions, clock expressions and a Base embedded in a host note. Earlier seed specifications remain replayable.
+
 ## Long campaign on WSL ext4
 
 Prepare the pinned package and Xvfb as described in [Capture](native-oracle.md#capture). Build the headless runtime you want to compare. Pass a separate built selector with --selector-dist or an adapter with --selector if the runtime does not include the governed selector. The runner uses `selectHeadlessBaseRows` when the build exposes it and falls back to the older predicate API.
@@ -32,9 +34,11 @@ Use `--capture-only` to inspect the raw campaign before reduction. To reuse alre
 node scripts/native-oracle/fuzz/mutate.mjs \
   --dist /path/to/headless/dist \
   --selector-dist /path/to/selector/dist \
-  --seed 1729 --seed 2718 --seed 31415 --seed 16180 --out ~/tmp/oracle-mutations.json
+  --seed 1729 --seed 2718 --seed 31415 --seed 17321 --out ~/tmp/oracle-mutations.json
 ```
 
 The runner makes one targeted edit at a time to disposable copies of the compiled headless code. It compares the Desktop replay against the same unmodified builds. A mutant is killed if it adds or alters a difference, refusal or coverage result. A mutant that only removes a baseline difference is reported separately. Invalid edits, missing patch sites and runtime errors are reported outside the score. The score applies to the targeted edits and chosen seeds.
 
-CI builds the branch and replays the committed native captures for seeds 1729, 2718, 31415 and 16180. It checks the complete baseline reports and the generator/capture identity. CI does not start Desktop. A change in exposed headless surfaces or legitimate parity improvements changes the baseline. Review the differences before updating it. The pinned report digests apply to a case-sensitive Linux vault. A default case-insensitive Windows volume folds the synthetic Group and group directories together, so its inventory report has a different digest.
+To exercise the typed named-view evaluator, run the same command with `--area bases --seed 17321` and the evaluator build as `--dist`. The mutations cover value propagation, comparison, file membership and rendered values.
+
+CI builds the branch and replays the committed native captures for seeds 1729, 2718, 31415, 17321 and 16180. It checks the complete baseline reports and the generator/capture identity. CI does not start Desktop. A change in exposed headless surfaces or legitimate parity improvements changes the baseline. Review the differences before updating it. The pinned report digests apply to a case-sensitive Linux vault. A default case-insensitive Windows volume folds the synthetic Group and group directories together, so its inventory report has a different digest.

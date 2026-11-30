@@ -7,13 +7,13 @@ import { difference, minimize } from "./reduce.mjs";
 
 test("fixed seed captures match the deterministic generator", async () => {
   const captures = [];
-  for (const seed of [1729, 2718, 31415, 16180]) {
+  for (const seed of [1729, 2718, 31415, 17321, 16180]) {
     const uri = new URL("../fixtures/fuzz/seed-" + seed, import.meta.url);
     const input = JSON.parse(await readFile(new URL(uri.href + ".input.json"), "utf8"));
     const native = JSON.parse(await readFile(new URL(uri.href + ".native.json"), "utf8"));
     const corpus = materialize(input);
     assert.equal(input.seed, seed);
-    assert.deepEqual(materialize({ seed, version: seed === 16180 ? 4 : seed === 31415 ? 3 : 2 }), corpus);
+    assert.deepEqual(materialize({ seed, version: seed === 16180 ? 5 : seed === 17321 ? 4 : seed === 31415 ? 3 : 2 }), corpus);
     validateCapture(native, corpus);
     assert.ok(native.bases.every(({ status }) => status === "observed"));
     captures.push(corpus.corpusDigest);

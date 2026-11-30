@@ -1,9 +1,9 @@
 {
-  "clock": "2026-11-29T22:51:05.685Z",
+  "clock": "2026-11-30T00:07:38.856Z",
   "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
-  "corpus": "fuzz-v4-16180",
+  "corpus": "fuzz-v5-16180",
   "basesApi": "Plugin.registerBasesView/BasesView.data.data",
   "files": [
     "Bases/and.base",
@@ -20,9 +20,43 @@
     "Bases/not.base",
     "Bases/or-supported.base",
     "Bases/or.base",
+    "Bases/typed-attachments.base",
+    "Bases/typed-boolean-sort.base",
+    "Bases/typed-date-filter.base",
+    "Bases/typed-date-formulas.base",
+    "Bases/typed-date-precision.base",
+    "Bases/typed-error-sort.base",
+    "Bases/typed-errors.base",
+    "Bases/typed-folders.base",
+    "Bases/typed-key.base",
+    "Bases/typed-link-filter.base",
+    "Bases/typed-link-formulas.base",
+    "Bases/typed-mtime-filter.base",
+    "Bases/typed-not-error.base",
+    "Bases/typed-number-sort.base",
+    "Bases/typed-string-sort.base",
+    "Bases/typed-value-filter.base",
+    "Bases/typed-value-formulas.base",
     "Bom.md",
+    "Boolean/A-False.md",
+    "Boolean/M-Null.md",
+    "Boolean/Z-True.md",
+    "Case/Key.md",
     "Crlf.md",
+    "Date/Day.md",
+    "Date/Time.md",
     "Empty.md",
+    "Error/A-Missing.md",
+    "Error/B-Wrong.md",
+    "Error/Z-Number.md",
+    "Files/Data.json",
+    "Files/Diagram.canvas",
+    "Files/Document.md",
+    "Files/Image.png",
+    "Files/Sample.pdf",
+    "Files/Text.txt",
+    "Folder/Café/Note.md",
+    "FolderNote.md",
     "Generated/Row 1.md",
     "Generated/Row 2.md",
     "Generated/Row 3.md",
@@ -32,11 +66,28 @@
     "Group/Sub/Résumé 3f34.md",
     "Groupie/Neighbor.md",
     "Host.md",
+    "Numeric/A-Empty.md",
+    "Numeric/Z-Value.md",
     "Probe.md",
     "Ready.md",
+    "Refs/A.md",
+    "Refs/B.md",
+    "String/A-Empty.md",
+    "String/Z-Value.md",
     "Subject.md",
     "Target 3f34.md",
     "Upper.MD",
+    "Value/Absent.md",
+    "Value/Array.md",
+    "Value/BadNumber.md",
+    "Value/Digits.md",
+    "Value/Empty.md",
+    "Value/ExplicitNull.md",
+    "Value/Flag.md",
+    "Value/FlagZero.md",
+    "Value/Hex.md",
+    "Value/Number.md",
+    "Value/Object.md",
     "group/Case 3f34.md"
   ],
   "notes": {
@@ -44,6 +95,54 @@
       "contentSha256": "f7fb80feb258c5703d90888e82c1b5976b67c6453a0c488ec7db230f057a284e",
       "frontmatter": {
         "format": "BOM"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Boolean/A-False.md": {
+      "contentSha256": "5440976b96171606e2007b38235751108be8fb9fa662c1f9d875888205854c40",
+      "frontmatter": {
+        "b": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Boolean/M-Null.md": {
+      "contentSha256": "261cbf0937f79579be4f22c98ff1ea10b396fd847454c0550fef4ce4e8ef73e9",
+      "frontmatter": {
+        "b": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Boolean/Z-True.md": {
+      "contentSha256": "5f6a3bfaf052dba35fc4f771c1ffbb9b9b421e6fe3a64500d2cab1b13f51fb31",
+      "frontmatter": {
+        "b": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Case/Key.md": {
+      "contentSha256": "37b4ba0adc51e2d7a2ce8da8901b19b8a27c830def9a3cd8849db71b7146b040",
+      "frontmatter": {
+        "STATUS": "done"
       },
       "tags": [],
       "links": [],
@@ -64,6 +163,30 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Date/Day.md": {
+      "contentSha256": "bea0ba93392353b1bf8dc42e7b1acdcf70d4ffca9c0b3fb74ebea1142b5aa962",
+      "frontmatter": {
+        "when": "2026-02-03"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Date/Time.md": {
+      "contentSha256": "b5501247e9c583e51eae25770377192fbee20915216aabb79b434d07b73e314e",
+      "frontmatter": {
+        "when": "2026-02-03T09:30:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Empty.md": {
       "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "frontmatter": {},
@@ -74,20 +197,89 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Error/A-Missing.md": {
+      "contentSha256": "8ef0b048ad51a9d2ccaf9177716d7c83159a1d8c22fd37aa2b7d03c11b21b40d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Error/B-Wrong.md": {
+      "contentSha256": "08f64f1e565d2df7316eebe8ff6e95a421bad289d9f0b2f7232d4b2644d6b83d",
+      "frontmatter": {
+        "e": "Gamma"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Error/Z-Number.md": {
+      "contentSha256": "92e496f57e28264b0072b8f128cafbae2c2ae797664e16a78887100242f90b29",
+      "frontmatter": {
+        "e": 9
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Files/Document.md": {
+      "contentSha256": "8ef0b048ad51a9d2ccaf9177716d7c83159a1d8c22fd37aa2b7d03c11b21b40d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Folder/Café/Note.md": {
+      "contentSha256": "6807599b2200a68f5b68fb77146802568853e63bfbceb9a232123e2f157f53cc",
+      "frontmatter": {
+        "chosen": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "FolderNote.md": {
+      "contentSha256": "6807599b2200a68f5b68fb77146802568853e63bfbceb9a232123e2f157f53cc",
+      "frontmatter": {
+        "chosen": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Generated/Row 1.md": {
-      "contentSha256": "2b499f2ad3a3d911ef08d1de6276918c95295882b6960c06e2963e86cda87c87",
+      "contentSha256": "6feb49ab509e3a84d2d4c331f269fe06755c3dc2fedf805eaadfb2281f3e2f80",
       "frontmatter": {
         "rank": 2,
-        "value": 0,
+        "value": false,
         "enabled": true,
         "labels": [
+          "red",
           "blue"
         ],
         "ref": "[[Ready]]",
         "when": "2026-02-01T01:00:00Z"
       },
       "tags": [
-        "red"
+        "blue"
       ],
       "links": [],
       "embeds": [],
@@ -105,47 +297,16 @@
       "unresolved": {}
     },
     "Generated/Row 2.md": {
-      "contentSha256": "1699784ce07219366c8f94538a8bf5e8ec77d6917f931db4df2c9c56a704f0d4",
+      "contentSha256": "960f58ac1445b59ffd23bc048bc0b2d210fa9a47c924523b88ad69b8d7318871",
       "frontmatter": {
         "rank": "8",
-        "value": null,
+        "value": "",
         "enabled": false,
         "labels": [
-          "blue"
+          "green"
         ],
         "ref": "[[Ready]]",
         "when": "2026-02-02T01:00:00Z"
-      },
-      "tags": [
-        "green"
-      ],
-      "links": [],
-      "embeds": [],
-      "frontmatterLinks": [
-        {
-          "key": "ref",
-          "link": "Ready",
-          "original": "[[Ready]]",
-          "displayText": "Ready"
-        }
-      ],
-      "resolved": {
-        "Ready.md": 1
-      },
-      "unresolved": {}
-    },
-    "Generated/Row 3.md": {
-      "contentSha256": "ebce0403981905479c775c5d8ffa6b9708e7a85137ef2abff5cfde9640868b9e",
-      "frontmatter": {
-        "rank": 4,
-        "value": null,
-        "enabled": true,
-        "labels": [
-          "red",
-          "blue"
-        ],
-        "ref": "[[Ready]]",
-        "when": "2026-02-03T01:00:00Z"
       },
       "tags": [
         "red"
@@ -165,20 +326,52 @@
       },
       "unresolved": {}
     },
+    "Generated/Row 3.md": {
+      "contentSha256": "ea40192059b79e7f6659f4896ef0660f06918bedb1db45f9cc9bf8e5bf6c0cb8",
+      "frontmatter": {
+        "rank": 4,
+        "value": false,
+        "enabled": true,
+        "labels": [
+          "red",
+          "blue"
+        ],
+        "ref": "[[Ready]]",
+        "when": "2026-02-03T01:00:00Z"
+      },
+      "tags": [
+        "blue"
+      ],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
     "Generated/Row 4.md": {
-      "contentSha256": "c193cc3e42711af48ef727ba19436b561c1aad8d91a9ecac672fa85b7b5cf128",
+      "contentSha256": "eecc61f94975446e2b50d91f37b01e73b4d8ef6e0da1615cc668c525ccf930e1",
       "frontmatter": {
         "rank": 0,
-        "value": false,
+        "value": "",
         "enabled": false,
         "labels": [
+          "red",
           "blue"
         ],
         "ref": "[[Ready]]",
         "when": "2026-02-04T01:00:00Z"
       },
       "tags": [
-        "green"
+        "red"
       ],
       "links": [],
       "embeds": [],
@@ -287,6 +480,28 @@
       },
       "unresolved": {}
     },
+    "Numeric/A-Empty.md": {
+      "contentSha256": "8ef0b048ad51a9d2ccaf9177716d7c83159a1d8c22fd37aa2b7d03c11b21b40d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Numeric/Z-Value.md": {
+      "contentSha256": "af5be857406bf4b67eb5563941b4285c174ba570776c2826666c3526acb99d84",
+      "frontmatter": {
+        "n": 9
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Probe.md": {
       "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
       "frontmatter": {},
@@ -327,13 +542,87 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Refs/A.md": {
+      "contentSha256": "0b9d8e8806a223253ba6c77dd083cca885613aca16e93a1ce8db164a1e8297b5",
+      "frontmatter": {
+        "ref": "[[Ready#Part|Gamma]]",
+        "items": [
+          "[[Ready]]",
+          9
+        ]
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready#Part",
+          "original": "[[Ready#Part|Gamma]]",
+          "displayText": "Gamma"
+        },
+        {
+          "key": "items.0",
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 2
+      },
+      "unresolved": {}
+    },
+    "Refs/B.md": {
+      "contentSha256": "132c5c8b9107318e369f48415e8c679f326f1167faa4254a9496c7188e3be7db",
+      "frontmatter": {
+        "ref": "[[ready.md]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "ready.md",
+          "original": "[[ready.md]]",
+          "displayText": "ready.md"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "String/A-Empty.md": {
+      "contentSha256": "8ef0b048ad51a9d2ccaf9177716d7c83159a1d8c22fd37aa2b7d03c11b21b40d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "String/Z-Value.md": {
+      "contentSha256": "28f9e9ec4d2a2a67fccd1e7862f05e8987fed16efb98cff71dcfe8118117c139",
+      "frontmatter": {
+        "s": "Gamma"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "Subject.md": {
-      "contentSha256": "a90ad2a8198b1c11611ec259ae336d54c685f5b92d3084444877562cdd444c17",
+      "contentSha256": "9b7fa2b198b7a9bd09b3cbfdba4d51183d07d9efa6971caa9ec5288e3d016046",
       "frontmatter": {
         "flag": true,
-        "count": 16,
+        "count": 1000,
         "date": "2026-02-03",
-        "when": "2026-02-03T08:45:00-05:00",
+        "when": "2026-02-03 08:45:00",
         "plain": "[[Target 3f34]]",
         "prose": "before [[Target 3f34]] after",
         "items": [
@@ -379,12 +668,12 @@
             "start": {
               "line": 14,
               "col": 0,
-              "offset": 360
+              "offset": 353
             },
             "end": {
               "line": 14,
               "col": 31,
-              "offset": 391
+              "offset": 384
             }
           },
           "link": "Target 3f34#Part",
@@ -396,12 +685,12 @@
             "start": {
               "line": 18,
               "col": 3,
-              "offset": 421
+              "offset": 414
             },
             "end": {
               "line": 18,
               "col": 18,
-              "offset": 436
+              "offset": 429
             }
           },
           "link": "Target 3f34",
@@ -413,12 +702,12 @@
             "start": {
               "line": 21,
               "col": 0,
-              "offset": 444
+              "offset": 437
             },
             "end": {
               "line": 21,
               "col": 18,
-              "offset": 462
+              "offset": 455
             }
           },
           "link": "Multiline 3f34",
@@ -428,31 +717,14 @@
         {
           "position": {
             "start": {
-              "line": 24,
-              "col": 5,
-              "offset": 472
-            },
-            "end": {
-              "line": 24,
-              "col": 20,
-              "offset": 487
-            }
-          },
-          "link": "Target 3f34",
-          "original": "[[Target 3f34]]",
-          "displayText": "Target 3f34"
-        },
-        {
-          "position": {
-            "start": {
               "line": 30,
               "col": 8,
-              "offset": 527
+              "offset": 515
             },
             "end": {
               "line": 30,
               "col": 23,
-              "offset": 542
+              "offset": 530
             }
           },
           "link": "Target 3f34",
@@ -464,12 +736,12 @@
             "start": {
               "line": 36,
               "col": 0,
-              "offset": 574
+              "offset": 562
             },
             "end": {
               "line": 36,
               "col": 27,
-              "offset": 601
+              "offset": 589
             }
           },
           "link": "Does not exist#fragment",
@@ -481,12 +753,12 @@
             "start": {
               "line": 39,
               "col": 0,
-              "offset": 606
+              "offset": 594
             },
             "end": {
               "line": 39,
               "col": 15,
-              "offset": 621
+              "offset": 609
             }
           },
           "link": "Target 3f34",
@@ -500,17 +772,34 @@
             "start": {
               "line": 16,
               "col": 0,
-              "offset": 393
+              "offset": 386
             },
             "end": {
               "line": 16,
               "col": 23,
-              "offset": 416
+              "offset": 409
             }
           },
           "link": "Target 3f34#^point",
           "original": "![[Target 3f34#^point]]",
           "displayText": "Target 3f34 > ^point"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 24,
+              "col": 2,
+              "offset": 462
+            },
+            "end": {
+              "line": 24,
+              "col": 18,
+              "offset": 478
+            }
+          },
+          "link": "Target 3f34",
+          "original": "![[Target 3f34]]",
+          "displayText": "Target 3f34"
         }
       ],
       "frontmatterLinks": [
@@ -579,6 +868,141 @@
       "resolved": {},
       "unresolved": {}
     },
+    "Value/Absent.md": {
+      "contentSha256": "8ef0b048ad51a9d2ccaf9177716d7c83159a1d8c22fd37aa2b7d03c11b21b40d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Array.md": {
+      "contentSha256": "aeaaac63aff91b7cbb00c59b8361691129c2b593bc9c4e3fe434d5233a1b93e7",
+      "frontmatter": {
+        "v": [
+          1,
+          3
+        ]
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/BadNumber.md": {
+      "contentSha256": "1b8c26011d29f027c9e76f3b6017b5cf6b4d5b95586cb6e6152afae4ec819c0d",
+      "frontmatter": {
+        "v": "Gamma"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Digits.md": {
+      "contentSha256": "d4dc46b2b3b507714027dd791f2f3602c2af7e8ebef9b3cdd7a3ff820000fc82",
+      "frontmatter": {
+        "v": "10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Empty.md": {
+      "contentSha256": "76ff6f45a7890838298ef549952f5ba24462b1e8a63a225136335f3a5bbc3a00",
+      "frontmatter": {
+        "v": ""
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/ExplicitNull.md": {
+      "contentSha256": "a46c60d2004e91d426c999201536960f46b8cd886a3f829324fb031b766587c1",
+      "frontmatter": {
+        "v": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Flag.md": {
+      "contentSha256": "a357e73a0c14c66e06bc8ff64477fcf46cfd10370e10d3f0a4ac8980d5979de0",
+      "frontmatter": {
+        "v": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/FlagZero.md": {
+      "contentSha256": "3b5e2923846f13a5d016e097f7c5d43b9fb32fe97fc6eaef6d4b940a0f349777",
+      "frontmatter": {
+        "v": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Hex.md": {
+      "contentSha256": "6dcfcdba33539543572532908fc0144190483cb9bee05932e15a8fa8929ed78b",
+      "frontmatter": {
+        "v": "0x10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Number.md": {
+      "contentSha256": "f36aec4810acce8dde85e9022781ea8724b5bed96d6b2b028cdf1c422296157f",
+      "frontmatter": {
+        "v": 11
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Value/Object.md": {
+      "contentSha256": "49ab3abe234ea6e8a4c623a95b5957c9a5e0e07825fab9a09c40d3f39c89f7d0",
+      "frontmatter": {
+        "v": {
+          "a": 1
+        }
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
     "group/Case 3f34.md": {
       "contentSha256": "9d70bcde6885ca71b2604dabbe2eac4f7cf26c009160850af429ea6d6b7f41a5",
       "frontmatter": {},
@@ -640,9 +1064,43 @@
         "Bases/not.base",
         "Bases/or-supported.base",
         "Bases/or.base",
+        "Bases/typed-attachments.base",
+        "Bases/typed-boolean-sort.base",
+        "Bases/typed-date-filter.base",
+        "Bases/typed-date-formulas.base",
+        "Bases/typed-date-precision.base",
+        "Bases/typed-error-sort.base",
+        "Bases/typed-errors.base",
+        "Bases/typed-folders.base",
+        "Bases/typed-key.base",
+        "Bases/typed-link-filter.base",
+        "Bases/typed-link-formulas.base",
+        "Bases/typed-mtime-filter.base",
+        "Bases/typed-not-error.base",
+        "Bases/typed-number-sort.base",
+        "Bases/typed-string-sort.base",
+        "Bases/typed-value-filter.base",
+        "Bases/typed-value-formulas.base",
         "Bom.md",
+        "Boolean/A-False.md",
+        "Boolean/M-Null.md",
+        "Boolean/Z-True.md",
+        "Case/Key.md",
         "Crlf.md",
+        "Date/Day.md",
+        "Date/Time.md",
         "Empty.md",
+        "Error/A-Missing.md",
+        "Error/B-Wrong.md",
+        "Error/Z-Number.md",
+        "Files/Data.json",
+        "Files/Diagram.canvas",
+        "Files/Document.md",
+        "Files/Image.png",
+        "Files/Sample.pdf",
+        "Files/Text.txt",
+        "Folder/Café/Note.md",
+        "FolderNote.md",
         "Generated/Row 1.md",
         "Generated/Row 2.md",
         "Generated/Row 3.md",
@@ -650,11 +1108,28 @@
         "Group/Café 3f34.md",
         "Groupie/Neighbor.md",
         "Host.md",
+        "Numeric/A-Empty.md",
+        "Numeric/Z-Value.md",
         "Probe.md",
         "Ready.md",
+        "Refs/A.md",
+        "Refs/B.md",
+        "String/A-Empty.md",
+        "String/Z-Value.md",
         "Subject.md",
         "Target 3f34.md",
         "Upper.MD",
+        "Value/Absent.md",
+        "Value/Array.md",
+        "Value/BadNumber.md",
+        "Value/Digits.md",
+        "Value/Empty.md",
+        "Value/ExplicitNull.md",
+        "Value/Flag.md",
+        "Value/FlagZero.md",
+        "Value/Hex.md",
+        "Value/Number.md",
+        "Value/Object.md",
         "group/Case 3f34.md"
       ]
     },
@@ -677,9 +1152,43 @@
         "Bases/not.base",
         "Bases/or-supported.base",
         "Bases/or.base",
+        "Bases/typed-attachments.base",
+        "Bases/typed-boolean-sort.base",
+        "Bases/typed-date-filter.base",
+        "Bases/typed-date-formulas.base",
+        "Bases/typed-date-precision.base",
+        "Bases/typed-error-sort.base",
+        "Bases/typed-errors.base",
+        "Bases/typed-folders.base",
+        "Bases/typed-key.base",
+        "Bases/typed-link-filter.base",
+        "Bases/typed-link-formulas.base",
+        "Bases/typed-mtime-filter.base",
+        "Bases/typed-not-error.base",
+        "Bases/typed-number-sort.base",
+        "Bases/typed-string-sort.base",
+        "Bases/typed-value-filter.base",
+        "Bases/typed-value-formulas.base",
         "Bom.md",
+        "Boolean/A-False.md",
+        "Boolean/M-Null.md",
+        "Boolean/Z-True.md",
+        "Case/Key.md",
         "Crlf.md",
+        "Date/Day.md",
+        "Date/Time.md",
         "Empty.md",
+        "Error/A-Missing.md",
+        "Error/B-Wrong.md",
+        "Error/Z-Number.md",
+        "Files/Data.json",
+        "Files/Diagram.canvas",
+        "Files/Document.md",
+        "Files/Image.png",
+        "Files/Sample.pdf",
+        "Files/Text.txt",
+        "Folder/Café/Note.md",
+        "FolderNote.md",
         "Generated/Row 1.md",
         "Generated/Row 2.md",
         "Generated/Row 3.md",
@@ -688,11 +1197,28 @@
         "Group/Sub/Non breaking 3f34.md",
         "Groupie/Neighbor.md",
         "Host.md",
+        "Numeric/A-Empty.md",
+        "Numeric/Z-Value.md",
         "Probe.md",
         "Ready.md",
+        "Refs/A.md",
+        "Refs/B.md",
+        "String/A-Empty.md",
+        "String/Z-Value.md",
         "Subject.md",
         "Target 3f34.md",
         "Upper.MD",
+        "Value/Absent.md",
+        "Value/Array.md",
+        "Value/BadNumber.md",
+        "Value/Digits.md",
+        "Value/Empty.md",
+        "Value/ExplicitNull.md",
+        "Value/Flag.md",
+        "Value/FlagZero.md",
+        "Value/Hex.md",
+        "Value/Number.md",
+        "Value/Object.md",
         "group/Case 3f34.md"
       ]
     },
@@ -700,34 +1226,13 @@
       "path": "Bases/ext.base",
       "view": "Rows",
       "status": "observed",
-      "paths": [
-        "Bom.md",
-        "Crlf.md",
-        "Empty.md",
-        "Generated/Row 1.md",
-        "Generated/Row 2.md",
-        "Generated/Row 3.md",
-        "Generated/Row 4.md",
-        "Group/Café 3f34.md",
-        "Group/Sub/Non breaking 3f34.md",
-        "Group/Sub/Résumé 3f34.md",
-        "Groupie/Neighbor.md",
-        "Host.md",
-        "Probe.md",
-        "Ready.md",
-        "Subject.md",
-        "Target 3f34.md",
-        "Upper.MD",
-        "group/Case 3f34.md"
-      ]
+      "paths": []
     },
     {
       "path": "Bases/name.base",
       "view": "Rows",
       "status": "observed",
-      "paths": [
-        "Subject.md"
-      ]
+      "paths": []
     },
     {
       "path": "Bases/context.base",
@@ -742,6 +1247,7 @@
       "view": "Rows",
       "status": "observed",
       "paths": [
+        "Generated/Row 2.md",
         "Generated/Row 4.md"
       ]
     },
@@ -820,8 +1326,8 @@
       "view": "Rows",
       "status": "observed",
       "paths": [
-        "Generated/Row 1.md",
-        "Generated/Row 3.md"
+        "Generated/Row 2.md",
+        "Generated/Row 4.md"
       ]
     },
     {
@@ -849,7 +1355,7 @@
             "formula.kept": [
               "blue"
             ],
-            "formula.any": false,
+            "formula.any": true,
             "formula.empty": false,
             "formula.day": "2026-02-01",
             "formula.current": true,
@@ -860,7 +1366,7 @@
           "path": "Generated/Row 2.md",
           "values": {
             "formula.kept": [
-              "blue"
+              "green"
             ],
             "formula.any": false,
             "formula.empty": false,
@@ -888,7 +1394,7 @@
             "formula.kept": [
               "blue"
             ],
-            "formula.any": false,
+            "formula.any": true,
             "formula.empty": false,
             "formula.day": "2026-02-04",
             "formula.current": true,
@@ -905,9 +1411,599 @@
       "paths": [
         "Generated/Row 3.md"
       ]
+    },
+    {
+      "path": "Bases/typed-number-sort.base",
+      "view": "Rows",
+      "columns": [
+        "note.n"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Numeric/A-Empty.md",
+        "Numeric/Z-Value.md"
+      ],
+      "rows": [
+        {
+          "path": "Numeric/Z-Value.md",
+          "values": {
+            "note.n": 9
+          }
+        },
+        {
+          "path": "Numeric/A-Empty.md",
+          "values": {
+            "note.n": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-string-sort.base",
+      "view": "Rows",
+      "columns": [
+        "note.s"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "String/A-Empty.md",
+        "String/Z-Value.md"
+      ],
+      "rows": [
+        {
+          "path": "String/Z-Value.md",
+          "values": {
+            "note.s": "Gamma"
+          }
+        },
+        {
+          "path": "String/A-Empty.md",
+          "values": {
+            "note.s": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-error-sort.base",
+      "view": "Rows",
+      "columns": [
+        "formula.n"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Error/A-Missing.md",
+        "Error/B-Wrong.md",
+        "Error/Z-Number.md"
+      ],
+      "rows": [
+        {
+          "path": "Error/Z-Number.md",
+          "values": {
+            "formula.n": 9
+          }
+        },
+        {
+          "path": "Error/B-Wrong.md",
+          "values": {
+            "formula.n": {
+              "error": "Unable to parse \"Gamma\" as a number."
+            }
+          }
+        },
+        {
+          "path": "Error/A-Missing.md",
+          "values": {
+            "formula.n": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-boolean-sort.base",
+      "view": "Rows",
+      "columns": [
+        "note.b"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Boolean/A-False.md",
+        "Boolean/M-Null.md",
+        "Boolean/Z-True.md"
+      ],
+      "rows": [
+        {
+          "path": "Boolean/A-False.md",
+          "values": {
+            "note.b": false
+          }
+        },
+        {
+          "path": "Boolean/M-Null.md",
+          "values": {
+            "note.b": null
+          }
+        },
+        {
+          "path": "Boolean/Z-True.md",
+          "values": {
+            "note.b": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-date-formulas.base",
+      "view": "Rows",
+      "columns": [
+        "formula.after",
+        "formula.same"
+      ],
+      "status": "observed",
+      "paths": [
+        "Date/Day.md",
+        "Date/Time.md"
+      ],
+      "rows": [
+        {
+          "path": "Date/Day.md",
+          "values": {
+            "formula.after": true,
+            "formula.same": true
+          }
+        },
+        {
+          "path": "Date/Time.md",
+          "values": {
+            "formula.after": true,
+            "formula.same": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-date-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Date/Day.md",
+        "Date/Time.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-mtime-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Date/Day.md",
+        "Date/Time.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-date-precision.base",
+      "view": "Rows",
+      "columns": [
+        "formula.same"
+      ],
+      "status": "observed",
+      "paths": [
+        "Date/Day.md",
+        "Date/Time.md"
+      ],
+      "rows": [
+        {
+          "path": "Date/Day.md",
+          "values": {
+            "formula.same": true
+          }
+        },
+        {
+          "path": "Date/Time.md",
+          "values": {
+            "formula.same": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-value-formulas.base",
+      "view": "Rows",
+      "columns": [
+        "note.v",
+        "formula.number",
+        "formula.after",
+        "formula.missing",
+        "formula.greaterNull",
+        "formula.contains"
+      ],
+      "status": "observed",
+      "paths": [
+        "Value/Absent.md",
+        "Value/Array.md",
+        "Value/BadNumber.md",
+        "Value/Digits.md",
+        "Value/Empty.md",
+        "Value/ExplicitNull.md",
+        "Value/Flag.md",
+        "Value/FlagZero.md",
+        "Value/Hex.md",
+        "Value/Number.md",
+        "Value/Object.md"
+      ],
+      "rows": [
+        {
+          "path": "Value/Absent.md",
+          "values": {
+            "note.v": null,
+            "formula.number": null,
+            "formula.after": null,
+            "formula.missing": null,
+            "formula.greaterNull": null,
+            "formula.contains": null
+          }
+        },
+        {
+          "path": "Value/Array.md",
+          "values": {
+            "note.v": [
+              1,
+              3
+            ],
+            "formula.number": {
+              "error": "Unable to convert \"List\" to a number."
+            },
+            "formula.after": false,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": false
+          }
+        },
+        {
+          "path": "Value/BadNumber.md",
+          "values": {
+            "note.v": "Gamma",
+            "formula.number": {
+              "error": "Unable to parse \"Gamma\" as a number."
+            },
+            "formula.after": false,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": true
+          }
+        },
+        {
+          "path": "Value/Digits.md",
+          "values": {
+            "note.v": "10",
+            "formula.number": 10,
+            "formula.after": false,
+            "formula.missing": true,
+            "formula.greaterNull": null,
+            "formula.contains": false
+          }
+        },
+        {
+          "path": "Value/Empty.md",
+          "values": {
+            "note.v": "",
+            "formula.number": {
+              "error": "Unable to parse \"\" as a number."
+            },
+            "formula.after": false,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": false
+          }
+        },
+        {
+          "path": "Value/ExplicitNull.md",
+          "values": {
+            "note.v": null,
+            "formula.number": null,
+            "formula.after": null,
+            "formula.missing": null,
+            "formula.greaterNull": null,
+            "formula.contains": null
+          }
+        },
+        {
+          "path": "Value/Flag.md",
+          "values": {
+            "note.v": true,
+            "formula.number": 1,
+            "formula.after": true,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            }
+          }
+        },
+        {
+          "path": "Value/FlagZero.md",
+          "values": {
+            "note.v": false,
+            "formula.number": 0,
+            "formula.after": true,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            }
+          }
+        },
+        {
+          "path": "Value/Hex.md",
+          "values": {
+            "note.v": "0x10",
+            "formula.number": 0,
+            "formula.after": false,
+            "formula.missing": true,
+            "formula.greaterNull": null,
+            "formula.contains": false
+          }
+        },
+        {
+          "path": "Value/Number.md",
+          "values": {
+            "note.v": 11,
+            "formula.number": 11,
+            "formula.after": false,
+            "formula.missing": true,
+            "formula.greaterNull": null,
+            "formula.contains": {
+              "error": "Cannot find function \"contains\" on type Number"
+            }
+          }
+        },
+        {
+          "path": "Value/Object.md",
+          "values": {
+            "note.v": {
+              "a": "1"
+            },
+            "formula.number": {
+              "error": "Unable to convert \"Object\" to a number."
+            },
+            "formula.after": true,
+            "formula.missing": false,
+            "formula.greaterNull": null,
+            "formula.contains": {
+              "error": "Cannot find function \"contains\" on type Object"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-value-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Value/Flag.md",
+        "Value/FlagZero.md",
+        "Value/Object.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-link-formulas.base",
+      "view": "Rows",
+      "columns": [
+        "note.items",
+        "formula.target",
+        "formula.cleaned",
+        "formula.contains"
+      ],
+      "status": "observed",
+      "paths": [
+        "Refs/A.md",
+        "Refs/B.md"
+      ],
+      "rows": [
+        {
+          "path": "Refs/A.md",
+          "values": {
+            "note.items": [
+              "[[Ready]]",
+              9
+            ],
+            "formula.target": true,
+            "formula.cleaned": "[[Ready#Part]]",
+            "formula.contains": true
+          }
+        },
+        {
+          "path": "Refs/B.md",
+          "values": {
+            "note.items": null,
+            "formula.target": true,
+            "formula.cleaned": "[[ready.md]]",
+            "formula.contains": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-link-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Refs/A.md",
+        "Refs/B.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-folders.base",
+      "view": "Rows",
+      "columns": [
+        "formula.root",
+        "formula.path",
+        "formula.unicode",
+        "formula.folder"
+      ],
+      "status": "observed",
+      "paths": [
+        "Folder/Café/Note.md",
+        "FolderNote.md"
+      ],
+      "rows": [
+        {
+          "path": "Folder/Café/Note.md",
+          "values": {
+            "formula.root": true,
+            "formula.path": true,
+            "formula.unicode": true,
+            "formula.folder": "Folder/Café"
+          }
+        },
+        {
+          "path": "FolderNote.md",
+          "values": {
+            "formula.root": true,
+            "formula.path": false,
+            "formula.unicode": false,
+            "formula.folder": "/"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-errors.base",
+      "view": "Rows",
+      "columns": [
+        "formula.fallback",
+        "formula.branch"
+      ],
+      "status": "observed",
+      "paths": [
+        "Error/A-Missing.md",
+        "Error/B-Wrong.md",
+        "Error/Z-Number.md"
+      ],
+      "rows": [
+        {
+          "path": "Error/A-Missing.md",
+          "values": {
+            "formula.fallback": true,
+            "formula.branch": "no"
+          }
+        },
+        {
+          "path": "Error/B-Wrong.md",
+          "values": {
+            "formula.fallback": {
+              "error": "Unable to parse \"Gamma\" as a number."
+            },
+            "formula.branch": {
+              "error": "Unable to parse \"Gamma\" as a number."
+            }
+          }
+        },
+        {
+          "path": "Error/Z-Number.md",
+          "values": {
+            "formula.fallback": true,
+            "formula.branch": "yes"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-not-error.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Error/A-Missing.md",
+        "Error/Z-Number.md"
+      ]
+    },
+    {
+      "path": "Bases/typed-key.base",
+      "view": "Rows",
+      "columns": [
+        "note.status"
+      ],
+      "status": "observed",
+      "paths": [
+        "Case/Key.md"
+      ],
+      "rows": [
+        {
+          "path": "Case/Key.md",
+          "values": {
+            "note.status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/typed-attachments.base",
+      "view": "Rows",
+      "columns": [
+        "file.name",
+        "file.ext"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Files/Data.json",
+        "Files/Diagram.canvas",
+        "Files/Document.md",
+        "Files/Image.png",
+        "Files/Sample.pdf",
+        "Files/Text.txt"
+      ],
+      "rows": [
+        {
+          "path": "Files/Data.json",
+          "values": {
+            "file.name": "Data.json",
+            "file.ext": "json"
+          }
+        },
+        {
+          "path": "Files/Diagram.canvas",
+          "values": {
+            "file.name": "Diagram.canvas",
+            "file.ext": "canvas"
+          }
+        },
+        {
+          "path": "Files/Document.md",
+          "values": {
+            "file.name": "Document",
+            "file.ext": "md"
+          }
+        },
+        {
+          "path": "Files/Image.png",
+          "values": {
+            "file.name": "Image.png",
+            "file.ext": "png"
+          }
+        },
+        {
+          "path": "Files/Sample.pdf",
+          "values": {
+            "file.name": "Sample.pdf",
+            "file.ext": "pdf"
+          }
+        },
+        {
+          "path": "Files/Text.txt",
+          "values": {
+            "file.name": "Text.txt",
+            "file.ext": "txt"
+          }
+        }
+      ]
     }
   ],
-  "corpusDigest": "ae6824f37d917b59bf121d60fb73a68f98ae60b761f4d0d5e323fdbefff79a97",
+  "corpusDigest": "bf6aced36618a0e9edb11e7be78f113f37f912a7a1edbe2fdc98397c51407200",
   "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",

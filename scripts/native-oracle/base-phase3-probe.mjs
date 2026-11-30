@@ -37,6 +37,10 @@ put("functions", folder, {
   stringAny: '"red".containsAny("bl", "ed")',
   empty: "note.flag.isEmpty()",
   listEmpty: "list(note.labels).isEmpty()",
+  nullAny: 'note.missing.containsAny("red", "blue")',
+  filterError: '[1, "oops", 3].filter(number(value) >= 1)',
+  filterNull: '[1, null, 3].filter(value >= 2)',
+  conversionError: 'link(number("oops")).asFile()',
   literal: '[3, 5, 7].filter(value >= 5 && index >= 1)',
   date: 'date("2026-02-03T16:07:09Z").format("YYYY-MM-DD [at] HH:mm:ss")',
   fileLink: 'file.asLink("Label")',
@@ -48,6 +52,8 @@ put("clock", 'file.path == "Ready.md"', {
   today: "today()",
   nowDay: 'now().format("YYYY-MM-DD")',
   after: "now() >= today()",
+  equalToMidnight: "now() == today()",
+  todayType: 'today().isType("date")',
 });
 put("context", scoped('file.name == this.selection'), { host: "this.file.path" }, "Host.md");
 

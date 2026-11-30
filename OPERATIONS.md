@@ -232,7 +232,7 @@ The final server can expose different capabilities depending on which Obsidian p
 
   - available in headless modes for `bases_list`, `bases_get_schema`, and `bases_query`
   - without Obsidian REST, pass a supported table `view` to evaluate the
-    persisted filters, formulas and sort over cached Markdown. Unsupported
+    persisted filters, formulas and sort over visible vault files. Unsupported
     expressions and view rules return `base_query_requires_obsidian` with
     the unsupported `feature`. See the [headless Base view contract](docs/headless-server-profile.md#base-queries-and-edits)
   - `property_only: true` scans cached Markdown properties independently

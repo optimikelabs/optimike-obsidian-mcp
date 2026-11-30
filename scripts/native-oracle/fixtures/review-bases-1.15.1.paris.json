@@ -1,0 +1,3183 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "cv264-probe-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/bool-asc.base",
+    "Bases/cmp-eqS1.base",
+    "Bases/cmp-formulas.base",
+    "Bases/cmp-gt9.base",
+    "Bases/cmp-gtA.base",
+    "Bases/dates-gt-string.base",
+    "Bases/dates.base",
+    "Bases/err-asc.base",
+    "Bases/err-bare-filter.base",
+    "Bases/err-neq-filter.base",
+    "Bases/err-not-filter.base",
+    "Bases/errors.base",
+    "Bases/in-folder.base",
+    "Bases/key-case.base",
+    "Bases/link-eq-filter.base",
+    "Bases/links.base",
+    "Bases/mtime-gt-string.base",
+    "Bases/n-asc.base",
+    "Bases/n-desc.base",
+    "Bases/str-asc.base",
+    "Bases/tie-default.base",
+    "Bases/tie-sort-desc.base",
+    "Bases/tie-sort.base",
+    "Bool/A-Null.md",
+    "Bool/B-Missing.md",
+    "Bool/M-True.md",
+    "Bool/Z-False.md",
+    "Café/n.md",
+    "Cafés/m.md",
+    "Cmp/c01.md",
+    "Cmp/c02.md",
+    "Cmp/c03.md",
+    "Cmp/c04.md",
+    "Cmp/c05.md",
+    "Cmp/c06.md",
+    "Cmp/c07.md",
+    "Cmp/c08.md",
+    "Cmp/c09.md",
+    "Cmp/c10.md",
+    "Cmp/c11.md",
+    "Cmp/c12.md",
+    "Cmp/c13.md",
+    "Cmp/c14.md",
+    "Cmp/c15.md",
+    "Cmp/c16.md",
+    "Cmp/c17.md",
+    "Cmp/c18.md",
+    "Dt/d1.md",
+    "Dt/d2.md",
+    "Dt/d3.md",
+    "Dt/d4.md",
+    "Dt/d5.md",
+    "Dt/d6.md",
+    "Dt/d7.md",
+    "Dt/d8.md",
+    "Dt/d9.md",
+    "E/e1.md",
+    "E/e2.md",
+    "E/e3.md",
+    "Err/e1.md",
+    "Err/e2.md",
+    "Err/e3.md",
+    "Err/e4.md",
+    "F/Sub/y.md",
+    "F/x.md",
+    "Fx/z.md",
+    "K/k1.md",
+    "K/k2.md",
+    "L/Target.md",
+    "L/l1.md",
+    "L/l2.md",
+    "L/l3.md",
+    "L/l4.md",
+    "L/l5.md",
+    "L/l6.md",
+    "L/l7.md",
+    "Lower/q.md",
+    "N/a1.md",
+    "N/a2.md",
+    "N/a3.md",
+    "N/a4.md",
+    "N/a5.md",
+    "N/a6.md",
+    "Probe.md",
+    "Ready.md",
+    "Root.md",
+    "Str/s1.md",
+    "Str/s10.md",
+    "Str/s11.md",
+    "Str/s12.md",
+    "Str/s13.md",
+    "Str/s2.md",
+    "Str/s3.md",
+    "Str/s4.md",
+    "Str/s5.md",
+    "Str/s6.md",
+    "Str/s7.md",
+    "Str/s8.md",
+    "Str/s9.md",
+    "Sub/Target.md",
+    "Tie/A/Zzz.md",
+    "Tie/B/Aaa.md",
+    "Tie/C/aab.md",
+    "Tie/D/Aaa.md",
+    "Tie/item10.md",
+    "Tie/item9.md"
+  ],
+  "notes": {
+    "Bool/A-Null.md": {
+      "contentSha256": "546684f7b6d2c87e944592478c7c3ff9271d97501753c8a1fd6bc6471627e751",
+      "frontmatter": {
+        "b": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/B-Missing.md": {
+      "contentSha256": "407ce254bf4342e32621ab7fb6e73ee26c7464a3676af67158700c4b4edae219",
+      "frontmatter": {
+        "x": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/M-True.md": {
+      "contentSha256": "4444c39c05306859895c9b7e9cec26445e5d37e4f1a95b70ff5c6835604bc6c8",
+      "frontmatter": {
+        "b": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Bool/Z-False.md": {
+      "contentSha256": "0149c10ec5fdaab66c4b27e3e0862d0c60ca69986b8fcec9fc47b23100853d97",
+      "frontmatter": {
+        "b": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Café/n.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cafés/m.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c01.md": {
+      "contentSha256": "0863bd64f23ac46c7da26da71835c9babca141092fe24c3e4f2511815b3bf56c",
+      "frontmatter": {
+        "v": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c02.md": {
+      "contentSha256": "554ab63a94e111a293657afaec8bc386a8a2228b19ec79f62dff1fd2cfb0a9a1",
+      "frontmatter": {
+        "v": "1"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c03.md": {
+      "contentSha256": "6cf07399315c0161c0883aae18b6c65f4e3dd667fafa895187dbe05cd461bad5",
+      "frontmatter": {
+        "v": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c04.md": {
+      "contentSha256": "cab8e9a7b79321d9a40b1c172e4bc164b4ebfc014ed48ced0b92c47a44831c24",
+      "frontmatter": {
+        "v": "abc"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c05.md": {
+      "contentSha256": "9152c209d434309695528e997081ada96d1ba150856f76b1c7c7370859efac6a",
+      "frontmatter": {
+        "v": "10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c06.md": {
+      "contentSha256": "11e3b48fc32de22559a693eb9a08a0c7262614bcd11a9a31c8b423e30496f28b",
+      "frontmatter": {
+        "v": 9
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c07.md": {
+      "contentSha256": "08c57e4faa3b969966541cbcd9d7a32e0817080d6307d297e1f7d2b180feb67c",
+      "frontmatter": {
+        "v": "1.0"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c08.md": {
+      "contentSha256": "4e216bd0974e46df23409aaf43c2a26c898b712faeffcfa45bb967304a87ca54",
+      "frontmatter": {
+        "v": " 7 "
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c09.md": {
+      "contentSha256": "429ffba1960821119574529d32731b7183f1ca2df2fec0f0bcaddd88c8edc749",
+      "frontmatter": {
+        "v": [
+          1,
+          2
+        ]
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c10.md": {
+      "contentSha256": "b8d05942d14e3b0a3bd8268cb6a81c2faed3bd897d3822c6cc5651b9ced48053",
+      "frontmatter": {
+        "v": {
+          "a": 1
+        }
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c11.md": {
+      "contentSha256": "9c37e23f0167d261a97b9a778a1f0142b673b2366602fae8f7d76287a5cce8d5",
+      "frontmatter": {
+        "v": "B"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c12.md": {
+      "contentSha256": "4eff3e5abc1bf12e46962710ec4031f233a76775f49ab3c2a47e723c9e4699c4",
+      "frontmatter": {
+        "v": "a"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c13.md": {
+      "contentSha256": "45efbf22ec89a8a6af0e1aedcc05f8e96a2b9547968abe72087902fea169af06",
+      "frontmatter": {
+        "v": 1500
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c14.md": {
+      "contentSha256": "bd0dbc8c671c9bd1bd35704866a57ff38755cb1efe6103824969c7bb48aa12c0",
+      "frontmatter": {
+        "v": "0x10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c15.md": {
+      "contentSha256": "5721c03a74dd16a63b1e69025f65a776014be5202b95b4dadb977218aa8734d6",
+      "frontmatter": {
+        "w": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c16.md": {
+      "contentSha256": "43c585de16eede483b4db4e3c1ce2bc1b306960db8e26c07d6edb94bef5ad1ba",
+      "frontmatter": {
+        "v": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c17.md": {
+      "contentSha256": "4c3b3d5c0e1ff5296f97bbaa69de36871ccafddb8013d6ab4dd7462ebc70b95f",
+      "frontmatter": {
+        "v": ""
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Cmp/c18.md": {
+      "contentSha256": "74bb968551b5663adb2624c02dbc90f3b206218ce413b2d7a4313572940076a1",
+      "frontmatter": {
+        "v": 0
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d1.md": {
+      "contentSha256": "d0b656e9b921cb068686f06ffb2a3c0a0001ef1cfb82942f0fedd3f12e353247",
+      "frontmatter": {
+        "d": "2026-02-03"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d2.md": {
+      "contentSha256": "7958ed69d0585367897914c3539edc227454977b82cc209bb880c6b1ca87da98",
+      "frontmatter": {
+        "d": "2026-02-03T10:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d3.md": {
+      "contentSha256": "6c0ac9aae2db9a85012d413e903ea8dc84ba2010c52f422a3d07b537d529501c",
+      "frontmatter": {
+        "d": "2026-02-03 05:00:00"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d4.md": {
+      "contentSha256": "1453666664640fb7420e2b3e937e435c16998b6cfb68f1c62b38d3bbf29585d0",
+      "frontmatter": {
+        "d": "2026-02-03"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d5.md": {
+      "contentSha256": "930de47958c33851a51f93c35c355356915e41bc0f8f82c7e80cc10058917af0",
+      "frontmatter": {
+        "d": "2026-02-30"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d6.md": {
+      "contentSha256": "0f56d49cf7686b6348508627a7e1c2cb1ec314ea98125bf7c63632c670dd22f0",
+      "frontmatter": {
+        "d": "2026-02-03T10:00:00Z"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d7.md": {
+      "contentSha256": "bfa2d3e7220bccf1c53af949e0002b1523bdead05a7172b09e187e86c00ef41e",
+      "frontmatter": {
+        "d": "2026-2-3"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d8.md": {
+      "contentSha256": "93e9e94c9b574dd2694a0ac75290ce14aeec3bd9a9909be186146ec25eed63a1",
+      "frontmatter": {
+        "d": "2026-02-03T10:00:00.123+05:30"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Dt/d9.md": {
+      "contentSha256": "409fe946cf4d7c25647d1df8470dd0ef14dfc24e114f403ffa0e72bf4525add5",
+      "frontmatter": {
+        "d": "not a date"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "E/e1.md": {
+      "contentSha256": "83a7fed30c53451be0b85f963dee6e9da91082ce3fb360caece7d43be903d0ba",
+      "frontmatter": {
+        "r": "invalid"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "E/e2.md": {
+      "contentSha256": "1986d091437f74174297afa46ac1525c5916ac34ab0369f6cbdd9fe5ec050357",
+      "frontmatter": {
+        "r": 5
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "E/e3.md": {
+      "contentSha256": "5b1b2e683f3c08f3390b378a40a7eb6ae2583fd4e0dcc5c7d83bba0c8877aecf",
+      "frontmatter": {
+        "q": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Err/e1.md": {
+      "contentSha256": "9b9e02cf4db7a6f26b758fe44386419f34e8a23fb43e9e1f833f9d495d34684a",
+      "frontmatter": {
+        "e": "x"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Err/e2.md": {
+      "contentSha256": "473628ea6db396a4ee8c7474feb9d2090b77e3a74b4e90756b37c137f885f49e",
+      "frontmatter": {
+        "e": "5"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Err/e3.md": {
+      "contentSha256": "2fbadd7151757ed24f2371128224858e98b50e989eb1593b15f7d7a28805e2c2",
+      "frontmatter": {
+        "e": "2"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Err/e4.md": {
+      "contentSha256": "b9dd91f2ad1cc48945643165e0922f714f2c8aaf5f4b1377722a87a46963fda3",
+      "frontmatter": {
+        "y": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "F/Sub/y.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "F/x.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Fx/z.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "K/k1.md": {
+      "contentSha256": "fe52ad0ef329afe875df1d800a0218e121bc5d03d84fd5a3a5b14c71da2e24fe",
+      "frontmatter": {
+        "Status": "done"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "K/k2.md": {
+      "contentSha256": "3d24210c27a93dfc7c14564e84e22b0f4fec2061a976d6e7b1310b76b31c7bc5",
+      "frontmatter": {
+        "status": "open"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "L/Target.md": {
+      "contentSha256": "63f9dda6643341501cef7b9d2a8a2bcefda8ec16d62d0ef2ce63dc2b9a69424f",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "L/l1.md": {
+      "contentSha256": "900a56afaa66a61c5df579cb3f99691f2b4f5a60c02f1ee71d5849e036693318",
+      "frontmatter": {
+        "ref": "[[Ready#Head]]",
+        "refs": [
+          "[[Ready]]",
+          "Ready"
+        ],
+        "labels": [
+          "Red",
+          "blue"
+        ],
+        "s": "Hello World"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready#Head",
+          "original": "[[Ready#Head]]",
+          "displayText": "Ready > Head"
+        },
+        {
+          "key": "refs.0",
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 2
+      },
+      "unresolved": {}
+    },
+    "L/l2.md": {
+      "contentSha256": "03f25eeddbd4ad225338d862a7b1a2e665f5b7a9ac67e782ec236d970466ac0c",
+      "frontmatter": {
+        "ref": "[[ready]]",
+        "s": "hello"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "ready",
+          "original": "[[ready]]",
+          "displayText": "ready"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "L/l3.md": {
+      "contentSha256": "ea66f6aba850f0a7edba752e10a772cbb519676cd99c28336823d28dd04a1d70",
+      "frontmatter": {
+        "ref": "[[Ready.md]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready.md",
+          "original": "[[Ready.md]]",
+          "displayText": "Ready.md"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "L/l4.md": {
+      "contentSha256": "716367fb0aced4b135678654746d144af32d773f30cb21c890dcd985bbed2e9d",
+      "frontmatter": {
+        "ref": "[[L/Target]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "L/Target",
+          "original": "[[L/Target]]",
+          "displayText": "L/Target"
+        }
+      ],
+      "resolved": {
+        "L/Target.md": 1
+      },
+      "unresolved": {}
+    },
+    "L/l5.md": {
+      "contentSha256": "13db565ca90fc4a5e727d1994c3c17b21245888e0a7c0c1b3a6d55e5b09a3726",
+      "frontmatter": {
+        "ref": "Ready"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "L/l6.md": {
+      "contentSha256": "121ea75eb4f631acdfecb025502fbf4107ffcfb524f8f24355e0c79979d83941",
+      "frontmatter": {
+        "ref": "[[Missing Note]]"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Missing Note",
+          "original": "[[Missing Note]]",
+          "displayText": "Missing Note"
+        }
+      ],
+      "resolved": {},
+      "unresolved": {
+        "Missing Note": 1
+      }
+    },
+    "L/l7.md": {
+      "contentSha256": "93467565604c6ae78479c9a1f20a9674eed2ebaacfd2d0a8d9ca8474dedf4eae",
+      "frontmatter": {
+        "ref": "[[Ready|Shown]]",
+        "refs": [
+          "[[Ready|X]]"
+        ]
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "ref",
+          "link": "Ready",
+          "original": "[[Ready|Shown]]",
+          "displayText": "Shown"
+        },
+        {
+          "key": "refs.0",
+          "link": "Ready",
+          "original": "[[Ready|X]]",
+          "displayText": "X"
+        }
+      ],
+      "resolved": {
+        "Ready.md": 2
+      },
+      "unresolved": {}
+    },
+    "Lower/q.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a1.md": {
+      "contentSha256": "95760c9f3be7e240f0db2de63003a9c3fbda77c21a9da7015e70432acfe0017c",
+      "frontmatter": {
+        "n": 3
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a2.md": {
+      "contentSha256": "667b6aac1b619373d968ccc2b6a0537c34295cc0cb8716e38c735a2e35d48361",
+      "frontmatter": {
+        "n": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a3.md": {
+      "contentSha256": "893921e0a911269cad57cf63ac5a7194a479fe902229c6814e09dc735788fca8",
+      "frontmatter": {
+        "other": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a4.md": {
+      "contentSha256": "54b6e0311d8f138d21df7194ce7fa10858481d5ad7a00fc2378616d1fef0c50e",
+      "frontmatter": {
+        "n": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a5.md": {
+      "contentSha256": "9b9bc5bf31e0a44c7d1201cc162d92998473e6c23498a2b7e5426cc535e7c55b",
+      "frontmatter": {
+        "n": 2
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "N/a6.md": {
+      "contentSha256": "f99973597c486e47eba7d08d875a9fc5aab1e83aef2f23d574565309e0df7ee1",
+      "frontmatter": {
+        "n": -1.5
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "82c1f5fbd3de8828b9f4126b505e17d06fe9dfb7a08df79ca6231fc045e0575e",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Root.md": {
+      "contentSha256": "b6b9f48c1c5caa3cddebfde40fbcc04e1f29d668d356cb8dc7d7a106530afee7",
+      "frontmatter": {
+        "k": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s1.md": {
+      "contentSha256": "18435872702f1e62a5903bdbb21c38e8209a4c1bebfa5baa83b18494debc7f29",
+      "frontmatter": {
+        "s": "apple"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s10.md": {
+      "contentSha256": "fde7fb4adf6e1e4074b030ebe2cab95a63d4e850ed8618db77e48293125001d2",
+      "frontmatter": {
+        "s": "eclair"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s11.md": {
+      "contentSha256": "98faf053fdd7b86e06b8e45273ebf23682e61a465e508c16ce0abf606f413a95",
+      "frontmatter": {
+        "s": "a b"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s12.md": {
+      "contentSha256": "c4e7ca0e7a317754d834f80513e513b4e1e504b1f6247de0ea367a1c3b971172",
+      "frontmatter": {
+        "s": "a-b"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s13.md": {
+      "contentSha256": "8108b3febf6b178fa70588ae63211b60a53686f1ce2caa017db7cc1e87055fbd",
+      "frontmatter": {
+        "s": "_x"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s2.md": {
+      "contentSha256": "d3d7db301e4504182ab9bea7a3ecf4a9d1e9f612058d36723daf842d33b6462d",
+      "frontmatter": {
+        "s": "Banana"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s3.md": {
+      "contentSha256": "a178abc33d5fd8c55303756eee0648b0a8a285fb7751277d91bdd105c49cbf1f",
+      "frontmatter": {
+        "s": "éclair"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s4.md": {
+      "contentSha256": "4f31442fda369c6167b9f5ea8ecc63613eae2f4b8ec5d1e0eefaed5bcfbfdfbe",
+      "frontmatter": {
+        "s": "Zebra"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s5.md": {
+      "contentSha256": "86633c35af252cbae4f5434a99af09d167b77774e60568dbc36fa0a7cdebcd67",
+      "frontmatter": {
+        "s": "item10"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s6.md": {
+      "contentSha256": "6c8e5aaed426776e4e737629dff6094fe0f393eededa620d364cd319fc6d6e10",
+      "frontmatter": {
+        "s": "item9"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s7.md": {
+      "contentSha256": "dadbdaed48fab71085dd6aaeb7a14d6cb268d0755b516c2a77990c5e5ddbbd0d",
+      "frontmatter": {
+        "s": "Item9"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s8.md": {
+      "contentSha256": "beaaa38285153268352d947a6a73ccae2d7fbe6ffd1b6333627cfbddcabb10da",
+      "frontmatter": {
+        "s": ""
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Str/s9.md": {
+      "contentSha256": "4d19c052c9ba84bcb1adc21be899eca4872d071cbd4665df1e90b394bfd5f3d3",
+      "frontmatter": {
+        "s": null
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Sub/Target.md": {
+      "contentSha256": "d26eed8d50eeeae64457e4affa6ffb377b718aeb828e3c534ffa8d79c3f449b2",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/A/Zzz.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/B/Aaa.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/C/aab.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/D/Aaa.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/item10.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Tie/item9.md": {
+      "contentSha256": "2f9e963884157d5efe457d01805455faf51275ec8841cfdfebcbfc0a771a655f",
+      "frontmatter": {
+        "r": 1
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/n-asc.base",
+      "view": "Rows",
+      "columns": [
+        "note.n"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "N/a1.md",
+        "N/a2.md",
+        "N/a3.md",
+        "N/a4.md",
+        "N/a5.md",
+        "N/a6.md"
+      ],
+      "rows": [
+        {
+          "path": "N/a6.md",
+          "values": {
+            "note.n": -1.5
+          }
+        },
+        {
+          "path": "N/a2.md",
+          "values": {
+            "note.n": 1
+          }
+        },
+        {
+          "path": "N/a5.md",
+          "values": {
+            "note.n": 2
+          }
+        },
+        {
+          "path": "N/a1.md",
+          "values": {
+            "note.n": 3
+          }
+        },
+        {
+          "path": "N/a3.md",
+          "values": {
+            "note.n": null
+          }
+        },
+        {
+          "path": "N/a4.md",
+          "values": {
+            "note.n": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/n-desc.base",
+      "view": "Rows",
+      "columns": [
+        "note.n"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "N/a1.md",
+        "N/a2.md",
+        "N/a3.md",
+        "N/a4.md",
+        "N/a5.md",
+        "N/a6.md"
+      ],
+      "rows": [
+        {
+          "path": "N/a1.md",
+          "values": {
+            "note.n": 3
+          }
+        },
+        {
+          "path": "N/a5.md",
+          "values": {
+            "note.n": 2
+          }
+        },
+        {
+          "path": "N/a2.md",
+          "values": {
+            "note.n": 1
+          }
+        },
+        {
+          "path": "N/a6.md",
+          "values": {
+            "note.n": -1.5
+          }
+        },
+        {
+          "path": "N/a3.md",
+          "values": {
+            "note.n": null
+          }
+        },
+        {
+          "path": "N/a4.md",
+          "values": {
+            "note.n": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/str-asc.base",
+      "view": "Rows",
+      "columns": [
+        "note.s"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Str/s1.md",
+        "Str/s10.md",
+        "Str/s11.md",
+        "Str/s12.md",
+        "Str/s13.md",
+        "Str/s2.md",
+        "Str/s3.md",
+        "Str/s4.md",
+        "Str/s5.md",
+        "Str/s6.md",
+        "Str/s7.md",
+        "Str/s8.md",
+        "Str/s9.md"
+      ],
+      "rows": [
+        {
+          "path": "Str/s8.md",
+          "values": {
+            "note.s": ""
+          }
+        },
+        {
+          "path": "Str/s13.md",
+          "values": {
+            "note.s": "_x"
+          }
+        },
+        {
+          "path": "Str/s11.md",
+          "values": {
+            "note.s": "a b"
+          }
+        },
+        {
+          "path": "Str/s12.md",
+          "values": {
+            "note.s": "a-b"
+          }
+        },
+        {
+          "path": "Str/s1.md",
+          "values": {
+            "note.s": "apple"
+          }
+        },
+        {
+          "path": "Str/s2.md",
+          "values": {
+            "note.s": "Banana"
+          }
+        },
+        {
+          "path": "Str/s3.md",
+          "values": {
+            "note.s": "éclair"
+          }
+        },
+        {
+          "path": "Str/s10.md",
+          "values": {
+            "note.s": "eclair"
+          }
+        },
+        {
+          "path": "Str/s6.md",
+          "values": {
+            "note.s": "item9"
+          }
+        },
+        {
+          "path": "Str/s7.md",
+          "values": {
+            "note.s": "Item9"
+          }
+        },
+        {
+          "path": "Str/s5.md",
+          "values": {
+            "note.s": "item10"
+          }
+        },
+        {
+          "path": "Str/s4.md",
+          "values": {
+            "note.s": "Zebra"
+          }
+        },
+        {
+          "path": "Str/s9.md",
+          "values": {
+            "note.s": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/bool-asc.base",
+      "view": "Rows",
+      "columns": [
+        "note.b"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Bool/A-Null.md",
+        "Bool/B-Missing.md",
+        "Bool/M-True.md",
+        "Bool/Z-False.md"
+      ],
+      "rows": [
+        {
+          "path": "Bool/A-Null.md",
+          "values": {
+            "note.b": null
+          }
+        },
+        {
+          "path": "Bool/B-Missing.md",
+          "values": {
+            "note.b": null
+          }
+        },
+        {
+          "path": "Bool/Z-False.md",
+          "values": {
+            "note.b": false
+          }
+        },
+        {
+          "path": "Bool/M-True.md",
+          "values": {
+            "note.b": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/err-asc.base",
+      "view": "Rows",
+      "columns": [
+        "formula.num"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Err/e1.md",
+        "Err/e2.md",
+        "Err/e3.md",
+        "Err/e4.md"
+      ],
+      "rows": [
+        {
+          "path": "Err/e3.md",
+          "values": {
+            "formula.num": 2
+          }
+        },
+        {
+          "path": "Err/e2.md",
+          "values": {
+            "formula.num": 5
+          }
+        },
+        {
+          "path": "Err/e1.md",
+          "values": {
+            "formula.num": {
+              "error": "Unable to parse \"x\" as a number."
+            }
+          }
+        },
+        {
+          "path": "Err/e4.md",
+          "values": {
+            "formula.num": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/tie-sort.base",
+      "view": "Rows",
+      "columns": [
+        "note.r"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Tie/A/Zzz.md",
+        "Tie/B/Aaa.md",
+        "Tie/C/aab.md",
+        "Tie/D/Aaa.md",
+        "Tie/item10.md",
+        "Tie/item9.md"
+      ],
+      "rows": [
+        {
+          "path": "Tie/A/Zzz.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/B/Aaa.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/C/aab.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/D/Aaa.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/item9.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/item10.md",
+          "values": {
+            "note.r": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/tie-sort-desc.base",
+      "view": "Rows",
+      "columns": [
+        "note.r"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Tie/A/Zzz.md",
+        "Tie/B/Aaa.md",
+        "Tie/C/aab.md",
+        "Tie/D/Aaa.md",
+        "Tie/item10.md",
+        "Tie/item9.md"
+      ],
+      "rows": [
+        {
+          "path": "Tie/A/Zzz.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/B/Aaa.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/C/aab.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/D/Aaa.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/item9.md",
+          "values": {
+            "note.r": 1
+          }
+        },
+        {
+          "path": "Tie/item10.md",
+          "values": {
+            "note.r": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/tie-default.base",
+      "view": "Rows",
+      "columns": [
+        "file.name"
+      ],
+      "ordered": true,
+      "status": "observed",
+      "paths": [
+        "Tie/A/Zzz.md",
+        "Tie/B/Aaa.md",
+        "Tie/C/aab.md",
+        "Tie/D/Aaa.md",
+        "Tie/item10.md",
+        "Tie/item9.md"
+      ],
+      "rows": [
+        {
+          "path": "Tie/B/Aaa.md",
+          "values": {
+            "file.name": "Aaa"
+          }
+        },
+        {
+          "path": "Tie/D/Aaa.md",
+          "values": {
+            "file.name": "Aaa"
+          }
+        },
+        {
+          "path": "Tie/C/aab.md",
+          "values": {
+            "file.name": "aab"
+          }
+        },
+        {
+          "path": "Tie/item9.md",
+          "values": {
+            "file.name": "item9"
+          }
+        },
+        {
+          "path": "Tie/item10.md",
+          "values": {
+            "file.name": "item10"
+          }
+        },
+        {
+          "path": "Tie/A/Zzz.md",
+          "values": {
+            "file.name": "Zzz"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/dates.base",
+      "view": "Rows",
+      "columns": [
+        "note.d",
+        "formula.isDate",
+        "formula.isStr",
+        "formula.asDate",
+        "formula.gtStr",
+        "formula.eqDate",
+        "formula.geDate",
+        "formula.eqStr"
+      ],
+      "status": "observed",
+      "paths": [
+        "Dt/d1.md",
+        "Dt/d2.md",
+        "Dt/d3.md",
+        "Dt/d4.md",
+        "Dt/d5.md",
+        "Dt/d6.md",
+        "Dt/d7.md",
+        "Dt/d8.md",
+        "Dt/d9.md"
+      ],
+      "rows": [
+        {
+          "path": "Dt/d1.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-02T23:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-02T23:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d2.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T09:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-03T09:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d3.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T04:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-03T04:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d4.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-02T23:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-02T23:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d5.md",
+          "values": {
+            "note.d": {
+              "date": "2026-03-01T23:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-03-01T23:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": false,
+            "formula.geDate": true,
+            "formula.eqStr": false
+          }
+        },
+        {
+          "path": "Dt/d6.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T10:00:00.000Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-03T10:00:00.000Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d7.md",
+          "values": {
+            "note.d": "2026-2-3",
+            "formula.isDate": false,
+            "formula.isStr": true,
+            "formula.asDate": null,
+            "formula.gtStr": true,
+            "formula.eqDate": false,
+            "formula.geDate": false,
+            "formula.eqStr": false
+          }
+        },
+        {
+          "path": "Dt/d8.md",
+          "values": {
+            "note.d": {
+              "date": "2026-02-03T04:30:00.123Z"
+            },
+            "formula.isDate": true,
+            "formula.isStr": false,
+            "formula.asDate": {
+              "date": "2026-02-03T04:30:00.123Z"
+            },
+            "formula.gtStr": true,
+            "formula.eqDate": true,
+            "formula.geDate": true,
+            "formula.eqStr": true
+          }
+        },
+        {
+          "path": "Dt/d9.md",
+          "values": {
+            "note.d": "not a date",
+            "formula.isDate": false,
+            "formula.isStr": true,
+            "formula.asDate": null,
+            "formula.gtStr": true,
+            "formula.eqDate": false,
+            "formula.geDate": false,
+            "formula.eqStr": false
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/dates-gt-string.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Dt/d1.md",
+        "Dt/d2.md",
+        "Dt/d3.md",
+        "Dt/d4.md",
+        "Dt/d5.md",
+        "Dt/d6.md",
+        "Dt/d7.md",
+        "Dt/d8.md",
+        "Dt/d9.md"
+      ]
+    },
+    {
+      "path": "Bases/mtime-gt-string.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Dt/d1.md",
+        "Dt/d2.md",
+        "Dt/d3.md",
+        "Dt/d4.md",
+        "Dt/d5.md",
+        "Dt/d6.md",
+        "Dt/d7.md",
+        "Dt/d8.md",
+        "Dt/d9.md"
+      ]
+    },
+    {
+      "path": "Bases/cmp-formulas.base",
+      "view": "Rows",
+      "columns": [
+        "note.v",
+        "formula.num",
+        "formula.neg",
+        "formula.isNum",
+        "formula.isStr",
+        "formula.isList",
+        "formula.isObj",
+        "formula.isBool",
+        "formula.cont1",
+        "formula.contB",
+        "formula.contNum",
+        "formula.sw",
+        "formula.orV",
+        "formula.andV",
+        "formula.notV",
+        "formula.eqS1",
+        "formula.eqTrue",
+        "formula.eq1",
+        "formula.gt9",
+        "formula.gtS9",
+        "formula.gtA",
+        "formula.geB",
+        "formula.eqEmpty",
+        "formula.eqZero",
+        "formula.gtNull"
+      ],
+      "status": "observed",
+      "paths": [
+        "Cmp/c01.md",
+        "Cmp/c02.md",
+        "Cmp/c03.md",
+        "Cmp/c04.md",
+        "Cmp/c05.md",
+        "Cmp/c06.md",
+        "Cmp/c07.md",
+        "Cmp/c08.md",
+        "Cmp/c09.md",
+        "Cmp/c10.md",
+        "Cmp/c11.md",
+        "Cmp/c12.md",
+        "Cmp/c13.md",
+        "Cmp/c14.md",
+        "Cmp/c15.md",
+        "Cmp/c16.md",
+        "Cmp/c17.md",
+        "Cmp/c18.md"
+      ],
+      "rows": [
+        {
+          "path": "Cmp/c01.md",
+          "values": {
+            "note.v": 1,
+            "formula.num": 1,
+            "formula.neg": -1,
+            "formula.isNum": true,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Number"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": true,
+            "formula.eqTrue": true,
+            "formula.eq1": true,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c02.md",
+          "values": {
+            "note.v": "1",
+            "formula.num": 1,
+            "formula.neg": {
+              "error": "Unable to negate 1"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": true,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": true,
+            "formula.eqTrue": true,
+            "formula.eq1": true,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c03.md",
+          "values": {
+            "note.v": true,
+            "formula.num": 1,
+            "formula.neg": {
+              "error": "Unable to negate true"
+            },
+            "formula.isNum": false,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": true,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Boolean"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": true,
+            "formula.eqTrue": true,
+            "formula.eq1": true,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": true,
+            "formula.geB": true,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c04.md",
+          "values": {
+            "note.v": "abc",
+            "formula.num": {
+              "error": "Unable to parse \"abc\" as a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate abc"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": false,
+            "formula.contB": true,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": true,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": true,
+            "formula.geB": true,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c05.md",
+          "values": {
+            "note.v": "10",
+            "formula.num": 10,
+            "formula.neg": {
+              "error": "Unable to negate 10"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": true,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": true,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c06.md",
+          "values": {
+            "note.v": 9,
+            "formula.num": 9,
+            "formula.neg": -9,
+            "formula.isNum": true,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Number"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c07.md",
+          "values": {
+            "note.v": "1.0",
+            "formula.num": 1,
+            "formula.neg": {
+              "error": "Unable to negate 1.0"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": true,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": true,
+            "formula.eq1": true,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c08.md",
+          "values": {
+            "note.v": " 7 ",
+            "formula.num": 7,
+            "formula.neg": {
+              "error": "Unable to negate  7 "
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": false,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c09.md",
+          "values": {
+            "note.v": [
+              1,
+              2
+            ],
+            "formula.num": {
+              "error": "Unable to convert \"List\" to a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate 1, 2"
+            },
+            "formula.isNum": false,
+            "formula.isStr": false,
+            "formula.isList": true,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": true,
+            "formula.contB": false,
+            "formula.contNum": true,
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type List"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c10.md",
+          "values": {
+            "note.v": {
+              "a": "1"
+            },
+            "formula.num": {
+              "error": "Unable to convert \"Object\" to a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate {\"a\":\"1\"}"
+            },
+            "formula.isNum": false,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": true,
+            "formula.isBool": false,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Object"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Object"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Object"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Object"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": true,
+            "formula.geB": true,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c11.md",
+          "values": {
+            "note.v": "B",
+            "formula.num": {
+              "error": "Unable to parse \"B\" as a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate B"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": false,
+            "formula.contB": true,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": false,
+            "formula.geB": true,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c12.md",
+          "values": {
+            "note.v": "a",
+            "formula.num": {
+              "error": "Unable to parse \"a\" as a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate a"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": false,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": true,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": false,
+            "formula.geB": true,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c13.md",
+          "values": {
+            "note.v": 1500,
+            "formula.num": 1500,
+            "formula.neg": -1500,
+            "formula.isNum": true,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Number"
+            },
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": true,
+            "formula.gtS9": true,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c14.md",
+          "values": {
+            "note.v": "0x10",
+            "formula.num": 0,
+            "formula.neg": {
+              "error": "Unable to negate 0x10"
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": true,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": true,
+            "formula.andV": true,
+            "formula.notV": false,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": true,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c15.md",
+          "values": {
+            "note.v": null,
+            "formula.num": null,
+            "formula.neg": null,
+            "formula.isNum": false,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": null,
+            "formula.contB": null,
+            "formula.contNum": null,
+            "formula.sw": null,
+            "formula.orV": false,
+            "formula.andV": false,
+            "formula.notV": null,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": null,
+            "formula.gtS9": null,
+            "formula.gtA": null,
+            "formula.geB": null,
+            "formula.eqEmpty": false,
+            "formula.eqZero": false,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c16.md",
+          "values": {
+            "note.v": false,
+            "formula.num": 0,
+            "formula.neg": {
+              "error": "Unable to negate false"
+            },
+            "formula.isNum": false,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": true,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Boolean"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Boolean"
+            },
+            "formula.orV": false,
+            "formula.andV": false,
+            "formula.notV": true,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": true,
+            "formula.gtA": true,
+            "formula.geB": true,
+            "formula.eqEmpty": true,
+            "formula.eqZero": true,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c17.md",
+          "values": {
+            "note.v": "",
+            "formula.num": {
+              "error": "Unable to parse \"\" as a number."
+            },
+            "formula.neg": {
+              "error": "Unable to negate "
+            },
+            "formula.isNum": false,
+            "formula.isStr": true,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": false,
+            "formula.contB": false,
+            "formula.contNum": {
+              "error": "Type error in \"contains\", parameter \"value\". Expected String, given Number."
+            },
+            "formula.sw": false,
+            "formula.orV": false,
+            "formula.andV": false,
+            "formula.notV": true,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": true,
+            "formula.eqZero": true,
+            "formula.gtNull": null
+          }
+        },
+        {
+          "path": "Cmp/c18.md",
+          "values": {
+            "note.v": 0,
+            "formula.num": 0,
+            "formula.neg": 0,
+            "formula.isNum": true,
+            "formula.isStr": false,
+            "formula.isList": false,
+            "formula.isObj": false,
+            "formula.isBool": false,
+            "formula.cont1": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contB": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.contNum": {
+              "error": "Cannot find function \"contains\" on type Number"
+            },
+            "formula.sw": {
+              "error": "Cannot find function \"startsWith\" on type Number"
+            },
+            "formula.orV": false,
+            "formula.andV": false,
+            "formula.notV": true,
+            "formula.eqS1": false,
+            "formula.eqTrue": false,
+            "formula.eq1": false,
+            "formula.gt9": false,
+            "formula.gtS9": false,
+            "formula.gtA": false,
+            "formula.geB": false,
+            "formula.eqEmpty": true,
+            "formula.eqZero": true,
+            "formula.gtNull": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/cmp-gt9.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Cmp/c05.md",
+        "Cmp/c13.md",
+        "Cmp/c14.md"
+      ]
+    },
+    {
+      "path": "Bases/cmp-gtA.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Cmp/c03.md",
+        "Cmp/c04.md",
+        "Cmp/c10.md",
+        "Cmp/c16.md"
+      ]
+    },
+    {
+      "path": "Bases/cmp-eqS1.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Cmp/c01.md",
+        "Cmp/c02.md",
+        "Cmp/c03.md"
+      ]
+    },
+    {
+      "path": "Bases/links.base",
+      "view": "Rows",
+      "columns": [
+        "formula.eqLink",
+        "formula.eqStr",
+        "formula.eqRaw",
+        "formula.refContains",
+        "formula.refsStr",
+        "formula.refsLink",
+        "formula.labelsRed",
+        "formula.sWorld",
+        "formula.sWorldCap",
+        "formula.linkCase",
+        "formula.linkMd",
+        "formula.linkOf",
+        "formula.linkPath",
+        "formula.rawRef",
+        "formula.refs",
+        "formula.isLink",
+        "note.labels"
+      ],
+      "status": "observed",
+      "paths": [
+        "L/Target.md",
+        "L/l1.md",
+        "L/l2.md",
+        "L/l3.md",
+        "L/l4.md",
+        "L/l5.md",
+        "L/l6.md",
+        "L/l7.md"
+      ],
+      "rows": [
+        {
+          "path": "L/Target.md",
+          "values": {
+            "formula.eqLink": false,
+            "formula.eqStr": false,
+            "formula.eqRaw": false,
+            "formula.refContains": null,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": null,
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": null,
+            "formula.refs": null,
+            "formula.isLink": false,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l1.md",
+          "values": {
+            "formula.eqLink": true,
+            "formula.eqStr": false,
+            "formula.eqRaw": true,
+            "formula.refContains": true,
+            "formula.refsStr": true,
+            "formula.refsLink": true,
+            "formula.labelsRed": false,
+            "formula.sWorld": true,
+            "formula.sWorldCap": true,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[Ready#Head]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[Ready#Head]]",
+            "formula.refs": [
+              "[[Ready]]",
+              "Ready"
+            ],
+            "formula.isLink": true,
+            "note.labels": [
+              "Red",
+              "blue"
+            ]
+          }
+        },
+        {
+          "path": "L/l2.md",
+          "values": {
+            "formula.eqLink": true,
+            "formula.eqStr": false,
+            "formula.eqRaw": true,
+            "formula.refContains": true,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": false,
+            "formula.sWorldCap": false,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[ready]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[ready]]",
+            "formula.refs": null,
+            "formula.isLink": true,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l3.md",
+          "values": {
+            "formula.eqLink": true,
+            "formula.eqStr": false,
+            "formula.eqRaw": true,
+            "formula.refContains": true,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[Ready.md]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[Ready.md]]",
+            "formula.refs": null,
+            "formula.isLink": true,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l4.md",
+          "values": {
+            "formula.eqLink": false,
+            "formula.eqStr": false,
+            "formula.eqRaw": false,
+            "formula.refContains": false,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[L/Target]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[L/Target]]",
+            "formula.refs": null,
+            "formula.isLink": true,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l5.md",
+          "values": {
+            "formula.eqLink": true,
+            "formula.eqStr": true,
+            "formula.eqRaw": false,
+            "formula.refContains": true,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[Ready]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "Ready",
+            "formula.refs": null,
+            "formula.isLink": false,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l6.md",
+          "values": {
+            "formula.eqLink": false,
+            "formula.eqStr": false,
+            "formula.eqRaw": false,
+            "formula.refContains": false,
+            "formula.refsStr": null,
+            "formula.refsLink": null,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[Missing Note]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[Missing Note]]",
+            "formula.refs": null,
+            "formula.isLink": true,
+            "note.labels": null
+          }
+        },
+        {
+          "path": "L/l7.md",
+          "values": {
+            "formula.eqLink": true,
+            "formula.eqStr": true,
+            "formula.eqRaw": true,
+            "formula.refContains": true,
+            "formula.refsStr": true,
+            "formula.refsLink": true,
+            "formula.labelsRed": null,
+            "formula.sWorld": null,
+            "formula.sWorldCap": null,
+            "formula.linkCase": true,
+            "formula.linkMd": true,
+            "formula.linkOf": "[[Ready]]",
+            "formula.linkPath": "[[L/Target]]",
+            "formula.rawRef": "[[Ready|Shown]]",
+            "formula.refs": [
+              "[[Ready|X]]"
+            ],
+            "formula.isLink": true,
+            "note.labels": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/link-eq-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "L/l1.md",
+        "L/l2.md",
+        "L/l3.md",
+        "L/l5.md",
+        "L/l7.md"
+      ]
+    },
+    {
+      "path": "Bases/in-folder.base",
+      "view": "Rows",
+      "columns": [
+        "formula.inF",
+        "formula.inFslash",
+        "formula.inSlashF",
+        "formula.inRoot",
+        "formula.inEmpty",
+        "formula.inFSub",
+        "formula.inLower",
+        "formula.inCafeNFC",
+        "formula.inCafeNFD",
+        "formula.inFile",
+        "formula.folder",
+        "formula.name",
+        "formula.ext"
+      ],
+      "status": "observed",
+      "paths": [
+        "Café/n.md",
+        "Cafés/m.md",
+        "F/Sub/y.md",
+        "F/x.md",
+        "Fx/z.md",
+        "Lower/q.md",
+        "Root.md"
+      ],
+      "rows": [
+        {
+          "path": "Café/n.md",
+          "values": {
+            "formula.inF": false,
+            "formula.inFslash": false,
+            "formula.inSlashF": false,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": true,
+            "formula.inCafeNFD": true,
+            "formula.inFile": false,
+            "formula.folder": "Café",
+            "formula.name": "n",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "Cafés/m.md",
+          "values": {
+            "formula.inF": false,
+            "formula.inFslash": false,
+            "formula.inSlashF": false,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "Cafés",
+            "formula.name": "m",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "F/Sub/y.md",
+          "values": {
+            "formula.inF": true,
+            "formula.inFslash": true,
+            "formula.inSlashF": true,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": true,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "F/Sub",
+            "formula.name": "y",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "F/x.md",
+          "values": {
+            "formula.inF": true,
+            "formula.inFslash": true,
+            "formula.inSlashF": true,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "F",
+            "formula.name": "x",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "Fx/z.md",
+          "values": {
+            "formula.inF": false,
+            "formula.inFslash": false,
+            "formula.inSlashF": false,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "Fx",
+            "formula.name": "z",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "Lower/q.md",
+          "values": {
+            "formula.inF": false,
+            "formula.inFslash": false,
+            "formula.inSlashF": false,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "Lower",
+            "formula.name": "q",
+            "formula.ext": "md"
+          }
+        },
+        {
+          "path": "Root.md",
+          "values": {
+            "formula.inF": false,
+            "formula.inFslash": false,
+            "formula.inSlashF": false,
+            "formula.inRoot": true,
+            "formula.inEmpty": true,
+            "formula.inFSub": false,
+            "formula.inLower": false,
+            "formula.inCafeNFC": false,
+            "formula.inCafeNFD": false,
+            "formula.inFile": false,
+            "formula.folder": "/",
+            "formula.name": "Root",
+            "formula.ext": "md"
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/errors.base",
+      "view": "Rows",
+      "columns": [
+        "formula.orShort",
+        "formula.andShort",
+        "formula.gt3",
+        "formula.notErr",
+        "formula.ifErr",
+        "formula.eqNull",
+        "formula.orErr",
+        "formula.negneg",
+        "formula.negTrue",
+        "formula.prec1",
+        "formula.prec2",
+        "formula.prec3",
+        "formula.prec4",
+        "formula.errEqErr"
+      ],
+      "status": "observed",
+      "paths": [
+        "E/e1.md",
+        "E/e2.md",
+        "E/e3.md"
+      ],
+      "rows": [
+        {
+          "path": "E/e1.md",
+          "values": {
+            "formula.orShort": true,
+            "formula.andShort": false,
+            "formula.gt3": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.notErr": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.ifErr": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.eqNull": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.orErr": {
+              "error": "Unable to parse \"invalid\" as a number."
+            },
+            "formula.negneg": {
+              "error": "Unable to negate invalid"
+            },
+            "formula.negTrue": {
+              "error": "Unable to negate true"
+            },
+            "formula.prec1": true,
+            "formula.prec2": true,
+            "formula.prec3": true,
+            "formula.prec4": false,
+            "formula.errEqErr": {
+              "error": "Unable to parse \"invalid\" as a number."
+            }
+          }
+        },
+        {
+          "path": "E/e2.md",
+          "values": {
+            "formula.orShort": true,
+            "formula.andShort": false,
+            "formula.gt3": true,
+            "formula.notErr": false,
+            "formula.ifErr": "t",
+            "formula.eqNull": false,
+            "formula.orErr": true,
+            "formula.negneg": 5,
+            "formula.negTrue": {
+              "error": "Unable to negate true"
+            },
+            "formula.prec1": true,
+            "formula.prec2": true,
+            "formula.prec3": true,
+            "formula.prec4": false,
+            "formula.errEqErr": true
+          }
+        },
+        {
+          "path": "E/e3.md",
+          "values": {
+            "formula.orShort": true,
+            "formula.andShort": false,
+            "formula.gt3": null,
+            "formula.notErr": null,
+            "formula.ifErr": "f",
+            "formula.eqNull": true,
+            "formula.orErr": true,
+            "formula.negneg": null,
+            "formula.negTrue": {
+              "error": "Unable to negate true"
+            },
+            "formula.prec1": false,
+            "formula.prec2": true,
+            "formula.prec3": true,
+            "formula.prec4": false,
+            "formula.errEqErr": true
+          }
+        }
+      ]
+    },
+    {
+      "path": "Bases/err-not-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "E/e2.md",
+        "E/e3.md"
+      ]
+    },
+    {
+      "path": "Bases/err-neq-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "E/e2.md",
+        "E/e3.md"
+      ]
+    },
+    {
+      "path": "Bases/err-bare-filter.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "E/e2.md"
+      ]
+    },
+    {
+      "path": "Bases/key-case.base",
+      "view": "Rows",
+      "columns": [
+        "formula.lower",
+        "formula.upper",
+        "formula.bare"
+      ],
+      "status": "observed",
+      "paths": [
+        "K/k1.md",
+        "K/k2.md"
+      ],
+      "rows": [
+        {
+          "path": "K/k1.md",
+          "values": {
+            "formula.lower": "done",
+            "formula.upper": "done",
+            "formula.bare": "done"
+          }
+        },
+        {
+          "path": "K/k2.md",
+          "values": {
+            "formula.lower": "open",
+            "formula.upper": "open",
+            "formula.bare": "open"
+          }
+        }
+      ]
+    }
+  ],
+  "timeZone": "Europe/Paris",
+  "corpusDigest": "519dccf7c8ac4f608a16b6c077c22bbf727f2ed657ed15766792f39ba2847b71",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

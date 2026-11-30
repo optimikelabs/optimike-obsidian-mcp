@@ -1,5 +1,5 @@
 {
-  "clock": "2026-11-29T22:53:54.014Z",
+  "clock": "2026-11-30T00:07:53.641Z",
   "schemaVersion": 2,
   "status": "captured",
   "obsidianVersion": "1.15.1",
@@ -349,6 +349,10 @@
         "formula.stringAny",
         "formula.empty",
         "formula.listEmpty",
+        "formula.nullAny",
+        "formula.filterError",
+        "formula.filterNull",
+        "formula.conversionError",
         "formula.literal",
         "formula.date",
         "formula.fileLink",
@@ -382,6 +386,16 @@
               "error": "Cannot find function \"isEmpty\" on type Boolean"
             },
             "formula.listEmpty": false,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
             "formula.literal": [
               5,
               7
@@ -402,6 +416,16 @@
             "formula.stringAny": true,
             "formula.empty": true,
             "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
             "formula.literal": [
               5,
               7
@@ -422,6 +446,16 @@
             "formula.stringAny": true,
             "formula.empty": true,
             "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
             "formula.literal": [
               5,
               7
@@ -442,6 +476,16 @@
             "formula.stringAny": true,
             "formula.empty": true,
             "formula.listEmpty": true,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
             "formula.literal": [
               5,
               7
@@ -464,6 +508,16 @@
             "formula.stringAny": true,
             "formula.empty": true,
             "formula.listEmpty": false,
+            "formula.nullAny": null,
+            "formula.filterError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
+            "formula.filterNull": [
+              3
+            ],
+            "formula.conversionError": {
+              "error": "Unable to parse \"oops\" as a number."
+            },
             "formula.literal": [
               5,
               7
@@ -483,7 +537,9 @@
       "columns": [
         "formula.today",
         "formula.nowDay",
-        "formula.after"
+        "formula.after",
+        "formula.equalToMidnight",
+        "formula.todayType"
       ],
       "status": "observed",
       "paths": [
@@ -494,10 +550,12 @@
           "path": "Ready.md",
           "values": {
             "formula.today": {
-              "date": "2026-11-29T00:00:00.000Z"
+              "date": "2026-11-30T00:00:00.000Z"
             },
-            "formula.nowDay": "2026-11-29",
-            "formula.after": true
+            "formula.nowDay": "2026-11-30",
+            "formula.after": true,
+            "formula.equalToMidnight": true,
+            "formula.todayType": true
           }
         }
       ]
@@ -601,7 +659,8 @@
       ]
     }
   ],
-  "corpusDigest": "fb16780802ca6b59fdeb56c524aa4271a9d8ddc39f2ef2146bdafadcb4ffb766",
+  "timeZone": "UTC",
+  "corpusDigest": "ac7c9976bdc271c3ba011229afca99e3ae96655fd08e4024ba90c004f21ecf2c",
   "filesystem": "ext4",
   "artifact": {
     "platform": "linux-x64",

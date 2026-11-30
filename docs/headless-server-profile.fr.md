@@ -451,7 +451,8 @@ en vigueur. Annuler une création rétablit l’absence du chemin et exige
 ### Lecture et édition des Bases
 
 Indiquez le nom d’une table dans `view` pour appliquer ses filtres, formules et
-tris aux notes Markdown en cache. Le filtre global et celui de la vue
+tris aux fichiers visibles du coffre. Les propriétés de note viennent du cache
+Markdown. Le filtre global et celui de la vue
 s’appliquent ensemble. Les expressions acceptent les propriétés YAML,
 `file.path`, `file.folder`, `file.name`, `file.ext`, `file.mtime`, les
 groupes booléens, `!`, `==`, `!=`, `>`, `>=`, `&&`, `||`,

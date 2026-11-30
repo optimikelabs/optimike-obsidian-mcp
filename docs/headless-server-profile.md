@@ -436,7 +436,8 @@ date policy applied. Undoing a creation restores path absence and requires
 ### Base queries and edits
 
 Pass `view` with the name of a table to evaluate its saved filters, formulas
-and sort over cached Markdown notes. The global filter and the view filter both
+and sort over visible vault files. Note properties come from the Markdown cache.
+The global filter and the view filter both
 apply. Supported expressions include YAML properties, `file.path`, `file.folder`,
 `file.name`, `file.ext`, `file.mtime`, Boolean groups, `!`, `==`, `!=`,
 `>`, `>=`, `&&`, `||`, `contains`, `link`, `file.inFolder` and

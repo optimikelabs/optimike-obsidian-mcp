@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { files } from "./corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { basePhase3Probe } from "./base-phase3-probe.mjs";
+import { cvProbe as reviewBases } from "./review-bases-probe.mjs";
+import { cvProbe as reviewBases2 } from "./review-bases2-probe.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { compare, projectReferences, validateCapture, verifyExceptions } from "./replay.mjs";
@@ -231,4 +233,28 @@ test("the Desktop mixed sort changes the order of the same rows when the populat
   const full = original.bases.find(view => view.path === "Bases/sort-types.base").rows.filter(row => paths.has(row.path));
   assert.equal(subset.length, 2);
   assert.deepEqual(full, subset.toReversed());
+});
+
+test("native review captures match their corpus and record both timezones", () => {
+  for (const [name, corpus] of [["review-bases", reviewBases], ["review-bases2", reviewBases2]]) {
+    const load = suffix => JSON.parse(readFileSync(new URL("./fixtures/" + name + "-1.15.1" + suffix + ".json", import.meta.url), "utf8"));
+    const utc = load("");
+    const paris = load(".paris");
+    validateCapture(utc, corpus);
+    validateCapture(paris, corpus);
+    assert.equal(utc.timeZone, "UTC");
+    assert.equal(paris.timeZone, "Europe/Paris");
+    const project = capture => capture.bases.find(view => /^Bases\/date/u.test(view.path)).rows[0].values["note.d"];
+    assert.notDeepEqual(project(utc), project(paris));
+  }
+});
+
+test("the named query comparison detects omitted attachments", () => {
+  const review = JSON.parse(readFileSync(new URL("./fixtures/review-bases2-1.15.1.json", import.meta.url), "utf8"));
+  const view = review.bases.find(item => item.path === "Bases/attachments.base");
+  const missing = compare({ ...review, files: [], notes: {}, bases: [view] }, {
+    inventory: [], notes: {}, hasLinks: true, hasSelector: true,
+    queries: [{ query: { status: "selected", paths: ["Att/a.md"], rows: view.rows.slice(0, 1) } }],
+  });
+  assert.deepEqual(missing.mismatches.map(m => m.surface), ["local-bases-query", "local-bases-values"]);
 });

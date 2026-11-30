@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { baseTypeCases } from "./base-types.mjs";
 import { bases, corpusDigest, corpusId, files } from "../corpus.mjs";
 
 export const defaultCorpus = { bases, corpusDigest, corpusId, files };
@@ -38,7 +39,7 @@ function grammar(seed, version) {
     }, sort: [{ property: "formula.score", direction: pick(["ASC", "DESC"]) },
       { property: "file.name", direction: "ASC" }], columns: ["formula.score", "formula.copy", "formula.when"] },
   ] : [];
-  const phase3 = version >= 4 ? [
+  const phase3 = version >= 5 ? [
     view("membership", "and", [
       'file.inFolder("Generated")',
       'file.hasLink("Ready") && file.hasProperty("rank") && file.hasTag(' + JSON.stringify(marker) + ')',
@@ -53,6 +54,7 @@ function grammar(seed, version) {
     }, columns: ["formula.kept", "formula.any", "formula.empty", "formula.day", "formula.current", "formula.target"] },
     { ...view("embedded", "and", ['file.inFolder("Generated")', "file.name == this.selection"]), host: "Host.md" },
   ] : [];
+  const typed = version >= 4 ? baseTypeCases(pick) : { notes: [], bases: [] };
   return {
     notes: [
       { path: "Subject.md", properties: [
@@ -101,12 +103,13 @@ function grammar(seed, version) {
           'ref: "[[Ready]]"',
           "when: 2026-02-0" + (index + 1) + "T01:00:00Z",
         ],
-        blocks: ["# Generated row", ...(version >= 4 ? ["#" + pick(["red", "blue", "green"])] : [])],
+        blocks: ["# Generated row", ...(version >= 5 ? ["#" + pick(["red", "blue", "green"])] : [])],
       })) : []),
-      ...(version >= 4 ? [{
+      ...(version >= 5 ? [{
         path: "Host.md", properties: ["selection: Row " + pick([1, 2, 3, 4])],
         blocks: ["![[Bases/embedded.base]]"],
       }] : []),
+      ...typed.notes,
     ],
     bases: [
       view("and", "and", ['file.ext == "md"', 'file.inFolder("Group")']),
@@ -119,13 +122,14 @@ function grammar(seed, version) {
       view("context", "and", ['file.path == this.file.path']),
       ...expressions,
       ...phase3,
+      ...typed.bases,
     ],
   };
 }
 
 export function materialize(spec) {
   if (!spec || !Number.isInteger(spec.seed) || spec.seed < 0 || spec.seed > 0xffffffff ||
-      (spec.version !== undefined && ![2, 3, 4].includes(spec.version)) ||
+      (spec.version !== undefined && ![2, 3, 4, 5].includes(spec.version)) ||
       Object.keys(spec).some((key) => key !== "seed" && key !== "omit" && key !== "version")) {
     throw new Error("Expected a generated corpus specification with an unsigned 32-bit seed");
   }
@@ -147,29 +151,33 @@ export function materialize(spec) {
   const dropped = new Set(omit);
   const kept = (path, type, values) => values.filter((_, i) => !dropped.has(path + ":" + type + ":" + i));
   const files = { "Ready.md": "# Readiness target\n", "Probe.md": "[[Ready]]\n" };
-  for (const { path, properties = [], blocks = [], eol = "\n", bom = "", empty = false } of notes) {
+  for (const { path, properties = [], blocks = [], eol = "\n", bom = "", empty = false, raw } of notes) {
     if (dropped.has(path)) continue;
     const yaml = kept(path, "yaml", properties);
     const body = kept(path, "body", blocks).join("\n\n");
-    files[path] = empty ? "" : bom +
-      ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol);
+    files[path] = raw ?? (empty ? "" : bom +
+      ((yaml.length ? "---\n" + yaml.join("\n") + "\n---\n\n" : "") + body + "\n").replaceAll("\n", eol));
   }
   const views = [];
-  for (const { path, type, clauses, formulas, columns, sort, host } of bases) {
+  for (const { path, type, clauses, formulas, columns, sort, host, not } of bases) {
     if (dropped.has(path)) continue;
-    const filters = kept(path, "clause", clauses);
+    const selected = kept(path, "clause", clauses);
+    const filters = not ? [...selected, { not: [not] }] : selected;
     const text = filters.length ? "filters:\n  " + type + ":\n" +
-      filters.map((filter) => "    - '" + filter.replaceAll("'", "''") + "'\n").join("") : "";
+      filters.map((filter) => typeof filter === "string"
+        ? "    - '" + filter.replaceAll("'", "''") + "'\n"
+        : "    - " + JSON.stringify(filter) + "\n").join("") : "";
     files[path] = text + (formulas ? "formulas: " + JSON.stringify(formulas) + "\n" : "") +
       "views:\n  - type: table\n    name: Rows\n" +
       (sort ? "    sort: " + JSON.stringify(sort) + "\n" : "") +
-      (columns ? "    order: " + JSON.stringify(columns) + "\n" : "");
-    views.push({ path, view: "Rows", ...(columns && { columns }), ...(sort && { ordered: true }), ...(host && { host }) });
+      (columns?.length ? "    order: " + JSON.stringify(columns) + "\n" : "");
+    views.push({ path, view: "Rows", ...(columns?.length && { columns }), ...(sort && { ordered: true }), ...(host && { host }) });
   }
+  const mtimes = version >= 4 ? Object.fromEntries(Object.keys(files).map(path => [path, 1_770_076_800])) : undefined;
   return {
     corpusId: "fuzz-v" + version + "-" + spec.seed,
-    corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views })).digest("hex"),
-    files, bases: views, groups, ...(version >= 3 && { utc: true }), ...(version >= 4 && { observeClock: true }),
+    corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases: views, ...(mtimes && { mtimes }) })).digest("hex"),
+    files, bases: views, groups, ...(version >= 3 && { utc: true }), ...(mtimes && { mtimes }), ...(version >= 5 && { observeClock: true }),
   };
 }
 

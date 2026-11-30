@@ -12,6 +12,8 @@ import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { basePhase3Probe } from "./base-phase3-probe.mjs";
+import { cvProbe as reviewBases } from "./review-bases-probe.mjs";
+import { cvProbe as reviewBases2 } from "./review-bases2-probe.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
@@ -77,14 +79,17 @@ async function main() {
     throw new Error("Capture requires unprivileged x86-64 Linux with bubblewrap and Xvfb");
   }
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
-    "base-phase3-probe": { type: "boolean" }, "base-expressions-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    timezone: { type: "string" }, out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
+    "base-phase3-probe": { type: "boolean" }, "review-bases": { type: "boolean" }, "review-bases2": { type: "boolean" },
+    "base-expressions-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
+  if (values.timezone && !["UTC", "Europe/Paris"].includes(values.timezone)) throw new Error("Unsupported oracle timezone");
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  if ([values["rename-probe"], values["path-spaces-probe"], values["base-expressions-probe"], values["base-phase3-probe"], values.input].filter(Boolean).length > 1) {
+  if ([values["rename-probe"], values["path-spaces-probe"], values["base-expressions-probe"], values["base-phase3-probe"], values["review-bases"], values["review-bases2"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
   const corpus = values["base-phase3-probe"] ? basePhase3Probe
+    : values["review-bases"] ? reviewBases : values["review-bases2"] ? reviewBases2
     : values["base-expressions-probe"] ? baseExpressionsProbe
     : values["path-spaces-probe"] ? pathSpacesProbe
     : values["rename-probe"] ? renameProbe : await loadCorpus(values.input);
@@ -109,7 +114,7 @@ async function main() {
   } else {
     args.push("--symlink", "/run/system-bin/xkbcomp", "/usr/bin/xkbcomp");
   }
-  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system");
+  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system", values.timezone ?? "UTC");
   const abort = new AbortController();
   const cancel = () => abort.abort();
   process.once("SIGINT", cancel);
@@ -125,6 +130,7 @@ async function main() {
     if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpus.corpusId) {
       throw new Error("Desktop capture missing or observed an unexpected version");
     }
+    if (values.timezone) capture.timeZone = values.timezone;
     capture.corpusDigest = corpus.corpusDigest;
     capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {
       env: clean, encoding: "utf8",
@@ -201,9 +207,9 @@ async function bootstrap(child) {
   throw new Error("Could not load the capture plugin in the synthetic vault");
 }
 
-async function runDesktop(portable) {
+async function runDesktop(portable, timeZone) {
   const env = {
-    ...clean, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
+    ...clean, TZ: timeZone, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
     XDG_CONFIG_HOME: "/work/profile", XDG_CACHE_HOME: "/work/cache", XDG_DATA_HOME: "/work/data",
   };
   const xvfb = portable ? "/display/usr/bin/Xvfb" : "/run/system-bin/Xvfb";
@@ -250,7 +256,7 @@ async function runDesktop(portable) {
 }
 
 try {
-  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable");
+  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable", process.argv[4] ?? "UTC");
   else await main();
 } catch (error) {
   console.error(error.message);

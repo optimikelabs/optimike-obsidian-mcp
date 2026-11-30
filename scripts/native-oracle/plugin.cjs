@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { Plugin, BasesView, MarkdownRenderer, Component, apiVersion, getAllTags, NumberValue, BooleanValue, StringValue, NullValue, ListValue } = require("obsidian");
+const { Plugin, BasesView, MarkdownRenderer, Component, apiVersion, getAllTags, NumberValue, BooleanValue, StringValue, NullValue, ListValue, ObjectValue } = require("obsidian");
 
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
@@ -12,6 +12,7 @@ function observeValue(value) {
   if (value instanceof NumberValue) return Number(value.toString());
   if (value instanceof BooleanValue) return value.isTruthy();
   if (value instanceof ListValue) return Array.from({ length: value.length() }, (_, i) => observeValue(value.get(i)));
+  if (value instanceof ObjectValue) return JSON.parse(value.toString());
   if (value instanceof StringValue) return value.toString();
   if (value.date instanceof Date) return { date: value.date.toISOString() };
   const text = value.toString();

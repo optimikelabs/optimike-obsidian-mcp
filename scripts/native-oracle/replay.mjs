@@ -11,6 +11,8 @@ import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, loadCorpus } from "./fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
 import { basePhase3Probe } from "./base-phase3-probe.mjs";
+import { cvProbe as reviewBases } from "./review-bases-probe.mjs";
+import { cvProbe as reviewBases2 } from "./review-bases2-probe.mjs";
 import { baseExpressionsProbe } from "./base-expressions-probe.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -267,6 +269,7 @@ export function validateCapture(capture, { corpusId, corpusDigest, bases, files,
   assert.equal(capture.corpusDigest, corpusDigest);
   assert.equal(capture.obsidianVersion, pinnedVersion);
   if (observeClock) assert.equal(new Date(capture.clock).toISOString(), capture.clock);
+  if (capture.timeZone !== undefined) assert.ok(["UTC", "Europe/Paris"].includes(capture.timeZone));
   assert.equal(capture.artifact?.sha256, pinnedDigest);
   assert.match(capture.filesystem, /^[a-z0-9]+$/u);
   // This corpus includes an NFD spelling and a path with a non-breaking space.
@@ -357,7 +360,7 @@ export function compare(native, headless) {
       unavailable.push({ surface: "native-bases", scope, reason: view.reason });
       continue;
     }
-    const nativeRows = sorted(view.paths.filter(markdown));
+
     for (const [key, surface, severity] of [
       ["query", "local-bases-query", "medium"],
       ["selection", "base-row-selector", "high"],
@@ -367,9 +370,10 @@ export function compare(native, headless) {
       if (actual.status === "refused") {
         refusals.push({ surface, scope, reason: actual.reason, ...(actual.feature && { feature: actual.feature }) });
       } else {
-        inspect(surface, scope, severity, nativeRows, actual.paths);
+        const paths = key === "query" ? view.paths : view.paths.filter(markdown);
+        inspect(surface, scope, severity, sorted(paths), actual.paths);
         if (key === "query" && view.columns) {
-          inspect("local-bases-values", scope, severity, view.rows.filter(row => markdown(row.path)), actual.rows);
+          inspect("local-bases-values", scope, severity, view.rows, actual.rows);
         }
       }
     }
@@ -410,6 +414,7 @@ async function replay() {
     input: { type: "string" },
     "path-spaces-probe": { type: "boolean" },
     "base-phase3-probe": { type: "boolean" },
+    "review-bases": { type: "boolean" }, "review-bases2": { type: "boolean" },
     "base-expressions-probe": { type: "boolean" },
     selector: { type: "string" },
     "selector-dist": { type: "string" },
@@ -446,10 +451,11 @@ async function replay() {
 
 export async function runReplay(values) {
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
-  if ([values["base-expressions-probe"], values["path-spaces-probe"], values["base-phase3-probe"], values.input].filter(Boolean).length > 1) {
+  if ([values["base-expressions-probe"], values["path-spaces-probe"], values["base-phase3-probe"], values["review-bases"], values["review-bases2"], values.input].filter(Boolean).length > 1) {
     throw new Error("Choose one corpus");
   }
   const corpus = values["base-phase3-probe"] ? basePhase3Probe
+    : values["review-bases"] ? reviewBases : values["review-bases2"] ? reviewBases2
     : values["base-expressions-probe"] ? baseExpressionsProbe
     : values["path-spaces-probe"] ? pathSpacesProbe : await loadCorpus(values.input);
   const native = JSON.parse(await readFile(values.capture, "utf8"));
@@ -481,7 +487,7 @@ export async function runReplay(values) {
         TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"), MCP_LOG_LEVEL: "error",
         OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
         OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
-        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: corpus.mtimes || corpus.utc ? "UTC" : "America/Los_Angeles",
+        OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: native.timeZone ?? (corpus.mtimes || corpus.utc ? "UTC" : "America/Los_Angeles"),
       },
     });
     if (child.status !== 0) {
