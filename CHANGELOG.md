@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.23.3] - 2026-11-30
+
+Updating from 3.23.2 only requires updating the MCP server. The Windows bundle ships the same Atomic Write Bridge 0.10.1, Bases Bridge 1.3.2 and Operon Bridge 0.9.9 files byte for byte. No Bridge reinstall is needed. See the [English](docs/releases/3.23.3.md) and [French](docs/releases/3.23.3.fr.md) release notes.
+
 ### Fixed
 
-- `obsidian_runtime_status` reports a slow capability probe as `degraded` with reason `probe_slow` and both `available: false` and `authorized: false`. The new reason replaces `local_rest_probe_timed_out`, `bridge_probe_timed_out`, and `semantic_probe_timed_out`. Read the reason and flags together. Known write restrictions keep their `blocked` state. During `semantic_index_loading`, search remains usable with a previously validated persisted index and a buildable query provider. (PR #286)
-- The capability manifest now requires `ok: true` in the live Operon Bridge status before reporting live `operon-read` as ready. (PR #286)
+- A capability check that runs out of time now reports `degraded` with reason `probe_slow` in `obsidian_runtime_status`. The check is inconclusive, so `available` and `authorized` are both `false`. Run the check again for a fresh result. A known write restriction stays `blocked`. `probe_slow` replaces `local_rest_probe_timed_out`, `bridge_probe_timed_out` and `semantic_probe_timed_out`. (PR #286)
+- The capability manifest reports live `operon-read` as ready only if the live Operon Bridge status includes `ok: true`. (PR #286)
+- During `semantic_index_loading`, semantic search stays available when the saved index has already been validated and the query embedding provider can be built. The query can wait for the ongoing load. (PR #286)
 
 ## [3.23.2] - 2026-11-30
 
