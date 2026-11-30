@@ -11,7 +11,7 @@ import {
 import { extractInlineTags } from "../../../services/markdownTags.js";
 import {
   type FrontmatterReadSignal,
-  readContentFrontmatter,
+  parseContentFrontmatter,
   resolveReadFrontmatter,
 } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
@@ -201,7 +201,7 @@ export const processObsidianReadNote = async (
     if (needsFormattedStat && config.obsidianHeadlessNoteStatProvenance && !observation) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Could not verify note statistics on disk.", context);
     }
-    const noteJson = buildNoteJsonFromCache(matchedPath, observation ?? cacheEntry, Boolean(observation));
+    const noteJson = buildNoteJsonFromCache(matchedPath, observation ?? cacheEntry);
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",
@@ -218,7 +218,8 @@ export const processObsidianReadNote = async (
     if (observation && formattedStat) {
       const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
       const creation = await readManagedFilesystemCreationDate(
-        config.obsidianVaultPath, matchedPath, noteJson.content, noteJson.frontmatter,
+        config.obsidianVaultPath, matchedPath, noteJson.content,
+        parseContentFrontmatter(noteJson.content, true) ?? {},
       );
       formattedStat.createdTime = creation.status === "recorded"
         ? formatTimestamp(creation.epochMs, context) : "N/A";
@@ -525,10 +526,8 @@ function buildNoteJsonFromCache(
     mtime: number;
     size: number;
   },
-  filesystem: boolean,
 ): NoteJson {
-  const parsed = filesystem ? readContentFrontmatter(entry.content, true) : extractFrontmatter(entry.content);
-  const frontmatter = parsed.frontmatter ?? {};
+  const { frontmatter, body } = extractFrontmatter(entry.content);
   return {
     content: entry.content,
     frontmatter,
@@ -538,7 +537,7 @@ function buildNoteJsonFromCache(
       mtime: entry.mtime,
       size: entry.size,
     },
-    tags: extractTags(frontmatter, parsed.body),
+    tags: extractTags(frontmatter, body),
   };
 }
 

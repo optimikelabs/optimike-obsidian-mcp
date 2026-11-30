@@ -9,18 +9,13 @@ export interface FrontmatterReadSignal {
 const OPENING_FENCE = /^\uFEFF?---\r?\n/u;
 const CLOSING_FENCE = /^---[ \t]*\r?$/mu;
 
-export function readContentFrontmatter(content: string, filesystem = false): {
-  frontmatter: NoteJson["frontmatter"] | undefined;
-  body: string;
-} {
+export function parseContentFrontmatter(content: string, filesystem = false): NoteJson["frontmatter"] | undefined {
   const opening = OPENING_FENCE.exec(content);
-  if (!opening) return { frontmatter: {}, body: content };
+  if (!opening) return {};
 
   const afterOpening = content.slice(opening[0].length);
   const closing = CLOSING_FENCE.exec(afterOpening);
-  if (!closing) return { frontmatter: undefined, body: content };
-  const body = afterOpening.slice(closing.index + closing[0].length).replace(/^\n/u, "");
-  const invalid = { frontmatter: undefined, body };
+  if (!closing) return undefined;
 
   try {
     const document = parseDocument(afterOpening.slice(0, closing.index), {
@@ -29,23 +24,19 @@ export function readContentFrontmatter(content: string, filesystem = false): {
       logLevel: "error",
       resolveKnownTags: false,
     });
-    if (document.errors.length || document.warnings.length) return invalid;
-    if (document.contents === null) return { frontmatter: {}, body };
-    if (!isMap(document.contents)) return invalid;
+    if (document.errors.length || document.warnings.length) return undefined;
+    if (document.contents === null) return {};
+    if (!isMap(document.contents)) return undefined;
 
     // Compare in the same JSON representation as REST. This also rejects cycles.
     const frontmatter = JSON.parse(JSON.stringify(document.toJS({ maxAliasCount: 100 })));
     // Local REST strips Obsidian's reserved position property from its response.
     if (filesystem) delete frontmatter[""];
     else delete frontmatter.position;
-    return { frontmatter, body };
+    return frontmatter;
   } catch {
-    return invalid;
+    return undefined;
   }
-}
-
-function parseContentFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
-  return readContentFrontmatter(content).frontmatter;
 }
 
 /** Reconcile the two sources in a single Local REST note response, for reads only. */
