@@ -36,7 +36,6 @@ function readDbCounts() {
       dbSizeBytes: 0,
       dbFileCount: 0,
       dbTaskCacheFileCount: 0,
-      dbSemanticVectorCount: 0,
     };
   }
 
@@ -61,7 +60,6 @@ function readDbCounts() {
       dbSizeBytes: stats.size,
       dbFileCount: readCount("file_cache"),
       dbTaskCacheFileCount: readCount("task_file_cache"),
-      dbSemanticVectorCount: readCount("semantic_vectors"),
     };
   } finally {
     db.close();
@@ -648,6 +646,7 @@ export async function collectRuntimeStatus(
         building: false,
       }),
       ...sharedDb,
+      dbSemanticVectorCount: semanticCache?.getPersistedVectorCount() ?? 0,
       integrity,
     },
     semanticCache: semanticCache

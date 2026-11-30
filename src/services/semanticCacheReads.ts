@@ -1,13 +1,49 @@
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
+import type { SmartBlockIndex } from "./smartEnvV3.js";
 import type { SmartVec } from "./smartEnv.js";
 
 export const SEMANTIC_WORKER_TIMEOUT_MS = 30_000;
 
 const SLICE_BUDGET_MS = 8;
+
+export function semanticCacheDbPath(sharedDbPath: string): string {
+  const dedicated = path.resolve(sharedDbPath) + ".semantic.sqlite";
+  const entry = lstatSync(dedicated, { throwIfNoEntry: false });
+  const shared = lstatSync(sharedDbPath, { throwIfNoEntry: false });
+  if (
+    (entry && (!entry.isFile() || entry.nlink !== 1)) ||
+    (shared?.isSymbolicLink() &&
+      (!existsSync(sharedDbPath) ||
+        (entry && realpathSync(sharedDbPath) === realpathSync(dedicated))))
+  ) {
+    throw new McpError(
+      BaseErrorCode.CONFIGURATION_ERROR,
+      "The semantic cache database must be a separate regular file.",
+    );
+  }
+  return dedicated;
+}
+
+export function semanticSqliteError(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    "errcode" in error &&
+    typeof error.errcode === "number" &&
+    [5, 6].includes(error.errcode & 255)
+  ) {
+    return new McpError(
+      BaseErrorCode.TIMEOUT,
+      "The SQLite lock for the semantic cache did not clear.",
+    );
+  }
+  return error;
+}
 
 export const VECTOR_CACHE_ENCODING = "float64le-base64-v1";
 
@@ -36,33 +72,77 @@ export type SemanticSourceRead = {
   readiness: SemanticReadiness;
 };
 
+export type SemanticSectionSnapshot = Omit<SmartBlockIndex, "fingerprint"> & {
+  sourceSignature: string;
+  refreshedAt: number;
+};
+
 type CacheInputs = { dbPath: string; smartEnvDir: string; signature: string };
-type ReadInputs = {
+type WriteInputs = CacheInputs & {
+  generation: number;
+  generationState: Int32Array;
+  walLimit: number;
+};
+export type NoteCacheReceipt = {
+  sourceSignature: string;
+  sourceFileCount: number;
+  vectorCount: number;
+  dominantModel?: string;
+  dominantDim?: number;
+  refreshedAt: number;
+};
+type WorkerInputs = {
+  migrateCache: {
+    dbPath: string;
+    legacyDbPath: string;
+    smartEnvDir: string;
+    walLimit: number;
+  };
   source: { smartEnvDir: string };
   cacheSnapshot: CacheInputs;
   cacheReadiness: CacheInputs;
+  sectionSource: { smartEnvDir: string; includeNotes: boolean };
+  sectionCache: CacheInputs;
+  persistNotes: WriteInputs & { items: PackedVector[]; fileCount: number };
+  persistSections: WriteInputs &
+    Pick<
+      SmartBlockIndex,
+      "model" | "fingerprint" | "dimensions" | "refs" | "tagsByNote"
+    >;
 };
-type ReadOutputs = {
+type WorkerOutputs = {
+  migrateCache: boolean;
   source: SemanticSourceRead;
   cacheSnapshot: {
     manifest: SemanticManifestRow;
     items: PackedVector[];
   } | null;
   cacheReadiness: SemanticReadiness | null;
+  sectionSource: { notes: PackedVector[]; blocks?: SmartBlockIndex } | null;
+  sectionCache: SemanticSectionSnapshot | null;
+  persistNotes: { receipt: NoteCacheReceipt; items: PackedVector[] } | null;
+  persistSections: number | null;
 };
-export type SemanticReadJob = {
-  [K in keyof ReadInputs]: { kind: K } & ReadInputs[K];
-}[keyof ReadInputs];
+export type SemanticWorkerJob = {
+  [K in keyof WorkerInputs]: { kind: K; deadlineAt: number } & WorkerInputs[K];
+}[keyof WorkerInputs];
 
-export function readInSemanticWorker<K extends keyof ReadInputs>(
+export function runSemanticWorker<K extends keyof WorkerInputs>(
   kind: K,
-  input: ReadInputs[K],
-): Promise<ReadOutputs[K]> {
+  input: WorkerInputs[K],
+  transferList: ArrayBuffer[] = [],
+  timeoutMs = SEMANTIC_WORKER_TIMEOUT_MS,
+): Promise<WorkerOutputs[K]> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(
       new URL("./semanticCacheReadWorker.js", import.meta.url),
       {
-        workerData: { kind, ...input },
+        workerData: {
+          kind,
+          ...input,
+          deadlineAt: Date.now() + timeoutMs,
+        },
+        transferList,
         execArgv: [],
       },
     );
@@ -71,24 +151,40 @@ export function readInSemanticWorker<K extends keyof ReadInputs>(
       // coalesced requests or process shutdown waiting for the worker.
       worker.unref();
       void worker.terminate().catch(() => undefined);
-      reject(new McpError(
-        BaseErrorCode.TIMEOUT,
-        "Semantic worker did not finish within 30 seconds.",
-      ));
-    }, SEMANTIC_WORKER_TIMEOUT_MS);
-    worker.once("message", (result: ReadOutputs[K]) => {
+      reject(
+        new McpError(
+          BaseErrorCode.TIMEOUT,
+          `Semantic worker did not finish within ${timeoutMs / 1000} seconds.`,
+        ),
+      );
+    }, timeoutMs);
+    worker.once("message", (result: WorkerOutputs[K]) => {
       clearTimeout(timeout);
       resolve(result);
     });
     worker.once("error", (error) => {
       clearTimeout(timeout);
-      reject(error);
+      reject(semanticSqliteError(error));
     });
     worker.once("exit", (code) => {
       clearTimeout(timeout);
-      reject(new Error(`Semantic worker exited without a result (code ${code})`));
+      reject(
+        new Error(`Semantic worker exited without a result (code ${code})`),
+      );
     });
   });
+}
+
+export function transferableVectorBuffers(
+  items: readonly PackedVector[],
+): ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>();
+  for (const { vec } of items) {
+    if (vec instanceof Float64Array && vec.buffer instanceof ArrayBuffer) {
+      buffers.add(vec.buffer);
+    }
+  }
+  return [...buffers];
 }
 
 export function readSemanticManifest(
