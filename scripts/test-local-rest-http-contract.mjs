@@ -137,6 +137,12 @@ for (const [status, code] of [[400,'VALIDATION_ERROR'],[401,'UNAUTHORIZED'],[403
 }
 test('status timeout remains a failure rather than a synthetic ready state', async () => {
   delayStatus = true;
-  try { await assert.rejects(() => api.checkStatus(context, 10), e => e.code === BaseErrorCode.SERVICE_UNAVAILABLE); }
-  finally { delayStatus = false; }
+  try {
+    await assert.rejects(() => api.checkStatus(context, 10), {
+      name: 'McpError',
+      code: BaseErrorCode.TIMEOUT,
+    });
+  } finally {
+    delayStatus = false;
+  }
 });
