@@ -1,0 +1,96 @@
+name: Track native oracle versions
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      obsidian:
+        description: 'Obsidian release override (X.Y.Z)'
+        type: string
+      operon:
+        description: 'Operon release override (X.Y.Z)'
+        type: string
+      force:
+        description: 'Capture even if the approved versions have not changed'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-oracle-version-tracking
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.release.outputs.changed }}
+      obsidian: ${{ steps.release.outputs.obsidian }}
+      operon: ${{ steps.release.outputs.operon }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compare official releases with the reviewed versions
+        id: release
+        env:
+          OBSIDIAN_OVERRIDE: ${{ inputs.obsidian }}
+          OPERON_OVERRIDE: ${{ inputs.operon }}
+          FORCE_ORACLE_CAPTURE: ${{ inputs.force }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { discoverVersions } from "./scripts/native-oracle/version-tracker.mjs";
+          const approved = JSON.parse(readFileSync("src/services/nativeOracleVersions.json", "utf8"));
+          const latest = discoverVersions();
+          const obsidian = process.env.OBSIDIAN_OVERRIDE || latest.obsidian;
+          const operon = process.env.OPERON_OVERRIDE || latest.operon;
+          if (![obsidian, operon].every(value => /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value))) throw new Error("Use exact release versions");
+          const changed = process.env.FORCE_ORACLE_CAPTURE === "true" || obsidian !== approved.obsidian || operon !== approved.operon;
+          appendFileSync(process.env.GITHUB_OUTPUT, "changed=" + changed + "\nobsidian=" + obsidian + "\noperon=" + operon + "\n");
+          JS
+  capture:
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
+    # Dedicated Linux Actions runner inside WSL2 on ext4 with no real vault.
+    runs-on: [self-hosted, linux, x64, oracle-wsl-ext4]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the repository's Bases Bridge
+        run: |
+          npm --prefix plugins/obsidian-bases-bridge ci
+          npm --prefix plugins/obsidian-bases-bridge run check
+      - name: Capture and compare the synthetic corpus
+        env:
+          OBSIDIAN_RELEASE: ${{ needs.detect.outputs.obsidian }}
+          OPERON_RELEASE: ${{ needs.detect.outputs.operon }}
+        run: |
+          work="$(mktemp -d /tmp/native-oracle-tracker.XXXXXXXX)"
+          report=${RUNNER_TEMP}/oracle-version-report
+          finish() {
+            mkdir -p "$report"
+            find "$work/capture" -maxdepth 1 -name '*.json' -exec cp -t "$report" -- {} + 2>/dev/null || true
+            rm -rf -- "$work"
+          }
+          trap finish EXIT
+          mkdir "$work/bridge"
+          cp plugins/obsidian-bases-bridge/manifest.json "$work/bridge/"
+          cp plugins/obsidian-bases-bridge/build/main.js "$work/bridge/"
+          node scripts/native-oracle/version-tracker.mjs --force --app-version "$OBSIDIAN_RELEASE" \
+            --operon-version "$OPERON_RELEASE" --bases-bridge-dir "$work/bridge" --out "$work/capture"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-oracle-version-report
+          path: ${{ runner.temp }}/oracle-version-report/*.json
+          if-no-files-found: warn

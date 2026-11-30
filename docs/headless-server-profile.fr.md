@@ -202,6 +202,28 @@ La liste utilise le niveau `warm` du Bridge Developer API V1 et les identifiants
 
 En headless, `operon_get_configuration` explique les écarts connus dans `configurationDifferences`. Le lecteur ajoute les sept champs fixes du catalogue Developer API et dérive les modèles de tâche fichier minimaux à partir des pipelines. Il signale les modèles de dossier de Desktop comme `unknown`. Il conserve le sens de synchronisation des champs ainsi que la langue, les cibles des tâches parentes et les réglages d’index et de documentation stockés. Il lit les filtres sur disque, y compris lorsque le Bridge 0.9.9 lit `filters` au premier niveau du catalogue et qu’Operon 4.6 publie les définitions dans `policies.filters`.
 
+### Politique de versions de l’oracle natif
+
+Réglez `MCP_HEADLESS_ORACLE_VERSION_POLICY` sur strict pour exiger une paire de
+versions capturée par l’oracle pour Bases ou Operon en mode headless. La
+valeur off par défaut conserve le comportement de compatibilité. En mode
+strict, le serveur lit les trois versions au démarrage de la session MCP.
+Obsidian n’inscrit pas par défaut la version Desktop active dans le coffre.
+Déclarez-la dans `.obsidian/optimike-oracle-versions.json`, par exemple
+`{"obsidian":"1.15.1"}`, et alignez-la sur les versions des appareils qui
+écrivent dans ce coffre. Le serveur lit les manifestes de chaque plugin pour
+Operon et le Bridge Bases. La `minAppVersion` d’un plugin indique un minimum.
+
+Une déclaration requise manquante, invalide ou différente de la capture
+validée provoque `SERVICE_UNAVAILABLE` avec la raison publique
+`headless_oracle_version_unverified` pour le domaine concerné. L’autre domaine
+reste utilisable si sa paire correspond. Le catalogue et la reprise des
+opérations déjà scellées restent accessibles. `obsidian_runtime_status` affiche
+les versions déclarées et validées dans `oracleVersions`. Redémarrez le serveur
+ou reconnectez la session après modification. Le
+[suivi des versions](native-oracle-fuzz.md#upstream-version-tracking) fournit
+les captures à examiner pour valider une nouvelle version.
+
 ### Mutations Operon gouvernées
 
 `headless-filesystem` reprend les schémas de `operon_create_task`,

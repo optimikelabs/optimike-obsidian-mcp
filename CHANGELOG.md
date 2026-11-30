@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add an opt-in headless version policy for Bases and Operon, with explicit refusals for unverified vault declarations and a WSL native oracle release-tracking workflow.
+
 - Add governed filesystem Operon writes for standalone Operon 4.6.0 tasks.
   Create inline tasks and update or transition canonical inline and file
   tasks through the existing tools, with atomic exchange and same-plan

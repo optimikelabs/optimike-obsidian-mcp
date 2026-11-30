@@ -1,3 +1,4 @@
+import { installHeadlessOracleGate } from "./headlessOracleGate.js";
 import { registerAssetImportTools } from "./tools/assetImportTools/registration.js";
 import { configuredSkillRegistry, installSkillsExtension } from "./resources/skillsExtension.js";
 import { resolveToolProfile } from "./toolProfileRuntime.js";
@@ -1209,6 +1210,7 @@ async function createMcpServerInstance(
     server,
     vaultCacheService && (() => vaultCacheService.beginVaultMutation()),
   );
+  const oracleVersions = await installHeadlessOracleGate(server, registrationMode);
   installVaultInstructionsGate(server, vaultInstructions);
 
   try {
@@ -1276,6 +1278,8 @@ async function createMcpServerInstance(
       governedNoteReplaceRuntime,
       governedBaseFormulaRuntime,
       governedCanvasRuntime,
+      undefined,
+      oracleVersions,
     );
     externalRootsService ??= config.externalRootsFile
       ? await ExternalRootsService.fromConfigFile(config.externalRootsFile)

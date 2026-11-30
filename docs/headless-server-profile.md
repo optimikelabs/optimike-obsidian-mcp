@@ -202,6 +202,27 @@ The task list uses the Developer API V1 Bridge's `warm` tier and canonical prior
 
 Headless `operon_get_configuration` reports known differences and their reasons in `configurationDifferences`. It adds the seven fixed Developer API fields and derives minimal file templates from the pipelines. The response marks Desktop's folder-template candidates as `unknown`. It retains stored sync directions, language, parent targets, index settings, and documentation settings. Headless reads saved filters directly from disk, including when Bridge 0.9.9 reads the catalog's top-level `filters` while Operon 4.6 publishes its definitions under `policies.filters`.
 
+### Native version policy
+
+Set `MCP_HEADLESS_ORACLE_VERSION_POLICY` to strict to require a captured version
+pair for Bases or Operon in headless mode. The default off preserves the
+existing compatibility behavior. In strict mode the server reads the three
+versions when its MCP session starts. Obsidian does not record the active
+Desktop version in the vault by default. Declare the version in
+`.obsidian/optimike-oracle-versions.json`, for example `{"obsidian":"1.15.1"}`.
+Keep it aligned with the Desktop devices that write this vault. The server
+reads the Operon and Bases Bridge versions from their own plugin manifests.
+It does not infer the Obsidian version from a plugin's `minAppVersion`.
+
+If a required declaration is missing, malformed or differs from the reviewed
+capture, the affected domain returns `SERVICE_UNAVAILABLE` with reason
+`headless_oracle_version_unverified`. The other domain still runs if its pair
+matches. The tool catalogue and recovery for already sealed operations stay
+available. `obsidian_runtime_status` reports `oracleVersions` with the declared
+and reviewed versions. Restart or reconnect after changing a declaration.
+The [version-tracking workflow](native-oracle-fuzz.md#upstream-version-tracking)
+produces evidence for reviewing a new version.
+
 ### Governed Operon mutations
 
 `headless-filesystem` supports the existing `operon_create_task`,

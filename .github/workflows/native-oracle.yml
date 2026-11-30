@@ -21,7 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node --test scripts/native-oracle/replay.test.mjs
+      - run: node --test scripts/native-oracle/replay.test.mjs scripts/native-oracle/version-tracker.test.mjs
+      - run: node scripts/test-headless-oracle-versions.mjs
       - name: Replay the committed Desktop capture
         env:
           ORACLE_PROFILE: ${{ (github.base_ref || github.ref_name) == 'main' && 'main' || 'exp' }}

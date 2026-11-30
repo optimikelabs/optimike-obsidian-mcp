@@ -1,3 +1,4 @@
+import type { installHeadlessOracleGate } from "../../headlessOracleGate.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
@@ -80,6 +81,7 @@ export async function registerRuntimeTools(
   governedBaseFormulaRuntime: GovernedBaseFormulaRuntime | undefined,
   governedCanvasRuntime: GovernedCanvasRuntime | undefined,
   capabilityProbes?: CapabilityProbeDependencies,
+  oracleVersions?: Awaited<ReturnType<typeof installHeadlessOracleGate>>,
 ): Promise<void> {
   const profile = resolveToolProfile();
   const registrationMode = resolveToolRegistrationMode(obsidianService);
@@ -103,6 +105,7 @@ export async function registerRuntimeTools(
         externalGeneration: runtimeStatus.externalGeneration,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
+        oracleVersions: oracleVersions?.policy === "strict" ? oracleVersions : undefined,
         probes: { atomicWrite: governedNoteReplaceRuntime?.isFilesystem
           ? () => governedNoteReplaceRuntime.filesystemStatus() : undefined, ...capabilityProbes },
         governedRuntimes: {
@@ -123,6 +126,7 @@ export async function registerRuntimeTools(
                     params.expectedDestructiveVaultAttestation,
                 }),
                 capabilityManifest,
+                ...(oracleVersions ? { oracleVersions } : {}),
               },
               null,
               2,

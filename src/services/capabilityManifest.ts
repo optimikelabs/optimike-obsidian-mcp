@@ -1,3 +1,4 @@
+import type { HeadlessOracleVersions } from "./headlessOracleVersions.js";
 import { config } from "../config/index.js";
 import { getQueryEmbedder } from "../adapters/embed/index.js";
 import {
@@ -71,6 +72,7 @@ export type CapabilityReasonCode =
   | "profile_hidden"
   | "runtime_mode_unavailable"
   | "runtime_not_initialized"
+  | "headless_oracle_version_unverified"
   | "local_rest_not_configured"
   | "local_rest_unreachable"
   | "local_rest_probe_timed_out"
@@ -139,7 +141,8 @@ export type CapabilityNextAction =
   | "enable_asset_import"
   | "verify_asset_backend"
   | "review_operation_policy"
-  | "negotiate_exact_operon_capability";
+  | "negotiate_exact_operon_capability"
+  | "verify_native_oracle_versions";
 
 export interface CapabilityManifestEntry {
   id: CapabilityId;
@@ -236,6 +239,7 @@ export interface CapabilityManifestProjectionInput {
   atomicWrite: NormalizedProbe<AtomicWriteStatusResponse>;
   baseAtomicWrite: NormalizedProbe<BaseAtomicStatusResponse>;
   operon: NormalizedProbe<Record<string, unknown>>;
+  oracleVersions?: HeadlessOracleVersions;
   admission: {
     inFlight: number;
     queued: number;
@@ -1311,7 +1315,15 @@ export function projectCapabilityManifest(
       : []),
     operon.read,
     operon.write,
-  ];
+  ].map(item => {
+    const domain = item.id.startsWith("operon-") ? "operon" : item.id.startsWith("governed-base-") ? "bases" : undefined;
+    if (!item.discoverable || !domain || input.oracleVersions?.[domain] !== false) return item;
+    const reasonCode = "headless_oracle_version_unverified" as const;
+    const nextAction = "verify_native_oracle_versions" as const;
+    return { ...item, state: "blocked" as const, available: false, authorized: false, reasonCode, nextAction,
+      ...(item.operations && { operations: item.operations.map(operation => operation.discoverable &&
+        operation.id !== "recovery" ? { ...operation, available: false, authorized: false, reasonCode, nextAction } : operation) }) };
+  });
   const summary = {
     ready: capabilities.filter((item) => item.state === "ready").length,
     degraded: capabilities.filter((item) => item.state === "degraded").length,
@@ -1467,6 +1479,7 @@ export async function collectCapabilityManifest(options: {
   vaultCacheAvailable: boolean;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
+  oracleVersions?: HeadlessOracleVersions;
 }): Promise<CapabilityManifest> {
   const context = requestContextService.createRequestContext({
     operation: "collectCapabilityManifest",
@@ -1641,6 +1654,7 @@ export async function collectCapabilityManifest(options: {
     atomicWrite,
     baseAtomicWrite,
     operon,
+    oracleVersions: options.oracleVersions,
     admission: {
       inFlight: admission.inFlight,
       queued: admission.queued,

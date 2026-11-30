@@ -80,6 +80,27 @@ module.exports = class NativeOracle extends Plugin {
   async capture() {
     const { vault, metadataCache: metadata } = this.app;
     const specification = JSON.parse(await vault.adapter.read(vault.configDir + "/native-oracle-input.json"));
+    if (specification.operon) {
+      const observe = require("/work/vault/.obsidian/plugins/native-oracle/operon-probe.cjs");
+      let operon;
+      try { operon = await observe(this, specification.operon); }
+      catch (error) {
+        if (!specification.comparison) throw error;
+        operon = { status: "unavailable", reason: error.captureReason ?? "operon-probe-unavailable", timeZone: specification.operon.timeZone };
+      }
+      await this.write({ schemaVersion: 2, status: "captured", obsidianVersion: apiVersion,
+        corpus: specification.corpus, bases: [], notes: {}, operon });
+      return;
+    }
+    let capturedPlugins;
+    if (specification.plugins?.includes("obsidian-bases-bridge")) {
+      const id = "obsidian-bases-bridge";
+      const manager = this.app.plugins;
+      let loaded;
+      try { await manager.enablePlugin(id); loaded = manager.getPlugin(id); }
+      catch { /* Report unavailable for comparison */ }
+      capturedPlugins = { basesBridge: loaded ? { version: loaded.manifest.version, status: "loaded" } : { status: "unavailable" } };
+    }
     await this.waitForMetadata();
 
     const bases = [];
@@ -110,6 +131,7 @@ module.exports = class NativeOracle extends Plugin {
     const rename = specification.rename && await this.renameProbe(specification.rename);
     await this.write({
       ...(rename && { rename }),
+      ...(capturedPlugins && { plugins: capturedPlugins }),
       schemaVersion: 2,
       status: "captured",
       obsidianVersion: apiVersion,

@@ -348,6 +348,7 @@ const EnvSchema = z
     SEMANTIC_SEARCH_PREWARM_TEXT: z
       .string()
       .default("optimike semantic search warmup"),
+    MCP_HEADLESS_ORACLE_VERSION_POLICY: z.enum(["off", "strict"]).default("off"),
     OBSIDIAN_VAULT: z.string().optional(),
   })
   .superRefine((env, ctx) => {
@@ -651,6 +652,7 @@ export const config = {
       "optimike-obsidian-mcp",
       `obsidian-note-replace-${noteReplaceProfileId}.sqlite`,
     ),
+  headlessOracleVersionPolicy: env.MCP_HEADLESS_ORACLE_VERSION_POLICY,
   headlessGovernedJournalPath: env.MCP_HEADLESS_GOVERNED_JOURNAL_PATH,
   headlessAllowTransientAbsence: env.MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE === "true",
   headlessGovernedStateDirectory: path.join(

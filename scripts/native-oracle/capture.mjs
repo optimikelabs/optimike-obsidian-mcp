@@ -11,10 +11,11 @@ import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
+import { operonScheduleProbe } from "./operon-scheduling.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
-const release = `https://github.com/obsidianmd/obsidian-releases/releases/download/v${pinnedVersion}/obsidian_${pinnedVersion}_amd64.deb`;
+const releaseUrl = version => "https://github.com/obsidianmd/obsidian-releases/releases/download/v" + version + "/obsidian_" + version + "_amd64.deb";
 const pluginId = "native-oracle";
 
 async function json(path, value) {
@@ -36,17 +37,36 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files, rename }) {
+async function provision(work, archive, { bases, corpusId, files, rename, operon }, options) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
   await json(join(pluginDir, "manifest.json"), {
     id: pluginId, name: "Native Oracle", version: "1.0.0",
-    minAppVersion: pinnedVersion, description: "Captures synthetic vault metadata and Bases rows.", isDesktopOnly: true,
+    minAppVersion: options.appVersion, description: "Captures synthetic vault metadata and Bases rows.", isDesktopOnly: true,
   });
+  const plugins = [[options.operonDir, "operon"], [options.basesBridgeDir, "obsidian-bases-bridge"]];
+  const pluginArtifacts = {};
+  if (operon) await copyFile(join(tools, "operon-probe.cjs"), join(pluginDir, "operon-probe.cjs"));
+  for (const [directory, id] of plugins) {
+    if (!directory) continue;
+    const target = join(work, "vault", ".obsidian", "plugins", id);
+    await mkdir(target, { recursive: true });
+    const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+    if (manifest.id !== id || !/^\d+\.\d+\.\d+$/u.test(manifest.version)) throw new Error("Invalid captured plugin manifest");
+    pluginArtifacts[id] = { version: manifest.version, sha256: await getDigest(join(directory, "main.js")) };
+    if (id === "operon") await json(join(target, "data.json"), {});
+    for (const artifact of ["manifest.json", "main.js", "styles.css"]) {
+      await copyFile(join(directory, artifact), join(target, artifact)).catch(error => {
+        if (artifact !== "styles.css" || error.code !== "ENOENT") throw error;
+      });
+    }
+  }
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, rename,
+    ...(operon && { operon: { ...operon, pluginVersion: pluginArtifacts.operon.version } }),
+    comparison: options.comparison, plugins: Object.keys(pluginArtifacts) });
   if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
@@ -62,11 +82,12 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
 
   const deb = archive ?? join(work, "obsidian.deb");
   if (!archive) {
-    await finished(spawn("/usr/bin/curl", ["-fLsS", "--retry", "2", "--max-time", "120", "-o", deb, release],
+    await finished(spawn("/usr/bin/curl", ["-fLsS", "--retry", "2", "--max-time", "120", "-o", deb, releaseUrl(options.appVersion)],
       { cwd: work, env: clean, stdio: "ignore" }));
   }
-  if (await getDigest(deb) !== pinnedDigest) throw new Error("Official Obsidian package checksum mismatch");
+  if (await getDigest(deb) !== options.digest) throw new Error("Official Obsidian package checksum mismatch");
   await finished(spawn("/usr/bin/dpkg-deb", ["-x", deb, join(work, "install")], { cwd: work, env: clean, stdio: "ignore" }));
+  return pluginArtifacts;
 }
 
 async function main() {
@@ -76,12 +97,24 @@ async function main() {
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "rename-probe": { type: "boolean" },
     "rename-property-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" },
-    deb: { type: "string" }, "xvfb-root": { type: "string" },
+    deb: { type: "string" }, "xvfb-root": { type: "string" }, "app-version": { type: "string" }, "app-sha256": { type: "string" },
+    "compare-versions": { type: "boolean" }, "operon-dir": { type: "string" }, "bases-bridge-dir": { type: "string" },
+    "operon-zone": { type: "string" }, "operon-seed": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input];
+  const appVersion = values["app-version"] ?? pinnedVersion;
+  const digest = values["app-sha256"] ?? (appVersion === pinnedVersion ? pinnedDigest : undefined);
+  if (!/^\d+\.\d+\.\d+$/u.test(appVersion) || !digest || !/^[a-f0-9]{64}$/u.test(digest) ||
+      (appVersion === pinnedVersion && digest !== pinnedDigest)) throw new Error("An exact version and package SHA-256 are required");
+  const zone = values["operon-zone"] ?? "UTC";
+  const seed = values["operon-seed"];
+  if (!["UTC", "Europe/Paris"].includes(zone) || (seed !== undefined && !/^\d{1,6}$/u.test(seed))) {
+    throw new Error("Unsupported Operon capture zone or seed");
+  }
+  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["operon-dir"]];
   if (chosen.filter(Boolean).length > 1) throw new Error("Choose one corpus");
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
+  const corpus = values["operon-dir"] ? operonScheduleProbe(zone, seed === undefined ? undefined : Number(seed))
+    : values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
     : values["rename-property-probe"] ? renamePropertyProbe : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
   await mkdir(root, { recursive: true });
@@ -104,29 +137,31 @@ async function main() {
   } else {
     args.push("--symlink", "/run/system-bin/xkbcomp", "/usr/bin/xkbcomp");
   }
-  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system");
+  args.push("/run/system-bin/node", "/oracle/capture.mjs", "--child", values["xvfb-root"] ? "portable" : "system", zone);
   const abort = new AbortController();
   const cancel = () => abort.abort();
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await provision(work, values.deb && resolve(values.deb), corpus);
+    const pluginArtifacts = await provision(work, values.deb && resolve(values.deb), corpus, { appVersion, digest, comparison: values["compare-versions"] === true,
+      operonDir: values["operon-dir"], basesBridgeDir: values["bases-bridge-dir"] });
     const child = spawn("/usr/bin/bwrap", args, { env: clean, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
     if (capture.status === "capture-failed") {
       throw new Error("Desktop capture failed: " + capture.reason);
     }
-    if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpus.corpusId) {
+    if (capture.status !== "captured" || capture.obsidianVersion !== appVersion || capture.corpus !== corpus.corpusId) {
       throw new Error("Desktop capture missing or observed an unexpected version");
     }
     capture.corpusDigest = corpus.corpusDigest;
     capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {
       env: clean, encoding: "utf8",
     }).trim();
-    capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
+    capture.artifact = { platform: "linux-x64", package: basename(new URL(releaseUrl(appVersion)).pathname), sha256: digest };
+    if (Object.keys(pluginArtifacts).length) capture.pluginArtifacts = pluginArtifacts;
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
-    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${corpus.bases.length} Bases views on Obsidian ${pinnedVersion}.`);
+    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${corpus.bases.length} Bases views on Obsidian ${appVersion}.`);
   } finally {
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
@@ -196,9 +231,9 @@ async function bootstrap(child) {
   throw new Error("Could not load the capture plugin in the synthetic vault");
 }
 
-async function runDesktop(portable) {
+async function runDesktop(portable, zone) {
   const env = {
-    ...clean, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
+    ...clean, TZ: zone, PATH: "/run/system-bin:/usr/bin", HOME: "/work/home",
     XDG_CONFIG_HOME: "/work/profile", XDG_CACHE_HOME: "/work/cache", XDG_DATA_HOME: "/work/data",
   };
   const xvfb = portable ? "/display/usr/bin/Xvfb" : "/run/system-bin/Xvfb";
@@ -245,7 +280,7 @@ async function runDesktop(portable) {
 }
 
 try {
-  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable");
+  if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable", process.argv[4] ?? "UTC");
   else await main();
 } catch (error) {
   console.error(error.message);

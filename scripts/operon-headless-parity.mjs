@@ -10,7 +10,7 @@ import { compileSavedFilterOrder } from "../dist/services/operon/filesystemFilte
 
 const server = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 export async function withOperonClient({ vault, cache, mode, url, token, profile = "tasks",
-  timeZone = process.env.OPERON_TIMEZONE, processTimeZone = process.env.TZ }, run) {
+  timeZone = process.env.OPERON_TIMEZONE, processTimeZone = process.env.TZ, oraclePolicy = "off" }, run) {
   const client = new Client({ name: "operon-headless-parity", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -28,6 +28,7 @@ export async function withOperonClient({ vault, cache, mode, url, token, profile
       MCP_TRANSPORT_TYPE: "stdio",
       MCP_TOOL_PROFILE: profile,
       MCP_WRITE_MODE: "readonly",
+      MCP_HEADLESS_ORACLE_VERSION_POLICY: oraclePolicy,
       OPERON_MUTATIONS_ENABLED: "false",
       OPERON_TIMEZONE: timeZone ?? "",
       ...(processTimeZone === undefined ? {} : { TZ: processTimeZone }),
