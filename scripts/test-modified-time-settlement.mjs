@@ -115,6 +115,15 @@ assert.equal(
   "modification",
 );
 
+const bomCrlfExpected = "\uFEFF" + crlfExpected;
+const bomCrlfObserved = "\uFEFF" + crlfObserved;
+assert.equal(
+  resolveModifiedTimeSettlement(bomCrlfExpected, bomCrlfObserved, policy, window)?.propertyName,
+  "modification",
+);
+assert.equal(resolveModifiedTimeSettlement(bomCrlfExpected, crlfObserved, policy, window), undefined);
+assert.equal(resolveModifiedTimeSettlement(crlfExpected, bomCrlfObserved, policy, window), undefined);
+
 const missingPropertyExpected = [
   "---",
   "statut: actif",

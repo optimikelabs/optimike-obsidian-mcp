@@ -490,7 +490,7 @@ try {
     frontmatterOperations: [{ op: "set", key: "tags", value: ["un", "deux"] }], idempotencyKey: "crlf-native" });
   assert.equal(crlf.payload.frontmatterFormat.normalization.applied, true);
   assert.equal((await call(first, "obsidian_text_patch_apply", { planRef: crlf.payload.planRef, idempotencyKey: "crlf-native" })).payload.outcome, "committed");
-  assert.equal(fake.content, `---\r\n${PROTECTED}\nstatut: actif\ntags:\n  - un\n  - deux\n---\r\nété\r\n`);
+  assert.equal(fake.content, `---\r\n${PROTECTED}\r\nstatut: actif\r\ntags:\r\n  - un\r\n  - deux\r\n---\r\nété\r\n`);
 
   fake.reset();
   const operations = [
@@ -651,11 +651,6 @@ try {
       [{ op: "append_body", text: "\rintroduced" }],
     ],
     [
-      "BOM source",
-      "\uFEFF" + body("needle"),
-      [{ op: "replace_literal", search: "needle", replacement: "patched" }],
-    ],
-    [
       "BOM prepended",
       "needle\n",
       [{ op: "prepend_body", text: "\uFEFFprefix\n" }],
@@ -676,7 +671,6 @@ try {
       "bare CR frontmatter source": "markdown_line_ending_unsupported",
       "bare CR task source": "markdown_line_ending_unsupported",
       "introduced bare CR": "markdown_line_ending_unsupported",
-      "BOM source": "markdown_bom_unsupported",
       "BOM prepended": "markdown_bom_unsupported",
     }[label], label);
     assert.equal(fake.casRequests, 0, `${label} fails before CAS`);

@@ -52,6 +52,7 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "planDigest",
     "phase",
     "outcome",
+    "refusal",
     "idempotencyKey",
     "target",
     "postflight",

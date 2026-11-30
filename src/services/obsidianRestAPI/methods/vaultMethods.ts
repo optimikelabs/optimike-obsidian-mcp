@@ -4,6 +4,7 @@
  * Methods for interacting with vault files and directories via the Obsidian REST API.
  */
 
+import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { RequestContext } from "../../../utils/index.js";
 import { NoteJson, FileListResponse, NoteStat, RequestFunction } from "../types.js";
 import { encodeVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
@@ -14,6 +15,7 @@ import { encodeVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
  * @param filePath - Vault-relative path to the file.
  * @param format - 'markdown' or 'json' (for NoteJson).
  * @param context - Request context.
+ * @param options - Whether to check a JSON read for an omitted UTF-8 BOM.
  * @returns The file content (string) or NoteJson object.
  */
 export async function getFileContent(
@@ -21,11 +23,12 @@ export async function getFileContent(
   filePath: string,
   format: "markdown" | "json" = "markdown",
   context: RequestContext,
+  { preserveBom = false } = {},
 ): Promise<string | NoteJson> {
   const acceptHeader =
     format === "json" ? "application/vnd.olrapi.note+json" : "text/markdown";
   const encodedPath = encodeVaultPath(filePath); // Use the new encoding function
-  return _request<string | NoteJson>(
+  const response = await _request<string | NoteJson>(
     {
       method: "GET",
       url: `/vault${encodedPath}`,
@@ -34,6 +37,29 @@ export async function getFileContent(
     context,
     "getFileContent",
   );
+
+  if (!preserveBom || format !== "json" || typeof response !== "object" || !response) return response;
+
+  // Local REST can omit a BOM from its JSON projection. Corroborate the
+  // snapshot before using bytes from a second response with its metadata.
+  const markdown = response.content;
+  if (typeof markdown !== "string" || response.stat?.size !== Buffer.byteLength(markdown, "utf8") + 3) {
+    return response;
+  }
+  const bytes = await _request<Buffer>(
+    {
+      method: "GET",
+      url: `/vault${encodedPath}`,
+      headers: { Accept: "text/markdown" },
+      responseType: "arraybuffer", // Axios's text decoder strips the BOM.
+    },
+    context,
+    "getFileBytes",
+  );
+  if (!bytes.equals(Buffer.from("\uFEFF" + markdown, "utf8"))) {
+    throw new McpError(BaseErrorCode.CONFLICT, "The note bytes could not be reconciled with the metadata read.", context);
+  }
+  return { ...response, content: bytes.toString("utf8") };
 }
 
 /**

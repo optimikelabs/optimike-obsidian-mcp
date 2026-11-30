@@ -34,6 +34,7 @@ const { ErrorHandler, publicMcpToolErrorPayload } = await import(
 const { McpError, BaseErrorCode } = await import("../dist/types-global/errors.js");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const initial = "---\r\nstatut: actif\r\n---\r\nneedle\r\n";
+const nonCanonical = initial.replace("statut: actif", "statut: 'actif'");
 const binding = hash("test-vault");
 let createdKey = "création",
   modifiedKey = "modification",
@@ -66,7 +67,7 @@ const fake = {
       contractVersion: 1,
       datePreparation: { contractVersion: 1, supported: true, fileStatProvenance: { contractVersion: 1 } },
       frontmatterFormat: { contractVersion: 1, supported: formatAvailable },
-      plugin: { id: "atomic", version: "0.8.4" },
+      plugin: { id: "atomic", version: "0.10.1" },
       backend: {
         kind: "obsidian-vault-process",
         bindingFingerprint: binding,
@@ -122,7 +123,7 @@ const fake = {
     content = content
       .replace(/\r\n/g, "\n")
       .replace(
-        "statut: actif",
+        /^statut: (?:actif|'actif')$/mu,
         `statut: actif\n${createdKey}: ${preparedDate}\n${modifiedKey}: ${preparedDate}`,
       );
     if (injectPreparationDrift) content = content.replace("statut: actif", "statut: dérive");
@@ -154,6 +155,7 @@ const fake = {
 };
 const runtime = createGovernedNoteReplaceRuntime(fake);
 const text = new GovernedTextPatchRuntime(runtime);
+const frontmatter = new GovernedFrontmatterRuntime(runtime);
 try {
   const strictRequest = {
     path: targetPath,
@@ -178,6 +180,35 @@ try {
   assert.equal(content, initial);
   assert.equal(runtime.findPlanByIdempotencyKey(strictRequest.idempotencyKey), undefined);
 
+  // BOM notes can be patched after dating. An undated source must never reach
+  // the editor-based preparation, which can remove its encoding marker.
+  content = "\uFEFF" + initial;
+  const bomSource = content;
+  for (const plan of [
+    () => runtime.planPublicDirect({
+      path: targetPath, nextContent: strictRequest.nextContent,
+      idempotencyKey: "undated-bom-replace",
+    }),
+    () => text.plan({
+      path: targetPath,
+      operations: [{ op: "replace_literal", search: "needle", replacement: "replacement" }],
+      idempotencyKey: "undated-bom-text",
+    }),
+    () => frontmatter.plan({
+      path: targetPath,
+      operations: [{ op: "set", key: "statut", value: "révisé" }],
+      idempotencyKey: "undated-bom-frontmatter",
+    }),
+  ]) {
+    await assert.rejects(plan, error => error.details?.reasonCode === "atomic_write_creation_property_missing");
+    assert.equal(preparations, 0);
+    assert.equal(content, bomSource);
+  }
+  await assert.rejects(runtime.readForProjection(targetPath), error =>
+    error.details?.reasonCode === "markdown_bom_base_projection_unsupported");
+  assert.equal(preparations, 0);
+  assert.equal(content, bomSource);
+
   content = "---\n{}\n---\nneedle\n";
   await assert.rejects(text.plan({ path: targetPath, operations: [{ op: "append_body", text: "blocked" }], idempotencyKey: "empty-mapping" }), error => error.details?.reasonCode === "frontmatter_empty_mapping_date_management");
   assert.equal(preparations, 0);
@@ -188,6 +219,7 @@ try {
   assert.equal(preparations, 0);
   assert.equal(content, initial);
   formatAvailable = true;
+  content = nonCanonical;
   const planned = await text.plan({
     path: "Test.md",
     operations: [
@@ -203,7 +235,7 @@ try {
   assert.equal(planned.datePreparation.lineEndingsNormalized, true);
   assert.equal(planned.datePreparation.frontmatterNormalization.applied, true);
   assert.equal(planned.datePreparation.frontmatterNormalization.reason, "date_preparation");
-  assert.equal(planned.datePreparation.frontmatterNormalization.sourceSha256, hash(initial));
+  assert.equal(planned.datePreparation.frontmatterNormalization.sourceSha256, hash(nonCanonical));
   assert.equal(planned.datePreparation.frontmatterNormalization.preparedSha256, hash(content));
   assert.match(
     planned.datePreparation.message,
@@ -323,7 +355,6 @@ try {
   content = initial;
   createdKey = "bornAt";
   modifiedKey = "changedAt";
-  const frontmatter = new GovernedFrontmatterRuntime(runtime);
   const custom = await frontmatter.plan({
     path: "Test.md",
     operations: [{ op: "set", key: "statut", value: "maturation" }],
@@ -394,7 +425,7 @@ try {
   assert.equal((await text.plan({ path: targetPath, operations: [{ op: "append_body", text: "one" }], idempotencyKey: "concurrent-a" })).planRef, firstPlan.planRef);
   assert.equal(preparations, beforeConcurrent + 1);
   targetPath = "FailedPlan.md";
-  content = initial;
+  content = nonCanonical;
   await assert.rejects(text.plan({ path: targetPath, operations: [{ op: "replace_literal", search: "missing", replacement: "secret" }], idempotencyKey: "failure-after-preparation" }), error => {
     const response = preparationPlanRejection(error);
     assert.equal(response.error.reasonCode, "date_preparation_completed_plan_unverified");
@@ -407,7 +438,7 @@ try {
   assert.equal(afterFailure.phase, "planned");
   assert.equal(preparations, afterFailurePrepCount);
   targetPath = "FailedPlanWire.md";
-  content = initial;
+  content = nonCanonical;
   const { McpServer, InMemoryTransport } = await import("@modelcontextprotocol/server");
   const { Client } = await import("@modelcontextprotocol/client");
   const { registerGovernedTextPatchTools } = await import("../dist/mcp-server/tools/governedTextPatchTools/registration.js");

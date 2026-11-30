@@ -33,8 +33,11 @@ blocks remain ordinary body text.
 
 ## Text representation and task protection
 
-LF, CRLF, and mixed line endings are supported. A bare CR or a UTF-8 BOM is
-rejected fail-closed before planning. Public offsets and guarded character
+LF, CRLF, and mixed line endings are supported. A bare CR is refused before
+planning. The patch preserves an existing UTF-8 BOM and refuses to add one.
+The plan requires Atomic Write Bridge 0.10.1 or later. A BOM-bearing note that
+needs a creation date must be dated in Obsidian before planning.
+Public offsets and guarded character
 counts use JavaScript UTF-16 code units; byte admission limits use UTF-8
 bytes.
 

@@ -166,6 +166,7 @@ The final server can expose different capabilities depending on which Obsidian p
   - MCP 3.19.x ships version 0.9.2 (0.9.0 or later is required for Base and Canvas creation); deploy and roll back both as one pair
   - 0.9.2 or later is required to date an undated note before a plan: an older Bridge cannot prove the creation date FDM writes, so the plan is refused before any change with `date_preparation_bridge_upgrade_required` (the note is not locked; update the Bridge, then plan again)
   - 0.10.0 or later lets `obsidian_validate_format` check Markdown against the open vault; with an older Bridge, or when Obsidian does not answer within 5 seconds, it keeps its static checks and reports `vaultCheck.status: not_checked` (see [Format validation](docs/mcp-routing-guide.md#format-validation))
+  - 0.10.1 or later is required for governed whole-note replacement, text patches and frontmatter patches, including notes without a BOM. An older Bridge refuses planning with `note_write_bridge_upgrade_required`. If the Bridge is downgraded after planning, apply refuses before sending a write and can return a terminal `rejected` receipt with the same reason. Upgrade the Bridge, then use a new plan and idempotency key if the existing plan was rejected.
 
 - Optimike Operon Bridge (bundled)
 
@@ -211,8 +212,8 @@ the install receipt; rollback refuses any managed file changed after install.
 The full commands, failure states and release gate are in
 [Bridge Bundle, Upgrade and Rollback](docs/bridge-packaging.md).
 
-Upgrade the MCP and the Bridge bundle of the same release together. MCP 3.23.x
-ships Atomic Write Bridge 0.10.0, Operon Bridge 0.9.9 and Bases Bridge 1.3.0.
+Upgrade the MCP and the Bridge bundle of the same release together. MCP 3.23.2
+ships Atomic Write Bridge 0.10.1, Operon Bridge 0.9.9 and Bases Bridge 1.3.2.
 Before switching or rolling back the pair, drain pending operations and date
 preparation fences ([Closing uncertain operations](#closing-uncertain-operations)).
 

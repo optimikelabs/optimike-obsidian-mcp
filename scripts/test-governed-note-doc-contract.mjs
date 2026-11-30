@@ -164,7 +164,7 @@ assert.match(contract, /busy policy is installed before WAL negotiation/);
 assert.match(contract, /each recovery gets a new attempt fence/);
 assert.match(contract, /terminal receipts remain replayable[\s\S]*read-only/i);
 assert.match(contract, /revalidates it again immediately before every/i);
-assert.match(contract, /starts with a UTF-8 BOM or contains\s+bare CR line endings/i);
+assert.match(contract, /leading UTF-8 BOM is supported in the current note[\s\S]*?Keep the leading BOM returned by the read/i);
 assert.match(contract, /LF, CRLF, and mixed LF\/CRLF remain supported/i);
 assert.match(contractFr, /politique de contention SQLite est installée avant/);
 assert.match(
@@ -173,7 +173,7 @@ assert.match(
 );
 assert.match(contractFr, /reçus terminaux stables restent rejouables/i);
 assert.match(contractFr, /juste avant chaque tentative de/i);
-assert.match(contractFr, /commence par un BOM UTF-8 ou contient des\s+fins de ligne CR seules/i);
+assert.match(contractFr, /note courante peut commencer par un BOM UTF-8[\s\S]*?Garder le BOM initial renvoyé par la lecture/i);
 assert.match(contractFr, /LF, CRLF et le mélange LF\/CRLF restent supportés/i);
 assert.match(contract, /loser of the conditional `planned → applying`/i);
 assert.match(contractFr, /perdant de la transition conditionnelle/i);

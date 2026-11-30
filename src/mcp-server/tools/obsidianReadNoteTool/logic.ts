@@ -238,6 +238,7 @@ export const processObsidianReadNote = async (
             originalFilePath,
             "json",
             readContext,
+            { preserveBom: true },
           ) as Promise<NoteJson>,
         {
           operationName: "readFileWithRetry",
@@ -321,6 +322,7 @@ export const processObsidianReadNote = async (
                   effectiveFilePath,
                   "json",
                   fallbackContext,
+                  { preserveBom: true },
                 ) as Promise<NoteJson>,
               {
                 operationName: "readFileWithFallbackRetry",
@@ -501,7 +503,7 @@ function buildNoteJsonFromCache(
   };
 }
 
-const FRONTMATTER_BLOCK = /^---\n([\s\S]*?)\n---\n?/u;
+const FRONTMATTER_BLOCK = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 
 function extractFrontmatter(content: string): {
   frontmatter: Record<string, any>;

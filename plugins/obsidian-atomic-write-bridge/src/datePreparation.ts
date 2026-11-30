@@ -2,6 +2,7 @@ import { dateManagementScope } from "./dateManagementScope.js";
 import { isDeepStrictEqual } from "node:util";
 import { getFrontmatterDateIntegrationContract } from "./modifiedTimeIntegrations.js";
 import { sha256, HashConflictError } from "./contract.js";
+import { readNoteUtf8 } from "./readNoteUtf8.js";
 import type { EffectFenceToken } from "./effectFence.js";
 
 export const DATE_PREPARATION_MESSAGE =
@@ -76,7 +77,7 @@ export function createDatePreparation(
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   function envelope(content: string) {
-    const opening = /^---\r?\n/.exec(content);
+    const opening = /^\uFEFF?---\r?\n/u.exec(content);
     if (!opening) return { properties: {}, body: content };
     const delimiter = /^---(?:\r?\n|$)/gm;
     delimiter.lastIndex = opening[0].length;
@@ -109,8 +110,8 @@ export function createDatePreparation(
       const scope = await dateManagementScope(app, request.path);
       if (now() >= deadline) throw new DatePreparationDeferred();
       if (!scope.managed) {
-        const content = await app.vault.read(
-          app.vault.getAbstractFileByPath(request.path),
+        const content = await readNoteUtf8(
+          app.vault, app.vault.getAbstractFileByPath(request.path),
         );
         if (now() >= deadline) throw new DatePreparationDeferred();
         if (sha256(content) !== request.expectedSha256)
@@ -140,7 +141,7 @@ export function createDatePreparation(
       const policy = JSON.stringify(contract);
       const file = app.vault.getAbstractFileByPath(request.path);
       if (!file || file.extension !== "md") return fail();
-      const original = await app.vault.read(file);
+      const original = await readNoteUtf8(app.vault, file);
       // (a) File stat after the source read, before any effect.
       const statSource = statSnapshot(file);
       if (now() >= deadline) throw new DatePreparationDeferred();
@@ -159,7 +160,8 @@ export function createDatePreparation(
         );
       };
       if (hasCreated(before.properties)) return { content: original };
-      if (!statSource) return fail();
+      // Native date preparation opens the editor, which can drop a BOM on save.
+      if (original.startsWith("\uFEFF") || !statSource) return fail();
       const dateKeys = new Set(
         [fdm.createdPropertyName, fdm.modifiedPropertyName]
           .filter(Boolean)
@@ -181,7 +183,7 @@ export function createDatePreparation(
             throw new DatePreparationDeferred();
           await sleep(POLL_MS);
         }
-        const settled = await app.vault.read(file);
+        const settled = await readNoteUtf8(app.vault, file);
         if (sha256(settled) !== request.expectedSha256)
           throw new HashConflictError(sha256(settled));
       }
@@ -208,7 +210,7 @@ export function createDatePreparation(
         await leaf.openFile(file, { state: { mode: "source" }, active: true });
         app.workspace.setActiveLeaf(leaf, { focus: false });
         // Recheck after opening: native saves and other editors may have run meanwhile.
-        const current = await app.vault.read(file);
+        const current = await readNoteUtf8(app.vault, file);
         if (sha256(current) !== request.expectedSha256)
           throw new HashConflictError(sha256(current));
         if (
@@ -248,7 +250,7 @@ export function createDatePreparation(
               policy
           )
             return fail();
-          const content = await app.vault.read(file);
+          const content = await readNoteUtf8(app.vault, file);
           if (now() >= deadline) return fail();
           const observed = envelope(content);
           // Only CRLF/LF conversion is tolerated during native dating; all other body edits conflict.

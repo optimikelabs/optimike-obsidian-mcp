@@ -11,7 +11,7 @@ import type {
   AtomicWriteStatusResponse,
 } from "../obsidianRestAPI/types.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
+import { NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED, supportedAtomicBridgeVersion } from "../atomicBridgeVersion.js";
 import {
   OPERATION_RUNTIME_CONTRACT_VERSION,
   operationDigest,
@@ -562,6 +562,15 @@ function receipt(
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
     phase: current.phase,
     outcome: current.outcome,
+    ...(plan.status === "rejected" && plan.failure === NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED
+      ? {
+          refusal: {
+            reasonCode: NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
+            message: "Mettez à jour Atomic Write Bridge vers la version 0.10.1 ou plus récente, puis créez un nouveau plan avec une nouvelle clé d’idempotence.",
+            mutationMayHaveApplied: false as const,
+          },
+        }
+      : {}),
     backend: {
       kind: profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
@@ -1202,6 +1211,18 @@ export class ObsidianNoteReplaceOperationAdapter
           ["applying"],
           "conflict",
           error.message,
+          executionAttemptId,
+        );
+      }
+      // A first apply refused by the Bridge version check cannot have sent a CAS.
+      // An earlier attempt may have written during recovery, so keep it uncertain.
+      if (!recoveredFromUnknown && !casDispatched && error instanceof McpError &&
+          error.details?.reasonCode === NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED) {
+        return this.transitionOrReload(
+          plan,
+          ["applying"],
+          "rejected",
+          NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
           executionAttemptId,
         );
       }

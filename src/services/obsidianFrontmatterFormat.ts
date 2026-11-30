@@ -68,7 +68,7 @@ export function preparationPlanRejection(error: unknown) {
 }
 
 export function frontmatterEnvelope(content: string): { start: number; end: number; yaml: string } | undefined {
-  const opening = /^---\r?\n/u.exec(content);
+  const opening = /^\uFEFF?---\r?\n/u.exec(content);
   if (!opening) return undefined;
   const close = /^---(?=\r?$)/gmu;
   close.lastIndex = opening[0].length;
@@ -97,8 +97,12 @@ export async function inspectNativeFrontmatter(backend: Pick<AtomicWriteBackend,
     throw unavailable();
   }
   if (result.bindingFingerprint !== binding) throw unavailable();
-  return { content: content.slice(0, envelope.start) + result.canonicalYaml + content.slice(envelope.end),
-    warnings: result.warnings, normalized: result.canonicalYaml !== envelope.yaml, bindingFingerprint: binding };
+  // The native serializer uses LF. Preserve an existing uniform CRLF envelope
+  // so its canonical YAML can round-trip without rewriting the source bytes.
+  const yaml = envelope.yaml.includes("\r\n") && !envelope.yaml.replace(/\r\n/gu, "").includes("\n")
+    ? result.canonicalYaml.replace(/\r?\n/gu, "\r\n") : result.canonicalYaml;
+  return { content: content.slice(0, envelope.start) + yaml + content.slice(envelope.end),
+    warnings: result.warnings, normalized: yaml !== envelope.yaml, bindingFingerprint: binding };
 }
 
 function unavailable() {

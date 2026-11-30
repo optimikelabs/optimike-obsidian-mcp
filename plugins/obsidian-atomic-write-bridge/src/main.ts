@@ -31,6 +31,7 @@ import {
 import { getFrontmatterDateIntegrationContract } from "./modifiedTimeIntegrations.js";
 import { dateManagementScope, createTemplateDateGuard } from "./dateManagementScope.js";
 import { createDatePreparation, DatePreparationDeferred, DatePreparationError, FILE_STAT_PROVENANCE_CONTRACT_VERSION } from "./datePreparation.js";
+import { readNoteUtf8 } from "./readNoteUtf8.js";
 import { createFdmCompletion } from './fdmCompletion.js';
 import { projectNoteLinks } from "./noteLinks.js";
 import { createNoteInspector, NOTE_INSPECT_CONTRACT_VERSION } from "./noteInspect.js";
@@ -844,9 +845,10 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
             return;
           }
           try {
+            const read = () => readNoteUtf8(this.app.vault, this.file(request.path));
             const observed = request.completionToken
-              ? await this.fdmCompletion.read(request.path, request.completionToken, () => this.app.vault.read(this.file(request.path)))
-              : {content: await this.app.vault.read(this.file(request.path))};
+              ? await this.fdmCompletion.read(request.path, request.completionToken, read)
+              : { content: await read() };
             const { content } = observed;
             this.templateDateGuard?.ensure();
             const dateManagement = await dateManagementScope(this.app, request.path);

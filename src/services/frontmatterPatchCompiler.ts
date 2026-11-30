@@ -295,7 +295,7 @@ function scanYamlFeatures(lines: SourceLine[]): {
 }
 
 function parseFrontmatterSource(content: string): FrontmatterSource {
-  const opening = content.match(/^---(\r?\n)/u);
+  const opening = content.match(/^\uFEFF?---(\r?\n)/u);
   if (!opening) {
     fail(
       "Governed frontmatter patching requires an existing standard frontmatter block.",
@@ -647,7 +647,8 @@ export function compileFrontmatterPatch(
     }
 
     const jsonValue = renderJsonValue(operation.value);
-    const rendered = nativeEntries?.[normalized];
+    const nativeEntry = nativeEntries?.[normalized];
+    const rendered = source.eol === "\r\n" ? nativeEntry?.replace(/\r?\n/gu, "\r\n") : nativeEntry;
     if (nativeEntries && (typeof rendered !== "string" || !rendered.endsWith(source.eol) || rendered.includes("\r") && source.eol === "\n")) {
       fail("The native frontmatter representation is unavailable.", { reason: "frontmatter_native_render_invalid" });
     }
