@@ -1,7 +1,9 @@
 import { config } from "../../config/index.js";
 import type { VaultCacheService } from "../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { toolInvocation } from "../../utils/internal/activeTool.js";
 import { publicMcpToolErrorPayload } from "../../utils/internal/errorHandler.js";
+import { readUpstreamSyncSample } from "../../services/upstreamSyncEvidence.js";
 
 export async function noteReadResult(
   read: () => Promise<object>,
@@ -12,6 +14,10 @@ export async function noteReadResult(
     ? cache
     : undefined;
   const before = headlessCache?.getRefreshEvidence();
+  // Standalone registrations can be used without the SDK dispatch wrapper.
+  const sync = headlessCache
+    ? toolInvocation.getStore()?.reportSyncEvidence ?? await readUpstreamSyncSample()
+    : undefined;
   let payload: object;
   let isError = false;
   try {
@@ -47,6 +53,7 @@ export async function noteReadResult(
       ...payload,
       provenance: {
         source: "filesystem",
+        ...sync?.(Date.now()),
         ...(refreshing ? { refreshing: true } : {}),
         ...freshness,
       },
