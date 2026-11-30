@@ -32,7 +32,7 @@ export type OperationProof = {
   details?: Record<string, boolean | number | string | null>;
 };
 
-export type OperationDurability = "pending_upstream" | "confirmed_upstream" | "evicted_upstream" | "unknown";
+export type OperationDurability = "pending_upstream" | "present_after_sync_pass" | "degraded_after_sync_pass" | "evicted_upstream" | "unknown";
 
 export type UpstreamDurabilitySummary = { recentEvictions: number; windowSeconds: number };
 
@@ -46,6 +46,7 @@ export type OperationReceipt = {
   phase: OperationPhase;
   outcome: OperationOutcome | null;
   durability?: OperationDurability;
+  durabilityObservation?: { checkedPassAt: string; evidencePassAt: string | null; presentPasses: number };
   backend: {
     kind: string;
     bindingFingerprint?: string;

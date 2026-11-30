@@ -263,7 +263,6 @@ export type ObsidianNoteReplaceAdapterOptions = {
   filesystem?: {
     seal(path: string, content: string, source: AtomicWriteReadResponse, requireAtomicExchange?: boolean, previewOnly?: boolean): Promise<{ content: string; policyDigest: string }>;
     matchesEffect(plan: ObsidianNoteReplacePlan): Promise<boolean>;
-    upstreamDurability?: Pick<import("./upstreamWriteDurability.js").UpstreamWriteDurability, "status">;
   };
 };
 
@@ -581,7 +580,6 @@ function receipt(
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
     phase: current.phase,
     outcome: current.outcome,
-    ...(plan.filesystem && plan.status === "committed" ? { durability: plan.upstreamDurability?.status ?? "unknown" } : {}),
     backend: {
       kind: plan.filesystem ? "headless-filesystem" : profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
@@ -960,10 +958,8 @@ export class ObsidianNoteReplaceOperationAdapter
         throw error;
       }
     }
-    const local = receipt(this.profile, plan);
-    const durability = this.options.filesystem?.upstreamDurability;
-    if (plan.status === "committed" && durability) local.durability = await durability.status(plan);
-    return local;
+    return { ...receipt(this.profile, plan),
+      ...(plan.filesystem && plan.status === "committed" ? this.journal.durabilityStatus(plan.operationId) : {}) };
   }
 
   async recover(

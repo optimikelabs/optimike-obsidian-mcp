@@ -197,48 +197,66 @@ déjà exécuté `ob sync-setup`. Utilisez un seul service Sync par coffre, en
 ## Durabilité des écritures gouvernées après Sync
 
 Gardez **un seul appareil rédacteur par dossier synchronisé** tant que Sync peut
-accepter des envois préparés sur une version antérieure. Laissez le MCP en
-lecture seule dans les dossiers que des personnes modifient depuis d’autres
-appareils. Pour une réplique qui écrit, utilisez le heartbeat des passes
-ponctuelles et placez-le hors du coffre.
+accepter des envois préparés sur une version antérieure. Laissez le MCP en lecture
+seule dans les dossiers que des personnes modifient depuis d’autres appareils.
+Le serveur et le wrapper Sync doivent partager l’horloge de l’hôte et le même
+montage. Utilisez un fichier heartbeat privé hors du coffre pour chaque
+réplique. La durabilité exige la liaison du wrapper à la réplique (chemin
+canonique, périphérique et inode). Les anciens heartbeats restent lisibles pour
+la fraîcheur. Séparez les heartbeats entre hôtes et entre répliques, même si des
+conteneurs utilisent le même chemin interne. Aucun décalage d’horloge n’est
+estimé.
 
-Avec `OBSIDIAN_SYNC_HEARTBEAT_FILE`, le serveur conserve les octets Markdown
-publiés dans son journal privé. `committed` et `verified` attestent toujours
-l’écriture et la relecture locales. Le statut de l’opération ajoute `durability`.
+`committed` et `verified` attestent l’écriture et la relecture locales. Le serveur
+observe les passes réussies commencées strictement après le commit, pendant
+**24 heures**. Le statut lit l’observation enregistrée. Une passe ultérieure
+peut montrer la perte d’un effet précédemment observé.
 
-| Valeur | Signification |
+| `durability` | Signification |
 | --- | --- |
-| `pending_upstream` | En attente d’une passe Sync réussie qui a commencé après l’écriture locale. |
-| `confirmed_upstream` | Après la dernière passe contrôlée, l’image, les changements du patch ou une image ultérieure reliée par les empreintes du journal étaient présents sur la réplique. |
-| `evicted_upstream` | L’effet attendu manquait sur la réplique après une passe réussie. Le reçu conserve cette observation si l’effet revient plus tard. |
-| `unknown` | La preuve manque ou l’observation ne permet pas de conclure. |
+| `pending_upstream` | Écriture suivie en attente d’une première observation. |
+| `present_after_sync_pass` | La dernière preuve montre l’effet sur la réplique du serveur après une passe réussie. |
+| `degraded_after_sync_pass` | La preuve est partielle ou contradictoire. Un fragment ajouté peut être dupliqué ou un ancien fragment peut réapparaître à côté du nouveau. |
+| `evicted_upstream` | Le retour à un état antérieur a laissé des preuves sur le chemin observé après une passe réussie. Le reçu conserve cette observation. |
+| `unknown` | La preuve manque ou reste ambiguë. Un chemin absent peut correspondre à un renommage ou à une suppression. |
 
-Le seuil est d’**une passe achevée**. Le serveur contrôle les passes réussies
-suivantes pendant la durée de conservation du journal, dans les limites du
-contrôle périodique. Il aligne les changements Markdown sur l’image publiée.
-Un patch du corps ignore les propriétés sans rapport et un patch combiné vérifie
-aussi les clés scellées. Une observation trop volumineuse ou ambiguë peut rester
-indéterminée. Le heartbeat ne fournit aucune révision distante ni identité
-du rédacteur. Les déplacements et mises à la corbeille relèvent d’un autre
-journal.
+`durabilityObservation` donne la date de la dernière passe examinée, la date de
+la passe qui fournit la preuve courante et le nombre cumulé d’observations de
+présence. Un échec de lecture temporaire ou un budget dépassé conserve la
+dernière preuve. Après la fenêtre, les informations deviennent historiques.
+La présence locale ne prouve ni l’envoi vers Sync, ni l’accord des copies,
+ni l’intégrité de la note. Un auteur peut rétablir volontairement un ancien
+texte. Le contrôle ne peut pas attribuer le changement à Sync.
 
-Avec le contrôle activé sur un serveur headless en écriture, `/statusz` et
-`/readyz` exposent `upstreamDurability.recentEvictions` et `windowSeconds`.
-Ce total compte la première détection de chaque éviction sur les dernières
-24 heures. Il n’expose ni chemin ni contenu et reste indépendant de l’état de
-disponibilité et de l’admission des écritures.
+Pour un remplacement, l’effet couvre les segments Markdown et les propriétés
+non gérées qui ont changé. Pour une création, les lignes distinctes encore
+présentes peuvent établir la survie malgré une édition partielle. Le contrôle
+compte les fragments et compare leur contexte dans des limites fixes. Il peut
+manquer un déplacement ou une répétition ailleurs, une modification de mise en
+forme seule ou une édition hors de l’effet suivi. Une écriture scellée
+ultérieure peut remplacer l’effet si sa version de départ le contient encore,
+y compris après une retouche humaine. Les déplacements et mises à la corbeille
+relèvent d’un autre journal.
 
-Pour restaurer une édition, recherchez l’`operationId` dans le journal privé
-avec la [requête SQL en lecture seule](headless-server-profile.md#recover-an-evicted-edit).
-Relisez la note actuelle et réintégrez les changements voulus en préservant
-les éditions intervenues entre-temps. Utilisez une clé d’idempotence neuve et
-scellez la version relue avec `obsidian_note_replace_plan` et
-`expectedBeforeSha256`. Appliquez le plan après validation. Si la note change
-de nouveau, relisez-la avant de produire un autre plan. Pour recréer une note
-absente, utilisez un nouveau `obsidian_note_create_plan` avec le contenu
-validé et la précondition de création exclusive. Laissez la politique de
-dates renseigner les propriétés qu’elle gère lors de la création. Le contrôle
-consigne l’observation sans écrire dans le coffre.
+Le contrôle traite au plus huit images à la fois et cède la main entre les
+comparaisons. Seules les écritures dont les deux images tiennent ensemble dans
+64 Kio sont suivies. Le journal privé conserve au plus les 512 images les plus
+récentes (32 Mio de contenu publié supplémentaire au maximum) dans la limite
+de sa rétention normale, 30 jours par défaut. Une passe écrit uniquement les
+métadonnées d’observation. Les reçus de la première version expérimentale
+restent sans observation dans ce nouveau format. `/statusz` et `/readyz`
+comptent les évictions encore conservées et détectées pour la première fois au
+cours des 24 dernières heures dans `upstreamDurability.recentEvictions`.
+
+Pour restaurer, utilisez la [requête SQL en lecture seule](headless-server-profile.md#recover-an-evicted-edit)
+et comparez les images avant, publiée et actuelle. Réintégrez seulement
+l’édition voulue puis scellez une nouvelle proposition avec
+`obsidian_note_replace_plan`, l’empreinte `expectedBeforeSha256` de la version
+actuelle et une nouvelle clé d’idempotence. Validez avant d’appliquer. Vérifiez
+tout déplacement ou suppression avant d’envisager de recréer une note absente.
+Une création approuvée passe par `obsidian_note_create_plan`, avec dates
+gérées par la politique et vérification d’absence. Le contrôle consigne
+l’observation sans écrire dans la note.
 
 ## Operon sans Desktop
 

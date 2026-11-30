@@ -53,7 +53,6 @@ export interface NoteCreateBackend extends Pick<AtomicWriteBackend, "status" | "
   inspect(path: string): Promise<unknown>;
   sealCreate?(path: string, content: string): Promise<{ content: string; policyDigest: string; fields: Array<{ propertyName: string; role: string }> }>;
   matchesEffect?(plan: ObsidianNoteReplacePlan): Promise<boolean>;
-  upstreamDurability?: Pick<import("./upstreamWriteDurability.js").UpstreamWriteDurability, "status">;
 }
 export type NoteCreatePlanInput = { path: string; content: string; idempotencyKey: string };
 function bad(reason: string): never { throw new McpError(reason === "create_markdown_invalid" || reason === "invalid_create_key" || reason === "invalid_create_reference" ? BaseErrorCode.VALIDATION_ERROR : BaseErrorCode.CONFLICT, "The sealed creation could not be admitted or verified.", { reasonCode: reason }); }
@@ -239,11 +238,7 @@ export class NoteCreateOperationAdapter {
         }
       }
     } catch { row = this.require(ref); }
-    const local = this.receipt(row, postflight);
-    if (row.filesystem && row.status === "committed" && this.backend.upstreamDurability) {
-      local.durability = await this.backend.upstreamDurability.status(row);
-    }
-    return local;
+    return this.receipt(row, postflight);
   }
   private authorizeApply(row: ObsidianNoteReplacePlan) {
     if (!row.filesystem) return this.authorize("apply", row.path, row.nextContent);
@@ -259,7 +254,7 @@ export class NoteCreateOperationAdapter {
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,
       ...(row.filesystem ? { backend: { kind: "headless-filesystem", bindingFingerprint: row.bindingFingerprint } } : {}),
       beforeProof: { kind: "observed-path-absence", digest: row.beforeSha256 },
-      ...(row.filesystem && row.status === "committed" ? { durability: row.upstreamDurability?.status ?? "unknown" } : {}),
+      ...(row.filesystem && row.status === "committed" ? this.journal.durabilityStatus(row.operationId) : {}),
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       ...(row.filesystem && postflight === "verified" ? { postflightSource: "filesystem-reread" } : {}),
       ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reasonCode: HEADLESS_VAULT_LOCK_BUSY, retryable: true } : {}),

@@ -111,7 +111,7 @@ export class FilesystemRevert {
     }
     if (row.status === "committed") {
       await this.backend.clearRevertWitness(row);
-      return { ...this.receipt(row), durability: await this.backend.upstreamDurability?.status(row) ?? "unknown" };
+      return { ...this.receipt(row), ...this.journal.durabilityStatus(row.operationId) };
     }
     return this.receipt(row);
   }

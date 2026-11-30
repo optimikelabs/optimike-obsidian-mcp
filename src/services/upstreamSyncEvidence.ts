@@ -5,7 +5,7 @@ import { z } from "zod/v3";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
-import { syncVaultBinding } from "./syncVaultBinding.js";
+import { syncReplicaBinding, syncVaultBinding } from "./syncVaultBinding.js";
 
 const timestamp = z.string().datetime({ precision: 3 }).refine(
   value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
@@ -13,6 +13,7 @@ const timestamp = z.string().datetime({ precision: 3 }).refine(
 const receiptSchema = z.object({
   version: z.literal(2),
   vaultBinding: z.string().regex(/^[a-f0-9]{64}$/u),
+  replicaBinding: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   heartbeatAt: timestamp,
   state: z.enum(["ok", "running", "error"]),
   lastSuccessfulPull: z.object({ startedAt: timestamp, completedAt: timestamp }).nullable(),
@@ -77,7 +78,9 @@ export async function readCompletedSyncPass(vault: string, filename: string, now
   const binding = await syncVaultBinding(vault).catch(() => undefined);
   const receipt = (await readBoundReceipt(heartbeatFileSource(filename), binding, now))?.receipt;
   // The running marker fences observations during a subsequent pass.
-  if (receipt?.state === "ok" && receipt.lastSuccessfulPull?.completedAt === receipt.heartbeatAt) {
+  if (receipt?.state === "ok" && receipt.replicaBinding &&
+      receipt.replicaBinding === await syncReplicaBinding(vault).catch(() => undefined) &&
+      receipt.lastSuccessfulPull?.completedAt === receipt.heartbeatAt) {
     return receipt.lastSuccessfulPull;
   }
   return undefined;

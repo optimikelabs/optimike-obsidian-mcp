@@ -888,17 +888,18 @@ async function checkUpstreamDurability() {
   let runtime;
   try {
     await fixtures(vault);
-    const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
+    const { syncVaultBinding, syncReplicaBinding } = await import("../dist/services/syncVaultBinding.js");
     const { createGovernedNoteReplaceRuntime } = await import("../dist/mcp-server/tools/governedNoteReplaceTools/runtime.js");
     const { GovernedTextPatchRuntime } = await import("../dist/services/textPatchProjectionRuntime.js");
     const { createHttpObservability } = await import("../dist/mcp-server/transports/httpObservability.js");
     const { Hono } = await import("hono");
     const vaultBinding = await syncVaultBinding(vault);
+    const replicaBinding = await syncReplicaBinding(vault);
     const at = ms => new Date(ms).toISOString();
-    const publish = async (state, start, end, heartbeatAt = end) => {
+    const publish = async (state, start, end, heartbeatAt = end, replica = replicaBinding) => {
       const pending = heartbeat + ".tmp";
       await writeFile(pending, JSON.stringify({
-        version: 2, vaultBinding, state, heartbeatAt: at(heartbeatAt),
+        version: 2, vaultBinding, replicaBinding: replica, state, heartbeatAt: at(heartbeatAt),
         lastSuccessfulPull: { startedAt: at(start), completedAt: at(end) },
       }));
       await fsp.rename(pending, heartbeat);
@@ -922,8 +923,9 @@ async function checkUpstreamDurability() {
     const survived = await replace(raced, "Original body.", "Surviving patch.", "survive");
     const descendant = (await read(raced)).replace("label: first", "label: phone") + "Independent paragraph.\r\n";
     const superseded = await replace(postflightRace, "Original body.", "First version.", "first");
+    await writeFile(path.join(vault, postflightRace), (await read(postflightRace)) + "Phone line.\r\n");
     now += 1;
-    await replace(postflightRace, "First version.", "Second version.", "second");
+    const second = await replace(postflightRace, "First version.", "Second version.", "second");
     assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
 
     // A running pass and a successful pass that started before the commits
@@ -933,20 +935,28 @@ async function checkUpstreamDurability() {
     await writeFile(path.join(vault, raced), descendant);
     now += 5;
     await publish("running", time - 2, time - 1, now);
+    await runtime.scanUpstreamDurability();
     assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
     await publish("ok", time - 1, now);
+    await runtime.scanUpstreamDurability();
     assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream");
 
     now += 5;
+    await publish("ok", now - 1, now, now, "0".repeat(64));
+    await runtime.scanUpstreamDurability();
+    assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream", "Wrong replica");
     await publish("ok", now - 1, now);
+    assert.equal((await patches.status(lost.planRef)).durability, "pending_upstream", "Status only reads the recorded observation");
+    await runtime.scanUpstreamDurability();
     const lostStatus = await patches.status(lost.planRef);
     assert.equal(lostStatus.durability, "evicted_upstream");
     assert.equal(lostStatus.outcome, "committed");
     assert.equal(lostStatus.postflight.status, "verified");
     assert.equal(lostStatus.terminalAt, lost.terminalAt);
     assert.equal(await read(excluded), external);
-    assert.equal((await patches.status(survived.planRef)).durability, "confirmed_upstream");
-    assert.equal((await patches.status(superseded.planRef)).durability, "confirmed_upstream");
+    assert.equal((await patches.status(survived.planRef)).durability, "present_after_sync_pass");
+    assert.equal((await patches.status(superseded.planRef)).durability, "present_after_sync_pass");
+    assert.equal((await patches.status(second.planRef)).durability, "present_after_sync_pass");
 
     runtime.close();
     runtime = createGovernedNoteReplaceRuntime(undefined);
@@ -954,8 +964,8 @@ async function checkUpstreamDurability() {
     assert.equal((await patches.status(lost.planRef)).durability, "evicted_upstream");
     const db = new DatabaseSync(journalPath, { readOnly: true });
     try {
-      const row = db.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?").get(lost.operationId);
-      assert.equal(JSON.parse(row.payload_json).filesystem.stagedContent, lostBytes);
+      const row = db.prepare("SELECT written FROM obsidian_upstream_images WHERE operation_id = ?").get(lost.operationId);
+      assert.equal(row.written, lostBytes);
     } finally { db.close(); }
 
     // A later pass can evict a previously confirmed patch. Both health
@@ -990,6 +1000,61 @@ async function checkUpstreamDurability() {
     const restore = await draft("restore");
     assert.equal((await runtime.applyPublicDirectPlan(restore.planRef, "restore")).outcome, "committed");
     assert.equal(await read(excluded), newer.replace("Original body.", "Lost patch."));
+
+    // Counterexamples from the independent review.
+    const managed = "Note.md";
+    const source = await read(managed);
+    const direct = await runtime.planPublicDirect({ path: managed, idempotencyKey: "managed-replace",
+      expectedBeforeSha256: sha256(source), nextContent: source.replace("Original body.", "Direct body.") });
+    assert.equal((await runtime.applyPublicDirectPlan(direct.planRef, "managed-replace")).outcome, "committed");
+    const written = await read(managed);
+    assert.match(written, /updated_at:/u);
+    await writeFile(path.join(vault, managed), written.replace(/updated_at: [^\r\n]+/u, "updated_at: 2026-09-06T08:00:00"));
+    const created = await runtime.noteCreate.plan({ path: "Archive/New.md", idempotencyKey: "edited-create",
+      content: "First line.\nSecond line.\nThird line.\n" });
+    assert.equal((await runtime.noteCreate.apply(created.planRef, "edited-create")).outcome, "committed");
+    const newFile = path.join(vault, "Archive/New.md");
+    await writeFile(newFile, (await read("Archive/New.md")).replace("Second line.", "Second line, edited remotely."));
+    const corrupted = await replace(lockTimeout, "Original body.", "Final body.", "old-fragment");
+    await writeFile(path.join(vault, lockTimeout), (await read(lockTimeout)).replace("Final body.", "Original Final body."));
+    const duplicated = await replace(interrupted, "Original body.", "Original body.\r\nServer line.", "duplicate");
+    await writeFile(path.join(vault, interrupted), (await read(interrupted)).replace("Server line.", "Server line.\r\nServer line."));
+    const bigPath = "Archive/Large.md";
+    await writeFile(path.join(vault, bigPath), "Existing line.\r\n".repeat(20000) + "Original body.");
+    const large = await replace(bigPath, "Original body.", "Large body.", "budget");
+    assert.equal((await patches.status(large.planRef)).durability, "unknown");
+
+    const readonly = new DatabaseSync(journalPath, { readOnly: true });
+    try {
+      const payload = readonly.prepare("SELECT payload_json FROM obsidian_note_replace_plans WHERE operation_id = ?");
+      const immutable = payload.get(direct.operationId).payload_json;
+      now += 5;
+      await publish("ok", now - 1, now);
+      for (let batch = 0; batch < 3; batch++) await runtime.scanUpstreamDurability();
+      assert.equal((await runtime.noteCreate.status(created.planRef)).durability, "present_after_sync_pass");
+      assert.equal((await runtime.statusPublicDirectPlan(direct.planRef)).durability, "present_after_sync_pass");
+      assert.equal((await patches.status(corrupted.planRef)).durability, "degraded_after_sync_pass");
+      assert.equal((await patches.status(duplicated.planRef)).durability, "degraded_after_sync_pass");
+      assert.equal(payload.get(direct.operationId).payload_json, immutable);
+
+      await fsp.rename(newFile, path.join(vault, "Archive/Renamed.md"));
+      now += 5;
+      await publish("ok", now - 1, now);
+      for (let batch = 0; batch < 3; batch++) await runtime.scanUpstreamDurability();
+      assert.equal((await runtime.noteCreate.status(created.planRef)).durability, "unknown");
+      const previous = (await runtime.statusPublicDirectPlan(direct.planRef)).durabilityObservation;
+      assert.equal(previous.presentPasses, 2);
+
+      await writeFile(path.join(vault, managed), written + "New phone work.\r\n".repeat(10000));
+      now += 5;
+      await publish("ok", now - 1, now);
+      for (let batch = 0; batch < 3; batch++) await runtime.scanUpstreamDurability();
+      const oversized = await runtime.statusPublicDirectPlan(direct.planRef);
+      assert.equal(oversized.durability, "present_after_sync_pass");
+      assert.equal(oversized.durabilityObservation.evidencePassAt, previous.evidencePassAt);
+      assert.equal(oversized.durabilityObservation.checkedPassAt, at(now));
+      assert.equal(runtime.upstreamDurabilitySummary().recentEvictions, 2);
+    } finally { readonly.close(); }
   } finally {
     runtime?.close();
     Date.now = realNow;

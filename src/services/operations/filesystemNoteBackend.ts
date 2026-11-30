@@ -22,7 +22,7 @@ import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesyste
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
-import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
+import { DURABILITY_IMAGE_BYTES, FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
 import { filesystemOperationId } from "./headlessJournalWitnesses.js";
 import { readCompletedSyncPass } from "../upstreamSyncEvidence.js";
 import { UpstreamWriteDurability } from "./upstreamWriteDurability.js";
@@ -204,12 +204,12 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     if (heartbeat) {
       this.upstreamDurability = new UpstreamWriteDurability(journal, this.bindingFingerprint,
         () => readCompletedSyncPass(this.root, heartbeat, this.now),
-        plan => this.locks.tryRun(this.pathLock(plan.path), async () => {
-          const target = await this.target(plan.path, true).catch(error => {
+        relative => this.locks.tryRun(this.pathLock(relative), async () => {
+          const target = await this.target(relative, true).catch(error => {
             if (!absent(error)) throw error;
             return undefined;
           });
-          const observed = target && await this.observe(target);
+          const observed = target && await this.observe(target, DURABILITY_IMAGE_BYTES);
           if (!target || !observed) return {};
           const latest = await lstat(target, { bigint: true });
           if (identity(latest) !== identity(observed.stat) || latest.mtimeNs !== observed.stat.mtimeNs ||
@@ -333,21 +333,28 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     return this.rawSnapshot(await this.target(relative));
   }
 
-  private async rawSnapshot(filename: string): Promise<DiskSnapshot> {
+  private async rawSnapshot(filename: string, maxBytes = 5 * 1024 * 1024): Promise<DiskSnapshot> {
     const entry = await lstat(filename, { bigint: true });
     if (!entry.isFile()) throw conflict("The publication witness is no longer a regular file.");
     const handle = await open(filename, "r");
     try {
       const stat = await handle.stat({ bigint: true });
-      if (!stat.isFile() || identity(stat) !== identity(entry) || stat.size > 5 * 1024 * 1024) throw conflict("The note is too large or changed identity.");
-      const bytes = await handle.readFile();
-      if (bytes.length > 5 * 1024 * 1024) throw conflict("The note grew beyond the verification limit.");
+      if (!stat.isFile() || identity(stat) !== identity(entry) || stat.size > maxBytes) throw conflict("The note is too large or changed identity.");
+      let bytes: Buffer;
+      if (maxBytes === DURABILITY_IMAGE_BYTES) {
+        const { buffer, bytesRead } = await handle.read({ buffer: Buffer.alloc(maxBytes + 1) });
+        if (bytesRead !== Number(stat.size)) throw conflict("The note changed during its upstream observation.");
+        bytes = buffer.subarray(0, bytesRead);
+      } else {
+        bytes = await handle.readFile();
+      }
+      if (bytes.length > maxBytes) throw conflict("The note grew beyond the verification limit.");
       return { bytes, size: bytes.length, sha256: hash(bytes), stat };
     } finally { await handle.close(); }
   }
 
-  private observe(filename: string) {
-    return this.rawSnapshot(filename).catch(error => { if (absent(error)) return undefined; throw error; });
+  private observe(filename: string, maxBytes?: number) {
+    return this.rawSnapshot(filename, maxBytes).catch(error => { if (absent(error)) return undefined; throw error; });
   }
 
   private async snapshot(relative: string) {
@@ -862,7 +869,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         await syncDirectory(path.dirname(target));
         if ((await this.policy()).digest !== policy.digest) throw conflict("The date policy changed after planning.");
         this.journal.recordFilesystemStage(plan.operationId, attempt, identity(staged), sha256, content,
-          exchange ? "exchange" : "legacy", diskPath);
+          exchange ? "exchange" : "legacy", diskPath, policy.keys);
         journaled = true;
       } finally {
         await file.close();
@@ -892,7 +899,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
           // A failed exchange leaves both names intact. Switch the journaled
           // witness layout before using the explicitly permitted fallback.
           const stage = await this.rawSnapshot(temp);
-          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy", diskPath);
+          this.journal.recordFilesystemStage(plan.operationId, attempt, identity(stage.stat), sha256, content, "legacy", diskPath, policy.keys);
         }
       }
       if (before && !exchanged) {

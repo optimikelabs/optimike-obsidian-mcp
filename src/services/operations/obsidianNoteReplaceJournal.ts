@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import { FILESYSTEM_REVERT_PLAN_PREFIX, HEADLESS_VAULT_LOCK_BUSY, type OperationDurability, type OperationProof } from "./contract.js";
+import { FILESYSTEM_REVERT_PLAN_PREFIX, HEADLESS_VAULT_LOCK_BUSY, type OperationProof, type OperationReceipt, type OperationDurability } from "./contract.js";
 import type {
   ModifiedTimeSettlementEvidence,
   ModifiedTimeSettlementPolicy,
@@ -96,6 +96,7 @@ export type ObsidianNoteReplacePlan = {
     stagedIdentity?: string;
     stagedSha256?: string;
     stagedContent?: string;
+    durabilityManagedKeys?: readonly string[];
     publicationConfirmed?: true;
     localStage?: true;
     localStageMode?: "exchange" | "legacy";
@@ -133,11 +134,6 @@ export type ObsidianNoteReplacePlan = {
   effectProof?: OperationProof;
   effectTracking?: EffectTracking;
   administrativeClosure?: AdministrativeClosureEvidence;
-  upstreamDurability?: {
-    status: OperationDurability;
-    pullCompletedAt?: string;
-    evictedAt?: string;
-  };
 };
 
 export type TextPatchProposalIdentity = {
@@ -270,6 +266,20 @@ const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const SQLITE_STARTUP_RETRY_WINDOW_MS = 15_000;
 const SQLITE_STARTUP_RETRY_DELAY_MS = 50;
 const MAX_PENDING_OPERATION_ROWS_LIMIT = 100;
+export const DURABILITY_IMAGE_BYTES = 64 * 1024;
+export const DURABILITY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export type DurabilityImage = {
+  sequence: number;
+  operationId: string;
+  path: string;
+  beforeHash: string;
+  afterHash: string;
+  before: string | null;
+  written: string;
+  managedKeys: string;
+};
+
 export const NOTE_REPLACE_TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 function isTransientSqliteContention(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -408,24 +418,20 @@ export class ObsidianNoteReplaceJournal {
           )
         `);
         if (this.options.trackUpstreamDurability) this.db.exec(`
-          CREATE INDEX IF NOT EXISTS obsidian_filesystem_content_history
-          ON obsidian_note_replace_plans (
-            json_extract(payload_json, '$.bindingFingerprint'),
-            coalesce(json_extract(payload_json, '$.filesystem.stagedDiskPath'), json_extract(payload_json, '$.path')),
-            updated_at
-          ) WHERE status = 'committed' AND json_extract(payload_json, '$.filesystem.stagedSha256') IS NOT NULL;
-          CREATE INDEX IF NOT EXISTS obsidian_upstream_durability_queue
-          ON obsidian_note_replace_plans (
-            json_extract(payload_json, '$.bindingFingerprint'),
-            coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), ''),
-            updated_at
-          ) WHERE json_type(payload_json, '$.upstreamDurability') = 'object'
-            AND json_extract(payload_json, '$.upstreamDurability.status') != 'evicted_upstream';
-          CREATE INDEX IF NOT EXISTS obsidian_upstream_evictions
-          ON obsidian_note_replace_plans (
-            json_extract(payload_json, '$.bindingFingerprint'),
-            json_extract(payload_json, '$.upstreamDurability.evictedAt')
-          ) WHERE json_type(payload_json, '$.upstreamDurability.evictedAt') = 'text';
+          DROP INDEX IF EXISTS obsidian_filesystem_content_history;
+          DROP INDEX IF EXISTS obsidian_upstream_durability_queue;
+          DROP INDEX IF EXISTS obsidian_upstream_evictions;
+          CREATE TABLE IF NOT EXISTS obsidian_upstream_images (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL UNIQUE,
+            binding TEXT NOT NULL, path TEXT NOT NULL, committed_at TEXT NOT NULL,
+            before_hash TEXT NOT NULL, after_hash TEXT NOT NULL,
+            written TEXT NOT NULL, managed_keys TEXT NOT NULL
+          ) STRICT;
+          CREATE INDEX IF NOT EXISTS obsidian_upstream_path ON obsidian_upstream_images(binding, path, sequence);
+          CREATE TABLE IF NOT EXISTS obsidian_upstream_observations (
+            operation_id TEXT PRIMARY KEY, checked_pass_at TEXT NOT NULL, status TEXT NOT NULL,
+            evidence_pass_at TEXT, present_passes INTEGER NOT NULL, evicted_at TEXT
+          ) STRICT;
         `);
         this.db.exec(`
           CREATE TABLE IF NOT EXISTS operon_filesystem_recovery_keys (
@@ -764,55 +770,60 @@ export class ObsidianNoteReplaceJournal {
     return this.readPlan(operationId);
   }
 
-  upstreamDurabilityQueue(binding: string, pull: { startedAt: string; completedAt: string }): string[] {
-    this.maybePurgeTerminalPlans();
-    return (this.db.prepare(`SELECT operation_id FROM obsidian_note_replace_plans
-      WHERE json_type(payload_json, '$.upstreamDurability') = 'object'
-        AND json_extract(payload_json, '$.upstreamDurability.status') != 'evicted_upstream'
-        AND json_extract(payload_json, '$.bindingFingerprint') = ?
-        AND coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), '') < ?
-        AND updated_at < ?
-      ORDER BY coalesce(json_extract(payload_json, '$.upstreamDurability.pullCompletedAt'), ''), updated_at
-      LIMIT 32`).all(binding, pull.completedAt, pull.startedAt) as Array<{ operation_id: string }>).map(row => row.operation_id);
+  upstreamDurabilityQueue(binding: string, pull: { startedAt: string; completedAt: string }): DurabilityImage[] {
+    return this.db.prepare(`SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
+      i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
+      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
+      FROM obsidian_upstream_images i JOIN obsidian_note_replace_plans p USING(operation_id)
+      LEFT JOIN obsidian_upstream_observations o USING(operation_id)
+      WHERE i.binding = ? AND i.committed_at < ? AND i.committed_at >= ?
+        AND coalesce(o.checked_pass_at, '') < ? AND o.evicted_at IS NULL
+      ORDER BY coalesce(o.checked_pass_at, ''), i.sequence LIMIT 8`)
+      .all(binding, pull.startedAt, new Date(this.now() - DURABILITY_WINDOW_MS).toISOString(), pull.completedAt) as DurabilityImage[];
   }
 
-  laterFilesystemImages(plan: ObsidianNoteReplacePlan) {
-    return this.db.prepare(`SELECT json_extract(payload_json, '$.beforeSha256') AS beforeSha256,
-        json_extract(payload_json, '$.filesystem.stagedSha256') AS afterSha256,
-        json_extract(payload_json, '$.projection.proof.restoreAbsence') AS removed
-      FROM obsidian_note_replace_plans
-      WHERE status = 'committed'
-        AND json_extract(payload_json, '$.filesystem.stagedSha256') IS NOT NULL
-        AND json_extract(payload_json, '$.bindingFingerprint') = ?
-        AND coalesce(json_extract(payload_json, '$.filesystem.stagedDiskPath'), json_extract(payload_json, '$.path')) = ?
-        AND updated_at >= ? AND operation_id != ?
-      ORDER BY updated_at, rowid`).all(plan.bindingFingerprint, plan.filesystem?.stagedDiskPath ?? plan.path,
-        plan.updatedAt, plan.operationId) as Array<{
-          beforeSha256: string; afterSha256: string; removed: number | null;
-        }>;
+  laterFilesystemImages(binding: string, image: DurabilityImage): DurabilityImage[] {
+    return this.db.prepare(`SELECT i.sequence, i.operation_id AS operationId, i.path, i.before_hash AS beforeHash,
+      i.after_hash AS afterHash, i.written, i.managed_keys AS managedKeys,
+      json_extract(p.payload_json, '$.filesystem.beforeContent') AS before
+      FROM obsidian_upstream_images i JOIN obsidian_note_replace_plans p USING(operation_id)
+      WHERE i.binding = ? AND i.path = ? AND i.sequence > ?
+      ORDER BY i.sequence LIMIT 9`).all(binding, image.path, image.sequence) as DurabilityImage[];
   }
 
-  recordUpstreamDurability(plan: ObsidianNoteReplacePlan, observation: NonNullable<ObsidianNoteReplacePlan["upstreamDurability"]>): OperationDurability {
-    try {
-      this.persistTransition(plan, { ...plan, upstreamDurability: observation });
-    } catch (error) {
-      if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
-      const latest = this.readPlan(plan.operationId);
-      const prior = latest?.upstreamDurability;
-      if (latest && prior?.status === "unknown" && prior.pullCompletedAt === observation.pullCompletedAt &&
-          observation.status !== "unknown") {
-        return this.recordUpstreamDurability(latest, observation);
-      }
-      return prior?.status ?? "unknown";
-    }
-    return observation.status;
+  durabilityStatus(operationId: string): Pick<OperationReceipt, "durability" | "durabilityObservation"> {
+    const row = this.options.trackUpstreamDurability ? this.db.prepare(`
+      SELECT i.operation_id, o.checked_pass_at, o.status, o.evidence_pass_at, o.present_passes
+      FROM obsidian_upstream_images i LEFT JOIN obsidian_upstream_observations o USING(operation_id)
+      WHERE i.operation_id = ?`).get(operationId) : undefined;
+    if (!row) return { durability: "unknown" };
+    if (!row.checked_pass_at) return { durability: "pending_upstream" };
+    return { durability: row.status as OperationDurability, durabilityObservation: {
+      checkedPassAt: String(row.checked_pass_at), evidencePassAt: row.evidence_pass_at as string | null,
+      presentPasses: Number(row.present_passes),
+    } };
+  }
+
+  recordUpstreamDurability(id: string, pull: string, status: OperationDurability, observed: boolean) {
+    const present = status === "present_after_sync_pass";
+    this.db.prepare(`INSERT INTO obsidian_upstream_observations
+      SELECT operation_id, ?, ?, ?, ?, ? FROM obsidian_upstream_images WHERE operation_id = ?
+      ON CONFLICT(operation_id) DO UPDATE SET
+        checked_pass_at = excluded.checked_pass_at,
+        status = CASE WHEN ? THEN excluded.status ELSE obsidian_upstream_observations.status END,
+        evidence_pass_at = coalesce(excluded.evidence_pass_at, obsidian_upstream_observations.evidence_pass_at),
+        present_passes = obsidian_upstream_observations.present_passes + excluded.present_passes,
+        evicted_at = excluded.evicted_at
+      WHERE excluded.checked_pass_at > obsidian_upstream_observations.checked_pass_at
+        AND obsidian_upstream_observations.evicted_at IS NULL`).run(
+      pull, status, observed ? pull : null, present ? 1 : 0,
+      status === "evicted_upstream" ? new Date(this.now()).toISOString() : null, id, observed ? 1 : 0,
+    );
   }
 
   countRecentUpstreamEvictions(binding: string, cutoff: string): number {
-    const row = this.db.prepare(`SELECT count(*) AS count FROM obsidian_note_replace_plans
-      WHERE json_type(payload_json, '$.upstreamDurability.evictedAt') = 'text'
-        AND json_extract(payload_json, '$.bindingFingerprint') = ?
-        AND json_extract(payload_json, '$.upstreamDurability.evictedAt') >= ?`).get(binding, cutoff);
+    const row = this.db.prepare(`SELECT count(*) AS count FROM obsidian_upstream_observations o
+      JOIN obsidian_upstream_images i USING(operation_id) WHERE i.binding = ? AND o.evicted_at >= ?`).get(binding, cutoff);
     return Number(row?.count ?? 0);
   }
 
@@ -1006,9 +1017,9 @@ export class ObsidianNoteReplaceJournal {
   }
 
   recordFilesystemStage(operationId: string, attemptId: string, stagedIdentity: string, stagedSha256: string,
-    stagedContent?: string, localStageMode?: "exchange" | "legacy", stagedDiskPath?: string): void {
+    stagedContent?: string, localStageMode?: "exchange" | "legacy", stagedDiskPath?: string, durabilityManagedKeys?: readonly string[]): void {
     this.updateFilesystemAttempt(operationId, attemptId, { stagedIdentity, stagedSha256, stagedContent,
-      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode, stagedDiskPath }) });
+      ...(stagedContent === undefined ? {} : { localStage: true, localStageMode, stagedDiskPath, durabilityManagedKeys }) });
   }
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {
@@ -1313,8 +1324,10 @@ export class ObsidianNoteReplaceJournal {
       throw new ObsidianNoteReplaceConcurrencyError();
     }
     const nowMs = this.now();
+    const stage = current.filesystem;
     const retainUpstreamImage = this.options.trackUpstreamDurability && next === "committed" &&
-      current.filesystem?.stagedContent !== undefined;
+      stage?.stagedContent !== undefined && stage.stagedSha256 &&
+      Buffer.byteLength(stage.beforeContent ?? "") + Buffer.byteLength(stage.stagedContent) <= DURABILITY_IMAGE_BYTES;
     const updated: ObsidianNoteReplacePlan = {
       ...current,
       status: next,
@@ -1353,21 +1366,33 @@ export class ObsidianNoteReplaceJournal {
         ? { modifiedTimeSettlementEvidence: settlementEvidence }
         : {}),
       ...(effectProof ? { effectProof } : {}),
-      ...(retainUpstreamImage ? { upstreamDurability: { status: "pending_upstream" as const } } : {}),
       ...(current.filesystem ? { filesystem: { ...current.filesystem, ...filesystemUpdate,
-        ...(!retainUpstreamImage && STABLE_TERMINAL.has(next) && current.filesystem.divergentObservation === undefined && filesystemUpdate?.divergentObservation === undefined && !current.filesystem.exchangeRollback
+        ...(STABLE_TERMINAL.has(next) ? { durabilityManagedKeys: undefined } : {}),
+        ...(STABLE_TERMINAL.has(next) && current.filesystem.divergentObservation === undefined && filesystemUpdate?.divergentObservation === undefined && !current.filesystem.exchangeRollback
           ? { stagedContent: undefined } : {}) } } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
       ...(failure ? { failure } : { failure: undefined }),
     };
     const displacedSourceId = next === "committed" ? current.filesystem?.displacedSourceOperationId : undefined;
-    if (displacedSourceId) {
+    if (displacedSourceId || retainUpstreamImage) {
       // A crash must expose both terminal rows or neither. Keep the original
       // bytes and record the exact restore that resolved the divergence.
       this.db.exec("BEGIN IMMEDIATE");
       try {
         this.persistTransition(current, updated);
-        const source = this.readPlan(displacedSourceId);
+        if (retainUpstreamImage) {
+          this.db.prepare(`INSERT INTO obsidian_upstream_images
+            (operation_id, binding, path, committed_at, before_hash, after_hash, written, managed_keys)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(operationId, current.bindingFingerprint,
+            stage!.stagedDiskPath ?? current.path, updated.updatedAt, current.beforeSha256, stage!.stagedSha256!,
+            stage!.stagedContent!, JSON.stringify(stage!.durabilityManagedKeys ?? []));
+          // Cap private evidence at 512 images (at most 32 MiB of published bytes).
+          this.db.exec(`DELETE FROM obsidian_upstream_images WHERE sequence <=
+            (SELECT sequence FROM obsidian_upstream_images ORDER BY sequence DESC LIMIT 1 OFFSET 512);
+            DELETE FROM obsidian_upstream_observations WHERE operation_id NOT IN
+              (SELECT operation_id FROM obsidian_upstream_images);`);
+        }
+        const source = displacedSourceId ? this.readPlan(displacedSourceId) : undefined;
         if (source?.status === "outcome_unknown" && source.filesystem?.divergentObservation) {
           this.persistTransition(source, {
             ...source,
@@ -1456,6 +1481,10 @@ export class ObsidianNoteReplaceJournal {
       .run(new Date(now - this.proposalConflictRetentionMs).toISOString(),
         new Date(now - this.proposalTraceRetentionMs).toISOString());
     const purgedFilesystem = this.purgeFilesystemPlans(cutoff);
+    if (purgedFilesystem && this.options.trackUpstreamDurability) this.db.exec(`
+      DELETE FROM obsidian_upstream_images WHERE operation_id NOT IN (SELECT operation_id FROM obsidian_note_replace_plans);
+      DELETE FROM obsidian_upstream_observations WHERE operation_id NOT IN (SELECT operation_id FROM obsidian_upstream_images);
+    `);
     if (Number(result.changes) > 0 || Number(expired.changes) > 0 || Number(purgedProposals.changes) > 0 || purgedFilesystem) {
       this.walCheckpointRequired = true;
       this.checkpointSensitiveFrames();
