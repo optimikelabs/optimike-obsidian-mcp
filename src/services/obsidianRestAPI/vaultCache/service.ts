@@ -334,8 +334,8 @@ export class VaultCacheService {
     });
   }
 
-  private scheduleLinkRefresh(scanFiles: boolean): void {
-    if (!this.closing) void this.linkIndexer?.refresh(scanFiles).catch(() => undefined);
+  private scheduleLinkRefresh(scanFiles: boolean, changedPath?: string): void {
+    if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(() => undefined);
   }
 
   public getStats(): Record<string, unknown> {
@@ -515,7 +515,6 @@ export class VaultCacheService {
     if (!this.closed && !this.closing && !this.isBuilding && !this.refreshRun &&
         this.isCacheReady && this.lastRefreshError === null) {
       this.upsertMetadataValue("refresh_state", "complete");
-      this.scheduleLinkRefresh(false);
     }
   }
 
@@ -535,7 +534,7 @@ export class VaultCacheService {
         async (): Promise<CacheUpdateResult> => {
           if (isVaultPathExcluded(normalizedPath, this.vaultExclusionMatcher)) {
             this.deleteRow(normalizedPath);
-            if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "excluded" };
           }
           try {
@@ -555,7 +554,7 @@ export class VaultCacheService {
                 })
               : await read();
             this.upsertRow(row);
-            if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "updated" };
           } catch (error) {
             const missing =
@@ -564,7 +563,7 @@ export class VaultCacheService {
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
             if (missing) {
               this.deleteRow(normalizedPath);
-              if (!this.eventWorkPending) this.scheduleLinkRefresh(false);
+              this.scheduleLinkRefresh(false, normalizedPath);
               return { ok: true, disposition: "absent" };
             }
             this.incrementalFailures++;

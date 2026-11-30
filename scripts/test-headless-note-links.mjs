@@ -1,6 +1,6 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -16,7 +16,7 @@ import { createVaultExclusionMatcher } from "../dist/services/vaultExclusions.js
 import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../dist/services/obsidianRestAPI/headlessNoteLinks.js";
 
 const focus = process.argv[2];
-if (focus && !["--mcp-only", "--snapshot-only", "--modes-only"].includes(focus)) {
+if (focus && !["--mcp-only", "--snapshot-only", "--modes-only", "--resolution-only"].includes(focus)) {
   throw new Error("Unrecognized fixture focus");
 }
 const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-note-links-"));
@@ -108,6 +108,69 @@ try {
     }
   }
 
+  async function assertLinkResolution(call) {
+    const response = await call("Report One.md", 25);
+    assert.equal(response.backend.kind, "filesystem");
+    assert.equal(response.cache.freshness.status, "unknown");
+    const link = response.outgoing.find(entry => entry.subpath === "#Heading");
+    assert.deepEqual(link.resolution, { status: "resolved", targetPath: "Project.md" });
+    assert.equal(link.subpathValidation.status, "unknown");
+    assert.ok(response.outgoing.some(entry => entry.kind === "frontmatter"));
+    assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "Hidden.png").resolution, { status: "unresolved" },
+      "point directories must never supply an attachment");
+    assert.deepEqual(new Set(response.unresolved.map(entry => entry.linkText)),
+      new Set(["Missing", "Node.js", "v3.23.3", "absent.png", "Redirect/Leak.png", "Hidden.png", ".hidden/Hidden.png", "Excluded.png"]), "missing dotted targets must remain broken links");
+    assert.equal(response.outgoing.find(entry => entry.linkText === "Duplicate").resolution.status, "ambiguous");
+    assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "image.png").resolution,
+      { status: "attachment", targetPath: "image.png" });
+    for (const [label, targetPath] of [["PHOTO.PNG", "Assets/Photo.png"], ["Recent.base", "Assets/Nested/Recent.base"],
+      ["Sketch.canvas", "Assets/Sketch.canvas"], ["Guide.pdf", "Assets/Guide.pdf"]]) {
+      assert.deepEqual(response.outgoing.find(entry => entry.linkPath === label).resolution,
+        { status: "attachment", targetPath }, "nested attachments must resolve by basename and shortest path");
+    }
+    assert.equal(response.outgoing.find(entry => entry.linkPath === "Redirect/Leak.png").resolution.status, "unresolved",
+      "a file reached through an outside junction is not a vault attachment");
+    const local = await call("A/Local.md", 3);
+    assert.deepEqual(local.outgoing[0].resolution, { status: "resolved", targetPath: "A/Duplicate.md" });
+    assert.deepEqual(local.outgoing[1].resolution, { status: "attachment", targetPath: "A/Local.png" },
+      "the source folder must take priority for attachments");
+    assert.deepEqual(response.backlinks, [{ sourcePath: "Project.md", count: 1 }]);
+    assert.deepEqual(response.indexCoverage, {
+      sourceComplete: true, backlinksComplete: false,
+      incompleteSources: [{ path: "Large.md", reason: "note_size_limit" }],
+    }, "the index names every incomplete source");
+    assert.equal(response.indexFreshness.status, "current");
+    const budgeted = await call("Budget.md", 300);
+    assert.equal(budgeted.outgoing.at(-1).resolution.status, "non_markdown_target_unindexed",
+      "the 257th attachment candidate must not be probed");
+    assert.ok(budgeted.indexCoverage.incompleteSources.some(source => source.path === "Budget.md"));
+  }
+
+  if (focus === "--resolution-only") {
+    const databasePath = path.join(scratch, "resolution.sqlite");
+    const db = new DatabaseSync(databasePath);
+    const excludePatterns = ["**/ExcludedAttachments/**"];
+    const options = { databasePath, vaultRoot: vault, excludePatterns };
+    const index = new HeadlessLinkIndexer(options);
+    try {
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE shared_cache_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        + "INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem'), ('refresh_state','complete');"
+        + "CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);");
+      const add = db.prepare("INSERT INTO file_cache VALUES (?, 1, ?, ?, ?)");
+      for (const file of ["Report\u00a0One.md", "Project.md", "A/Duplicate.md", "B/Duplicate.md", "A/Local.md",
+        "Budget.md", "Large.md", ".hidden/Secret.md"]) {
+        const content = await readFile(path.join(vault, file), "utf8");
+        add.run("/" + file, content, "fixture", Buffer.byteLength(content));
+      }
+      await index.refresh(true);
+      await assertLinkResolution((path, limit) => readHeadlessNoteLinks({ ...options, path, limit }));
+    } finally {
+      await closeHeadlessLinkQueries(databasePath);
+      await index.close();
+      db.close();
+    }
+  }
+
   if (!focus || focus === "--modes-only") {
     for (const mode of ["live", "headless-guarded", "headless-filesystem"]) {
       const list = (client) => client.listTools().then(response => response.tools);
@@ -145,44 +208,12 @@ try {
 
       await assert.rejects(readHeadlessNoteLinks({ databasePath: path.join(scratch, "missing.sqlite"), path: "Report One.md", limit: 3 }),
         { code: "SERVICE_UNAVAILABLE" }, "worker failures release the parent slot");
-      const call = (filePath, limit) => client.callTool({ name: tool, arguments: { filePath, limit } });
-      const result = await call("Report One.md", 25);
-      assert.ok(!result.isError, result.content[0].text);
-      const response = JSON.parse(result.content[0].text);
-      assert.equal(response.backend.kind, "filesystem");
-      assert.equal(response.cache.freshness.status, "unknown");
-      const link = response.outgoing.find(entry => entry.subpath === "#Heading");
-      assert.deepEqual(link.resolution, { status: "resolved", targetPath: "Project.md" });
-      assert.equal(link.subpathValidation.status, "unknown");
-      assert.ok(response.outgoing.some(entry => entry.kind === "frontmatter"));
-      assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "Hidden.png").resolution, { status: "unresolved" },
-        "point directories must never supply an attachment");
-      assert.deepEqual(new Set(response.unresolved.map(entry => entry.linkText)),
-        new Set(["Missing", "Node.js", "v3.23.3", "absent.png", "Redirect/Leak.png", "Hidden.png", ".hidden/Hidden.png", "Excluded.png"]), "missing dotted targets must remain broken links");
-      assert.equal(response.outgoing.find(entry => entry.linkText === "Duplicate").resolution.status, "ambiguous");
-      assert.deepEqual(response.outgoing.find(entry => entry.linkPath === "image.png").resolution,
-        { status: "attachment", targetPath: "image.png" });
-      for (const [label, targetPath] of [["PHOTO.PNG", "Assets/Photo.png"], ["Recent.base", "Assets/Nested/Recent.base"],
-        ["Sketch.canvas", "Assets/Sketch.canvas"], ["Guide.pdf", "Assets/Guide.pdf"]]) {
-        assert.deepEqual(response.outgoing.find(entry => entry.linkPath === label).resolution,
-          { status: "attachment", targetPath }, "nested attachments must resolve by basename and shortest path");
-      }
-      assert.equal(response.outgoing.find(entry => entry.linkPath === "Redirect/Leak.png").resolution.status, "unresolved",
-        "a file reached through an outside junction is not a vault attachment");
-      const local = JSON.parse((await call("A/Local.md", 3)).content[0].text);
-      assert.deepEqual(local.outgoing[0].resolution, { status: "resolved", targetPath: "A/Duplicate.md" });
-      assert.deepEqual(local.outgoing[1].resolution, { status: "attachment", targetPath: "A/Local.png" },
-        "the source folder must take priority for attachments");
-      assert.deepEqual(response.backlinks, [{ sourcePath: "Project.md", count: 1 }]);
-      assert.deepEqual(response.indexCoverage, {
-        sourceComplete: true, backlinksComplete: false,
-        incompleteSources: [{ path: "Large.md", reason: "note_size_limit" }],
-      }, "the index names every incomplete source");
-      assert.equal(response.indexFreshness.status, "current");
-      const budgeted = JSON.parse((await call("Budget.md", 300)).content[0].text);
-      assert.equal(budgeted.outgoing.at(-1).resolution.status, "non_markdown_target_unindexed",
-        "the 257th attachment candidate must not be probed");
-      assert.ok(budgeted.indexCoverage.incompleteSources.some(source => source.path === "Budget.md"));
+      const call = async (filePath, limit) => {
+        const result = await client.callTool({ name: tool, arguments: { filePath, limit } });
+        assert.ok(!result.isError, result.content[0].text);
+        return JSON.parse(result.content[0].text);
+      };
+      await assertLinkResolution(call);
       await writeFile(path.join(vault, "Project.md"), "# Heading\n[[Report One]]\n[[Report One]]\n");
       const [updated] = await Promise.all([
         client.callTool({ name: "obsidian_runtime_maintenance", arguments: { action: "refresh_vault_cache" } }),
@@ -190,7 +221,7 @@ try {
       ]);
       assert.ok(!updated.isError);
       const refreshed = await call("Report One.md", 25);
-      assert.equal(JSON.parse(refreshed.content[0].text).backlinks[0]?.count, 2,
+      assert.equal(refreshed.backlinks[0]?.count, 2,
         "the runtime cache refresh schedules incremental indexing");
 
       const truncated = await client.callTool({ name: tool, arguments: { filePath: "Report One.md", limit: 1 } });
@@ -244,14 +275,19 @@ try {
       assert.deepEqual(stale.indexCoverage.incompleteSources, [{ path: "1.md", reason: "pending" }]);
       assert.equal(stale.coverage.backlinks.total, 8, "stale backlinks must be filtered while lagging");
       assert.equal((await query("1.md")).outgoing.length, 0, "stale outgoing must be filtered while lagging");
-      assert.equal((await index.refresh(false)).indexedNotes, 1, "an incremental refresh must parse one modified note");
+      put("/8.md", "Edited elsewhere [[Target]]");
+      assert.equal((await index.refresh(false, "/1.md")).indexedNotes, 1, "a file event only indexes the affected source");
+      const isolated = await query("Target.md");
+      assert.deepEqual(isolated.indexCoverage.incompleteSources, [{ path: "8.md", reason: "pending" }],
+        "a file event must not scan sources outside its update");
+      await index.refresh(false, "/8.md");
       const current = await query("Target.md");
       assert.equal(current.indexFreshness.status, "current");
       assert.equal(current.coverage.backlinks.total, 8);
       assert.deepEqual((await query("1.md")).outgoing[0].resolution, { status: "resolved", targetPath: "0.md" });
       db.prepare("DELETE FROM file_cache WHERE path=?").run("/2.md");
       assert.equal((await query("Target.md")).coverage.backlinks.total, 7, "a removed source cannot supply backlinks");
-      await index.refresh(false);
+      await index.refresh(false, "/2.md");
       assert.equal(db.prepare("SELECT path FROM headless_link_refs WHERE path='/2.md'").get(), undefined, "refresh removes stale rows");
       put("/2.md", "Restored.");
       await index.refresh(false);

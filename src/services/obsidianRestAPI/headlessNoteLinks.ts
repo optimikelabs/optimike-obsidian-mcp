@@ -63,7 +63,7 @@ class LinkWorker {
   private worker?: Worker;
   constructor(private readonly url: URL, private readonly data: object) {}
 
-  request<T>(message: object, timeoutMs?: number): Promise<T> {
+  async request<T>(message: object, timeoutMs?: number): Promise<T> {
     const running = this.worker ??= this.start();
     running.ref();
     return new Promise<T>((resolve, reject) => {
@@ -115,6 +115,7 @@ export class HeadlessLinkIndexer {
   private running?: Promise<LinkIndexWorkResult>;
   private queued = false;
   private scanFiles = false;
+  private paths?: Set<string>;
   private closed = false;
   private refreshFailed = false;
 
@@ -124,8 +125,13 @@ export class HeadlessLinkIndexer {
     this.worker = new LinkWorker(new URL("./headlessLinkIndexWorker.js", import.meta.url), { ...setup, role: "index" });
   }
 
-  refresh(scanFiles: boolean): Promise<LinkIndexWorkResult> {
+  refresh(scanFiles: boolean, changedPath?: string): Promise<LinkIndexWorkResult> {
     if (this.closed) return Promise.reject(unavailable());
+    // Complete refreshes subsume queued file updates. An event burst beyond
+    // this set's bound becomes one complete reconciliation.
+    if (!this.queued) this.paths = changedPath ? new Set([changedPath]) : undefined;
+    else if (changedPath && this.paths && this.paths.size < 256) this.paths.add(changedPath);
+    else this.paths = undefined;
     this.queued = true;
     this.scanFiles ||= scanFiles;
     return this.running ??= this.drain();
@@ -138,7 +144,8 @@ export class HeadlessLinkIndexer {
         this.queued = false;
         const scanFiles = this.scanFiles;
         this.scanFiles = false;
-        const result = await this.worker.request<LinkIndexWorkResult | { failed: true }>({ scanFiles });
+        const changedPaths = this.paths && [...this.paths];
+        const result = await this.worker.request<LinkIndexWorkResult | { failed: true }>({ scanFiles, changedPaths });
         if ("failed" in result) throw unavailable("link_index_refresh_failed");
         total.indexedNotes += result.indexedNotes;
         total.elapsedMs += result.elapsedMs;

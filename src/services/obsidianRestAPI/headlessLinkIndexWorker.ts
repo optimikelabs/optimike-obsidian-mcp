@@ -10,7 +10,7 @@ import { INDEX_VERSION, SCHEMA, VISIBLE_NOTE } from "./headlessLinkIndexSchema.j
 
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
 export type LinkIndexSetup = { databasePath: string; vaultRoot?: string; excludePatterns?: string[] };
-export type LinkIndexWork = { scanFiles: boolean };
+export type LinkIndexWork = { scanFiles: boolean; changedPaths?: string[] };
 export type LinkIndexWorkResult = { indexedNotes: number; elapsedMs: number };
 type CacheIdentity = { path: string; hash: string };
 
@@ -79,35 +79,52 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork): LinkIndexWorkR
     const record = db.prepare("INSERT OR REPLACE INTO headless_link_sources VALUES (?, ?, ?)");
     const add = db.prepare("INSERT INTO headless_link_refs VALUES (?, ?, ?, ?, ?)");
     let indexedNotes = 0;
-    let cursor = "";
-    for (;;) {
-      const batch = changed.all(cursor) as unknown as CacheIdentity[];
-      if (batch.length === 0) break;
-      cursor = batch[batch.length - 1].path;
-      for (const row of batch) {
-        const entry = content.get(MAX_NOTE_BYTES, MAX_NOTE_BYTES, row.path, row.hash);
-        if (!entry) continue;
-        const parsed = typeof entry.content === "string" ? parseHeadlessLinkSource(entry.content)
-          : { references: [], reason: "note_size_limit" };
-        transaction(db, () => {
-          if (!hasHash.get(row.path, row.hash)) return;
-          clear.run(row.path);
-          for (const [ordinal, { edit: _edit, ...display }] of parsed.references.entries()) {
-            const linkPath = normalizeVaultPathIdentity(display.linkPath);
-            add.run(row.path, ordinal, basenameKey(linkPath), linkPath, JSON.stringify(display));
-          }
-          record.run(row.path, row.hash, parsed.reason);
-          indexedNotes++;
+    const indexRow = (row: CacheIdentity) => {
+      const entry = content.get(MAX_NOTE_BYTES, MAX_NOTE_BYTES, row.path, row.hash);
+      if (!entry) return;
+      const parsed = typeof entry.content === "string" ? parseHeadlessLinkSource(entry.content)
+        : { references: [], reason: "note_size_limit" };
+      transaction(db, () => {
+        if (!hasHash.get(row.path, row.hash)) return;
+        clear.run(row.path);
+        for (const [ordinal, { edit: _edit, ...display }] of parsed.references.entries()) {
+          const linkPath = normalizeVaultPathIdentity(display.linkPath);
+          add.run(row.path, ordinal, basenameKey(linkPath), linkPath, JSON.stringify(display));
+        }
+        record.run(row.path, row.hash, parsed.reason);
+        indexedNotes++;
+      });
+    };
+
+    if (work.changedPaths && meta.get("built")) {
+      const lookup = db.prepare("SELECT f.path, f.hash FROM file_cache f LEFT JOIN headless_link_sources s ON s.path=f.path"
+        + " WHERE f.path=? AND " + VISIBLE_NOTE + " AND (s.hash IS NULL OR s.hash<>f.hash)");
+      const present = db.prepare("SELECT 1 FROM file_cache WHERE path=?");
+      const remove = db.prepare("DELETE FROM headless_link_sources WHERE path=?");
+      for (const path of work.changedPaths) {
+        const row = lookup.get(path) as unknown as CacheIdentity | undefined;
+        if (row) indexRow(row);
+        else if (!present.get(path)) transaction(db, () => {
+          if (present.get(path)) return;
+          clear.run(path);
+          remove.run(path);
         });
       }
+    } else {
+      let cursor = "";
+      for (;;) {
+        const batch = changed.all(cursor) as unknown as CacheIdentity[];
+        if (batch.length === 0) break;
+        cursor = batch[batch.length - 1].path;
+        for (const row of batch) indexRow(row);
+      }
+      transaction(db, () => {
+        db.exec("DELETE FROM headless_link_refs WHERE path IN (SELECT s.path FROM headless_link_sources s"
+          + " WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path))");
+        db.exec("DELETE FROM headless_link_sources AS s WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path)");
+        db.exec("INSERT OR IGNORE INTO headless_link_meta VALUES ('built', '1')");
+      });
     }
-
-    transaction(db, () => {
-      db.exec("DELETE FROM headless_link_refs WHERE path IN (SELECT s.path FROM headless_link_sources s"
-        + " WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path))");
-      db.exec("DELETE FROM headless_link_sources AS s WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path)");
-      db.exec("INSERT OR IGNORE INTO headless_link_meta VALUES ('built', '1')");
-    });
     return { indexedNotes, elapsedMs: performance.now() - began };
   } finally { db.close(); }
 }

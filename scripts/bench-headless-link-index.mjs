@@ -98,7 +98,7 @@ try {
     for (let n = 0; n < 7; n++) {
       set(name(7777), ordinarySample + "\n\nChanged fixture " + n + ".");
       const start = performance.now();
-      const updated = await index.refresh(false);
+      const updated = await index.refresh(false, "/" + name(7777) + ".md");
       update.push(performance.now() - start);
       assert.equal(updated.indexedNotes, 1);
     }
