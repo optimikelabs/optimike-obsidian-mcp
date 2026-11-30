@@ -47,6 +47,30 @@ l'ignorent. Ce réglage ajoute uniquement un diagnostic au statut du serveur.
 La politique d'écriture, la disponibilité des outils et les réponses HTTP
 de santé gardent leur fonctionnement actuel.
 
+## Provenance des horodatages sur activation
+
+Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
+activer les statistiques vérifiées sur disque dans `obsidian_read_note` en
+mode `headless-*`. La valeur par défaut est `false`. Une lecture JSON ou
+Markdown avec `includeStat: true` vérifie alors sur disque la note trouvée
+dans le cache. Si la vérification échoue, le service renvoie une erreur.
+
+`stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
+`content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
+en repli. `statProvenance` indique que cette valeur est locale, car deux
+répliques Sync peuvent avoir des dates de naissance différentes.
+
+`stats.createdTime` utilise une propriété de création admissible de
+Frontmatter Date Manager, à la minute ou à la seconde. Régler
+`OPTIMIKE_VAULT_TIMEZONE` sur le fuseau du processus. Un réglage manquant,
+un suivi désactivé, une note exclue ou une date invalide ou ambiguë donne
+`N/A` avec un motif. Les réglages de lecture sont relus après deux secondes.
+
+L’option couvre la lecture complète de note avec statistiques. La recherche
+du chemin passe par le cache existant. La représentation du frontmatter et des
+étiquettes est identique avec ou sans l’option. La lecture d’une clé seule, la recherche
+de notes, Bases et les écritures conservent leur contrat.
+
 ## Validation
 
 ```bash
