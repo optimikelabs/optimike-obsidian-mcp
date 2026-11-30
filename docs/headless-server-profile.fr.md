@@ -225,10 +225,11 @@ perte de réponse, relire le résultat avec la même requête et sa clé d’app
 ou réconcilier la référence renvoyée. Si un autre appareil modifie la note
 après une interruption avant la mise en place des octets à publier, la reprise
 enregistre un `CONFLICT` définitif et préserve la modification. Avant la préparation de l’écriture, une modification des réglages ou de l’état d’Operon clôt aussi la reprise en `CONFLICT`, tandis qu’un échange atomique indisponible la laisse en attente. La
-valeur `task.revision` de l’appel `operon_get_task` sert de `expectedRevision`
-pour une mise à jour ou une transition. Relisez la tâche avant la mutation
-suivante. La révision lie les octets de la note et la configuration. Une
-révision antérieure à une modification déclenche `CONFLICT`. Les reçus indiquent
+valeur `task.revision` de l’appel `operon_get_task` sur le serveur qui effectuera
+l’écriture sert de `expectedRevision` pour une mise à jour ou une transition.
+Relisez la tâche avant la mutation suivante. La révision lie les octets de la
+note et la configuration. Une révision périmée ou issue d’une autre autorité de
+lecture déclenche `CONFLICT`. Les reçus indiquent
 `source: "filesystem"`. Les dates de la tâche utilisent
 `OPTIMIKE_VAULT_TIMEZONE`. Régler cette valeur sur le fuseau des appareils qui
 exécutent Obsidian. Operon utilise l’heure locale du processus Desktop. La date de modification de la note suit la

@@ -222,9 +222,10 @@ Run a dry-run first and use a different idempotency key for apply. A dry-run
 can seal a preview under `MCP_WRITE_MODE=readonly` without changing the vault.
 A same-status transition or a clear on an absent field returns `noChange` with
 empty `fieldValues`. For an update or transition, pass the current `task.revision`
-from `operon_get_task` as `expectedRevision`. Read the task again before a
-subsequent mutation. The revision binds the note bytes and settings. Using a
-revision from before a change returns `CONFLICT`.
+from `operon_get_task` on the filesystem writer's runtime as `expectedRevision`.
+Read the task again before a subsequent mutation. The revision binds the note
+bytes and settings. A stale revision or a token from a different read authority
+returns `CONFLICT`.
 The writer seals the exact bytes in the shared note journal and writes task
 timestamps in `OPTIMIKE_VAULT_TIMEZONE`. Set it to the timezone of the devices
 running Obsidian, where Operon uses the process's local time. The note's own modification stamp

@@ -520,7 +520,10 @@ async function runMutationRegression() {
     assert.ok(!guardedNames.includes("operon_" + name + "_task"));
   }
   const guardedTask = (await call(guardedRead, "operon_get_task", { operonId: "target1" })).task;
-  assert.equal(guardedTask.revision, initial.revision);
+  assert.equal(guardedTask.operonId, initial.operonId);
+  const guardedRevision = await rejects(first, "operon_transition_task",
+    payload(guardedTask, "usage-guarded-revision", { intent: "complete", dryRun: true }), "CONFLICT");
+  assert.equal(guardedRevision.reason, "revision_conflict");
 
   // Call shapes from the usage audit, with fabricated paths, fields and task identities.
   for (const [name, taskInput] of [
