@@ -266,7 +266,7 @@ export const processObsidianReadNote = async (
       ...context,
       fallbackMode: source,
     });
-    if (!needsFormattedStat) return { ...readDetails, content: cacheEntry.content };
+    if (!needsFormattedStat) return { ...readDetails, content: cacheEntry.content, stats: undefined };
 
     const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry, diskEntry?.fileStat);
     const formattedStat = await createFormattedStatWithTokenCount(
