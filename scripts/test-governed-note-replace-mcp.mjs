@@ -257,8 +257,14 @@ class FakeObsidianAtomicWriteServer {
         });
         return;
       }
+      // Local REST's JSON projection drops the BOM; the raw vault route sends bytes.
+      if (req.headers.accept === "text/markdown") {
+        res.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8" });
+        res.end(Buffer.from(this.content, "utf8"));
+        return;
+      }
       json(res, 200, {
-        content: this.content,
+        content: this.content.replace(/^\uFEFF/u, ""),
         frontmatter: {},
         path: FIXTURE_PATH,
         stat: {
@@ -753,12 +759,12 @@ try {
 
   fake.reset(`\uFEFF${INITIAL_CONTENT}`);
   const bomRead = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
-  assert.equal(bomRead.payload.content, fake.content, "the fixture read preserves the UTF-8 BOM");
+  assert.equal(bomRead.payload.content, fake.content, "the MCP read preserves the UTF-8 BOM");
   assert.equal(bomRead.payload.sha256, sha256(fake.content));
   const bomRequest = {
     path: FIXTURE_PATH,
     nextContent: INITIAL_CONTENT.replace("before", "after"),
-    idempotencyKey: "unsupported-bom-source",
+    idempotencyKey: "protected-bom-source",
   };
   const bomConflict = await call(session, "obsidian_note_replace_plan", {
     ...bomRequest,
@@ -767,21 +773,13 @@ try {
   assert.equal(bomConflict.payload.error.code, "CONFLICT", "hashing as if the BOM were stripped must conflict");
   assert.equal(bomConflict.payload.error.details.observedSha256, bomRead.payload.sha256,
     "the read and the Bridge hash agree on the BOM-bearing bytes");
-  const bomSourceAttempt = await call(
-    session,
-    "obsidian_note_replace_plan",
-    {
-      ...bomRequest,
-      expectedBeforeSha256: bomRead.payload.sha256,
-    },
-    true,
-  );
-  assertPublicError(
-    bomSourceAttempt.payload,
-    "VALIDATION_ERROR",
-    "création|before|after",
-    "BOM source",
-  );
+  const protectedBomSource = await call(session, "obsidian_note_replace_plan", {
+    ...bomRequest,
+    nextContent: bomRequest.nextContent.replace(PROTECTED_LINE, "création: 2000-01-01"),
+    expectedBeforeSha256: bomRead.payload.sha256,
+  }, true);
+  assert.equal(protectedBomSource.payload.error.code, "FORBIDDEN",
+    "a leading BOM must not hide protected YAML");
   assert.equal(fake.casRequests, 0);
 
   fake.reset();
@@ -1388,25 +1386,40 @@ try {
 
   session = await startClient("full", "live");
 
-  fake.reset(INITIAL_CONTENT.replace(/\n/g, "\r\n"));
-  const crlfRead = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH, format: "json" });
-  assert.equal(crlfRead.payload.content.content, fake.content, "the fixture read preserves CRLF");
-  const crlfKey = "strict-crlf-source";
-  const crlfReplacement = INITIAL_CONTENT.replace("before", "after");
-  const crlfPlan = await call(session, "obsidian_note_replace_plan", {
-    path: FIXTURE_PATH,
-    nextContent: crlfReplacement,
-    idempotencyKey: crlfKey,
-    expectedBeforeSha256: crlfRead.payload.sha256,
-  });
-  assert.equal(crlfPlan.payload.beforeProof.details.sha256, crlfRead.payload.sha256,
-    "planning must seal the exact CRLF hash returned by the read");
-  const crlfApply = await call(session, "obsidian_note_replace_apply", {
-    planRef: crlfPlan.payload.planRef,
-    idempotencyKey: crlfKey,
-  });
-  assertTerminal(crlfApply.payload);
-  assert.equal(fake.content, crlfReplacement);
+  for (const [variant, bom, eol] of [
+    ["bom-crlf", "\uFEFF", "\r\n"],
+    ["bom-lf", "\uFEFF", "\n"],
+    ["crlf", "", "\r\n"],
+    ["lf", "", "\n"],
+  ]) {
+    const source = bom + INITIAL_CONTENT.replace(/\n/g, eol);
+    const expectedBytes = Buffer.from(source, "utf8");
+    fake.reset(source);
+    const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH, format: "json" });
+    assert.deepEqual(Buffer.from(read.payload.content.content, "utf8"), expectedBytes, variant);
+    assert.equal(read.payload.sha256, sha256(expectedBytes), variant);
+    const idempotencyKey = "strict-source-" + variant;
+    const nextContent = INITIAL_CONTENT.replace("before", "après");
+    const plan = await call(session, "obsidian_note_replace_plan", {
+      path: FIXTURE_PATH,
+      nextContent,
+      idempotencyKey,
+      expectedBeforeSha256: read.payload.sha256,
+    });
+    assert.equal(plan.payload.beforeProof.details.sha256, read.payload.sha256, variant);
+    const apply = await call(session, "obsidian_note_replace_apply", {
+      planRef: plan.payload.planRef,
+      idempotencyKey,
+      completionMode: "verified",
+    });
+    assertTerminal(apply.payload);
+    assert.equal(fake.casRequests, 1, variant);
+    assert.equal(fake.successfulWrites, 1, variant);
+    const after = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
+    assert.equal(after.payload.sha256, sha256(nextContent), variant);
+    assert.deepEqual(Buffer.from(after.payload.content, "utf8"), Buffer.from(nextContent, "utf8"), variant);
+    assert.equal(fake.content, nextContent, variant);
+  }
 
   fake.reset();
   const readA = await call(session, "obsidian_read_note", {

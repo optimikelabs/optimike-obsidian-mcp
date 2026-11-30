@@ -68,7 +68,7 @@ export function preparationPlanRejection(error: unknown) {
 }
 
 export function frontmatterEnvelope(content: string): { start: number; end: number; yaml: string } | undefined {
-  const opening = /^---\r?\n/u.exec(content);
+  const opening = /^\uFEFF?---\r?\n/u.exec(content);
   if (!opening) return undefined;
   const close = /^---(?=\r?$)/gmu;
   close.lastIndex = opening[0].length;

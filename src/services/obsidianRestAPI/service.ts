@@ -715,6 +715,10 @@ export class ObsidianRestApiService {
     );
   }
 
+  async getFileBytes(filePath: string, context: RequestContext): Promise<Buffer> {
+    return vaultMethods.getFileBytes(this._request.bind(this), filePath, context);
+  }
+
   /**
    * Updates (overwrites) the content of a file or creates it if it doesn't exist.
    * @param filePath - Vault-relative path to the file.

@@ -37,6 +37,9 @@ Fournir `path`, le `nextContent` complet, l’`idempotencyKey` et, en option,
 existante, reprendre le champ `sha256` de la réponse `obsidian_read_note`
 utilisée. C’est le SHA-256 du Markdown renvoyé, encodé en UTF-8, sur 64
 caractères hexadécimaux minuscules dans les deux formats Markdown et JSON.
+Il inclut le BOM UTF-8 initial et les fins de ligne d’origine. En mode live,
+pour les sources avec BOM, utiliser Atomic Write Bridge 0.10.1 ou plus récent et une
+version de Local REST qui sert les octets bruts du coffre (vérifié avec la 5.5.2).
 
 Le serveur compare cette empreinte à la lecture en direct du Bridge avant toute
 préparation de date ou tout scellement. Si la note a changé, le plan renvoie
@@ -123,9 +126,12 @@ relative au coffre, et le contenu respecte les limites configurées.
 de fichier complet : le frontmatter est parsé comme YAML et comparé
 structurellement, jamais par regexp. Le corps Markdown est transmis au Bridge
 exactement comme fourni.
-Comme cette comparaison dépend des lignes, le planning échoue fermé si la note
-courante ou le remplacement scellé commence par un BOM UTF-8 ou contient des
-fins de ligne CR seules. LF, CRLF et le mélange LF/CRLF restent supportés.
+La note courante peut commencer par un BOM UTF-8, inclus dans l’empreinte
+scellée avant écriture. Le remplacement doit être fourni sans BOM. Une note
+avec BOM qui nécessite une préparation automatique de date doit être datée
+dans Obsidian puis relue avant de planifier. Les fins de ligne CR seules
+entraînent toujours un refus sur les deux entrées.
+LF, CRLF et le mélange LF/CRLF restent supportés.
 
 Le journal note-replace est l’unique autorité durable de cette opération. Les
 plans non terminaux conservent `nextContent` scellé uniquement pour la

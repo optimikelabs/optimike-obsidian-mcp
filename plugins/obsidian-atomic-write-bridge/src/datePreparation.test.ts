@@ -45,7 +45,7 @@ function fixture() {
     },
   };
   const app: any = {
-    vault: { getAbstractFileByPath: () => file, read: async () => content },
+    vault: { getAbstractFileByPath: () => file, readBinary: async () => Uint8Array.from(Buffer.from(content, "utf8")).buffer },
     plugins: {
       getPlugin: (id: string) =>
         id === "frontmatter-date-manager" ? plugin : undefined,

@@ -118,8 +118,9 @@ function assertCallerBase(expected: string, observed: string): void {
 function assertSupportedMarkdownEnvelope(
   content: string,
   phase: "plan" | "effect",
+  { allowBom = false } = {},
 ): void {
-  const reason = content.startsWith("\uFEFF")
+  const reason = !allowBom && content.startsWith("\uFEFF")
     ? "markdown_bom_unsupported"
     : /\r(?!\n)/u.test(content)
       ? "markdown_line_ending_unsupported"
@@ -139,7 +140,7 @@ function parseFrontmatter(content: string): FrontmatterRecord {
     (lines[index] ?? "").endsWith("\r")
       ? (lines[index] ?? "").slice(0, -1)
       : (lines[index] ?? "");
-  if (line(0) !== "---") return {};
+  if (line(0).replace(/^\uFEFF/u, "") !== "---") return {};
 
   let end = -1;
   for (let index = 1; index < lines.length; index += 1) {
@@ -280,7 +281,7 @@ function validateReplacement(
   // Frontmatter and settlement comparisons are line-structural. Reject inputs
   // that those parsers cannot interpret unambiguously before any policy or CAS
   // decision, even when the configured protected-key set happens to be empty.
-  assertSupportedMarkdownEnvelope(currentContent, phase);
+  assertSupportedMarkdownEnvelope(currentContent, phase, { allowBom: true });
   assertSupportedMarkdownEnvelope(nextContent, phase);
 
   let validation: ReturnType<typeof validateObsidianMarkdown>;
@@ -458,13 +459,18 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     expectedSource,
     requireNativeFormat = false,
     callerExpectedBeforeSha256,
+    allowBomSource = false,
   }: {
     expectedSource?: { sha256: string; bindingFingerprint: string };
     requireNativeFormat?: boolean;
     callerExpectedBeforeSha256?: string;
+    allowBomSource?: boolean;
   } = {}) {
     const source = await this.delegate.read({ contractVersion: 1, path });
     verifyPlanningRead(path, source);
+    if (!allowBomSource && source.content.startsWith("\uFEFF")) {
+      assertSupportedMarkdownEnvelope(source.content, "plan");
+    }
     const strictBase = callerExpectedBeforeSha256 !== undefined;
     if (strictBase) assertCallerBase(callerExpectedBeforeSha256, source.sha256);
     const fenceKey = operationDigest({ domain: "obsidian-date-preparation-v1", path, bindingFingerprint: source.bindingFingerprint });
@@ -1092,6 +1098,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     const source = await this.backend.prepareForPlan(path, {
       expectedSource: before,
       requireNativeFormat: true,
+      allowBomSource: true,
       callerExpectedBeforeSha256: expectedBeforeSha256,
     });
     try {

@@ -379,6 +379,18 @@ export const processObsidianReadNote = async (
       }
     }
 
+    // Local REST's JSON projection can omit a UTF-8 BOM. Only fetch raw
+    // bytes when the size suggests it, and corroborate the JSON snapshot
+    // before combining its metadata with bytes from the second response.
+    const markdown = noteJson.content;
+    if (typeof markdown === "string" && noteJson.stat?.size === Buffer.byteLength(markdown, "utf8") + 3) {
+      const bytes = await obsidianService!.getFileBytes(effectiveFilePath, readContext);
+      if (!bytes.equals(Buffer.from("\uFEFF" + markdown, "utf8"))) {
+        throw new McpError(BaseErrorCode.CONFLICT, "The note bytes could not be reconciled with the metadata read.", readContext);
+      }
+      noteJson = { ...noteJson, content: bytes.toString("utf8") };
+    }
+
     // --- Step 2: Format the Response ---
     const formatContext = {
       ...context,
@@ -501,7 +513,7 @@ function buildNoteJsonFromCache(
   };
 }
 
-const FRONTMATTER_BLOCK = /^---\n([\s\S]*?)\n---\n?/u;
+const FRONTMATTER_BLOCK = /^\uFEFF?---\n([\s\S]*?)\n---\n?/u;
 
 function extractFrontmatter(content: string): {
   frontmatter: Record<string, any>;

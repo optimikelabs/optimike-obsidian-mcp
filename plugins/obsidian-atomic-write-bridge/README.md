@@ -110,6 +110,12 @@ Copy `build/main.js` and `build/manifest.json` to:
 
 Enable Local REST API first, then enable Optimike Atomic Write Bridge.
 
+## Version 0.10.1 — UTF-8 note byte proof
+
+The note read route (including completion reads) and date preparation preserve
+a leading BOM and the original line endings when hashing a note. This matches
+the byte representation checked by the existing Vault.process CAS.
+
 ## Version 0.10.0 — vault-aware check of candidate Markdown
 
 `POST /extensions/obsidian-atomic-write-bridge/notes/inspect` takes

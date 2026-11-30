@@ -36,6 +36,24 @@ export async function getFileContent(
   );
 }
 
+/** Read the raw vault response. Axios's text decoder can strip a leading BOM. */
+export async function getFileBytes(
+  _request: RequestFunction,
+  filePath: string,
+  context: RequestContext,
+): Promise<Buffer> {
+  return _request<Buffer>(
+    {
+      method: "GET",
+      url: `/vault${encodeVaultPath(filePath)}`,
+      headers: { Accept: "text/markdown" },
+      responseType: "arraybuffer",
+    },
+    context,
+    "getFileBytes",
+  );
+}
+
 /**
  * Updates (overwrites) the content of a file or creates it if it doesn't exist.
  * @param _request - The internal request function from the service instance.
