@@ -28,6 +28,11 @@ export type PackedVector = Omit<SmartVec, "vec"> & {
   vec: number[] | Float64Array;
 };
 
+export type SemanticSourceRead = {
+  items: PackedVector[];
+  readiness: SemanticReadiness;
+};
+
 type CacheInputs = { dbPath: string; smartEnvDir: string; signature: string };
 type ReadInputs = {
   source: { smartEnvDir: string };
@@ -35,7 +40,7 @@ type ReadInputs = {
   cacheReadiness: CacheInputs;
 };
 type ReadOutputs = {
-  source: PackedVector[];
+  source: SemanticSourceRead;
   cacheSnapshot: {
     manifest: SemanticManifestRow;
     items: PackedVector[];

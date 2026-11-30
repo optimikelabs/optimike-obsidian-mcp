@@ -7,12 +7,16 @@ process.env.OBSIDIAN_RUNTIME_MODE='headless-readonly';process.env.OBSIDIAN_VAULT
 const {SemanticCacheService}=await import('../dist/services/semanticCache.js');
 await writeFile(path.join(source,'vectors.json'),JSON.stringify([{path:'Test.md',embedding:[0.1,0.3]}]),'utf8');
 const service=new SemanticCacheService(source,db,60000);
+const fixtureRead = (notePath, vec) => ({
+ items: [{ id: notePath, notePath, vec }],
+ readiness: { vectorCount: 1, dominantDimension: vec.length },
+});
 try{
  const reads=[service.loadSource(0,'s')],first=service.pendingSource;
  for(let i=0;i<7;i++){reads.push(service.loadSource(0,'s'));assert.equal(service.pendingSource,first,'same generation shares one actual source read');}
  const items=await Promise.all(reads);assert.ok(items.every(x=>x===items[0]));assert.equal(service.pendingSource,null,'successful in-flight state is released');assert.equal(service.getStats().manifest,null,'source reads alone never persist');
  let resolveOld;const oldPromise=new Promise(r=>resolveOld=r);service.pendingSource={generation:0,signature:'s',promise:oldPromise};service.forceRefresh();
- const fresh=await service.loadSource(1,'s');assert.deepEqual(fresh[0].vec,[0.1,0.3]);resolveOld([{notePath:'Wrong.md',vec:[1]}]);assert.equal(service.getStats().manifest,null);
+ const fresh=await service.loadSource(1,'s');assert.deepEqual(Array.from(fresh.items[0].vec),[0.1,0.3]);resolveOld(fixtureRead('Wrong.md',[1]));assert.equal(service.getStats().manifest,null);
  const invalid=[service.loadSource(2,'s')];const prior=service.pendingSource;invalid.push(service.loadSource(2,'s'));assert.equal(service.pendingSource,prior);await Promise.all(invalid);
  // Both roles enter through source scans. Verify their shared reader and publication contracts.
  for(const order of ['query-first','probe-first']){
@@ -24,7 +28,7 @@ try{
  service.db.prepare('DELETE FROM semantic_manifest').run();service.forceRefresh();
  const oldGeneration=service.refreshGeneration,actualLoad=service.loadSource.bind(service);let releaseOld,entered=0,enteredBoth;
  const gate=new Promise(r=>releaseOld=r),both=new Promise(r=>enteredBoth=r);
- service.loadSource=async (generation,...rest)=>{if(generation===oldGeneration){if(++entered===1)enteredBoth();await gate;return [{notePath:'Stale.md',vec:[1]}];}return actualLoad(generation,...rest);};
+ service.loadSource=async (generation,...rest)=>{if(generation===oldGeneration){if(++entered===1)enteredBoth();await gate;return fixtureRead('Stale.md',[1]);}return actualLoad(generation,...rest);};
  const inFlight=[service.getSnapshot(),service.probeReadiness()];await both;
  await writeFile(path.join(source,'vectors.json'),JSON.stringify([{path:'Fresh.md',embedding:[0.9,0.1]}]),'utf8');service.forceRefresh();releaseOld();
  const [refreshed,observed]=await Promise.all(inFlight);assert.equal(refreshed.items[0].notePath,'Fresh.md');assert.deepEqual(refreshed.items[0].vec,[0.9,0.1]);assert.equal(observed.dominantDimension,2);assert.equal(service.getStats().manifest.vectorCount,1);service.loadSource=actualLoad;
@@ -35,7 +39,7 @@ try{
  {let releaseOld;const oldRead=new Promise(r=>releaseOld=r);
   // A probe read of the same generation that observed older files (another signature).
   service.pendingSource={generation:service.refreshGeneration,signature:'older-files',promise:oldRead};
-  const query=service.getSnapshot();await new Promise(r=>setTimeout(r,20));releaseOld([{id:'Before.md',notePath:'Before.md',vec:[0.5,0.5]}]);
+  const query=service.getSnapshot();await new Promise(r=>setTimeout(r,20));releaseOld(fixtureRead('Before.md',[0.5,0.5]));
   const snapshot=await query;
   assert.deepEqual(snapshot.items.map(x=>x.notePath).sort(),['After.md','Second.md'],'a query that observed newer files never joins an older read');
   service.forceRefresh();assert.deepEqual((await service.getSnapshot()).items.map(x=>x.notePath).sort(),['After.md','Second.md'],'the persisted snapshot matches the files of its signature');}

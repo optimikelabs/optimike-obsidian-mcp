@@ -7,8 +7,8 @@ detailed responses. No date-settlement deadline is reduced.
 Cold semantic note-vector reads and decoding run in a worker. A cached
 readiness probe checks a read-only SQLite snapshot and returns only a summary.
 Source reads still coalesce with queries of the same generation and signature.
-Note snapshots carry numeric vectors in a transferable buffer. The main
-thread rebuilds arrays and checks readiness in short slices.
+The probe uses the worker's summary. Queries rebuild their arrays from a
+transferable buffer in short slices.
 
 Read-only semantic readiness probes coalesce and retain only a successful observation
 for at most 60 seconds (bounded by query cache TTL). They do not write the DB manifest

@@ -116,7 +116,8 @@ if (!parentPort)
   throw new Error("Semantic cache reader requires a worker port");
 if (job.kind === "source") {
   const items = await loadSmartEnv(job.smartEnvDir);
-  parentPort.postMessage(items, [packVectors(items)]);
+  const readiness = await summarizeSemanticReadiness(items);
+  parentPort.postMessage({ items, readiness }, [packVectors(items)]);
 } else {
   const snapshot = readCache(job);
   if (!snapshot) {

@@ -20,6 +20,7 @@ import {
   unpackSemanticVectors,
   type SemanticManifestRow,
   type SemanticReadiness,
+  type SemanticSourceRead,
 } from "./semanticCacheReads.js";
 import {
   readSmartBlockVectors,
@@ -235,7 +236,7 @@ export class SemanticCacheService {
   private pendingSource: {
     generation: number;
     signature: string;
-    promise: Promise<SmartVec[]>;
+    promise: Promise<SemanticSourceRead>;
   } | null = null;
   private readiness: {
     value: {
@@ -369,7 +370,9 @@ export class SemanticCacheService {
       smartEnvDir: this.smartEnvDir,
       sourceFileCount: sourceState.fileCount,
     });
-    const items = await this.loadSource(generation, sourceState.signature);
+    const source = await this.loadSource(generation, sourceState.signature);
+    if (generation !== this.refreshGeneration) return this.refreshSnapshot(context);
+    const items = await unpackSemanticVectors(source.items);
     // A maintenance invalidation during a read must not publish its old result.
     if (generation !== this.refreshGeneration)
       return this.refreshSnapshot(context);
@@ -755,9 +758,8 @@ export class SemanticCacheService {
     // A probe falls back to the authoritative source without writing.
     if (generation !== this.refreshGeneration) return this.validateReadiness();
     if (!value) {
-      const items = await this.loadSource(generation, sourceState.signature);
-      if (generation !== this.refreshGeneration) return this.validateReadiness();
-      value = await summarizeSemanticReadiness(items);
+      const source = await this.loadSource(generation, sourceState.signature);
+      value = source.readiness;
       if (generation !== this.refreshGeneration) return this.validateReadiness();
     }
     requireValidSemanticReadiness(value);
@@ -773,7 +775,7 @@ export class SemanticCacheService {
   private async loadSource(
     generation: number,
     signature: string,
-  ): Promise<SmartVec[]> {
+  ): Promise<SemanticSourceRead> {
     if (
       this.pendingSource?.generation === generation &&
       this.pendingSource.signature === signature
@@ -782,8 +784,7 @@ export class SemanticCacheService {
     const pending = {
       generation,
       signature,
-      promise: readInSemanticWorker("source", { smartEnvDir: this.smartEnvDir })
-        .then(unpackSemanticVectors),
+      promise: readInSemanticWorker("source", { smartEnvDir: this.smartEnvDir }),
     };
     this.pendingSource = pending;
     try {
