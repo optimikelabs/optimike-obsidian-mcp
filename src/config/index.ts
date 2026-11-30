@@ -327,6 +327,7 @@ const EnvSchema = z
       .string()
       .default("optimike semantic search warmup"),
     OBSIDIAN_VAULT: z.string().optional(),
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     if (env.OBSIDIAN_RUNTIME_MODE === "live" && !env.OBSIDIAN_API_KEY) {
@@ -676,6 +677,7 @@ export const config = {
   semanticSearchPrewarm: env.SEMANTIC_SEARCH_PREWARM,
   semanticSearchPrewarmText: env.SEMANTIC_SEARCH_PREWARM_TEXT,
   obsidianVaultPath: env.OBSIDIAN_VAULT,
+  upstreamSyncHeartbeatFile: env.OBSIDIAN_SYNC_HEARTBEAT_FILE,
 };
 
 /**

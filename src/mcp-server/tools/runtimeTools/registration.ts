@@ -40,6 +40,7 @@ import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 
 const MaintenanceInputSchema = z.object({
   action: z
@@ -89,7 +90,10 @@ export async function registerRuntimeTools(
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },
     async (params: z.infer<typeof RuntimeStatusInputSchema>) => {
-      const runtimeStatus = await collectRuntimeStatus(vaultCacheService);
+      const [runtimeStatus, headlessRead] = await Promise.all([
+        collectRuntimeStatus(vaultCacheService),
+        readConfiguredHeadlessSync(),
+      ]);
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
@@ -114,6 +118,7 @@ export async function registerRuntimeTools(
                   expectedDestructiveVaultAttestation:
                     params.expectedDestructiveVaultAttestation,
                 }),
+                ...(headlessRead && { headlessRead }),
                 capabilityManifest,
               },
               null,
