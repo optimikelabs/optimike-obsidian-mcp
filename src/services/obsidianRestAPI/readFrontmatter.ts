@@ -9,7 +9,7 @@ export interface FrontmatterReadSignal {
 const OPENING_FENCE = /^\uFEFF?---\r?\n/u;
 const CLOSING_FENCE = /^---[ \t]*\r?$/mu;
 
-function parseContentFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
+export function parseContentFrontmatter(content: string, filesystem = false): NoteJson["frontmatter"] | undefined {
   const opening = OPENING_FENCE.exec(content);
   if (!opening) return {};
 
@@ -31,7 +31,8 @@ function parseContentFrontmatter(content: string): NoteJson["frontmatter"] | und
     // Compare in the same JSON representation as REST. This also rejects cycles.
     const frontmatter = JSON.parse(JSON.stringify(document.toJS({ maxAliasCount: 100 })));
     // Local REST strips Obsidian's reserved position property from its response.
-    delete frontmatter.position;
+    if (filesystem) delete frontmatter[""];
+    else delete frontmatter.position;
     return frontmatter;
   } catch {
     return undefined;
