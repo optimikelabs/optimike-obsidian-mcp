@@ -757,6 +757,7 @@ try {
   const guardedOverrides = {
     OBSIDIAN_RUNTIME_MODE: "headless-guarded",
     MCP_WRITE_MODE: "guarded",
+    MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "false",
     OBSIDIAN_SYNC_CURRENT_SECONDS: "180",
     OBSIDIAN_SYNC_STALL_SECONDS: "60",
     OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "20",
@@ -765,12 +766,10 @@ try {
   };
   const guardedSandbox = path.join(sandbox, "guarded");
   const heartbeat = path.join(guardedSandbox, "sync-heartbeat.json");
-  const guarded = await startBackend(guardedSandbox, vaultPath, {
-    ...guardedOverrides, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "false",
-  });
+  const guarded = await startBackend(guardedSandbox, vaultPath, guardedOverrides);
   const probe = async (instance, reason, createReason = reason ?? null, syncState, pullAt) => {
     const ready = await waitForReadiness(instance.baseUrl, snapshot =>
-      snapshot.capabilities.mutationsReason === reason &&
+      snapshot.capabilities.mutationFamilies?.noteCreate.reason === (createReason ?? undefined) &&
       (!syncState || snapshot.provenance.upstreamSync === syncState) &&
       (pullAt === undefined || snapshot.provenance.lastSuccessfulPullAt === pullAt));
     for (const { capabilities, dependencies, provenance } of [ready, await status(instance.baseUrl, monitorToken)]) {
@@ -788,6 +787,9 @@ try {
     }
     return ready;
   };
+  const probeSyncRefusal = (instance, reason, syncState, pullAt) =>
+    probe(instance, process.platform === "win32" ? "headless_atomic_exchange_unavailable" : reason,
+      reason, syncState, pullAt);
   const fdm = path.join(vaultPath, ".obsidian", "plugins", "frontmatter-date-manager");
   const vaultBinding = await syncVaultBinding(vaultPath);
   const receipt = async (filename, age, state = "ok", heartbeatAge = 0, identity = receiptIdentity) => {
@@ -801,7 +803,7 @@ try {
     return pull;
   };
   const rejectedCreation = async (instance, writer, name, readinessReason, refusal, syncState, pullAt) => {
-    await probe(instance, readinessReason, readinessReason, syncState, pullAt);
+    const ready = await probeSyncRefusal(instance, readinessReason, syncState, pullAt);
     const target = `${name}.md`;
     const plan = await callTool(writer, instance.baseUrl, "obsidian_note_create_plan", {
       path: target, content: "Rejected create fixture.\n", idempotencyKey: name,
@@ -815,6 +817,7 @@ try {
     const { error } = JSON.parse(toolText(result));
     assert.equal(error.details.reasonCode, "upstream_sync_write_blocked");
     assert.equal(error.details.syncWriteRefusal, refusal);
+    return ready;
   };
   try {
     await probe(guarded, "date_policy_unavailable");
@@ -825,7 +828,7 @@ try {
       headerUpdated: "updated_at", dateFormat: "yyyy-MM-dd'T'HH:mm:ss",
       filterRules: "", timezone: "UTC",
     }));
-    await probe(guarded, "sync_evidence_unavailable");
+    await probeSyncRefusal(guarded, "sync_evidence_unavailable", "unknown");
     const writer = await initializeClient(guarded.baseUrl, tokenA, "headless-write-readiness", 3);
     const assertToolSync = async (state, pull, minAge) => {
       for (const [name, args] of [
@@ -845,10 +848,22 @@ try {
 
     await assertToolSync("unknown", null, null);
     await assertToolSync("lagging", await receipt(heartbeat, 300), 300);
-    await probe(guarded, "sync_stale", "sync_stale", "lagging");
+    await probeSyncRefusal(guarded, "sync_stale", "lagging");
     // The write-age limit can be stricter than the read-freshness window.
     await receipt(heartbeat, 40);
-    await rejectedCreation(guarded, writer, "stale-create", "sync_stale", "pull_too_old", "current");
+    const staleReady = await rejectedCreation(guarded, writer, "stale-create", "sync_stale", "pull_too_old", "current");
+    if (process.platform === "win32") {
+      const target = path.join(vaultPath, "Reference.md");
+      const original = await readFile(target, "utf8");
+      const refusedPatch = await callTool(writer, guarded.baseUrl, "obsidian_text_patch_plan", {
+        path: "Reference.md", operations: [{ op: "append_body", text: "Stale patch fixture.\n" }],
+        idempotencyKey: "stale-patch",
+      });
+      assert.equal(refusedPatch.result?.isError, true, toolText(refusedPatch));
+      assert.equal(JSON.parse(toolText(refusedPatch)).error.details.reasonCode,
+        staleReady.capabilities.mutationFamilies.notePatch.reason);
+      assert.equal(await readFile(target, "utf8"), original);
+    }
     await assertToolSync("stalled", await receipt(heartbeat, 75, "ok", 70), 75);
     await rejectedCreation(guarded, writer, "stalled-create", "sync_stalled", "stalled", "stalled");
     await assertToolSync("error", await receipt(heartbeat, 1, "error"), 1);

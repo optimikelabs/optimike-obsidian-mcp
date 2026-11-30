@@ -791,8 +791,10 @@ export function createHttpObservability(options: HealthOptions = {}) {
     const availability = (reason: HeadlessMutationRefusal | undefined): MutationAvailability =>
       reason ? { available: false, reason } : { available: true };
     const replacement = typeof writeStatus === "string" ? undefined : writeStatus.headlessReplacement;
-    const patchRefusal = refusal ?? (replacement === "exchange" || replacement === "transient-absence"
-      ? undefined : "headless_atomic_exchange_unavailable");
+    // Patch planning checks replacement support before Sync admission.
+    const patchRefusal = typeof writeStatus !== "string" &&
+      replacement !== "exchange" && replacement !== "transient-absence"
+      ? "headless_atomic_exchange_unavailable" : refusal;
     capabilities.mutationFamilies = {
       noteCreate: availability(refusal),
       notePatch: availability(patchRefusal),

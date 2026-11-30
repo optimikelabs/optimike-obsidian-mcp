@@ -394,13 +394,18 @@ for (const [configuredPath, reason, status] of [
   const fixtureVault = path.join(scratch, "vault");
   await mkdir(fixtureVault);
   const heartbeatBefore = config.upstreamSyncHeartbeatFile;
+  const maximumAgeBefore = config.upstreamSyncWriteMaxAgeSeconds;
+  const dateNow = Date.now;
   const logInfo = logger.info;
   let clock = Date.now();
   let reads = 0;
   let slowProbe;
   const logs = [];
   try {
-    config.upstreamSyncHeartbeatFile = await syntheticSyncHeartbeat(fixtureVault, path.join(scratch, "sync.json"), clock);
+    const receipt = path.join(scratch, "sync.json");
+    config.upstreamSyncHeartbeatFile = await syntheticSyncHeartbeat(fixtureVault, receipt, clock - 19_000);
+    config.upstreamSyncWriteMaxAgeSeconds = 20;
+    Date.now = () => clock;
     logger.info = (message, context) => {
       if (message === "HTTP request completed.") logs.push(context);
     };
@@ -440,9 +445,15 @@ for (const [configuredPath, reason, status] of [
       assert.equal(capabilities.mutationFamilies.notePatch.reason, "headless_atomic_exchange_unavailable");
     }
     assert.equal(reads, 1);
-    clock += 1000;
-    await inspect("/readyz");
+    assert.equal(first[0].provenance.lagSecondsUpperBound, 19);
+    clock += 1500;
+    for (const snapshot of await Promise.all([inspect("/readyz"), inspect("/statusz")])) {
+      assert.equal(snapshot.provenance.lastSuccessfulPullAt, first[0].provenance.lastSuccessfulPullAt);
+      assert.equal(snapshot.provenance.lagSecondsUpperBound, 21);
+      assert.deepEqual(snapshot.capabilities.mutationFamilies.noteCreate, { available: false, reason: "sync_stale" });
+    }
     assert.equal(reads, 1);
+    await syntheticSyncHeartbeat(fixtureVault, receipt, clock);
     clock += 2000;
     const probeStartedAt = clock;
     const [timedOut, timedOutStatus] = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
@@ -471,6 +482,8 @@ for (const [configuredPath, reason, status] of [
     await slowProbe;
     logger.info = logInfo;
     config.upstreamSyncHeartbeatFile = heartbeatBefore;
+    config.upstreamSyncWriteMaxAgeSeconds = maximumAgeBefore;
+    Date.now = dateNow;
     await rm(scratch, { recursive: true, force: true });
   }
 }

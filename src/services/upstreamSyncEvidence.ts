@@ -168,6 +168,8 @@ export function evaluateHeadlessSyncWrite(sample: UpstreamSyncSample, now?: numb
   const evidence = sample(now);
   const maximumAge = config.upstreamSyncWriteMaxAgeSeconds ?? config.upstreamSyncCurrentSeconds;
   const state = evidence.upstreamSync;
+  // Land PRs #274 and #280 together so clients see "running" for an
+  // active Sync pass from the first release of this write guard.
   const refusal: SyncWriteRefusal | undefined = state === "stalled" || state === "error" ? state
     : sample.running ? "running"
     : state === "unknown" || evidence.lagSecondsUpperBound === null ? "evidence_unavailable"

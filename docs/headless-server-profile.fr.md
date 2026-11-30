@@ -196,15 +196,17 @@ endpoints exposent `capabilities.mutationFamilies.noteCreate` et
 `capabilities.mutations` indique que les deux familles sont disponibles.
 Sans capacité de remplacement sur le système de fichiers, la création
 exclusive peut être disponible alors que le patch indique
-`headless_atomic_exchange_unavailable`. Un patch vérifie aussi son système
-de fichiers cible. `capabilities.mutationsReason` précise également les
+`headless_atomic_exchange_unavailable`. Ce motif est prioritaire pour le
+patch si Sync refuse aussi l’écriture. La création indique alors le refus
+Sync. Un patch vérifie aussi son système de fichiers cible. `capabilities.mutationsReason` précise également les
 refus liés au mode, à la politique d’écriture, au backend, aux dates ou
 au garde Sync. Les lectures peuvent rester disponibles pendant un refus
 d’écriture.
 
 Pendant une passe Sync, les lectures peuvent encore indiquer le dernier pull
-réussi. Les deux endpoints indiquent `sync_running` pour les écritures, et le
-garde renvoie `syncWriteRefusal: running`.
+réussi. Les deux endpoints indiquent `sync_running` pour les familles
+d’écriture qui atteignent le contrôle Sync. Le garde renvoie
+`syncWriteRefusal: running`.
 
 Les deux endpoints partagent l’observation de la politique de dates et du reçu
 Sync pendant deux secondes à compter du début de la sonde. Chaque réponse

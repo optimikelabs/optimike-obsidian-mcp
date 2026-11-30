@@ -193,14 +193,15 @@ no filenames. In a headless runtime, both endpoints expose
 availability and a reason when unavailable. `capabilities.mutations` reflects
 readiness for both families. Without filesystem replacement support, exclusive
 creation can be available while patching reports
-`headless_atomic_exchange_unavailable`. A patch still checks its target
-filesystem. `capabilities.mutationsReason` also covers the runtime mode, write
+`headless_atomic_exchange_unavailable`. That reason takes precedence for
+patching if a Sync refusal also applies. Creation reports the Sync refusal.
+A patch still checks its target filesystem. `capabilities.mutationsReason` also covers the runtime mode, write
 policy, backend, date policy, and Sync guard. Read readiness can remain
 healthy while writes are unavailable.
 
 During an active Sync pass, reads can still report their last successful pull.
-Both endpoints report `sync_running` for writes, and the write guard returns
-`syncWriteRefusal: running`.
+Both endpoints report `sync_running` for write families that reach the Sync
+check, and the write guard returns `syncWriteRefusal: running`.
 
 The endpoints share the date-policy and Sync receipt observation for two
 seconds from the start of the probe. Each response recalculates the receipt's
