@@ -1,4 +1,5 @@
 import { config } from "../config/index.js";
+import { autonomousWriteContext } from "./autonomousWriteContext.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { RequestContext } from "../utils/index.js";
 
@@ -108,6 +109,7 @@ function reject(check: GuardCheck, reason: string): never {
 }
 
 export function assertWriteAllowed(check: GuardCheck): void {
+  autonomousWriteContext.getStore()?.check(check.operation, check.target);
   const blockedKeys = protectedKeyMatches(check.frontmatterKeys);
   if (blockedKeys.length > 0) {
     reject(

@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { mcpProtocolMode } from "../protocolMode.js";
 import { installShadowTransport, observeModernShadow } from "./shadowTransport.js";
+import { autonomousHttp, autonomousMethodAvailable, startAutonomousHttp } from "../../services/autonomousHttp.js";
 /**
  * @fileoverview Configures and starts the Streamable HTTP MCP transport using Hono.
  *
@@ -222,9 +223,13 @@ async function authMiddleware(
   c: Context<{ Bindings: HttpBindings }>,
   next: Next,
 ): Promise<void | Response> {
+  const verifyAutonomousClient = async () => {
+    autonomousHttp?.verify(c.env.incoming.auth as AuthInfo | undefined);
+    await next();
+  };
   return config.mcpAuthMode === "oauth"
-    ? oauthMiddleware(c, next)
-    : jwtAuthMiddleware(c, next);
+    ? oauthMiddleware(c, verifyAutonomousClient)
+    : jwtAuthMiddleware(c, verifyAutonomousClient);
 }
 
 function quotaState(
@@ -792,7 +797,12 @@ export async function startHttpTransport(
   app.use("/statusz", preAuthRateLimitMiddleware);
   app.use("/statusz", authMiddleware);
   app.use("/statusz", authenticatedIdentityRateLimitMiddleware);
-  app.get("/statusz", observability.statusHandler);
+  app.get("/statusz", c => autonomousHttp ? c.json(autonomousHttp.status()) : observability.statusHandler(c));
+  app.use("/autonomy/status", preAuthRateLimitMiddleware, authMiddleware, authenticatedIdentityRateLimitMiddleware);
+  app.get("/autonomy/status", c => {
+    c.header("Cache-Control", "no-store");
+    return autonomousHttp ? c.json(autonomousHttp.status()) : c.notFound();
+  });
 
   app.use(MCP_ENDPOINT_PATH, preAuthRateLimitMiddleware);
   app.use(externalHandoffEndpoint, preAuthRateLimitMiddleware);
@@ -807,6 +817,7 @@ export async function startHttpTransport(
   app.onError(httpErrorHandler);
 
   app.get(externalHandoffEndpoint, async (c: Context) => {
+    if (autonomousHttp) return c.notFound();
     const ticket = c.req.header(externalHandoffTicketHeader);
     const authInfo = c.env.incoming.auth as AuthInfo | undefined;
     const state = getHttpRequestState(c.req.raw);
@@ -883,6 +894,10 @@ export async function startHttpTransport(
       );
     }
     state.rpcId = jsonRpcIdFromBody(body);
+    if (!autonomousMethodAvailable((body as { method?: unknown } | null)?.method)) {
+      return jsonRpcErrorResponse(c, new McpError(BaseErrorCode.FORBIDDEN, "Autonomous HTTP does not admit this method."),
+        { operation: "autonomousMethod", status: 403 });
+    }
     // The SDK owns era detection and all modern envelope/version validation.
     // Malformed modern claims never fall through to legacy session handling.
     if (modern && !(await isLegacyRequest(c.req.raw, body))) {
@@ -1112,13 +1127,17 @@ export async function startHttpTransport(
   app.get(MCP_ENDPOINT_PATH, handleSessionRequest);
   app.delete(MCP_ENDPOINT_PATH, handleSessionRequest);
 
+  const releaseAutonomy = await startAutonomousHttp();
   const server = await startHttpServerWithRetry(
     app,
     HTTP_PORT,
     HTTP_HOST,
     MAX_PORT_RETRIES,
     transportContext,
-  );
+  ).catch(async error => {
+    await releaseAutonomy?.();
+    throw error;
+  });
   const sessionCleanupTimer = setInterval(
     () => expireStaleSessions(),
     httpProtectionConfig.sessionCleanupIntervalMs,
@@ -1126,6 +1145,7 @@ export async function startHttpTransport(
   sessionCleanupTimer.unref?.();
   server.once("close", () => clearInterval(sessionCleanupTimer));
   server.once("close", liveApiProbe.stop);
+  server.once("close", () => { void releaseAutonomy?.().catch(() => undefined); });
   server.once("close", () => {
     void modern?.close();
   });

@@ -261,6 +261,10 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  "autonomy_target_denied", "autonomy_operation_denied", "autonomy_mutation_busy",
+  "autonomy_plan_unavailable", "autonomy_backlinks_require_operator", "autonomy_hourly_quota",
+  "autonomy_disk_low", "autonomy_disk_unknown", "autonomy_sync_missing", "autonomy_sync_stale",
+  "autonomy_snapshot_failed", "autonomy_sealed_target_denied", "autonomy_error_rate", "autonomy_state_unavailable",
   "path_normalization_collision",
   "headless_create_target_exists",
   "headless_plan_stale",

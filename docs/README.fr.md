@@ -35,6 +35,7 @@ question.
 | Comment installer, mettre à niveau ou restaurer les trois Bridges ?                 | [Bundle des Bridges et rollback](bridge-packaging.fr.md)                                |
 | Quel outil un agent doit-il choisir dans son profil ?                               | [Guide de routage](mcp-routing-guide.fr.md)                                             |
 | Comment mesurer la qualité du routage et décider des profils ?                      | [Évaluation du routage P6](tool-routing-evaluation-p6.fr.md)                            |
+| Comment borner les écritures HTTP autonomes ?                                      | [Modèle de menace et exploitation du mode autonome](autonomous-http-threat-model.md) |
 | Comment fonctionner sans Obsidian Desktop ?                                         | [Profil serveur headless](headless-server-profile.fr.md)                                |
 | Comment vérifier le comportement headless face à Desktop ? | [Oracle Obsidian Desktop](native-oracle.fr.md) |
 | Comment un agent qui ne voit le coffre que par MCP reçoit-il ses AGENTS.md ?        | [Instructions d’agent du coffre](vault-instructions.fr.md)                              |
