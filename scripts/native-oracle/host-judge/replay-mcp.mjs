@@ -27,21 +27,33 @@ for (const profile of ["operational", "tasks"]) {
       TZ: "Europe/Paris", OPTIMIKE_VAULT_TIMEZONE: "Europe/Paris",
     },
   });
-  await client.connect(transport);
   try {
+    await client.connect(transport);
     for (const { id, tool, args } of batch) {
-      let result;
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const output = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 4000 });
-        const data = output.structuredContent ?? JSON.parse(output.content[0].text);
-        result = output.isError ? { refused: data.error?.details?.reasonCode ?? data.error?.code } : { data };
-        if (!output.isError || data.error?.details?.retryable !== true) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      try {
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const output = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 4000 });
+          let data;
+          try {
+            data = output.structuredContent ?? JSON.parse(output.content[0].text);
+          } catch {
+            results[id] = { error: "invalid-reply" };
+            break;
+          }
+          results[id] = output.isError
+            ? { refused: data?.error?.details?.reasonCode ?? data?.error?.code ?? "unclassified" }
+            : { data };
+          if (!output.isError || data?.error?.details?.retryable !== true) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      } catch {
+        results[id] = { error: "transport-error" };
       }
-      results[id] = result;
     }
+  } catch {
+    for (const { id } of batch) results[id] ??= { error: "transport-error" };
   } finally {
-    await client.close();
+    await client.close().catch(() => {});
   }
 }
 async function readMetric(path) {

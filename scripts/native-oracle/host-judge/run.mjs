@@ -1,5 +1,5 @@
 import { execFile as exec } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,20 +7,24 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { readiness, readSnapshotInput, writeSnapshotFiles } from "../snapshot-input.mjs";
 import { compareSample, makeSample } from "./cases.mjs";
+import { exitFor, summarize } from "./verdict.mjs";
 
 const execFile = promisify(exec);
 const here = dirname(fileURLToPath(import.meta.url));
 const oracle = resolve(here, "..");
 const json = (data) => JSON.stringify(data, null, 2) + "\n";
-const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 const { values } = parseArgs({ options: {
   deb: { type: "string" }, "xvfb-root": { type: "string" },
   cycles: { type: "string", default: "1" },
-  "fault-file": { type: "string" }, "out-dir": { type: "string" },
+  "fault-file": { type: "string" }, "fault-target": { type: "string", default: "baseQueryFilter.js" }, "out-dir": { type: "string" },
 } });
 const cycles = Number(values.cycles);
+const faultTargets = new Set([
+  "baseQueryFilter.js", "readMarkdownFrontmatter.js",
+  "obsidianRestAPI/vaultCache/markdownLinkResolver.js", "operon/filesystemFormat.js",
+]);
 if (!values.deb || !Number.isInteger(cycles) || cycles < 1 || cycles > 10 ||
-    (values["fault-file"] && (!values["out-dir"] || cycles !== 1))) {
+    (values["fault-file"] && (!values["out-dir"] || cycles !== 1 || !faultTargets.has(values["fault-target"])))) {
   throw new Error("Usage: run.mjs --deb FILE [--xvfb-root DIR] [--cycles N] [--out-dir DIR]");
 }
 
@@ -77,11 +81,10 @@ async function cycle(offset) {
       metrics.snapshotNotes = Object.keys(files).filter((path) => /\.md$/iu.test(path)).length;
       stage = "prepare-sample";
       const sample = makeSample(files, offset);
-      sample.sha256 = sha256;
       if (Object.keys(readiness).some((path) => Object.hasOwn(sample.files, path))) throw new Error("reserved-probe-path");
       Object.assign(sample.files, readiness);
       const input = join(work, "snapshot.json");
-      await writeFile(input, json({ files: sample.files, bases: sample.bases }), { mode: 0o600 });
+      await writeFile(input, json({ files: sample.files, bases: sample.bases.map(({ path, view }) => ({ path, view })) }), { mode: 0o600 });
       const sealed = await readSnapshotInput(input);
       await writeSnapshotFiles(join(work, "vault"), sealed.files);
       await writeFile(join(work, "requests.json"), json(sample.requests), { mode: 0o600 });
@@ -96,7 +99,6 @@ async function cycle(offset) {
       const [maxRssKiB, userSeconds, systemSeconds] = (await readFile(resourceFile, "utf8")).trim().split(" ").map(Number);
       metrics.native = { seconds: (performance.now() - nativeStart) / 1000, maxRssKiB, userSeconds, systemSeconds };
       const native = JSON.parse(await readFile(capture, "utf8"));
-      if (native.corpusDigest !== sealed.corpusDigest) throw new Error("native-snapshot-mismatch");
       metrics.nativeVersion = native.obsidianVersion;
 
       stage = "snapshot-mcp";
@@ -105,7 +107,7 @@ async function cycle(offset) {
         const fault = await realpath(values["fault-file"]);
         override = join(work, "fault.json");
         await writeFile(override, json({ services: { replay: { volumes: [{
-          type: "bind", source: fault, target: "/app/dist/services/baseQueryFilter.js", read_only: true,
+          type: "bind", source: fault, target: "/app/dist/services/" + values["fault-target"], read_only: true,
         }] } } }));
       }
       const replayStart = performance.now();
@@ -118,16 +120,10 @@ async function cycle(offset) {
       // Controlled stage and numeric exit information only. Child stderr or error
       // messages can include paths and content from the snapshot.
       if (Number.isInteger(error.code)) metrics.childExit = error.code;
-      if (["unexpected-response-shape", "missing-mcp-result", "missing-native-note", "native-gt-control-failed",
-        "operon-sample-truncated", "native-operon-control-empty"].includes(error.message)) metrics.reason = error.message;
     }
-    const matches = checks.filter((check) => check.status === "match").length;
-    const divergences = checks.filter((check) => check.status === "divergence").length;
-    const refusals = checks.filter((check) => check.status === "refused").length;
     report = {
-      schemaVersion: 1, runId, startedAt, recordedAt: new Date().toISOString(), image,
-      status: errorStage ? "error" : divergences ? "divergence" : refusals ? "incomplete" : "pass",
-      comparisons: matches + divergences, matches, divergences, refusals, checks,
+      schemaVersion: 2, runId, startedAt, recordedAt: new Date().toISOString(), image,
+      ...summarize(checks, errorStage), checks,
       faultInjection: Boolean(values["fault-file"]), ...(errorStage && { errorStage }),
       metrics: { ...metrics, elapsedSeconds: (performance.now() - start) / 1000 },
     };
@@ -148,8 +144,8 @@ try {
   for (let index = 0; index < cycles; index++) {
     const offset = Math.floor(Date.now() / 1_800_000) * 3 + index * 3;
     const status = await cycle(offset);
-    if (status === "error") process.exitCode = 1;
-    else if (status === "divergence" && !process.exitCode) process.exitCode = 2;
+    const code = exitFor(status);
+    if (code && (!process.exitCode || code < process.exitCode)) process.exitCode = code;
   }
 } catch {
   console.error("Judge could not publish or clean up the cycle");

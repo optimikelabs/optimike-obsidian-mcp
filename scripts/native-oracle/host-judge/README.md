@@ -30,28 +30,42 @@ credentials are needed. The existing bench continues to run Sync.
   catalogs over stdio, with a fresh cache and read-only mode. HTTP auth,
   warmed-cache behavior, Sync freshness, mtime/ctime and writes are outside
   this comparison.
-- Each cycle uses JSON note reads, resolved and unresolved links and backlinks,
-  a named test-vault Base, a named synthetic Base, a numeric property scan
-  against the same synthetic native Base, and open inline Operon IDs. The
-  Operon expectation comes from native Markdown checkbox metadata and the
-  persisted ID. It does not execute the Operon plugin or test saved filters.
-- Verdicts use match, divergence, refusal, and error. The published status is
-  pass, divergence, incomplete, or error. Findings use synthetic examples
-  rather than snapshot paths or values. A finding is marked reproduced only
-  when the same cycle exercised the synthetic case. Treat unverified examples
-  as starting points for reduction.
+- Each cycle samples vault reads and runs a fixed synthetic corpus. It uses
+  typed JSON frontmatter, explicit aliases, heading links, embeds, a missing
+  target, an ambiguous basename and backlinks. It runs a vault view and two
+  synthetic Bases views natively, then compares the synthetic memberships
+  against equivalent explicit property scans over MCP.
+- Operon reads compare persisted workflow labels, open/done/cancelled checkbox
+  states, due and start dates, Paris wall-clock start times near midnight, and
+  recurrence fields. A second query selects a synthetic due date. The
+  expectation comes from Obsidian's Markdown checkbox metadata and inline
+  fields. Plugin workflow configuration, saved filters and recurrence
+  generation are outside this comparison.
+- Empty matches do not count towards the coverage floor. When native observes
+  a case, a missing response, malformed response or server error is a
+  divergence. Only the exact named-view errors listed in verdict.mjs are
+  accepted, with a reason and adoption date. A native refusal is reported
+  once by call and makes the cycle incomplete. A vault-view mismatch carries
+  no fixture from an unrelated synthetic case.
 
 Schedule the process in the foreground every 30 minutes and prevent concurrent
-invocations (for example, one systemd timer and a flock in its service). The
-publisher atomically moves a JSON verdict into /data/state/juge/dernier.json
-with up to 672 dated verdicts in the same directory. Alert on divergence and
-monitor stale, incomplete and error states. A numeric error exit also catches
-startup, Docker and publishing failures. Use --cycles for a foreground
-qualification and --out-dir to preserve copies of its redacted verdicts.
+ordinary invocations (for example, with a systemd timer and a flock in its
+service). The publisher atomically moves a version-2 JSON verdict into
+/data/state/juge/dernier.json with up to 672 dated verdicts in the same directory.
+The exit statuses are 0 (pass, documented refusals allowed), 1 (execution
+error), 2 (divergence), and 3 (incomplete or below the coverage floor).
+Use --cycles for foreground qualification and --out-dir to preserve copies of
+redacted verdicts. Deploy the oracle directory with git archive to preserve the
+Git blob bytes on Windows-to-Linux installations.
 
-For a fault test, copy the deployed image's compiled baseQueryFilter.js into a
-temporary directory, invert only the gt branch, and pass that file to
---fault-file along with --out-dir. This bind applies only to the isolated MCP
-replay container. Fault runs never publish into /data/state/juge. Check that
-property-scan changes from match to divergence and that the synthetic case
-lists both the expected and actual rows. Run again without the fault file.
+To rerun the six independent review faults, the unchanged control and the
+numeric gt inversion, provide the original review fixtures to the runner:
+
+    node host-judge/fault-regression.mjs --deb /path/to/obsidian.deb \
+      --xvfb-root /home/operator/tmp/path/to/xvfb \
+      --review-faults /path/to/review/fautes --out-dir /path/to/new-output
+
+The runner checks the affected comparison and exit status for each fault. The
+fault bindings target only named files in the disposable MCP container. Fault
+runs do not publish into /data/state/juge. The runner checks the running
+server's identity and the four affected file hashes before and after the replay.

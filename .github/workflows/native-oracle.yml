@@ -21,7 +21,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node --test scripts/native-oracle/replay.test.mjs
+      - run: >-
+          node --test scripts/native-oracle/replay.test.mjs
+          scripts/native-oracle/host-judge/cases.test.mjs
+          scripts/native-oracle/host-judge/verdict.test.mjs
       - name: Replay the committed Desktop capture
         env:
           ORACLE_PROFILE: ${{ (github.base_ref || github.ref_name) == 'main' && 'main' || 'exp' }}

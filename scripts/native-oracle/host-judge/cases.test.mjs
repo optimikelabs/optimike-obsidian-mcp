@@ -1,76 +1,120 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { compareSample, makeSample } from "./cases.mjs";
+import { basesCases, linksNote, linkTarget, prefix, taskNote, typedNote } from "./fixtures.mjs";
 import { safeRelativePath } from "../snapshot-input.mjs";
+import { summarize } from "./verdict.mjs";
 
 const anchor = "banc-acceptation/Aurore.md";
-const task = "banc-acceptation/Echeances.md";
-const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const vaultTasks = "banc-acceptation/Echeances.md";
 const sample = makeSample({
-  [anchor]: "# Sample\n",
-  [task]: "- [ ] Example {{operonId:: sample01}}\n",
-  "banc-acceptation/Choix.base": "ignored by the comparison unit test",
+  [anchor]: "# Example\n",
+  [vaultTasks]: "- [ ] Example {{operonId:: sample1}}\n",
+  "banc-acceptation/Choix.base": "fixture marker",
 }, 0);
-sample.sha256 = sha256;
-const syntheticView = sample.bases[1];
-const above = "ParityJudgeFixture/Above.md";
-const below = "ParityJudgeFixture/Below.md";
+const emptyNote = () => ({ frontmatter: {}, resolved: {}, unresolved: {}, links: [], embeds: [], frontmatterLinks: [] });
+const expectedLink = { link: "Judge twin|literal", original: "[[Judge twin|label]]", displayText: "label" };
+const expectedProperty = { score: 20 };
+const rows = (...paths) => ({ data: { total: paths.length, rows: paths.map((path) => ({ file: { path } })) } });
+const refusal = { refused: "base_query_requires_obsidian" };
+const read = (fm = {}) => ({ data: { content: { frontmatter: fm } } });
+const task = (operonId, checkbox, status = null, due = null, started = null, datetimeStart = null, repeating = false) => ({
+  operonId, checkbox, status, dates: { due, started, datetimeStart },
+  recurrence: { repeating, seriesId: repeating ? "judgeweekly" : null, occurrenceDate: repeating ? "2026-11-30" : null },
+});
+const fixedTasks = [
+  task("jgopen1", "open", "Judge.Planned", "2026-11-30", "2026-11-30", "2026-11-30T00:05:00", true),
+  task("jgdone1", "done", "Judge.Done", "2026-11-29", "2026-11-29", "2026-11-29T23:55:00"),
+  task("jgcanc1", "cancelled", "Judge.Cancelled", "2026-12-01"),
+];
+const taskReply = (...tasks) => ({ data: { tasks, hasMore: false } });
+const links = (outgoing = [], unresolved = [], backlinks = []) => ({ data: { outgoing, unresolved, backlinks } });
 const native = {
   notes: {
-    [anchor]: { contentSha256: sha256(sample.files[anchor]), frontmatter: {}, resolved: { [task]: 1 }, unresolved: {} },
-    [task]: { contentSha256: sha256(sample.files[task]), frontmatter: {}, resolved: {}, unresolved: {}, tasks: [{ task: " ", line: 0 }] },
+    [anchor]: emptyNote(),
+    [vaultTasks]: { ...emptyNote(), tasks: [{ line: 0, task: " " }] },
+    [typedNote]: { ...emptyNote(), frontmatter: expectedProperty },
+    [linksNote]: { ...emptyNote(), links: [expectedLink], resolved: { [linkTarget]: 1 }, unresolved: { Missing: 1 } },
+    [linkTarget]: emptyNote(),
+    [taskNote]: { ...emptyNote(), tasks: [" ", "x", "-", " "].map((task, line) => ({ line, task })) },
   },
-  bases: sample.bases.map((base) => ({ ...base, status: "observed", paths: [above] })),
+  bases: sample.bases.map(({ path, view, entry }) => ({
+    path, view, status: "observed", paths: entry ? entry.expected.map((row) => prefix + row) : [anchor],
+  })),
 };
+const baseline = () => ({
+  "read-0": read(), "read-1": read(), "read-typed": read(expectedProperty),
+  "links-0": links(), "links-1": links(),
+  "links-fixed": links([{
+    kind: "link", linkText: expectedLink.link, original: expectedLink.original, displayText: expectedLink.displayText,
+    resolution: { status: "resolved", targetPath: linkTarget },
+  }], [{ linkText: "Missing", count: 1 }]),
+  "links-target": links([], [], [{ sourcePath: linksNote, count: 1 }]),
+  "view-vault": refusal, "view-score": refusal, "view-label": refusal,
+  "scan-score": rows(prefix + "Above.md"), "scan-label": rows(prefix + "Below.md"),
+  "operon-vault": taskReply(task("sample1", "open")),
+  "operon-fixed": taskReply(...fixedTasks), "operon-midnight": taskReply(fixedTasks[0]),
+});
+const find = (id, mcp, oracle = native) => compareSample(sample, oracle, mcp).find((check) => check.id === id);
 
-function responses(path, realProperty = {}) {
-  const refused = { refused: "base_query_requires_obsidian" };
-  return {
-    "read-0": { data: { content: { content: sample.files[anchor], frontmatter: realProperty } } },
-    "read-1": { data: { content: { content: sample.files[task], frontmatter: {} } } },
-    "links-0": { data: { outgoing: [{ resolution: { status: "resolved", targetPath: "/" + task } }], unresolved: [], backlinks: [] } },
-    "links-1": { data: { outgoing: [], unresolved: [], backlinks: [{ sourcePath: "/" + anchor, count: 1 }] } },
-    "view-0": refused,
-    "view-1": refused,
-    "property-scan": { data: { rows: [{ file: { path: "/" + path } }] } },
-    "operon-inline": { data: { tasks: [{ operonId: "sample01" }], hasMore: false } },
-  };
-}
-
-test("a view refusal is counted separately from evaluated membership", () => {
-  const checks = compareSample(sample, native, responses(above));
-  assert.equal(checks.filter(({ status }) => status === "match").length, 12);
-  const refusal = checks.find(({ id }) => id === "view-0");
-  assert.equal(refusal.status, "refused");
-  assert.equal(refusal.fixture.reproduced, true);
-  assert.equal(refusal.fixture.request.view, syntheticView.view);
+test("the nominal cycle passes with three declared refusals and distinct empty observations", () => {
+  const verdict = summarize(compareSample(sample, native, baseline()));
+  assert.equal(verdict.status, "pass");
+  assert.equal(verdict.expectedRefusals, 3);
+  assert.equal(verdict.comparisons, 10);
+  assert.ok(verdict.emptyChecks > 0);
 });
 
-test("an inverted numeric predicate yields a reusable case", () => {
-  const check = compareSample(sample, native, responses(below)).find(({ id }) => id === "property-scan");
-  assert.equal(check.status, "divergence");
-  assert.equal(check.fixture.reproduced, true);
-  assert.deepEqual(check.fixture.expectedPaths, ["Above.md"]);
-  assert.deepEqual(check.fixture.actualPaths, ["Below.md"]);
-  assert.deepEqual(check.fixture.request.filter.judge_score, { gt: 1 });
+test("server errors and vanished replies diverge when native computed the request", () => {
+  for (const code of ["INTERNAL_ERROR", "NOT_FOUND", "VALIDATION_ERROR", "unknown", "base_query_requires_obsidian"]) {
+    const check = find("read-typed", { ...baseline(), "read-typed": { refused: code } });
+    assert.equal(check.status, "divergence");
+    assert.equal(check.reason, code === "unknown" ? "unclassified" : code);
+  }
+  const mcp = baseline();
+  delete mcp["scan-score"];
+  assert.equal(find("scan-score", mcp).reason, "missing-mcp-result");
+  assert.equal(find("view-vault", { ...baseline(), "view-vault": { refused: "NOT_FOUND" } }).status, "divergence");
 });
 
-test("an arbitrary property and value are absent from published findings", () => {
-  const checks = compareSample(sample, native, responses(above, { privateName: "privateValue" }));
-  const check = checks.find(({ id }) => id === "read-0-frontmatter");
+test("a native refusal is emitted once when both sides cannot observe the view", () => {
+  const oracle = { ...native, bases: native.bases.map((base, i) => i === 0 ? { ...base, status: "unavailable" } : base) };
+  const checks = compareSample(sample, oracle, baseline()).filter((check) => check.id === "view-vault");
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].status, "refusal");
+});
+
+test("an inverted numeric predicate produces a bounded synthetic reproduction", () => {
+  const { fixture, status } = find("scan-score", { ...baseline(), "scan-score": rows(prefix + "Below.md") });
+  assert.equal(status, "divergence");
+  assert.equal(fixture.reproduced, true);
+  assert.deepEqual(fixture.expectedPaths, basesCases[0].expected);
+  assert.deepEqual(fixture.actualPaths, ["Below.md"]);
+});
+
+test("a vault view mismatch never receives an unrelated fixture", () => {
+  const check = find("view-vault", { ...baseline(), "view-vault": rows("Other.md") });
   assert.equal(check.status, "divergence");
-  assert.equal(check.fixture.reproduced, false);
-  assert.equal(check.fixture.property, "sample");
+  assert.equal(check.fixture, undefined);
+});
+
+test("wrong checkbox, wrong dates and partial Operon replies fail independently", () => {
+  for (const changed of [
+    { ...fixedTasks[0], checkbox: "done" },
+    { ...fixedTasks[0], dates: { ...fixedTasks[0].dates, due: "1999-01-01" } },
+    { ...fixedTasks[0], recurrence: { ...fixedTasks[0].recurrence, repeating: false } },
+  ]) {
+    assert.equal(find("operon-fixed", { ...baseline(), "operon-fixed": taskReply(changed, ...fixedTasks.slice(1)) }).status, "divergence");
+  }
+  const faulty = baseline();
+  faulty["operon-fixed"].data.partial = true;
+  assert.equal(find("operon-fixed", faulty).reason, "operon-snapshot-partial");
+});
+
+test("vault property names and values are absent from published findings", () => {
+  const checks = compareSample(sample, native, { ...baseline(), "read-0": read({ privateName: "privateValue" }) });
+  assert.equal(checks.find((check) => check.id === "read-0").status, "divergence");
   assert.doesNotMatch(JSON.stringify(checks), /privateName|privateValue|Aurore|Echeances/u);
-});
-
-test("a partial Operon reply is a refusal", () => {
-  const mcp = responses(above);
-  mcp["operon-inline"].data.partial = true;
-  assert.deepEqual(compareSample(sample, native, mcp).at(-1), {
-    id: "operon-inline", status: "refused", side: "mcp", reason: "operon-snapshot-partial",
-  });
 });
 
 test("snapshot path guard excludes hidden and escaping paths", () => {
