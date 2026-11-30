@@ -320,15 +320,16 @@ export class LocalBasesService {
       return row;
     }
 
-    const linksFor = (filePath: string) => view.usesLinks
-      ? this.vaultCacheService.readFilesystemOutgoingTargets(filePath, context) : undefined;
+    const linksFor = (diskPath: string) => view.usesLinks
+      ? this.vaultCacheService.readFilesystemOutgoingTargets("/" + diskPath, context) : undefined;
     if (request.host_note !== undefined) {
       const relative = normalizeVaultPathIdentity(request.host_note.replace(/^\//u, ""));
       if (inventory.collisionFor(relative)) return refuseVaultPathCollision();
-      if (!markdown(relative) || !inventory.paths.has(relative)) return requiresObsidianBaseQuery("this");
+      const physical = inventory.paths.get(relative);
+      if (!markdown(relative) || !physical) return requiresObsidianBaseQuery("this");
       const cached = await this.vaultCacheService.getEntry("/" + relative);
       if (!cached) return requiresObsidianBaseQuery("this");
-      host = makeRow(relative, cached.mtime, readMarkdownFrontmatter(cached.content), await linksFor("/" + relative));
+      host = makeRow(relative, cached.mtime, readMarkdownFrontmatter(cached.content), await linksFor(physical));
     }
     for (const [relative, diskPath] of inventory.paths) {
       if (inventory.collisionFor(relative) || !diskPath) {
@@ -350,7 +351,7 @@ export class LocalBasesService {
         mtime = Math.round(stat.mtimeMs);
       }
       const frontmatter = parsed?.frontmatter ?? {};
-      const input = makeRow(relative, mtime, parsed, parsed ? await linksFor(filePath) : undefined);
+      const input = makeRow(relative, mtime, parsed, parsed ? await linksFor(diskPath) : undefined);
       if (!view.matches(input)) continue;
       rows.push({
         sortKeys: view.sortKeys(input),

@@ -1,4 +1,5 @@
 import { basenameKey, MarkdownLinkResolver } from "./markdownLinkResolver.js";
+import { normalizeVaultPathIdentity } from "../../vaultPathIdentity.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { FilesystemNoteLinksResponse, NoteLinkObservation, NoteLinksProjection } from "../types.js";
 import { defaultLinkExtraction, extractBoundedLinkSource } from "./boundedLinkReferences.js";
@@ -276,7 +277,7 @@ export class MarkdownLinkIndex {
     for (const row of this.distinctOutgoingPaths.iterate(filePath)) {
       const target = this.resolver.resolve(filePath, row.link_path as string);
       if (target?.ambiguous) return undefined;
-      if (target) targets.add(target.path.slice(1));
+      if (target) targets.add(normalizeVaultPathIdentity(target.path.slice(1)));
     }
     return targets;
   }
