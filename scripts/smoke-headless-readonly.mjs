@@ -436,6 +436,21 @@ async function main() {
   try {
     await withTimeout(client.connect(transport), "connect");
 
+    if (runtimeMode.startsWith("headless-")) {
+      const call = client.callTool.bind(client);
+      client.callTool = async (...args) => {
+        const result = await call(...args);
+        const text = result.content?.length === 1 && result.content[0].text;
+        const provenance = text && text.trimStart().startsWith("{")
+          ? JSON.parse(text).provenance
+          : result._meta?.["optimike/provenance"];
+        assert.ok(provenance?.source, args[0].name);
+        for (const key of ["upstreamSync", "lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"]) {
+          assert.ok(Object.hasOwn(provenance, key), `${args[0].name} ${key}`);
+        }
+        return result;
+      };
+    }
     const tools = await withTimeout(client.listTools(), "listTools");
     const toolNames = tools.tools.map((tool) => tool.name).sort();
     const toolsByName = new Map(tools.tools.map((tool) => [tool.name, tool]));
@@ -446,12 +461,18 @@ async function main() {
         const result = await client.callTool({
           name: "obsidian_get_frontmatter", arguments: { filePath: "Projects/Properties.md", key },
         });
-        assert.deepEqual(jsonOf(result, key), {
+        const { provenance, ...payload } = jsonOf(result, key);
+        assert.deepEqual(payload, {
           success: true,
           message: `Successfully retrieved key '${key}' from frontmatter.`,
           ...(value === undefined ? {} : { value }),
-          provenance: { source: "filesystem" },
         });
+        assert.equal(provenance.source, "filesystem");
+        if (testSyncGuard) {
+          const { lastSuccessfulPull } = JSON.parse(await readFile(receipt, "utf8"));
+          assert.equal(provenance.lastSuccessfulPullAt, lastSuccessfulPull.completedAt);
+          assert.equal(provenance.evidenceSource, "heartbeat-file");
+        }
       }
       const links = await readHeadlessNoteLinks(client, "Projects/Headless.md", Math.min(timeoutMs, 60_000));
       assert.equal(links.backend.kind, "filesystem");

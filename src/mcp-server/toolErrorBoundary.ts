@@ -5,6 +5,7 @@ import type { McpError } from "../types-global/errors.js";
 import { toolInvocation, withActiveToolName } from "../utils/internal/activeTool.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
 import { captureModernShadowResult } from "./transports/shadowTransport.js";
+import { captureToolSyncEvidence, withHeadlessToolProvenance } from "./headlessToolProvenance.js";
 
 const sdkBoundaries = new WeakSet<McpServer>();
 const applicationBoundaries = new WeakSet<McpServer>();
@@ -82,20 +83,26 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
       ...args.slice(0, -1),
       async (...callbackArgs: any[]) =>
         toolInvocation.run({ applicationError: false }, async () => {
+          const tool = callbackArgs[0]?.params?.name ?? "";
+          const sample = await captureToolSyncEvidence(tool);
+          const state = toolInvocation.getStore()!;
+          state.reportSyncEvidence = sample;
+          const finish = (result: Parameters<typeof withHeadlessToolProvenance>[1]) =>
+            withHeadlessToolProvenance(tool, result, sample);
           try {
             const result = await callback(...callbackArgs);
             const inputError = toolInvocation.getStore()?.inputError;
-            if (inputError) return publicInputFailure(inputError);
+            if (inputError) return finish(publicInputFailure(inputError));
             if (
               result?.isError === true &&
               !toolInvocation.getStore()?.applicationError
             ) {
-              return opaqueSdkFailure();
+              return finish(opaqueSdkFailure());
             }
-            return result;
+            return finish(result);
           } catch (error) {
             const inputError = toolInvocation.getStore()?.inputError;
-            if (inputError) return publicInputFailure(inputError);
+            if (inputError) return finish(publicInputFailure(inputError));
             if (server.server.getNegotiatedProtocolVersion() === "2026-07-28") {
               // Modern unknown/disabled tools are protocol errors, not tool
               // execution errors. Preserve that distinction without echoing the
@@ -115,7 +122,7 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
                 { requestId: activeHttpRequestId() ?? randomUUID() },
               );
             }
-            return opaqueSdkFailure();
+            return finish(opaqueSdkFailure());
           }
         }),
     );

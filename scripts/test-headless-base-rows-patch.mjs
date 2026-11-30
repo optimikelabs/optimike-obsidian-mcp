@@ -131,7 +131,13 @@ async function integration(isolatedStateEnv) {
   async function call(client, name, args, isError = false) {
     const res = await client.callTool({ name, arguments: args });
     assert.equal(Boolean(res.isError), isError, JSON.stringify(res));
-    return JSON.parse(res.content[0].text);
+    const payload = JSON.parse(res.content[0].text);
+    const source = isError ? "unknown" : name.endsWith("_status") ? "operation-journal" : "filesystem";
+    assert.equal(payload.provenance?.source, source, name);
+    for (const key of ["upstreamSync", "lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"]) {
+      assert.ok(Object.hasOwn(payload.provenance, key), `${name} ${key}`);
+    }
+    return payload;
   }
   const rows = (operation = { op: "set", key: "priority", value: 2 }) =>
     [a, b].map(path => ({ path, operations: [operation] }));

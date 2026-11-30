@@ -165,6 +165,18 @@ within `OBSIDIAN_SYNC_CURRENT_SECONDS` (180 by default) yields `current`.
 An older pull yields `lagging`. A running sync can retain the state established
 by its previous successful pass.
 
+Headless MCP JSON object results include `provenance.source`,
+`upstreamSync`, `lastSuccessfulPullAt`, `lagSecondsUpperBound`, and
+`evidenceSource` in the `provenance` object. Plain-text and array results
+keep their original content and carry the object in
+`result._meta["optimike/provenance"]`. The server captures the Sync receipt
+before dispatch and evaluates its age when it returns the result. For local
+Bases projections, both source fields say `local-fallback`. Use index and
+cache observations to judge local data freshness and the write receipt to
+verify a local effect.
+External-root operations and static format validation have no applicable Sync
+evidence and report `unknown` with null evidence fields.
+
 Headless writes require a recent version 3 receipt in the `ok` state,
 bound to the Sync client configuration. Older receipts still inform read
 diagnostics. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` sets the maximum age
@@ -176,7 +188,26 @@ vault-relative `syncConflictFiles` matching Obsidian's dated Markdown conflict
 names, capped at 100, and `syncConflictCount` for the full indexed count.
 Obsidian's default automatic merge does not create conflict files. An empty
 list only means the cache contains no matching files. Public `/readyz` contains
-no filenames.
+no filenames. In a headless runtime, both endpoints expose
+`capabilities.mutationFamilies.noteCreate` and `notePatch`. Each reports
+availability and a reason when unavailable. `capabilities.mutations` reflects
+readiness for both families. Without filesystem replacement support, exclusive
+creation can be available while patching reports
+`headless_atomic_exchange_unavailable`. That reason takes precedence for
+patching if a Sync refusal also applies. Creation reports the Sync refusal.
+A patch still checks its target filesystem. `capabilities.mutationsReason` also covers the runtime mode, write
+policy, backend, date policy, and Sync guard. Read readiness can remain
+healthy while writes are unavailable.
+
+During an active Sync pass, reads can still report their last successful pull.
+Both endpoints report `sync_running` for write families that reach the Sync
+check, and the write guard returns `syncWriteRefusal: running`.
+
+The endpoints share the date-policy and Sync receipt observation for two
+seconds from the start of the probe. Each response recalculates the receipt's
+age. Concurrent requests share the pending probe. The response waits up to
+750 ms. If the write probe has not completed, writes report
+`write_probe_timeout` and verified read capabilities remain available.
 
 The packaged `scripts/obsidian-sync-heartbeat.mjs` runs the configured Obsidian CLI
 once, with a timeout, and writes this receipt. Schedule it for the vault

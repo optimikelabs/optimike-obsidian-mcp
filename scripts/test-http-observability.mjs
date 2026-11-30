@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE ??= "headless-readonly";
 process.env.OBSIDIAN_VAULT ??= process.cwd();
 const {
   buildHealthSnapshot,
+  createHttpObservability,
   sanitizeExternalCorrelationId,
   sanitizeLoggedOperationName,
   wrapResponseForCompletion,
@@ -359,6 +364,129 @@ assert.equal(headlessWithRestSnapshot.provenance.freshnessScope, "local-cache");
 assert.equal(headlessWithRestSnapshot.provenance.upstreamSync, "unknown");
 assert.equal(headlessWithRestSnapshot.capabilities.liveObsidianReads, false);
 assert.equal(headlessWithRestSnapshot.capabilities.mutations, false);
+
+for (const [configuredPath, reason, status] of [
+  [vaultPath, "write_backend_unavailable", 200],
+  [missingVault, "vault_unavailable", 503],
+]) {
+  const app = new Hono();
+  const { readinessHandler } = createHttpObservability({
+    now: () => now,
+    runtimeMode: "headless-guarded",
+    vaultPath: configuredPath,
+    writeMode: "guarded",
+    vaultCacheService: cache({ status: "ready", refreshSource: "filesystem" }),
+  });
+  app.get("/readyz", readinessHandler);
+  const response = await app.request("/readyz");
+  assert.equal(response.status, status);
+  const { capabilities } = await response.json();
+  assert.equal(capabilities.mutations, false);
+  assert.equal(capabilities.mutationsReason, reason);
+}
+
+// The public probes share the strict receipt and date-policy observations.
+// A slow write probe leaves the verified read capabilities available.
+{
+  const { config } = await import("../dist/config/index.js");
+  const { logger } = await import("../dist/utils/index.js");
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "optimike-health-probe-"));
+  const fixtureVault = path.join(scratch, "vault");
+  await mkdir(fixtureVault);
+  const heartbeatBefore = config.upstreamSyncHeartbeatFile;
+  const maximumAgeBefore = config.upstreamSyncWriteMaxAgeSeconds;
+  const dateNow = Date.now;
+  const logInfo = logger.info;
+  let clock = Date.now();
+  let reads = 0;
+  let slowProbe;
+  const logs = [];
+  try {
+    const receipt = path.join(scratch, "sync.json");
+    config.upstreamSyncHeartbeatFile = await syntheticSyncHeartbeat(fixtureVault, receipt, clock - 19_000);
+    config.upstreamSyncWriteMaxAgeSeconds = 20;
+    Date.now = () => clock;
+    logger.info = (message, context) => {
+      if (message === "HTTP request completed.") logs.push(context);
+    };
+    const app = new Hono();
+    const observation = createHttpObservability({
+      runtimeMode: "headless-guarded", vaultPath: fixtureVault, writeMode: "guarded",
+      now: () => clock,
+      vaultCacheService: {
+        ...cache({ status: "ready", refreshSource: "filesystem", cachedFileCount: 1 }),
+        getSyncConflicts: () => ({ syncConflictFiles: [], syncConflictCount: 0 }),
+      },
+      getFilesystemWriteStatus: async () => {
+        if (++reads === 2) {
+          slowProbe = delay(900).then(() => { clock += 900; });
+          await slowProbe;
+        }
+        return { backend: { writeEnabled: true, headlessReplacement: "unavailable" } };
+      },
+    });
+    app.use("*", observation.requestLoggingMiddleware);
+    app.get("/livez", observation.livenessHandler);
+    app.get("/readyz", observation.readinessHandler);
+    app.get("/statusz", observation.statusHandler);
+    await (await app.request("/livez")).text();
+    assert.equal(logs.at(-1).provenance, "filesystem", "logging before the first readiness probe");
+    assert.equal(reads, 0);
+
+    const inspect = async route => {
+      const response = await app.request(route);
+      assert.equal(response.status, 200, route);
+      return response.json();
+    };
+    const first = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
+    for (const { capabilities } of first) {
+      assert.equal(capabilities.mutations, false);
+      assert.equal(capabilities.mutationFamilies.noteCreate.available, true);
+      assert.equal(capabilities.mutationFamilies.notePatch.reason, "headless_atomic_exchange_unavailable");
+    }
+    assert.equal(reads, 1);
+    assert.equal(first[0].provenance.lagSecondsUpperBound, 19);
+    clock += 1500;
+    for (const snapshot of await Promise.all([inspect("/readyz"), inspect("/statusz")])) {
+      assert.equal(snapshot.provenance.lastSuccessfulPullAt, first[0].provenance.lastSuccessfulPullAt);
+      assert.equal(snapshot.provenance.lagSecondsUpperBound, 21);
+      assert.deepEqual(snapshot.capabilities.mutationFamilies.noteCreate, { available: false, reason: "sync_stale" });
+    }
+    assert.equal(reads, 1);
+    await syntheticSyncHeartbeat(fixtureVault, receipt, clock);
+    clock += 2000;
+    const probeStartedAt = clock;
+    const [timedOut, timedOutStatus] = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
+    for (const snapshot of [timedOut, timedOutStatus]) {
+      assert.equal(snapshot.ready, true);
+      assert.equal(snapshot.dependencies.filesystemVault.available, true);
+      assert.equal(snapshot.capabilities.filesystemReads, true);
+      assert.equal(snapshot.capabilities.cacheReads, true);
+      assert.equal(snapshot.capabilities.mutations, false);
+      assert.equal(snapshot.capabilities.mutationsReason, "write_probe_timeout");
+      assert.equal(snapshot.capabilities.mutationFamilies.noteCreate.reason, "write_probe_timeout");
+      assert.equal(snapshot.capabilities.mutationFamilies.notePatch.reason, "write_probe_timeout");
+    }
+    assert.equal(reads, 2);
+    await slowProbe;
+    await setImmediate();
+    clock = probeStartedAt + 2001;
+    assert.equal((await inspect("/readyz")).capabilities.mutationFamilies.noteCreate.available, true);
+    assert.equal(reads, 3, "a late result expires two seconds after the start of its probe");
+
+    await rename(fixtureVault, path.join(scratch, "moved-vault"));
+    clock += 2001;
+    await (await app.request("/livez")).text();
+    assert.equal(logs.at(-1).provenance, "cache", "logging after the vault observation expires");
+  } finally {
+    await slowProbe;
+    logger.info = logInfo;
+    config.upstreamSyncHeartbeatFile = heartbeatBefore;
+    config.upstreamSyncWriteMaxAgeSeconds = maximumAgeBefore;
+    Date.now = dateNow;
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
 
 const degradedCache = buildHealthSnapshot({
   now: () => now,

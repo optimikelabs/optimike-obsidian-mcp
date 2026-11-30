@@ -600,10 +600,22 @@ async function integration() {
     return client;
   }
   async function call(client, name, args, error = false) {
+    const receipt = await readFile(env.OBSIDIAN_SYNC_HEARTBEAT_FILE, "utf8").then(JSON.parse, err => {
+      if (err.code !== "ENOENT") throw err;
+      return undefined;
+    });
     const result = await client.callTool({ name: "obsidian_" + name, arguments: args });
     const payload = JSON.parse(result.content[0].text);
     assert.equal(Boolean(result.isError), error, `${name}: ${JSON.stringify(payload)}`);
     if (!error) assert.equal(payload.backend?.kind, "headless-filesystem", name);
+    const fromJournal = name.endsWith("_status") || name === "list_pending_operations";
+    const provenance = payload.provenance;
+    assert.equal(provenance.source, error ? "unknown" : fromJournal ? "operation-journal" : "filesystem", name);
+    assert.equal(provenance.upstreamSync, receipt ? "current" : "unknown", name);
+    assert.equal(provenance.lastSuccessfulPullAt, receipt?.lastSuccessfulPull.startedAt ?? null, name);
+    assert.equal(provenance.evidenceSource, "heartbeat-file", name);
+    if (receipt) assert.ok(Number.isInteger(provenance.lagSecondsUpperBound) && provenance.lagSecondsUpperBound >= 0, name);
+    else assert.equal(provenance.lagSecondsUpperBound, null, name);
     return payload;
   }
   const read = relative => readFile(path.join(vault, relative), "utf8");

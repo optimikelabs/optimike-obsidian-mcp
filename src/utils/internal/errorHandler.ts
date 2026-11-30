@@ -685,7 +685,7 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
   if (field === "filterNode") return isBaseQueryFilterNode(value);
   if (field === "upstreamSync") return ["unknown", "current", "lagging", "stalled", "error"].includes(value);
-  if (field === "syncWriteRefusal") return ["evidence_unavailable", "pull_too_old", "stalled", "error"].includes(value);
+  if (field === "syncWriteRefusal") return ["evidence_unavailable", "pull_too_old", "stalled", "running", "error"].includes(value);
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;

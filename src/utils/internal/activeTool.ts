@@ -7,11 +7,16 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { McpError } from "../../types-global/errors.js";
+import type { UpstreamSyncSample } from "../../services/upstreamSyncEvidence.js";
 
 const activeTool = new AsyncLocalStorage<string>();
 
 // Request-local provenance for the SDK and application error boundary.
-export const toolInvocation = new AsyncLocalStorage<{ applicationError: boolean; inputError?: McpError }>();
+export const toolInvocation = new AsyncLocalStorage<{
+  applicationError: boolean;
+  inputError?: McpError;
+  reportSyncEvidence?: UpstreamSyncSample;
+}>();
 
 export function withActiveToolName<T>(name: string, operation: () => T): T {
   return activeTool.run(name, operation);

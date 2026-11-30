@@ -17,6 +17,7 @@ import { getWritePolicyStatus } from "./writePolicy.js";
 import { attestVaultFilesystemTarget } from "./externalReferences/backendVaultAdapter.js";
 import { inspectAssetPolicy } from "./assets/assetPolicyDiscovery.js";
 import type { VaultCacheService } from "./obsidianRestAPI/vaultCache/index.js";
+import { toolInvocation } from "../utils/internal/activeTool.js";
 import { isSyncConflictPath, readUpstreamSync, SYNC_CONFLICT_LIMIT, unknownUpstreamSync, upstreamSyncSchema, type UpstreamSyncEvidence } from "./upstreamSyncEvidence.js";
 import { collectSemanticIndexStatus, publicSemanticIndexSchema } from "./semanticIndexStatus.js";
 
@@ -709,9 +710,11 @@ export async function collectRuntimeStatus(
   vaultCacheService: VaultCacheService | undefined,
   options: RuntimeStatusOptions = {},
 ): Promise<Record<string, unknown> & { externalGeneration?: ExternalSemanticGeneration }> {
-  const semanticStatus = await collectSemanticCacheStatus();
   const headless = config.obsidianRuntimeMode.startsWith("headless-");
-  const upstreamSync = headless ? await readUpstreamSync() : undefined;
+  const upstreamSync = headless
+    ? toolInvocation.getStore()?.reportSyncEvidence?.(Date.now()) ?? await readUpstreamSync()
+    : undefined;
+  const semanticStatus = await collectSemanticCacheStatus();
   const refresh = headless ? vaultCacheService?.getRefreshEvidence() : undefined;
   const sharedDb = readDbCounts();
   const integrity =

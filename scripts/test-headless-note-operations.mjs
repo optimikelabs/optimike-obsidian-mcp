@@ -82,7 +82,17 @@ const rawCall = async (name, args) => {
   step = `${name}${args.idempotencyKey ? "/" + args.idempotencyKey : ""}`;
   const timeout = process.argv[2]?.startsWith("--benchmark") ? { timeout: 240_000 } : undefined;
   const result = await client.callTool({ name, arguments: args }, timeout);
-  return { result, body: JSON.parse(result.content[0].text) };
+  const payload = JSON.parse(result.content[0].text);
+  if (process.argv[2]) return { result, body: payload };
+  // Sync evidence describes this particular response. Keep receipt replay
+  // comparisons on the operation fields and check provenance independently.
+  const { provenance, ...body } = payload;
+  const source = result.isError ? "unknown" : name.endsWith("_status") ? "operation-journal" : "filesystem";
+  assert.equal(provenance?.source, source, name);
+  for (const key of ["upstreamSync", "lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"]) {
+    assert.ok(Object.hasOwn(provenance, key), `${name} ${key}`);
+  }
+  return { result, body };
 };
 const call = async (name, args) => {
   const { result, body } = await rawCall(name, args);

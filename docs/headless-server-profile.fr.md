@@ -164,6 +164,18 @@ donne `error`. Sinon, un pull réussi dans la fenêtre
 `lagging` au-delà. Une exécution en cours peut conserver l’état établi par
 la dernière passe réussie.
 
+Les réponses MCP headless de type objet JSON exposent `source`,
+`upstreamSync`, `lastSuccessfulPullAt`, `lagSecondsUpperBound` et
+`evidenceSource` dans `provenance`. Les textes bruts et les tableaux gardent
+leur contenu d’origine et portent cet objet dans
+`result._meta["optimike/provenance"]`. Le serveur capture le reçu Sync
+avant l’appel et calcule son âge en renvoyant le résultat. Pour une projection
+locale de Base, les deux champs de source indiquent `local-fallback`.
+Les observations de l’index et du cache permettent d’évaluer la fraîcheur
+locale et le reçu d’écriture vérifie l’effet local.
+Les racines externes et la validation statique de format renvoient
+`unknown` avec des champs de preuve nuls.
+
 Les écritures headless exigent un reçu v3 récent, en état `ok`, avec une
 liaison à la configuration du client Sync. Les anciens reçus restent
 utilisables pour le diagnostic de lecture. Le seuil
@@ -178,7 +190,30 @@ relatifs des `syncConflictFiles` indexés, selon le motif Markdown daté
 d’Obsidian, avec une limite de 100 et le total `syncConflictCount`. La fusion
 automatique par défaut d’Obsidian ne crée aucun fichier de conflit. Une liste
 vide indique seulement qu’aucun fichier indexé ne correspond au motif.
-`/readyz` public ne contient aucun nom de note.
+`/readyz` public ne contient aucun nom de note. En headless, les deux
+endpoints exposent `capabilities.mutationFamilies.noteCreate` et
+`notePatch`, avec la disponibilité et un motif en cas de refus.
+`capabilities.mutations` indique que les deux familles sont disponibles.
+Sans capacité de remplacement sur le système de fichiers, la création
+exclusive peut être disponible alors que le patch indique
+`headless_atomic_exchange_unavailable`. Ce motif est prioritaire pour le
+patch si Sync refuse aussi l’écriture. La création indique alors le refus
+Sync. Un patch vérifie aussi son système de fichiers cible. `capabilities.mutationsReason` précise également les
+refus liés au mode, à la politique d’écriture, au backend, aux dates ou
+au garde Sync. Les lectures peuvent rester disponibles pendant un refus
+d’écriture.
+
+Pendant une passe Sync, les lectures peuvent encore indiquer le dernier pull
+réussi. Les deux endpoints indiquent `sync_running` pour les familles
+d’écriture qui atteignent le contrôle Sync. Le garde renvoie
+`syncWriteRefusal: running`.
+
+Les deux endpoints partagent l’observation de la politique de dates et du reçu
+Sync pendant deux secondes à compter du début de la sonde. Chaque réponse
+recalcule l’âge du reçu. Les requêtes concurrentes partagent la sonde en cours.
+La réponse attend au plus 750 ms. Si la sonde d’écriture dépasse ce délai, les
+écritures signalent `write_probe_timeout` et les capacités de lecture vérifiées
+restent disponibles.
 
 Le script livré `scripts/obsidian-sync-heartbeat.mjs` exécute une passe du CLI
 avec un délai maximal et écrit le reçu. Planifiez-le sous le compte ayant
