@@ -13,7 +13,10 @@ import {
 } from "./httpProtection.js";
 import { httpErrorHandler } from "./httpErrorHandler.js";
 import { getHttpRequestState } from "./httpRequestState.js";
-import { readUpstreamSyncSample, unknownUpstreamSync, type UpstreamSyncEvidence, type UpstreamSyncSample } from "../../services/upstreamSyncEvidence.js";
+import {
+  evaluateHeadlessSyncWrite, readHeadlessSyncWriteSample, readUpstreamSyncSample,
+  unknownUpstreamSync, type UpstreamSyncEvidence, type UpstreamSyncSample,
+} from "../../services/upstreamSyncEvidence.js";
 import type { AtomicWriteStatusResponse } from "../../services/obsidianRestAPI/types.js";
 import { McpError } from "../../types-global/errors.js";
 import { externalSemanticGenerationConfigured } from "../../services/externalSemanticGeneration.js";
@@ -107,17 +110,17 @@ type HeadlessMutationRefusal =
   | "write_backend_unavailable"
   | "date_policy_unavailable"
   | "headless_atomic_exchange_unavailable"
-  | "headless_probe_timed_out"
+  | "write_probe_timeout"
   | "sync_evidence_unavailable"
   | "sync_stale"
   | "sync_stalled"
+  | "sync_running"
   | "sync_error";
 
 type MutationAvailability = { available: boolean; reason?: HeadlessMutationRefusal };
 
 type HealthOptions = {
   getFilesystemWriteStatus?: () => Promise<AtomicWriteStatusResponse>;
-  headlessProbeTimeoutMs?: number;
   vaultAvailable?: boolean;
   vaultCacheService?: VaultCacheService;
   getLiveApiObservation?: () => LiveApiObservation;
@@ -605,18 +608,13 @@ async function observeFilesystemWriteStatus(
   }
 }
 
-function syncMutationRefusal(evidence: UpstreamSyncEvidence): HeadlessMutationRefusal | undefined {
-  const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
-  if (maximumAge === undefined) return;
-  switch (evidence.upstreamSync) {
-    case "stalled": return "sync_stalled";
-    case "error": return "sync_error";
-    case "unknown": return "sync_evidence_unavailable";
-    default:
-      return evidence.lagSecondsUpperBound === null ? "sync_evidence_unavailable"
-        : evidence.lagSecondsUpperBound > maximumAge ? "sync_stale" : undefined;
-  }
-}
+const syncMutationReasons = {
+  evidence_unavailable: "sync_evidence_unavailable",
+  pull_too_old: "sync_stale",
+  stalled: "sync_stalled",
+  running: "sync_running",
+  error: "sync_error",
+} as const;
 
 const HEADLESS_PROBE_TTL_MS = 2000;
 const HEADLESS_PROBE_TIMEOUT_MS = 750;
@@ -632,26 +630,15 @@ function createHeadlessHealthProbe(options: HealthOptions, mode: string) {
   const vaultPath = options.vaultPath ?? process.env.OBSIDIAN_VAULT;
   const canProbeWrites = mode !== "headless-readonly" &&
     (options.writeMode ?? config.mcpWriteMode).toLowerCase() !== "readonly";
-  const timeout: HeadlessHealthObservation = {
-    vaultAvailable: false,
-    sync: () => unknownUpstreamSync,
-    writeStatus: "headless_probe_timed_out",
-  };
   let cached: { value: HeadlessHealthObservation; expiresAt: number } | undefined;
+  let vaultObservation: { available: boolean; expiresAt: number } | undefined;
   let inFlight: Promise<HeadlessHealthObservation> | undefined;
 
-  async function observe(): Promise<HeadlessHealthObservation> {
-    const sync = readUpstreamSyncSample();
-    const vaultAvailable = options.vaultAvailable ?? Boolean(vaultPath &&
-      await access(vaultPath).then(() => true, () => false));
-    const writeStatus = vaultAvailable && canProbeWrites && options.getFilesystemWriteStatus
-      ? await observeFilesystemWriteStatus(options.getFilesystemWriteStatus)
-      : "write_backend_unavailable";
-    return { vaultAvailable, sync: await sync, writeStatus };
-  }
-
   return {
-    lastVaultAvailable: () => cached?.value.vaultAvailable ?? false,
+    lastVaultAvailable: () => {
+      if (inFlight) return vaultObservation?.available ?? false;
+      return vaultObservation && now() < vaultObservation.expiresAt ? vaultObservation.available : undefined;
+    },
     read() {
       if (inFlight) return inFlight;
       if (cached && now() < cached.expiresAt) return Promise.resolve(cached.value);
@@ -659,13 +646,32 @@ function createHeadlessHealthProbe(options: HealthOptions, mode: string) {
       // Keep the slot occupied until the underlying I/O settles, even when
       // requests already received the timeout. A stalled disk cannot fan out
       // one filesystem read per public request.
+      const expiresAt = now() + HEADLESS_PROBE_TTL_MS;
+      let vaultAvailable = options.vaultAvailable ?? vaultObservation?.available ?? false;
+      let sync: UpstreamSyncSample = () => unknownUpstreamSync;
+      const timeout = (): HeadlessHealthObservation => ({
+        vaultAvailable, sync, writeStatus: "write_probe_timeout",
+      });
+      const observe = async (): Promise<HeadlessHealthObservation> => {
+        const syncRead = Promise.resolve().then(() => canProbeWrites
+          ? readHeadlessSyncWriteSample(vaultPath) : readUpstreamSyncSample(false, vaultPath))
+          .then(sample => { sync = sample; return true; }, () => false);
+        vaultAvailable = options.vaultAvailable ?? Boolean(vaultPath &&
+          await access(vaultPath).then(() => true, () => false));
+        vaultObservation = { available: vaultAvailable, expiresAt };
+        const backend: FilesystemWriteStatus | Promise<FilesystemWriteStatus> =
+          vaultAvailable && canProbeWrites && options.getFilesystemWriteStatus
+          ? observeFilesystemWriteStatus(options.getFilesystemWriteStatus)
+          : "write_backend_unavailable";
+        const [writeStatus, syncReadable] = await Promise.all([backend, syncRead]);
+        return { vaultAvailable, sync, writeStatus: syncReadable ? writeStatus : "date_policy_unavailable" };
+      };
       inFlight = new Promise(resolve => {
-        const timer = setTimeout(() => resolve(timeout),
-          options.headlessProbeTimeoutMs ?? HEADLESS_PROBE_TIMEOUT_MS);
+        const timer = setTimeout(() => resolve(timeout()), HEADLESS_PROBE_TIMEOUT_MS);
         void observe().then(value => {
-          cached = { value, expiresAt: now() + HEADLESS_PROBE_TTL_MS };
+          cached = { value, expiresAt };
           resolve(value);
-        }, () => resolve(timeout)).finally(() => {
+        }, () => resolve(timeout())).finally(() => {
           clearTimeout(timer);
           inFlight = undefined;
         });
@@ -771,16 +777,16 @@ export function createHttpObservability(options: HealthOptions = {}) {
     if (!headlessProbe) return healthSnapshot();
     const observation = await headlessProbe.read();
     const snapshot = buildHealthSnapshot({ ...options, vaultAvailable: observation.vaultAvailable });
-    const evidence = observation.sync((options.now ?? Date.now)());
+    const { evidence, refusal: syncRefusal } = evaluateHeadlessSyncWrite(
+      observation.sync, (options.now ?? Date.now)(),
+    );
     Object.assign(snapshot.provenance, evidence);
     const { capabilities } = snapshot;
     const { writeStatus } = observation;
-    if (writeStatus === "headless_probe_timed_out") snapshot.reasons.push(writeStatus);
     let refusal = capabilities.mutationsReason;
     if (refusal === "write_backend_unavailable") {
-      refusal = typeof writeStatus === "string" ? writeStatus : syncMutationRefusal(evidence);
-    } else if (refusal === "vault_unavailable" && writeStatus === "headless_probe_timed_out") {
-      refusal = writeStatus;
+      refusal = typeof writeStatus === "string" ? writeStatus
+        : syncRefusal && syncMutationReasons[syncRefusal];
     }
     const availability = (reason: HeadlessMutationRefusal | undefined): MutationAvailability =>
       reason ? { available: false, reason } : { available: true };

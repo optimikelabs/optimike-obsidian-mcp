@@ -45,19 +45,9 @@ at its original disk spelling and displayed in NFC.
 When multiple disk spellings share an identity, reads show one canonical
 path and report the competing spellings with `path_normalization_collision`.
 A direct read returns `CONFLICT` with the canonical path and competing spellings in
-`error.details.normalizationCollision`. That path can be an ambiguous ancestor directory.
-Each headless note read checks the path on disk for competing spellings. The server
-serves cached bytes when the file identity, size and full-precision modification
-and change timestamps match the last verified read.
-It rereads and updates the cache for a new or changed file. If an indexed note was
-deleted or moved, reading its old path removes the stale entry and returns `NOT_FOUND`.
-The directory listing is reused while its device, inode, mtime and ctime match.
-When the file or directory changes during verification, the reader briefly retries.
-If it still cannot verify the file, it returns a retryable `SERVICE_UNAVAILABLE`.
-On Windows, Node opens the file with delete sharing and closes it before the
-final path check. Some external tools that replace a file by renaming a temporary
-file can still receive `EPERM` or `EBUSY` under concurrent reads and need to retry.
-Search, Tasks, and
+`error.details.normalizationCollision`. When the ready filesystem cache misses a note, the server
+checks the exact path on disk before returning `NOT_FOUND`. If present, it returns the note and
+refreshes that entry. Search, Tasks, and
 filtered local Bases queries leave ambiguous content out of their results
 and report the collision. An unfiltered local Bases query can show the
 identity with empty properties. A collision on an ancestor directory also
@@ -150,7 +140,8 @@ account to read each replacement.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
+  "clientBinding": "<64 lowercase hexadecimal characters>",
   "vaultBinding": "<64 lowercase hex digits: SHA-256 of the UTF-8 real vault path>",
   "heartbeatAt": "2026-01-02T03:04:07.000Z",
   "state": "ok",
@@ -186,12 +177,13 @@ verify a local effect.
 External-root operations and static format validation have no applicable Sync
 evidence and report `unknown` with null evidence fields.
 
-Set `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` to enable the optional headless
-write guard. A filesystem write refuses with `upstream_sync_write_blocked`
-when the evidence is `unknown`, `stalled`, `error`, or past that age limit.
-The error details include `upstreamSync` and a `syncWriteRefusal` code.
-Reads and dry runs continue, and existing write permission and preconditions
-still apply. Runtime status and authenticated `/statusz` list indexed,
+Headless writes require a recent version 3 receipt in the `ok` state,
+bound to the Sync client configuration. Older receipts still inform read
+diagnostics. `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` sets the maximum age
+of a successful pull and defaults to the read freshness threshold.
+Missing or expired evidence yields `upstream_sync_write_blocked` with
+`upstreamSync` and `syncWriteRefusal`. Reads and dry runs remain available.
+See the [write protocol](headless-write-protocol.md) for locking and recovery. Runtime status and authenticated `/statusz` list indexed,
 vault-relative `syncConflictFiles` matching Obsidian's dated Markdown conflict
 names, capped at 100, and `syncConflictCount` for the full indexed count.
 Obsidian's default automatic merge does not create conflict files. An empty
@@ -206,15 +198,21 @@ filesystem. `capabilities.mutationsReason` also covers the runtime mode, write
 policy, backend, date policy, and Sync guard. Read readiness can remain
 healthy while writes are unavailable.
 
-The endpoints share one filesystem observation for up to two seconds.
-Each response recalculates the receipt's age from that sample. The probe
-waits up to 750 ms for filesystem I/O and reports `headless_probe_timed_out`
-if it cannot complete. Concurrent requests share the pending probe.
+During an active Sync pass, reads can still report their last successful pull.
+Both endpoints report `sync_running` for writes, and the write guard returns
+`syncWriteRefusal: running`.
+
+The endpoints share the date-policy and Sync receipt observation for two
+seconds from the start of the probe. Each response recalculates the receipt's
+age. Concurrent requests share the pending probe. The response waits up to
+750 ms. If the write probe has not completed, writes report
+`write_probe_timeout` and verified read capabilities remain available.
 
 The packaged `scripts/obsidian-sync-heartbeat.mjs` runs the configured Obsidian CLI
 once, with a timeout, and writes this receipt. Schedule it for the vault
-under the account that has already completed `ob sync-setup`. Run only one
-Sync service per vault. Use pull-only for a read-only replica. Follow the
+under the account that has already completed `ob sync-setup`. The wrapper
+checks the configured local path with `sync-status --json` before and after
+the pass. Use a separate HOME per replica and one Sync service per local copy. Use pull-only for a read-only replica. Follow the
 [service deployment examples](../OPERATIONS.md#headless-sync-and-semantic-services).
 
 ## Operon without Desktop
@@ -229,7 +227,12 @@ The upstream [storage specification](https://www.operon.cc/docs/docs-046-plugin-
 
 Every filesystem read reports `source: "filesystem"`, `freshness`, `cacheStatus`, `lastRefreshAt`, `lastRefreshCompletedAt`, and `partial`. Treat `partial: true` as an incomplete index during startup, refresh, or a cache error. Where exposed, `forceRefresh` updates the shared index from disk. A completed refresh describes the local copy. Older settings without a pipeline list still allow task reads and report that workflow resolution is unavailable.
 
-Set `OPERON_TIMEZONE` to the Desktop vault's IANA zone if the server uses a different zone. The reader checks this override and the plugin setting if present. A nonempty invalid `OPERON_TIMEZONE` prevents startup. Process `TZ` affects the server default and still produces a warning. It applies the same zone to file timestamps and relative date filters. Responses include `timeZone` and `timeZoneSource`. They include `timeZoneWarning` when the reader uses the server's default zone or falls back to UTC because that zone is unavailable.
+Set `OPTIMIKE_VAULT_TIMEZONE` to the Desktop vault's IANA zone.
+The reader checks this override and the plugin setting if present. The
+legacy `OPERON_TIMEZONE` is accepted with a warning. Setting both variables
+to different zones refuses the operation with `vault_timezone_conflict`.
+The reader applies the selected zone to stored timestamps and relative
+dates. Provenance reports `timeZone`, `timeZoneSource` and any fallback warning.
 
 The finder uses local ranking and stored dates. Relationship reads expose stored edges and their derived inverses and hierarchy. Validation, finder scores, revision tokens and configuration metadata can differ from Desktop. The capability doctor reports Operon reads as ready when the cache is ready and `data.json` is valid. Native mutation authority, runtime relationship inference, folder-template discovery and active timers require Desktop. The compatibility timer tool returns `operon_filesystem_live_required`. Saved filters support nested groups, folder trees alongside common checkbox, text, date, list, tag and persisted pin conditions. `thisWeek` follows Operon 4.6's Monday-to-Sunday rule. Ascending date sorts put empty values first. Empty statuses come last in either direction. A folder sort leaves the order to the next criterion. Once all saved keys tie, headless compares the NFC vault-relative path in ordinal order, then the numeric source line (zero for file tasks), then the Operon ID. If those also tie, it compares the original path spelling in ordinal order. This order is applied before pagination. The Desktop Operon 4.6.0 bundle was observed to preserve its index insertion order within ties, so the raw sequence inside a tie is outside the Desktop parity contract. Runtime-dependent fields and unsupported operators or sorts return `operon_filesystem_filter_unsupported`.
 
@@ -515,8 +518,7 @@ folders. Managed creation uses the application timestamp on new notes and file b
 time when initializing a missing creation property on an existing note.
 Set `OPTIMIKE_VAULT_TIMEZONE` to the IANA timezone used by the devices that edit
 the vault. Set the server process `TZ` to the same zone. An explicit plugin zone
-must also agree. If you use the headless Operon reader, set its `OPERON_TIMEZONE`
-to the same value. Process `TZ` alone does not qualify the date policy. The authority writes
+must also agree. The headless Operon reader uses the same setting. Process `TZ` alone does not qualify the date policy. The authority writes
 plain YAML date scalars and respects the selected content hash scope, the
 Canvas.md exclusion and the drawing toggle. Edits inside the configured minimum
 interval still apply and preserve the existing modification timestamp. Agents cannot supply manager-owned fields. Missing or

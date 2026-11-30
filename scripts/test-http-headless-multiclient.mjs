@@ -22,9 +22,9 @@ import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jwtSecret =
   "headless-multiclient-test-secret-must-be-at-least-32-characters";
-const receiptIdentity = process.argv.includes("--client-bound-receipts")
-  ? { version: 3, clientBinding: createHash("sha256").update("synthetic-http-sync-client").digest("hex") }
-  : { version: 2 };
+const receiptIdentity = {
+  version: 3, clientBinding: createHash("sha256").update("synthetic-http-sync-client").digest("hex"),
+};
 const newestMarkdownMtime = 1_700_000_001;
 const conflictNote = "Projects/Pilot (Conflicted copy FixtureDevice 202501010800).md";
 const additionalConflicts = Array.from({ length: 101 }, (_, index) =>
@@ -768,10 +768,11 @@ try {
   const guarded = await startBackend(guardedSandbox, vaultPath, {
     ...guardedOverrides, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "false",
   });
-  const probe = async (instance, reason, createReason = reason ?? null, syncState) => {
+  const probe = async (instance, reason, createReason = reason ?? null, syncState, pullAt) => {
     const ready = await waitForReadiness(instance.baseUrl, snapshot =>
       snapshot.capabilities.mutationsReason === reason &&
-      (!syncState || snapshot.provenance.upstreamSync === syncState));
+      (!syncState || snapshot.provenance.upstreamSync === syncState) &&
+      (pullAt === undefined || snapshot.provenance.lastSuccessfulPullAt === pullAt));
     for (const { capabilities, dependencies, provenance } of [ready, await status(instance.baseUrl, monitorToken)]) {
       assert.equal(dependencies.obsidianDesktop.required, false);
       assert.equal(dependencies.obsidianDesktop.available, false);
@@ -783,12 +784,40 @@ try {
         notePatch: reason ? { available: false, reason } : { available: true },
       });
       if (syncState) assert.equal(provenance.upstreamSync, syncState);
+      if (pullAt !== undefined) assert.equal(provenance.lastSuccessfulPullAt, pullAt);
     }
     return ready;
   };
+  const fdm = path.join(vaultPath, ".obsidian", "plugins", "frontmatter-date-manager");
+  const vaultBinding = await syncVaultBinding(vaultPath);
+  const receipt = async (filename, age, state = "ok", heartbeatAge = 0, identity = receiptIdentity) => {
+    const now = Date.now();
+    const at = seconds => new Date(now - seconds * 1000).toISOString();
+    const pull = at(age);
+    await writeFile(filename, JSON.stringify({
+      ...identity, vaultBinding, heartbeatAt: at(heartbeatAge), state,
+      lastSuccessfulPull: { startedAt: pull, completedAt: pull },
+    }));
+    return pull;
+  };
+  const rejectedCreation = async (instance, writer, name, readinessReason, refusal, syncState, pullAt) => {
+    await probe(instance, readinessReason, readinessReason, syncState, pullAt);
+    const target = `${name}.md`;
+    const plan = await callTool(writer, instance.baseUrl, "obsidian_note_create_plan", {
+      path: target, content: "Rejected create fixture.\n", idempotencyKey: name,
+    });
+    const result = plan.result?.isError ? plan : await callTool(writer, instance.baseUrl, "obsidian_note_create_apply", {
+      planRef: JSON.parse(toolText(plan)).planRef, idempotencyKey: name,
+    });
+    await assert.rejects(readFile(path.join(vaultPath, target)), { code: "ENOENT" },
+      `${readinessReason} prevented publishing ${target}`);
+    assert.equal(result.result?.isError, true, toolText(result));
+    const { error } = JSON.parse(toolText(result));
+    assert.equal(error.details.reasonCode, "upstream_sync_write_blocked");
+    assert.equal(error.details.syncWriteRefusal, refusal);
+  };
   try {
     await probe(guarded, "date_policy_unavailable");
-    const fdm = path.join(vaultPath, ".obsidian", "plugins", "frontmatter-date-manager");
     await mkdir(fdm, { recursive: true });
     await writeFile(path.join(vaultPath, ".obsidian", "community-plugins.json"), '["frontmatter-date-manager"]');
     await writeFile(path.join(fdm, "data.json"), JSON.stringify({
@@ -797,17 +826,6 @@ try {
       filterRules: "", timezone: "UTC",
     }));
     await probe(guarded, "sync_evidence_unavailable");
-    const vaultBinding = await syncVaultBinding(vaultPath);
-    const receipt = async (age, state = "ok", heartbeatAge = 0) => {
-      const now = Date.now();
-      const at = (seconds) => new Date(now - seconds * 1000).toISOString();
-      const pull = at(age);
-      await writeFile(heartbeat, JSON.stringify({
-        ...receiptIdentity, vaultBinding, heartbeatAt: at(heartbeatAge), state,
-        lastSuccessfulPull: { startedAt: pull, completedAt: pull },
-      }));
-      return pull;
-    };
     const writer = await initializeClient(guarded.baseUrl, tokenA, "headless-write-readiness", 3);
     const assertToolSync = async (state, pull, minAge) => {
       for (const [name, args] of [
@@ -826,41 +844,23 @@ try {
     };
 
     await assertToolSync("unknown", null, null);
-    await assertToolSync("lagging", await receipt(300), 300);
+    await assertToolSync("lagging", await receipt(heartbeat, 300), 300);
     await probe(guarded, "sync_stale", "sync_stale", "lagging");
-    // The write-age limit is stricter than the read-freshness window.
-    await receipt(40);
-    const staleReadiness = await probe(guarded, "sync_stale", "sync_stale", "current");
-    if (process.argv.includes("--require-governed-sync-admission")) {
-      // The review's stale-create counterexample must fail until the guarded
-      // HTTP creation path enforces the same Sync admission as the probe.
-      const target = "Stale-create.md";
-      const idempotencyKey = "stale-create";
-      const plan = await callTool(writer, guarded.baseUrl, "obsidian_note_create_plan", {
-        path: target, content: "Stale create fixture.\n", idempotencyKey,
-      });
-      const applied = plan.result?.isError ? plan : await callTool(writer, guarded.baseUrl, "obsidian_note_create_apply", {
-        planRef: JSON.parse(toolText(plan)).planRef, idempotencyKey,
-      });
-      await assert.rejects(readFile(path.join(vaultPath, target)), { code: "ENOENT" },
-        "readiness refused stale Sync but governed creation published a file");
-      const { error } = JSON.parse(toolText(applied));
-      assert.equal(staleReadiness.capabilities.mutations, false);
-      assert.equal(error?.details?.reasonCode, "upstream_sync_write_blocked");
-      assert.equal(error.details.syncWriteRefusal, "pull_too_old");
-    }
-    await assertToolSync("stalled", await receipt(75, "ok", 70), 75);
-    await probe(guarded, "sync_stalled");
-    await assertToolSync("error", await receipt(1, "error"), 1);
-    await probe(guarded, "sync_error");
+    // The write-age limit can be stricter than the read-freshness window.
+    await receipt(heartbeat, 40);
+    await rejectedCreation(guarded, writer, "stale-create", "sync_stale", "pull_too_old", "current");
+    await assertToolSync("stalled", await receipt(heartbeat, 75, "ok", 70), 75);
+    await rejectedCreation(guarded, writer, "stalled-create", "sync_stalled", "stalled", "stalled");
+    await assertToolSync("error", await receipt(heartbeat, 1, "error"), 1);
+    await rejectedCreation(guarded, writer, "error-create", "sync_error", "error", "error");
 
-    const runningPull = await receipt(1, "running");
-    const running = await waitForReadiness(guarded.baseUrl,
-      snapshot => snapshot.provenance.lastSuccessfulPullAt === runningPull);
-    assert.equal(running.provenance.upstreamSync, "current");
-    assert.notEqual(running.capabilities.mutationsReason, "sync_error");
+    await receipt(heartbeat, 1, "running");
+    await rejectedCreation(guarded, writer, "running-create", "sync_running", "running", "current");
+    const legacyPull = await receipt(heartbeat, 1, "ok", 0, { version: 2 });
+    await assertToolSync("current", legacyPull, 1);
+    await rejectedCreation(guarded, writer, "legacy-create", "sync_evidence_unavailable", "evidence_unavailable", "unknown");
 
-    const freshPull = await receipt(1);
+    const freshPull = await receipt(heartbeat, 1);
     const freshReady = await waitForReadiness(guarded.baseUrl,
       snapshot => snapshot.provenance.lastSuccessfulPullAt === freshPull);
     const patchReason = freshReady.capabilities.mutationsReason;
@@ -903,10 +903,38 @@ try {
     assert.equal(write.provenance.upstreamSync, "current");
     assert.equal(write.provenance.evidenceSource, "heartbeat-file");
     assert.match(await readFile(path.join(vaultPath, relative), "utf8"), /Synthetic write readiness/u);
+    const validPolicy = await readFile(path.join(fdm, "data.json"), "utf8");
     await writeFile(path.join(fdm, "data.json"), "{}");
     await probe(guarded, "date_policy_unavailable");
+    await writeFile(path.join(fdm, "data.json"), validPolicy);
   } finally {
     await stopBackend(guarded);
+  }
+  // One server uses the default write age. The other points at a receipt
+  // inside the vault. Both exercise the real governed create admission.
+  for (const insideVault of [false, true]) {
+    const scenario = insideVault ? "inside-vault" : "default-write-age";
+    const scenarioDir = path.join(sandbox, scenario);
+    await mkdir(scenarioDir);
+    const filename = path.join(insideVault ? vaultPath : scenarioDir, "sync-heartbeat.json");
+    const firstPull = await receipt(filename, insideVault ? 1 : 300);
+    const instance = await startBackend(scenarioDir, vaultPath, {
+      ...guardedOverrides, OBSIDIAN_SYNC_HEARTBEAT_FILE: filename,
+      OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: undefined,
+    });
+    try {
+      const writer = await initializeClient(instance.baseUrl, tokenA, scenario, 4);
+      if (insideVault) {
+        await rejectedCreation(instance, writer, "in-vault-create",
+          "sync_evidence_unavailable", "evidence_unavailable", "unknown", null);
+      } else {
+        await rejectedCreation(instance, writer, "default-age-300", "sync_stale", "pull_too_old", "lagging", firstPull);
+        const secondPull = await receipt(filename, 200);
+        await rejectedCreation(instance, writer, "default-age-200", "sync_stale", "pull_too_old", "lagging", secondPull);
+      }
+    } finally {
+      await stopBackend(instance);
+    }
   }
   const readOnlyGuarded = await startBackend(path.join(sandbox, "guarded-readonly"), vaultPath, {
     ...guardedOverrides, MCP_WRITE_MODE: "readonly",

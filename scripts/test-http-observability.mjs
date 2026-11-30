@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { syntheticSyncHeartbeat } from "./test-support/synthetic-sync-heartbeat.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE ??= "headless-readonly";
 process.env.OBSIDIAN_VAULT ??= process.cwd();
@@ -381,56 +385,94 @@ for (const [configuredPath, reason, status] of [
   assert.equal(capabilities.mutationsReason, reason);
 }
 
-// The public probes share one date-policy read, retain a short settled
-// observation, and fail closed without queuing more I/O after a timeout.
+// The public probes share the strict receipt and date-policy observations.
+// A slow write probe leaves the verified read capabilities available.
 {
-  let clock = now;
+  const { config } = await import("../dist/config/index.js");
+  const { logger } = await import("../dist/utils/index.js");
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "optimike-health-probe-"));
+  const fixtureVault = path.join(scratch, "vault");
+  await mkdir(fixtureVault);
+  const heartbeatBefore = config.upstreamSyncHeartbeatFile;
+  const logInfo = logger.info;
+  let clock = Date.now();
   let reads = 0;
-  let release;
-  let started;
-  let blocked = false;
-  const gate = new Promise(resolve => { release = resolve; });
-  const entered = new Promise(resolve => { started = resolve; });
-  const app = new Hono();
-  const observation = createHttpObservability({
-    runtimeMode: "headless-guarded", vaultAvailable: true, writeMode: "guarded",
-    now: () => clock, headlessProbeTimeoutMs: 20,
-    vaultCacheService: {
-      ...cache({ status: "ready", refreshSource: "filesystem" }),
-      getSyncConflicts: () => ({ syncConflictFiles: [], syncConflictCount: 0 }),
-    },
-    getFilesystemWriteStatus: async () => {
-      reads++;
-      if (blocked) {
-        started();
-        await gate;
-      }
-      return { backend: { writeEnabled: true, headlessReplacement: "unavailable" } };
-    },
-  });
-  app.get("/readyz", observation.readinessHandler);
-  app.get("/statusz", observation.statusHandler);
-  const inspect = async route => (await app.request(route)).json();
-  const first = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
-  for (const { capabilities } of first) {
-    assert.equal(capabilities.mutations, false);
-    assert.equal(capabilities.mutationFamilies.noteCreate.available, true);
-    assert.equal(capabilities.mutationFamilies.notePatch.reason, "headless_atomic_exchange_unavailable");
+  let slowProbe;
+  const logs = [];
+  try {
+    config.upstreamSyncHeartbeatFile = await syntheticSyncHeartbeat(fixtureVault, path.join(scratch, "sync.json"), clock);
+    logger.info = (message, context) => {
+      if (message === "HTTP request completed.") logs.push(context);
+    };
+    const app = new Hono();
+    const observation = createHttpObservability({
+      runtimeMode: "headless-guarded", vaultPath: fixtureVault, writeMode: "guarded",
+      now: () => clock,
+      vaultCacheService: {
+        ...cache({ status: "ready", refreshSource: "filesystem", cachedFileCount: 1 }),
+        getSyncConflicts: () => ({ syncConflictFiles: [], syncConflictCount: 0 }),
+      },
+      getFilesystemWriteStatus: async () => {
+        if (++reads === 2) {
+          slowProbe = delay(900).then(() => { clock += 900; });
+          await slowProbe;
+        }
+        return { backend: { writeEnabled: true, headlessReplacement: "unavailable" } };
+      },
+    });
+    app.use("*", observation.requestLoggingMiddleware);
+    app.get("/livez", observation.livenessHandler);
+    app.get("/readyz", observation.readinessHandler);
+    app.get("/statusz", observation.statusHandler);
+    await (await app.request("/livez")).text();
+    assert.equal(logs.at(-1).provenance, "filesystem", "logging before the first readiness probe");
+    assert.equal(reads, 0);
+
+    const inspect = async route => {
+      const response = await app.request(route);
+      assert.equal(response.status, 200, route);
+      return response.json();
+    };
+    const first = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
+    for (const { capabilities } of first) {
+      assert.equal(capabilities.mutations, false);
+      assert.equal(capabilities.mutationFamilies.noteCreate.available, true);
+      assert.equal(capabilities.mutationFamilies.notePatch.reason, "headless_atomic_exchange_unavailable");
+    }
+    assert.equal(reads, 1);
+    clock += 1000;
+    await inspect("/readyz");
+    assert.equal(reads, 1);
+    clock += 2000;
+    const probeStartedAt = clock;
+    const [timedOut, timedOutStatus] = await Promise.all([inspect("/readyz"), inspect("/statusz")]);
+    for (const snapshot of [timedOut, timedOutStatus]) {
+      assert.equal(snapshot.ready, true);
+      assert.equal(snapshot.dependencies.filesystemVault.available, true);
+      assert.equal(snapshot.capabilities.filesystemReads, true);
+      assert.equal(snapshot.capabilities.cacheReads, true);
+      assert.equal(snapshot.capabilities.mutations, false);
+      assert.equal(snapshot.capabilities.mutationsReason, "write_probe_timeout");
+      assert.equal(snapshot.capabilities.mutationFamilies.noteCreate.reason, "write_probe_timeout");
+      assert.equal(snapshot.capabilities.mutationFamilies.notePatch.reason, "write_probe_timeout");
+    }
+    assert.equal(reads, 2);
+    await slowProbe;
+    await setImmediate();
+    clock = probeStartedAt + 2001;
+    assert.equal((await inspect("/readyz")).capabilities.mutationFamilies.noteCreate.available, true);
+    assert.equal(reads, 3, "a late result expires two seconds after the start of its probe");
+
+    await rename(fixtureVault, path.join(scratch, "moved-vault"));
+    clock += 2001;
+    await (await app.request("/livez")).text();
+    assert.equal(logs.at(-1).provenance, "cache", "logging after the vault observation expires");
+  } finally {
+    await slowProbe;
+    logger.info = logInfo;
+    config.upstreamSyncHeartbeatFile = heartbeatBefore;
+    await rm(scratch, { recursive: true, force: true });
   }
-  assert.equal(reads, 1);
-  clock += 1000;
-  await inspect("/readyz");
-  assert.equal(reads, 1);
-  clock += 2000;
-  blocked = true;
-  const response = inspect("/readyz");
-  await entered;
-  const timedOut = await response;
-  assert.equal(timedOut.ready, false);
-  assert.equal(timedOut.capabilities.mutationsReason, "headless_probe_timed_out");
-  assert.equal((await inspect("/statusz")).capabilities.mutationsReason, "headless_probe_timed_out");
-  assert.equal(reads, 2);
-  release();
 }
 
 const degradedCache = buildHealthSnapshot({

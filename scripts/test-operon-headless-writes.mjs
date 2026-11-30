@@ -131,7 +131,7 @@ async function start(mode = "headless-filesystem", profile = "tasks", options = 
       MCP_LOG_LEVEL: "error", LOGS_DIR: logs, SEMANTIC_SEARCH_PREWARM: "false",
       TZ: zone, OPTIMIKE_VAULT_TIMEZONE: zone, MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: "true" }, stderr: "pipe",
   });
-  clients.push({ client, transport });
+  clients.push({ client, transport, pullAt: new Date(options.instant ?? instant).toISOString() });
   let startupDiagnostic = "";
   transport.stderr?.on("data", chunk => { startupDiagnostic = (startupDiagnostic + chunk.toString()).slice(-8192); });
   try { await client.connect(transport); }
@@ -147,10 +147,10 @@ async function tool(client, name, args = {}) {
   const payload = JSON.parse(result.content[0].text);
   const provenance = payload.provenance;
   assert.ok(provenance?.source, name);
-  assert.equal(provenance.upstreamSync, "unknown", name);
-  for (const key of ["lastSuccessfulPullAt", "lagSecondsUpperBound", "evidenceSource"]) {
-    assert.equal(provenance[key], null, `${name} ${key}`);
-  }
+  assert.equal(provenance.upstreamSync, "current", name);
+  assert.equal(provenance.lastSuccessfulPullAt, clients.find(entry => entry.client === client).pullAt, name);
+  assert.equal(provenance.lagSecondsUpperBound, 0, name);
+  assert.equal(provenance.evidenceSource, "heartbeat-file", name);
   return { error: Boolean(result.isError), payload, code: payload.error?.code, reason: payload.error?.details?.reasonCode };
 }
 
