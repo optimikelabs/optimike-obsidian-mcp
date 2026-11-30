@@ -235,7 +235,7 @@ export async function compareSurfaces(live, filesystem, tasks) {
     const selectors = [assignees[0].toLowerCase()];
     if (assignees.length >= 2) selectors.push(assignees.slice(0, 2).reverse());
     for (const selector of selectors) {
-      const query = { fieldIncludes: { assignees: selector }, limit: 1 };
+      const query = { fieldIncludes: { assignees: selector } };
       const pairs = await Promise.allSettled([
         allTasks(live, "operon-live", false, name, query),
         allTasks(filesystem, "filesystem", false, name, query),
