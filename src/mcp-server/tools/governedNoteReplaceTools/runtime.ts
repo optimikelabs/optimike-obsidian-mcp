@@ -1030,6 +1030,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async applyPreflightMatches(reference: string): Promise<boolean> {
     const plan = this.required(reference);
     assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
+    if (plan.frontmatterFormat) requireNoteBomBridgeVersion(await this.backend.status());
     const read = await this.backend.read({ contractVersion: 1, path: plan.path });
     return (
       read.path === plan.path &&

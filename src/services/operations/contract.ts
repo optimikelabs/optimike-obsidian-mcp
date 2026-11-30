@@ -51,6 +51,11 @@ export type OperationReceipt = {
       | "compensated"
       | "unverified";
   };
+  refusal?: {
+    reasonCode: "note_write_bridge_upgrade_required";
+    message: string;
+    mutationMayHaveApplied: false;
+  };
   datePreparation?: { kind: "date-manager-before-plan" | "outside-date-management"; message: string; lineEndingsNormalized?: true;
     frontmatterNormalization?: { applied: true; reason: "date_preparation"; sourceSha256: string; preparedSha256: string } };
   frontmatterFormat?: FrontmatterAssessment;

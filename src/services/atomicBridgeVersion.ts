@@ -18,10 +18,12 @@ export function supportsNoteBomBridgeVersion(version: unknown): boolean {
   return bridgeVersionAtLeast(version, 10, 1);
 }
 
+export const NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED = "note_write_bridge_upgrade_required";
+
 export function requireNoteBomBridgeVersion(status: { plugin?: { version?: unknown } }): void {
   if (!supportsNoteBomBridgeVersion(status?.plugin?.version)) {
     throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Governed note writes require Atomic Write Bridge 0.10.1 or later.", {
-      reasonCode: "note_write_bridge_upgrade_required",
+      reasonCode: NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED,
       mutationMayHaveApplied: false,
     });
   }

@@ -133,6 +133,18 @@ const bomPatch = compileTextPatch("\uFEFFbody\r\n", [
 assert.equal(bomPatch.nextContent, "\uFEFFpatched\r\n");
 assert.equal(bomPatch.proof.authorizedRanges[0].start, 1, "the leading BOM is outside the editable body");
 assert.equal(
+  compileTextPatch("\uFEFFcorps\n", [{ op: "prepend_body", text: "début\n" }]).nextContent,
+  "\uFEFFdébut\ncorps\n",
+  "a prepend must keep the BOM at the start of a note without frontmatter",
+);
+assert.equal(
+  reason(() => compileTextPatch("\uFEFF---\nstatut: actif\n---\ncorps\n", [
+    { op: "replace_literal", search: "statut: actif", replacement: "statut: modifié" },
+  ])),
+  "literal_not_found",
+  "a body operation must not target YAML behind a BOM",
+);
+assert.equal(
   compileTextPatch("body\n", [{
     op: "append_body",
     text: "embedded \uFEFF character\n",

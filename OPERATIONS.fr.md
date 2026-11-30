@@ -166,6 +166,7 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
   - le MCP 3.19.x livre la version 0.9.2 (0.9.0 ou plus récente est exigée pour créer des Bases et des Canvas) ; les déployer et les restaurer ensemble
   - la version 0.9.2 ou plus récente est exigée pour dater une note sans date avant un plan : un Bridge plus ancien ne peut pas prouver la date de création écrite par FDM, le plan est donc refusé avant toute modification avec `date_preparation_bridge_upgrade_required` (la note n'est pas verrouillée ; mettre à jour le Bridge, puis relancer le plan)
   - la version 0.10.0 ou plus récente permet à `obsidian_validate_format` de vérifier le Markdown dans le coffre ouvert ; avec un Bridge plus ancien, ou si Obsidian ne répond pas en 5 secondes, l'outil garde ses vérifications statiques et renvoie `vaultCheck.status: not_checked` (voir [Validation de format](docs/mcp-routing-guide.fr.md#validation-de-format))
+  - la version 0.10.1 ou plus récente est exigée pour le remplacement de note entière et les patchs gouvernés de texte et de frontmatter, y compris sur les notes sans BOM. Un Bridge plus ancien refuse le plan avec `note_write_bridge_upgrade_required`. Si le Bridge est rétrogradé après le plan, l’application refuse avant d’envoyer une écriture et peut renvoyer un reçu terminal `rejected` avec la même raison. Mettre à jour le Bridge, puis créer un plan avec une nouvelle clé d’idempotence si le plan existant a été rejeté.
 
 - Optimike Operon Bridge (inclus)
 
@@ -215,8 +216,8 @@ Les commandes complètes, états d’échec et gates de release vivent dans
 [Bundle des Bridges, mise à niveau et rollback](docs/bridge-packaging.fr.md).
 
 Mettre à niveau ensemble le MCP et le bundle des Bridges de la même release. Le
-MCP 3.23.x livre Atomic Write Bridge 0.10.0, Operon Bridge 0.9.9 et Bases Bridge
-1.3.0. Avant de basculer ou de restaurer la paire, vider les opérations en
+MCP 3.23.2 livre Atomic Write Bridge 0.10.1, Operon Bridge 0.9.9 et Bases Bridge
+1.3.2. Avant de basculer ou de restaurer la paire, vider les opérations en
 attente et les fences de préparation des dates
 ([Clore les opérations incertaines](#clore-les-opérations-incertaines)).
 

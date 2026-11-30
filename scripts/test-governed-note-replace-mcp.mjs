@@ -1399,12 +1399,18 @@ try {
     const read = await call(session, "obsidian_read_note", { filePath: FIXTURE_PATH });
     assert.equal(read.payload.sha256, sha256(source));
     const requestsBefore = [fake.readRequests, fake.casRequests];
-    for (const strict of [true, false]) {
-      const result = await call(session, "obsidian_note_replace_plan", {
+    const nextContent = INITIAL_CONTENT.replace("before", "après");
+    const plans = [
+      ["obsidian_note_replace_plan", { nextContent, expectedBeforeSha256: read.payload.sha256 }],
+      ["obsidian_note_replace_plan", { nextContent }],
+      ["obsidian_text_patch_plan", { operations: [{ op: "replace_literal", search: "before", replacement: "après" }] }],
+      ["obsidian_frontmatter_patch_plan", { operations: [{ op: "set", key: "statut", value: "révisé" }] }],
+    ];
+    for (const [index, [tool, args]] of plans.entries()) {
+      const result = await call(session, tool, {
         path: FIXTURE_PATH,
-        nextContent: INITIAL_CONTENT.replace("before", "après"),
-        idempotencyKey: "old-bridge-" + strict,
-        ...(strict ? { expectedBeforeSha256: read.payload.sha256 } : {}),
+        idempotencyKey: "old-bridge-" + index,
+        ...args,
       }, true);
       assert.equal(result.payload.error.code, "SERVICE_UNAVAILABLE");
       assert.equal(result.payload.error.details.reasonCode, "note_write_bridge_upgrade_required");
@@ -1415,6 +1421,42 @@ try {
       assert.equal(fake.content, source);
     }
     fake.legacyBridge = false;
+  }
+
+  // A downgraded Bridge refuses these previously sealed plans before a CAS.
+  for (const [family, args] of [
+    ["note_replace", { nextContent: "\uFEFF" + INITIAL_CONTENT.replace("before", "après") }],
+    ["text_patch", { operations: [{ op: "replace_literal", search: "before", replacement: "après" }] }],
+    ["frontmatter_patch", { operations: [{ op: "set", key: "statut", value: "révisé" }] }],
+  ]) {
+    const source = "\uFEFF" + INITIAL_CONTENT;
+    fake.reset(source);
+    const idempotencyKey = "downgraded-bridge-" + family;
+    const plan = await call(session, "obsidian_" + family + "_plan", {
+      path: FIXTURE_PATH, idempotencyKey, ...args,
+    });
+    const { planRef } = plan.payload;
+    const requestsBefore = [fake.readRequests, fake.casRequests];
+    fake.legacyBridge = true;
+    try {
+      const result = await call(session, "obsidian_" + family + "_apply", {
+        planRef, idempotencyKey, completionMode: "verified",
+      });
+      assertTerminal(result.payload, "rejected");
+      assert.equal(result.payload.refusal.reasonCode, "note_write_bridge_upgrade_required");
+      assert.equal(result.payload.refusal.mutationMayHaveApplied, false);
+      assert.match(result.payload.refusal.message, /Atomic Write Bridge.*0\.10\.1/u);
+      assert.equal(result.payload.applyAllowed, false);
+      assert.equal(result.payload.recoveryAllowed, false);
+      const status = await call(session, "obsidian_" + family + "_status", {
+        planRef, responseMode: "compact",
+      });
+      assert.deepEqual(status.payload.refusal, result.payload.refusal);
+      assert.deepEqual([fake.readRequests, fake.casRequests], requestsBefore);
+      assert.equal(fake.content, source);
+    } finally {
+      fake.legacyBridge = false;
+    }
   }
 
   for (const [variant, bom, eol] of [
