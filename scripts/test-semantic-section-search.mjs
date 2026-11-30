@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
@@ -159,6 +160,49 @@ try {
     "a new process reuses the persisted section references",
   );
   assert.deepEqual([...cachedSections.vectors], [...firstSections.vectors]);
+  fresh.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const legacyPath = path.join(root, "legacy.sqlite");
+  await copyFile(fresh.dbPath, legacyPath);
+  const legacy = new DatabaseSync(legacyPath);
+  const migrated = new SemanticCacheService(source, legacyPath, 60_000);
+  try {
+    legacy.exec("PRAGMA user_version = 0; CREATE TABLE legacy_vault_cache (id INTEGER)");
+    // A legacy WAL writer can remain active throughout the import.
+    legacy.exec("BEGIN IMMEDIATE; INSERT INTO legacy_vault_cache VALUES (1)");
+    assert.equal((await migrated.probeReadiness()).vectorCount, 2);
+    assert.equal(migrated.getStats().manifest, null, "readiness must not import legacy rows");
+    const noteBefore = fresh.getStats().manifest;
+    // Both calls must use migrated content, including the original receipts.
+    migrated.loadSource = () => { throw new Error("unexpected note rebuild"); };
+    migrated.loadSectionSource = () => { throw new Error("unexpected section rebuild"); };
+    const [notesAfter, sectionsAfter] = await Promise.all([
+      migrated.getSnapshot(),
+      migrated.getSectionSnapshot(),
+    ]);
+    assert.deepEqual(migrated.getStats().manifest, noteBefore);
+    assert.deepEqual(sectionsAfter, firstSections);
+    assert.equal(notesAfter.vectorCount, 2);
+    assert.deepEqual(
+      migrated.db.prepare("SELECT note_path, vec_json FROM semantic_vectors ORDER BY rowid").all(),
+      legacy.prepare("SELECT note_path, vec_json FROM semantic_vectors ORDER BY rowid").all(),
+    );
+    assert.equal(migrated.db.prepare("SELECT name FROM sqlite_schema WHERE name = 'legacy_vault_cache'").get(), undefined);
+    assert.equal(legacy.prepare("PRAGMA user_version").get().user_version, 0,
+      "the read-only migration leaves the old shared file and rollback path intact");
+  } finally {
+    migrated.db.close();
+    legacy.close();
+  }
+
+  const sectionOnly = new SemanticCacheService(source, path.join(root, "section-only.sqlite"), 60_000);
+  try {
+    sectionOnly.persistSnapshot = async () => { throw new Error("synthetic note-cache failure"); };
+    const independent = await sectionOnly.getSectionSnapshot();
+    assert.deepEqual(independent.refs, firstSections.refs);
+    assert.equal(sectionOnly.getStats().manifest, null);
+  } finally {
+    sectionOnly.db.close();
+  }
   fresh.db.close();
   reopened.db.close();
 
