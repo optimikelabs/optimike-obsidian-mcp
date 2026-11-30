@@ -3,7 +3,8 @@ import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
 import type { McpError } from "../types-global/errors.js";
 import { toolInvocation, withActiveToolName } from "../utils/internal/activeTool.js";
-import { activeHttpRequestId } from "./transports/httpRequestState.js";
+import { activeHttpAuthInfo, activeHttpRequestId } from "./transports/httpRequestState.js";
+import { autonomousHttp, autonomousToolAvailable } from "../services/autonomousHttp.js";
 import { captureModernShadowResult } from "./transports/shadowTransport.js";
 
 const sdkBoundaries = new WeakSet<McpServer>();
@@ -138,13 +139,15 @@ export function installMcpToolPublicErrorBoundary(
   ) => {
     if (typeof callback !== "function")
       throw new Error("Invalid MCP tool callback.");
+    if (!autonomousToolAvailable(name)) return;
     return register(name, configuration, async (...args: any[]) => {
       let result: any;
       const endVaultMutation = configuration?.annotations?.readOnlyHint === true
         ? undefined
         : beginVaultMutation?.();
       try {
-        result = await withActiveToolName(name, () => callback(...args));
+        const invoke = async (input = args[0]) => withActiveToolName(name, () => callback(input, ...args.slice(1)));
+        result = autonomousHttp ? await autonomousHttp.invoke(activeHttpAuthInfo(), name, args[0], invoke) : await invoke();
       } catch (error) {
         result = {
           content: [

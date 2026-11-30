@@ -8,6 +8,7 @@ import { NOTE_DELETE_PREFIX } from "../noteDeleteContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { HEADLESS_LINK_COVERAGE_INCOMPLETE, incompleteHeadlessLinkCoverageError } from "../headlessLinkCoverage.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { autonomousWriteContext } from "../autonomousWriteContext.js";
 import type { VaultCacheService } from "../obsidianRestAPI/vaultCache/service.js";
 import type { MarkdownLinkReference } from "../obsidianRestAPI/vaultCache/markdownLinkReferences.js";
 import { MarkdownLinkResolver } from "../obsidianRestAPI/vaultCache/markdownLinkResolver.js";
@@ -274,6 +275,9 @@ export class HeadlessNoteOperations {
   async status(kind: Intent["kind"], ref: string) {
     const { files, journal } = this.bound();
     const row = this.get(kind, ref, journal);
+    if (row.phase === "applying" && autonomousWriteContext.getStore()) {
+      this.authorize(kind, "apply", row.payload.intent.source);
+    }
     const result = await (row.phase === "applying" ? this.runPending(files, journal, row, "status") :
       this.withCache(row, files, journal));
     const probeCleanup = files.orphanedLegacyProbes();

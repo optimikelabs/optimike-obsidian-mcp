@@ -35,6 +35,7 @@ French operator guides are linked alongside their English equivalents.
 | How do I install, upgrade or roll back all three Bridges?            | [Bridge Bundle, Upgrade and Rollback](bridge-packaging.md)                            |
 | Which tool should an agent choose inside its profile?                | [MCP Routing Guide](mcp-routing-guide.md)                                             |
 | How are routing quality and profile decisions measured?              | [Tool Routing Evaluation P6](tool-routing-evaluation-p6.md)                           |
+| How do I bound autonomous HTTP writes?                              | [Autonomous HTTP threat model and operating guide](autonomous-http-threat-model.md) |
 | How do I run without Obsidian Desktop?                               | [Headless Server Profile](headless-server-profile.md)                                 |
 | How can I verify headless behavior against Desktop? | [Obsidian Desktop oracle](native-oracle.md) |
 | How do agents that only see the vault through MCP get its AGENTS.md? | [Vault agent instructions](vault-instructions.md)                                     |

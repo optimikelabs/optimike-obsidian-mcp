@@ -7,6 +7,7 @@ import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { once } from "node:events";
 import { config, environment } from "./config/index.js"; // This loads .env via dotenv.config()
 import { initializeAndStartServer } from "./mcp-server/server.js";
+import { assertAutonomousTransport, stopAutonomousHttp } from "./services/autonomousHttp.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
 // Import Services
@@ -136,6 +137,7 @@ const shutdown = async (signal: string) => {
       governedCanvasRuntime = undefined;
     }
 
+    await stopAutonomousHttp();
     await vaultCacheService?.close();
     logger.flushSuppressed();
     logger.info("Graceful shutdown completed successfully", shutdownContext);
@@ -171,6 +173,7 @@ const start = async () => {
   }
 
   try {
+    assertAutonomousTransport();
     configuredShadowRunner();
   } catch (error) {
     process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");

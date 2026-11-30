@@ -125,6 +125,10 @@ export function withActiveHttpRequestState<T>(
  * is being dispatched through the SDK. Stdio and in-memory transports have no
  * HTTP request state and intentionally receive a fresh bounded UUID instead.
  */
+export function activeHttpAuthInfo(): AuthInfo | undefined {
+  return activeHttpRequestState.getStore()?.authInfo;
+}
+
 export function activeHttpRequestId(): string | undefined {
   return activeHttpRequestState.getStore()?.requestId;
 }

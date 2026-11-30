@@ -180,6 +180,8 @@
   },
   "homepage": "https://github.com/optimikelabs/optimike-obsidian-mcp#readme",
   "scripts": {
+    "test:autonomous-http": "node scripts/test-autonomous-http.mjs",
+    "autonomous:http": "node dist/autonomous-http-operator.js",
     "build": "tsc && node scripts/make-executable.mjs dist/index.js dist/stdio-proxy.js",
     "start:stdio": "node dist/index.js",
     "start:proxy": "node dist/stdio-proxy.js",
