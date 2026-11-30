@@ -160,6 +160,9 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     };
   }
 
+  const restFrontmatterReader = "services/obsidianRestAPI/readFrontmatter.js";
+  const parseContentFrontmatter = await moduleExists(join(dist, restFrontmatterReader))
+    && (await import(entry(restFrontmatterReader))).parseContentFrontmatter;
   const frontmatterReader = "services/readMarkdownFrontmatter.js";
   const readMarkdownFrontmatter = await moduleExists(join(dist, frontmatterReader))
     && (await import(entry(frontmatterReader))).readMarkdownFrontmatter;
@@ -203,7 +206,9 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       };
       if (getFrontmatter) {
         const pairs = [];
-        const raw = readMarkdownFrontmatter ? readMarkdownFrontmatter(content.content).frontmatter : content.frontmatter;
+        const raw = parseContentFrontmatter
+          ? parseContentFrontmatter(content.content, true) ?? {}
+          : readMarkdownFrontmatter ? readMarkdownFrontmatter(content.content).frontmatter : content.frontmatter;
         for (const key of Object.keys(raw)) {
           const response = await getFrontmatter({ filePath: diskPath, key });
           const { success, value } = JSON.parse(response.content[0].text);

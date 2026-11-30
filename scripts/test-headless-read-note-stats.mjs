@@ -37,19 +37,43 @@ const transport = new StdioClientTransport({
   },
 });
 
-async function read(filePath, options = { format: "json" }) {
-  const result = await client.callTool({ name: "obsidian_read_note", arguments: { filePath, ...options } });
+async function call(name, args) {
+  const result = await client.callTool({ name, arguments: args });
   assert.equal(result.isError, false, result.content[0].text);
   return JSON.parse(result.content[0].text);
+}
+
+function read(filePath, options = { format: "json" }) {
+  return call("obsidian_read_note", { filePath, ...options });
 }
 
 try {
   await mkdir(fdm, { recursive: true });
   await writeFile(path.join(vault, ".obsidian", "community-plugins.json"), '["frontmatter-date-manager"]');
-  await writeFile(settings, JSON.stringify({
-    enableAutoUpdate: true, enableCreateTime: true, headerCreated: "création", headerUpdated: "modification",
-    dateFormat: "yyyy-MM-dd'T'HH:mm", filterRules: "",
-  }));
+  const fdmSettings = {
+    enableAutoUpdate: false, enableCreateTime: true, headerCreated: "création", headerUpdated: "modification",
+    dateFormat: "yyyy-MM-dd'T'HH:mm", filterRules: "", countUpdatesEnabled: true,
+    postUpdateCommand: "unsupported-by-the-headless-writer",
+  };
+  await writeFile(settings, JSON.stringify(fdmSettings));
+  const { readFilesystemDatePolicy } = await import("../dist/services/operations/filesystemDatePolicy.js");
+  const previousTimezone = process.env.OPTIMIKE_VAULT_TIMEZONE;
+  process.env.OPTIMIKE_VAULT_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const writePolicy = (fdm) => readFilesystemDatePolicy(async (file) => {
+    if (file === ".obsidian/community-plugins.json") return '["frontmatter-date-manager"]';
+    if (file === ".obsidian/plugins/frontmatter-date-manager/data.json") return JSON.stringify(fdm);
+    return undefined;
+  });
+  try {
+    const supported = { ...fdmSettings, enableAutoUpdate: true, countUpdatesEnabled: false, postUpdateCommand: "" };
+    assert.equal((await writePolicy(supported)).fdm.headerCreated, "création");
+    await assert.rejects(writePolicy({
+      ...supported, countUpdatesEnabled: true, postUpdateCommand: fdmSettings.postUpdateCommand,
+    }), (error) => error.details?.reasonCode === "headless_date_policy_unavailable");
+  } finally {
+    if (previousTimezone === undefined) delete process.env.OPTIMIKE_VAULT_TIMEZONE;
+    else process.env.OPTIMIKE_VAULT_TIMEZONE = previousTimezone;
+  }
   // Keep the old stored modification property after a simulated edit without FDM.
   await writeFile(aFile, "---\ncréation: 2023-01-02T03:04\nmodification: 2023-01-02T03:04\ntags: [x]\n---\nbody gammaword\n");
   const mtimeA = new Date("2026-11-29T18:30:00.000Z");
@@ -61,6 +85,19 @@ try {
   const mtimeB = new Date("2025-05-05T05:05:05.000Z");
   await utimes(bFile, mtimeB, mtimeB);
   await writeFile(cFile, "---\ntags: [projet]\ntags: [autre]\n---\nbody #inline\n");
+
+  const dates = [
+    ["Ancient.md", "1969-10-10T00:00", "implausible_creation_date"],
+    ["Future.md", "2999-01-01T00:00", "implausible_creation_date"],
+    ["Repeated.md", "2024-10-27T02:30", "ambiguous_local_time"],
+    ["Skipped.md", "2024-03-31T02:30", "property_missing_or_invalid"],
+  ];
+  for (const [file, timestamp] of dates) {
+    await writeFile(path.join(vault, file), "---\ncréation: " + timestamp + "\n---\n");
+  }
+  await writeFile(path.join(vault, "Seconds.md"), "---\ncréation: 2023-01-02T03:04:45\n---\n");
+  await writeFile(path.join(vault, "Spaced fence.md"), "---\na: 1 #ignored\n---   \nbody #visible\n");
+  await writeFile(path.join(vault, "Nameless.md"), "---\n: v\na: 2\n---\n");
 
   // Fresh files can have exactly identical birthtime and inode change time.
   const candidates = Array.from({ length: 16 }, (_, index) => "Birth-" + index + ".md");
@@ -79,7 +116,7 @@ try {
   assert.equal(a.stats.createdTime, "03:04:00 AM | 01-02-2023");
   assert.equal(a.stats.modifiedTime, "07:30:00 PM | 11-29-2026");
   assert.deepEqual(a.statProvenance.createdTime, {
-    source: "frontmatter", reliability: "recorded", property: "création",
+    source: "frontmatter", reliability: "recorded", property: "création", precision: "minute",
   });
   assert.deepEqual(a.statProvenance.modifiedTime, { source: "filesystem", reliability: "observed" });
   assert.equal(a.statProvenance.source, a.provenance.source);
@@ -100,6 +137,29 @@ try {
   assert.deepEqual(c.content.tags, ["inline"]);
   assert.equal(c.stats.createdTime, "N/A");
 
+  for (const [file, , reason] of dates) {
+    const result = await read(file);
+    assert.equal(result.stats.createdTime, "N/A");
+    assert.deepEqual(result.statProvenance.createdTime, { source: "unavailable", reason });
+  }
+  const seconds = await read("Seconds.md");
+  assert.equal(seconds.stats.createdTime, "03:04:45 AM | 01-02-2023");
+  assert.equal(seconds.statProvenance.createdTime.precision, "second");
+
+  for (const [filePath, expected] of [["Spaced fence.md", 1], ["Nameless.md", 2]]) {
+    const result = await read(filePath);
+    assert.deepEqual(result.content.frontmatter, { a: expected });
+    const key = await call("obsidian_get_frontmatter", { filePath, key: "a" });
+    assert.equal(key.value, expected);
+  }
+  assert.deepEqual((await read("Spaced fence.md")).content.tags, ["visible"]);
+
+  await writeFile(settings, JSON.stringify({ ...fdmSettings, enableCreateTime: false }));
+  await delay(2_100);
+  const disabled = await read("A.md");
+  assert.equal(disabled.stats.createdTime, "N/A");
+  assert.deepEqual(disabled.statProvenance.createdTime, { source: "unavailable", reason: "creation_tracking_disabled" });
+
   await rename(settings, path.join(fdm, "data-off.json"));
   await delay(2_100);
   const withoutPolicy = await read("A.md");
@@ -108,7 +168,7 @@ try {
   assert.deepEqual(withoutPolicy.statProvenance.createdTime, { source: "unavailable", reason: "policy_unavailable" });
   assert.equal(withoutPolicy.stats.modifiedTime, a.stats.modifiedTime);
 
-  console.log("PASS headless note stats: stale modification, raw birthtime, missing creation and expired policy (equal timestamps: " + Boolean(equal) + ")");
+  console.log("PASS headless note stats, creation policy guards, and shared YAML parsing (equal timestamps: " + Boolean(equal) + ")");
 } finally {
   await client.close();
   await rm(vault, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });

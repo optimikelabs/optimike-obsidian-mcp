@@ -49,6 +49,10 @@
   "notes": {
     "Café/Item.md": {
       "contentSha256": "0ba980fd0ce1ae81108db73a877c1d15e1857d2343ee66e0aac7956d30ba833e",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 48
+      },
       "frontmatter": {
         "oracle": true,
         "spelling": "NFD"
@@ -62,6 +66,10 @@
     },
     "Comments.md": {
       "contentSha256": "290ce4aeaf634c4a8168aa98894ddd1b8bd69a9c30adaff0af4e2f84fd5ba858",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 227
+      },
       "frontmatter": {},
       "tags": [
         "comment-tag"
@@ -275,6 +283,10 @@
     },
     "InlineHtml.md": {
       "contentSha256": "b6a81b327cc4b80575617375ff12bf01fb6df235326a8c5e81acf3ba80e8356d",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 152
+      },
       "frontmatter": {},
       "tags": [],
       "links": [
@@ -341,6 +353,10 @@
     },
     "ObjectProperties.md": {
       "contentSha256": "60706adc15c74486a0bdb21564b8c1c11ec308bc2ee37d19a753adc4fd2a6a11",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 64
+      },
       "frontmatter": {
         "obj": {
           "inner": "[[Target]]"
@@ -375,6 +391,10 @@
     },
     "Other.md": {
       "contentSha256": "07b0049b98a06fc0ffb0d5a22f98ac2bc41ca9010dda5717be5c67320b47474a",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 48
+      },
       "frontmatter": {},
       "tags": [],
       "links": [
@@ -440,6 +460,10 @@
     },
     "Probe.md": {
       "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 10
+      },
       "frontmatter": {},
       "tags": [],
       "links": [
@@ -470,6 +494,10 @@
     },
     "Projets/Alpha.md": {
       "contentSha256": "bceda5d7fd53c301a860acab459c76fb8f029f7fe6a28b0e569d5f1fd4636684",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 29
+      },
       "frontmatter": {
         "oracle": true
       },
@@ -482,6 +510,10 @@
     },
     "Projets/Nested/Leaf.md": {
       "contentSha256": "a2f34e5d10d638cb39cfa6c05ed39789b314f1f70e55608b99101483b8f5bcc6",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 28
+      },
       "frontmatter": {
         "oracle": true
       },
@@ -494,6 +526,10 @@
     },
     "Projets2/alpha.md": {
       "contentSha256": "bd6b07a394d65e35bcbb28b82a38dd2989573993d128e2dc43b583afe5766ae0",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 34
+      },
       "frontmatter": {
         "oracle": true
       },
@@ -506,6 +542,10 @@
     },
     "Properties.md": {
       "contentSha256": "1ad1b8eda772e8c8dcd1e1541bcb42219d39a8cf199e25c709061754a7836c2e",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 295
+      },
       "frontmatter": {
         "single": "[[Target]]",
         "multiple": "[[Target]], [[Other]]",
@@ -577,10 +617,17 @@
       },
       "unresolved": {
         "Target]], [[Other": 2
+      },
+      "diskStat": {
+        "mtimeMs": 1700000000123.789
       }
     },
     "Ready.md": {
       "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 19
+      },
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -591,6 +638,10 @@
     },
     "Spaces/Figure Space.md": {
       "contentSha256": "b8c62145924729ba3705bde959389910a61b5255f0d10347d87ef03f5c623396",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 15
+      },
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -601,6 +652,10 @@
     },
     "Spaces/Ideographic　Space.md": {
       "contentSha256": "b212a32ed9fe3298e5d3c668083a54bc5da81992ee15c7e856ab89bd7727794d",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 20
+      },
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -611,6 +666,10 @@
     },
     "Target.md": {
       "contentSha256": "a400399bd5f0dd9da434e5d4be7d428d79c3c46c634503bcfa3f114931bb6cb5",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 9
+      },
       "frontmatter": {},
       "tags": [],
       "links": [],
@@ -621,6 +680,10 @@
     },
     "Unicode/Résumé NFC.md": {
       "contentSha256": "6c1750060f196c216a99d1d5a9391a1355744dcea979fecf6b9e901206fe6e3a",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 59
+      },
       "frontmatter": {
         "spelling": "NFC-with-NBSP"
       },
@@ -633,6 +696,10 @@
     },
     "Unicode/Solo/Café NFD.md": {
       "contentSha256": "6e679bf3d3ac06bbd93d52d585cdb422b8d8533272ea71a3afd8abc19df8db09",
+      "stat": {
+        "mtime": 1700000000124,
+        "size": 58
+      },
       "frontmatter": {
         "spelling": "NFD-only"
       },

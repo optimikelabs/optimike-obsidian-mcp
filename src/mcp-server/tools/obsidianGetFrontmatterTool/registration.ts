@@ -4,7 +4,7 @@ import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
-import { readMarkdownFrontmatter } from "../../../services/readMarkdownFrontmatter.js";
+import { parseContentFrontmatter } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { requestContextService, ErrorHandler, type RequestContext } from "../../../utils/index.js";
 import { frontmatterKeyResponse, processObsidianManageFrontmatter } from "../obsidianManageFrontmatterTool/logic.js";
@@ -22,7 +22,7 @@ async function readCachedKey(
   }
   const content = await vaultCache.readFilesystemNoteContent(input.filePath, context);
   return {
-    ...frontmatterKeyResponse(readMarkdownFrontmatter(content).frontmatter, input.key),
+    ...frontmatterKeyResponse(parseContentFrontmatter(content, true) ?? {}, input.key),
     provenance: { source: "filesystem" },
   };
 }

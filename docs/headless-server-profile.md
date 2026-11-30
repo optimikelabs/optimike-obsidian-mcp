@@ -131,12 +131,18 @@ a Sync download can create its own birthtime.
 does. Sync preserved it to millisecond precision on the tested replicas.
 That observation does not establish source parity for every replica.
 `stats.createdTime` uses a valid managed Frontmatter Date Manager creation
-property and marks it `recorded`. That property can outlive a recreated
-file. Otherwise creation is `"N/A"` with `policy_unavailable`,
-`note_not_managed` or `property_missing_or_invalid`. The server requires
-supported settings and a matching `OPTIMIKE_VAULT_TIMEZONE` because the
-property name, note scope and interpretation of local wall times depend
-on the vault's policy. The read-side policy is cached for two seconds.
+property and marks it `recorded`. Its provenance gives `precision: "minute"`
+or `"second"`. A minute-precision property can display `:00` in the
+formatted string. The property can outlive a recreated file, so
+`content.stat.ctime` and `stats.createdTime` can differ in the same response.
+
+Creation is `"N/A"` for an unavailable policy, disabled creation tracking,
+an excluded note, or a missing or invalid property. A value before the Unix
+epoch or over five minutes ahead gives `implausible_creation_date`. A repeated
+local wall time gives `ambiguous_local_time`. The read policy checks the
+settings that identify the creation field, its scope, and its matching
+`OPTIMIKE_VAULT_TIMEZONE`. It is cached for two seconds. Governed writes
+validate their full settings independently.
 
 The headless JSON projection reads frontmatter and tags from Markdown.
 Use `obsidian_note_links` for link metadata.

@@ -142,13 +142,20 @@ de l’inode et un téléchargement Sync peut créer sa propre date de naissance
 Sync l’a conservé à la milliseconde près sur le banc. La parité reste à
 vérifier sur chaque copie. `stats.createdTime` utilise la propriété de
 création valide gérée par Frontmatter Date Manager et la qualifie de
-`recorded`. Cette propriété peut survivre à la recréation du fichier.
-Sinon, la création est `"N/A"` avec `policy_unavailable`,
-`note_not_managed` ou `property_missing_or_invalid`. Le serveur demande des réglages
-compatibles et le fuseau `OPTIMIKE_VAULT_TIMEZONE` correspondant, car le
-nom du champ, le périmètre et l’interprétation des heures locales dépendent
-de la politique du coffre. En lecture, la politique est mise en cache deux
-secondes.
+`recorded`. La provenance précise `precision: "minute"` ou `"second"`.
+Une propriété à la minute peut afficher `:00` dans la chaîne formatée.
+Cette propriété peut survivre à la recréation du fichier. Les champs
+`content.stat.ctime` et `stats.createdTime` peuvent donc différer dans la
+même réponse.
+
+La création vaut `"N/A"` si la politique est indisponible, le suivi de
+création désactivé, la note exclue ou la propriété absente ou invalide.
+Une date avant l’époque Unix ou plus de cinq minutes dans le futur donne
+`implausible_creation_date`. Une heure locale répétée donne
+`ambiguous_local_time`. La politique de lecture vérifie le champ de création,
+son périmètre et le fuseau `OPTIMIKE_VAULT_TIMEZONE` correspondant. Elle est
+mise en cache deux secondes. Les écritures gouvernées valident séparément
+l’ensemble de leurs réglages.
 
 Le JSON headless lit les propriétés et les tags dans le Markdown.
 Les métadonnées de liens sont accessibles via `obsidian_note_links`.

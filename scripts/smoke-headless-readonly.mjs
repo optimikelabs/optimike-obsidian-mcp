@@ -752,7 +752,7 @@ async function main() {
       assert.deepEqual(json.statProvenance, {
         source: "filesystem",
         ctime: { source: "filesystem-reported-birthtime", reliability: "local-only" },
-        createdTime: { source: "frontmatter", reliability: "recorded", property: "création" },
+        createdTime: { source: "frontmatter", reliability: "recorded", property: "création", precision: "minute" },
         modifiedTime: { source: "filesystem", reliability: "observed" },
       });
       assert.equal(markdown.content, plainNote.content);

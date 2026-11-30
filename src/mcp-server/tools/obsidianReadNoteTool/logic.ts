@@ -10,7 +10,7 @@ import { extractInlineTags } from "../../../services/markdownTags.js";
 import { readMarkdownFrontmatter } from "../../../services/readMarkdownFrontmatter.js";
 import {
   type FrontmatterReadSignal,
-  parseContentFrontmatter,
+  readContentFrontmatter,
   resolveReadFrontmatter,
 } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import { readManagedFilesystemCreationDate, type ManagedCreationDate } from "../../../services/operations/filesystemDatePolicy.js";
@@ -107,7 +107,7 @@ type FormattedStat = {
   tokenCountEstimate: number;
 };
 
-type CreationSource = { source: "frontmatter"; reliability: "recorded"; property: string } |
+type CreationSource = { source: "frontmatter"; reliability: "recorded"; property: string; precision: "minute" | "second" } |
   { source: "unavailable"; reason: Exclude<ManagedCreationDate["status"], "recorded"> };
 
 /**
@@ -282,7 +282,7 @@ export const processObsidianReadNote = async (
         source: "filesystem",
         ctime: { source: diskEntry.ctimeSource, reliability: "local-only" },
         createdTime: creation.status === "recorded"
-          ? { source: "frontmatter", reliability: "recorded", property: creation.property }
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
           : { source: "unavailable", reason: creation.status },
         modifiedTime: { source: "filesystem", reliability: "observed" },
       };
@@ -570,8 +570,8 @@ function buildNoteJsonFromCache(
   },
   fileStat?: NoteJson["stat"],
 ): NoteJson {
-  const parsed = readMarkdownFrontmatter(entry.content);
-  const frontmatter = fileStat ? parseContentFrontmatter(entry.content) ?? {} : parsed.frontmatter;
+  const parsed = fileStat ? readContentFrontmatter(entry.content) : readMarkdownFrontmatter(entry.content);
+  const frontmatter = parsed.frontmatter ?? {};
   return {
     content: entry.content,
     frontmatter,
