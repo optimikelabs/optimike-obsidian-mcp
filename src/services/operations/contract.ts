@@ -56,7 +56,8 @@ export type OperationReceipt = {
   postflight: {
     source?: "filesystem-reread";
     reason?: "modified_time_settlement" | "headless_atomic_exchange_unavailable" | "headless_displaced_edit"
-      | "path_normalization_collision" | typeof HEADLESS_VAULT_LOCK_BUSY | typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
+      | "path_normalization_collision" | "upstream_sync_write_blocked"
+      | typeof HEADLESS_VAULT_LOCK_BUSY | typeof OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED;
     retryable?: true;
     checkAfter?: string;
     status:

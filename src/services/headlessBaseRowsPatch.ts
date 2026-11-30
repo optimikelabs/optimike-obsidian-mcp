@@ -266,6 +266,7 @@ export class HeadlessBaseRowsPatch {
       }
       if (blocked) return this.stop(current, recovery, "base_rows_before_changed");
 
+      await this.backend.requireFreshSync();
       if (!recovery) current = this.journal.transition(current.operationId, ["planned"], "applying");
       const receipts = new Map<string, OperationReceipt>();
       for (const candidate of candidates) {

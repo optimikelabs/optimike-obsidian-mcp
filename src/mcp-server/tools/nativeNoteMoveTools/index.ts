@@ -71,7 +71,7 @@ export function registerNativeNoteMoveTools(
     plan: (input: z.infer<typeof Plan>) => Promise<unknown>;
     apply: (ref: string, key: string) => Promise<unknown>;
     status: (ref: string) => Promise<unknown>;
-    recover?: (ref: string, key: string, action?: "resume" | "abandon") => Promise<unknown>;
+    recover?: (ref: string, key: string, action?: "resume" | "abandon" | "rollback") => Promise<unknown>;
   } | undefined,
 ): void {
   if (!runtime) return;
@@ -115,11 +115,11 @@ export function registerNativeNoteMoveTools(
   );
   if (runtime.recover) {
     const recover = runtime.recover;
-    const Recovery = Apply.extend({ action: z.enum(["resume", "abandon"]).optional() });
+    const Recovery = Apply.extend({ action: z.enum(["resume", "abandon", "rollback"]).optional() });
     server.registerTool(
       "obsidian_note_move_recover",
       {
-        description: "Resume the same headless plan when recoveryAllowed, or use action=abandon when abandonAllowed to release the reservation for manual repair. Reuse the original idempotency key.",
+        description: "Resume the same headless plan when recoveryAllowed, or use action=abandon when abandonAllowed to release the reservation for manual repair. For a filesystem transaction, action=rollback reverses witnessed effects only when their hashes still match. Reuse the original idempotency key.",
         inputSchema: mcpSchemaWithPublicValidation(Recovery.shape),
         annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
       },

@@ -43,8 +43,9 @@ This branch leaves `main` and the individual pull requests unaffected.
 | [#255](https://github.com/optimikelabs/optimike-obsidian-mcp/pull/255) | `5fe6bceb58c7d10a019983706b3691fe4f7b38a7` | Local headless journal sweep and witness-aware automatic retention |
 
 Run the read-only profile first. Test filesystem writes on a separate,
-disposable copy using synthetic notes. Write serialization is process-local.
-Upstream Sync stays unknown unless a valid vault-bound heartbeat is configured.
+disposable copy using synthetic notes. Cooperating local writers serialize
+through one kernel-owned lock per vault. Upstream Sync stays unknown unless
+a valid vault-bound heartbeat is configured.
 Headless property scans do not run
 the Bases engine. Semantic search requires a complete generation and a
 compatible encoder. The producer's v3 input profile requires an explicit
@@ -53,12 +54,12 @@ rebuild of generations made with the older block selection. See the [producer](d
 contracts. Proposal planning needs the live Atomic Write authority. Apply
 retains the sealed plan and its compare-and-swap check.
 
-The optional Sync guard still runs before effects on the legacy paths that
-use the shared vault file service. The new governed Markdown authority does
-not consume the Sync heartbeat. Keep the experimental write vault isolated
-from bidirectional Sync. Each write family retains its own concurrency
-checks. The governed Markdown authority and the move/trash lifecycle use
-separate journals and do not share a cross-family lock.
+Headless writes require a fresh, successful Sync receipt from a client bound
+to this local vault. Markdown, Base rows, Operon and move/trash share one
+SQLite journal file and a cross-process vault lock. A fresh receipt does
+not stop another process or another device from writing. See the
+[headless write protocol](docs/headless-write-protocol.md) for the limits,
+the witness-based transaction and the reproducible checks.
 Exact disk reads retain their independent observation time. Semantic service
 status comes from the current generation and its expiring observation.
 
@@ -127,8 +128,9 @@ and #220's proposal sealing and retention. It also retains #245's disk
 witnesses, divergence cleanup, date policy and per-vault filesystem journal.
 The bilingual operations and capability guides describe both write
 lifecycles. `OPTIMIKE_VAULT_TIMEZONE` qualifies Frontmatter Date Manager
-against the process timezone. `OPERON_TIMEZONE` separately interprets
-Operon's local dates. Set each to match the vault when using both features.
+and Operon against the vault's configured timezone. A legacy
+`OPERON_TIMEZONE` is accepted with a warning when compatible.
+A discrepancy blocks the affected operations.
 Windows refuses existing-note replacement by default. The explicit
 `MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE=true` fallback can temporarily hide
 the note path and is for a copy without bidirectional Sync.

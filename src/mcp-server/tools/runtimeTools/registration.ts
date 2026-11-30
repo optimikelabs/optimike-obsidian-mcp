@@ -43,6 +43,7 @@ import type { PendingOperationSource } from "../../../services/operationCockpit.
 import { mcpSchema } from "../../mcpSchema.js";
 import { config } from "../../../config/index.js";
 import { HeadlessNoteOperations } from "../../../services/operations/headlessNoteOperations.js";
+import { headlessWriteJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 
 const MaintenanceInputSchema = z.object({
   action: z
@@ -84,7 +85,7 @@ export async function registerRuntimeTools(
   const profile = resolveToolProfile();
   const registrationMode = resolveToolRegistrationMode(obsidianService);
   const headless = registrationMode === "headless-filesystem" && vaultCacheService && config.obsidianVaultPath
-    ? new HeadlessNoteOperations(config.obsidianVaultPath, config.obsidianNoteReplaceJournalPath, vaultCacheService)
+    ? new HeadlessNoteOperations(config.obsidianVaultPath, headlessWriteJournalPath(config.obsidianVaultPath), vaultCacheService)
     : undefined;
   server.registerTool(
     "obsidian_runtime_status",

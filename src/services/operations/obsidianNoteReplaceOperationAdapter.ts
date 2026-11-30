@@ -1,3 +1,4 @@
+import { isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import { createHash } from "node:crypto";
@@ -641,7 +642,8 @@ function receipt(
       ...(plan.filesystem && plan.failure === PATH_NORMALIZATION_COLLISION ? { reason: plan.failure } : {}),
       ...(plan.projection?.kind === FILESYSTEM_OPERON_PROJECTION && plan.failure === OPERON_FILESYSTEM_RECOVERY_BINDING_CHANGED ? { reason: plan.failure } : {}),
       ...(displacedFilesystemEdit(plan) ? { reason: "headless_displaced_edit" as const } : {}),
-      ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
+      ...(plan.failure === HEADLESS_VAULT_LOCK_BUSY || plan.failure === UPSTREAM_SYNC_WRITE_BLOCKED
+        ? { reason: plan.failure, retryable: true as const } : {}),
       ...(settlementCheckAt !== undefined
         ? {
             reason: "modified_time_settlement" as const,
@@ -1221,7 +1223,7 @@ export class ObsidianNoteReplaceOperationAdapter
         executionAttemptId,
       );
     } catch (error) {
-      if (this.options.filesystem && isHeadlessVaultLockBusy(error)) throw error;
+      if (this.options.filesystem && (isHeadlessVaultLockBusy(error) || isSyncWriteRefusal(error))) throw error;
       if (this.options.filesystem && isVaultPathCollision(error)) {
         const current = this.journal.get(plan.operationId) ?? plan;
         return this.transitionOrReload(current, ["applying"],

@@ -1,3 +1,4 @@
+import { isSyncWriteRefusal, UPSTREAM_SYNC_WRITE_BLOCKED } from "../upstreamSyncEvidence.js";
 import { z } from "zod/v3";
 import { BASE_ROW_CHILD_KIND, BASE_ROW_CHILD_PREFIX, canRevertBaseRow } from "../headlessBaseRowsPatch.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -139,7 +140,7 @@ export class FilesystemRevert {
       row = this.journal.recordEffectAttempt(row.operationId, attempt, undefined);
       await this.backend.applyRevert(row);
     } catch (error) {
-      if (isHeadlessVaultLockBusy(error)) throw error;
+      if (isHeadlessVaultLockBusy(error) || isSyncWriteRefusal(error)) throw error;
       try {
         const collision = isVaultPathCollision(error);
         const latest = this.require(ref);
@@ -175,7 +176,8 @@ export class FilesystemRevert {
       recoveryAllowed: row.status === "applying" || (row.status === "outcome_unknown" && !row.filesystem?.stagedIdentity),
       postflight: { status: committed ? "verified" : phase === "planned" ? "not_started" : "unverified",
         ...(row.failure === "headless_atomic_exchange_unavailable" || row.failure === PATH_NORMALIZATION_COLLISION ? { reason: row.failure } : {}),
-        ...(row.failure === HEADLESS_VAULT_LOCK_BUSY ? { reason: HEADLESS_VAULT_LOCK_BUSY, retryable: true as const } : {}),
+        ...(row.failure === HEADLESS_VAULT_LOCK_BUSY || row.failure === UPSTREAM_SYNC_WRITE_BLOCKED
+          ? { reason: row.failure, retryable: true as const } : {}),
         ...(displacedFilesystemEdit(row) ? { reason: "headless_displaced_edit" as const } : {}),
         ...(committed ? { source: "filesystem-reread" as const } : {}) },
     };

@@ -8,6 +8,7 @@ import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 
 import { normalizeVaultPathIdentity, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { vaultIdentity } from "./headlessWriteAuthority.js";
 
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 export const foldedPath = (value: string) => normalizeVaultPathIdentity(value).toLowerCase();
@@ -62,9 +63,8 @@ export function readVaultAppSettings(root: string) {
 }
 
 export function vaultBinding(root: string) {
-  const canonical = realpathSync(root);
-  const { dev, ino } = lstatSync(canonical, { bigint: true });
-  return { canonical, fingerprint: sha256(JSON.stringify([canonical.normalize("NFC").toLowerCase(), String(dev), String(ino)])) };
+  const canonical = realpathSync.native(root);
+  return { canonical, fingerprint: vaultIdentity(canonical) };
 }
 
 function hashFile(fd: number): string {

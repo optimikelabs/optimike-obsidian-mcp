@@ -164,12 +164,16 @@ donne `error`. Sinon, un pull réussi dans la fenêtre
 `lagging` au-delà. Une exécution en cours peut conserver l’état établi par
 la dernière passe réussie.
 
-`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` active le garde-fou d’écriture
-optionnel. Une écriture headless renvoie `upstream_sync_write_blocked` face
-à un état `unknown`, `stalled`, `error` ou à un pull trop ancien. L’erreur
-inclut `upstreamSync` et le code `syncWriteRefusal`. Les
-lectures, les simulations et les préconditions existantes restent
-applicables. Le statut runtime et `/statusz` authentifié listent les chemins
+Les écritures headless exigent un reçu v3 récent, en état `ok`, avec une
+liaison à la configuration du client Sync. Les anciens reçus restent
+utilisables pour le diagnostic de lecture. Le seuil
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` règle l’âge maximal de la dernière
+synchronisation réussie. Par défaut, le seuil de fraîcheur de lecture s’applique.
+Si la preuve est absente ou périmée, le serveur renvoie
+`upstream_sync_write_blocked` avec `upstreamSync` et `syncWriteRefusal`.
+La lecture et la simulation restent disponibles.
+Le [protocole d’écriture](headless-write-protocol.fr.md) décrit le verrou
+et les garanties de reprise. Le statut runtime et `/statusz` authentifié listent les chemins
 relatifs des `syncConflictFiles` indexés, selon le motif Markdown daté
 d’Obsidian, avec une limite de 100 et le total `syncConflictCount`. La fusion
 automatique par défaut d’Obsidian ne crée aucun fichier de conflit. Une liste
@@ -178,8 +182,10 @@ vide indique seulement qu’aucun fichier indexé ne correspond au motif.
 
 Le script livré `scripts/obsidian-sync-heartbeat.mjs` exécute une passe du CLI
 avec un délai maximal et écrit le reçu. Planifiez-le sous le compte ayant
-déjà exécuté `ob sync-setup`. Utilisez un seul service Sync par coffre, en
-`pull-only` pour une réplique en lecture seule. Voir les
+déjà exécuté `ob sync-setup`. Le script vérifie le chemin configuré via
+`sync-status --json` avant et après la passe. Utilisez un HOME distinct
+par réplique et un seul service Sync par copie locale. Utilisez `pull-only`
+pour une réplique en lecture seule. Voir les
 [exemples de déploiement](../OPERATIONS.fr.md#services-sync-et-index-sémantique-headless).
 
 ## Operon sans Desktop
@@ -194,7 +200,10 @@ La [documentation de stockage d’Operon](https://www.operon.cc/docs/docs-046-pl
 
 Chaque lecture indique `source: "filesystem"`, `freshness`, `cacheStatus`, `lastRefreshAt`, `lastRefreshCompletedAt` et `partial`. Avec `partial: true`, l’index est incomplet pendant le démarrage, une actualisation ou une erreur du cache. Quand l’outil propose `forceRefresh`, ce paramètre actualise l’index partagé depuis le disque. L’actualisation ne prouve pas que Desktop ou Sync est actif.
 
-Les anciens réglages sans liste de pipelines permettent la lecture des tâches et signalent que la résolution des statuts de workflow est indisponible. Si le serveur utilise un autre fuseau que Desktop, renseignez le fuseau IANA du coffre dans `OPERON_TIMEZONE`. Le lecteur consulte cette variable puis le réglage du plugin s’il existe. Une valeur non vide et invalide de `OPERON_TIMEZONE` empêche le démarrage. La variable `TZ` influe sur le fuseau serveur et déclenche toujours l’avertissement en l’absence de fuseau Operon configuré. Il applique le même fuseau aux horodatages des fichiers et aux dates relatives. Les réponses indiquent `timeZone` et `timeZoneSource`. Elles contiennent aussi `timeZoneWarning` si le lecteur utilise le fuseau par défaut du serveur ou se replie sur UTC quand ce fuseau est indisponible.
+Les anciens réglages sans liste de pipelines permettent la lecture des tâches et signalent que la résolution des statuts de workflow est indisponible. Renseignez le fuseau IANA du coffre dans `OPTIMIKE_VAULT_TIMEZONE`. Le
+lecteur consulte cette variable puis le réglage du plugin s’il existe.
+`OPERON_TIMEZONE` reste accepté avec un avertissement. Si les deux
+variables divergent, l’opération renvoie `vault_timezone_conflict`. Il applique le même fuseau aux horodatages des fichiers et aux dates relatives. Les réponses indiquent `timeZone` et `timeZoneSource`. Elles contiennent aussi `timeZoneWarning` si le lecteur utilise le fuseau par défaut du serveur ou se replie sur UTC quand ce fuseau est indisponible.
 
 Le finder classe les résultats localement en s’appuyant sur les dates stockées. Les relations lues comprennent les liens stockés, leurs inverses et la hiérarchie qui en découle. La validation, les scores du finder, les révisions et les métadonnées de configuration peuvent différer de Desktop. Le diagnostic des capacités indique que la lecture Operon est prête lorsque le cache est prêt et que `data.json` est valide. Les relations inférées par le moteur, la découverte des modèles de dossier et les minuteurs exigent Desktop. L’outil de compatibilité pour les minuteurs renvoie `operon_filesystem_live_required`. Les filtres enregistrés prennent en charge les groupes imbriqués, les arborescences de dossiers ainsi que les conditions usuelles sur les cases, textes, dates, listes, tags et épingles persistées. Comme dans Operon 4.6, `thisWeek` couvre du lundi au dimanche. En tri croissant, les dates vides passent en premier. Les statuts vides passent en dernier dans les deux sens. Le tri par dossier laisse la main au critère suivant. Quand toutes les clés du filtre sont à égalité, le mode headless compare le chemin relatif NFC en ordre ordinal, puis la ligne numérique (zéro pour les tâches fichier), puis l’identifiant Operon. Si l’égalité persiste, il compare les graphies brutes des chemins en ordre ordinal. Ce départage s’applique avant la pagination. Dans le bundle Desktop Operon 4.6.0 examiné, les ex æquo conservent leur ordre d’insertion dans l’index. Leur séquence brute ne fait donc pas partie du contrat de parité. Les champs, opérateurs ou tris non pris en charge renvoient `operon_filesystem_filter_unsupported`.
 
@@ -494,8 +503,7 @@ Templater. La création prend l’heure de l’application pour une note neuve, 
 de naissance du fichier quand une note existante n’a pas encore ce champ.
 Définissez `OPTIMIKE_VAULT_TIMEZONE` sur le fuseau IANA des appareils qui
 éditent le coffre. Réglez le `TZ` du processus sur le même fuseau. Un fuseau
-déclaré dans l’extension doit également correspondre. Si vous utilisez le lecteur
-Operon headless, réglez `OPERON_TIMEZONE` sur la même valeur. `TZ` seul ne suffit
+déclaré dans l’extension doit également correspondre. Le lecteur Operon headless utilise le même réglage. `TZ` seul ne suffit
 pas à valider la politique. L’autorité écrit les
 dates YAML sans guillemets et respecte le périmètre de détection des changements,
 l’exclusion de Canvas.md et le réglage Excalidraw. Une édition pendant l’intervalle

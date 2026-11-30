@@ -464,6 +464,7 @@ export class ObsidianNoteReplaceJournal {
         `);
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
+        if (this.filesystemWitnessesAbsent) this.db.exec(headlessWriteHistorySchema + headlessMarkdownHistoryTriggers);
         this.renewExecutionLease();
         this.markInterruptedPlans();
         this.maybePurgeTerminalPlans();
@@ -955,7 +956,7 @@ export class ObsidianNoteReplaceJournal {
       undefined, undefined, true);
   }
 
-  settleFilesystemLockBusy(plan: ObsidianNoteReplacePlan): void {
+  settleFilesystemAdmissionFailure(plan: ObsidianNoteReplacePlan, reason = HEADLESS_VAULT_LOCK_BUSY as string): void {
     const current = this.get(plan.operationId);
     const attemptId = plan.executionOwner?.attemptId;
     if (!current || !attemptId || current.filesystem?.stagedIdentity) return;
@@ -963,7 +964,7 @@ export class ObsidianNoteReplaceJournal {
     const interruptedAttempt = current.status === "outcome_unknown" && current.executionStartedAtEpochMs === plan.executionStartedAtEpochMs &&
       current.effectTracking?.attempts.at(-1)?.attemptId === attemptId;
     if (ownsAttempt || interruptedAttempt) {
-      this.transitionInternal(plan.operationId, [current.status], "failed", HEADLESS_VAULT_LOCK_BUSY, attemptId, false, undefined);
+      this.transitionInternal(plan.operationId, [current.status], "failed", reason, attemptId, false, undefined);
     }
   }
 
@@ -1565,3 +1566,4 @@ export class ObsidianNoteReplaceJournal {
     this.walCheckpointRequired = Number(result.busy ?? 0) !== 0;
   }
 }
+import { headlessMarkdownHistoryTriggers, headlessWriteHistorySchema } from "./headlessWriteHistory.js";

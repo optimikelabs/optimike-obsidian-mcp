@@ -237,7 +237,7 @@ export async function sweepHeadlessJournal(vault: string, journal: string, planD
   };
   if (planDigest !== digest) throw new Error("The sweep preview changed. Run --dry-run again.");
   if (!candidates.length) return { mode: "apply", removed: 0, skipped: 0 };
-  const locks = new PathLocks(filesystemLockDirectory(root, target.binding));
+  const locks = new PathLocks(filesystemLockDirectory(root, target.binding), journal);
   const db = new sqlite.DatabaseSync(journal);
   let removed = 0;
   let skipped = 0;

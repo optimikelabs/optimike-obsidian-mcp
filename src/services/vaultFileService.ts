@@ -19,6 +19,8 @@ import { extractInlineTags } from "./markdownTags.js";
 import { assertNewNotePath, assertNoFoldedSibling } from "./noteNameMcp.js";
 import { normalizeVaultPathIdentity, resolveUniqueVaultDiskPath } from "./vaultPathIdentity.js";
 import { assertHeadlessSyncWriteAllowed } from "./upstreamSyncEvidence.js";
+import { headlessVaultWriteLock } from "./operations/headlessWriteAuthority.js";
+import { VaultImageTransaction, type VaultImageEdit } from "./operations/vaultImageTransaction.js";
 import { prependMarkdownBody } from "./obsidianFrontmatterFormat.js";
 
 export type VaultFileReadResult = {
@@ -263,6 +265,21 @@ export class VaultFileService {
     context: RequestContext,
     operation: () => Promise<T>,
   ): Promise<T> {
+    const verified = () => this.withResolvedFileLocks(filePaths, context, operation);
+    if (config.obsidianRuntimeMode.startsWith("headless-")) {
+      return headlessVaultWriteLock(this.vaultRoot).run(async () => {
+        await assertHeadlessSyncWriteAllowed(context, this.vaultRoot);
+        return verified();
+      });
+    }
+    return verified();
+  }
+
+  private async withResolvedFileLocks<T>(
+    filePaths: string[],
+    context: RequestContext,
+    operation: () => Promise<T>,
+  ): Promise<T> {
     const getKeys = async () => {
       const targets = await Promise.all(
         filePaths.map(async (filePath) => {
@@ -442,7 +459,7 @@ export class VaultFileService {
     const parent = path.dirname(absolutePath);
     await this.resolveRealPathForWrite(parent, context);
     await this.assertNewFileName(filePath, absolutePath);
-    await assertHeadlessSyncWriteAllowed(context);
+    await assertHeadlessSyncWriteAllowed(context, this.vaultRoot);
     await mkdir(parent, { recursive: true });
     await this.assertRealPathInsideVault(parent, context);
     const tempPath = `${absolutePath}.${randomBytes(8).toString("hex")}.tmp`;
@@ -770,13 +787,24 @@ export class VaultFileService {
       }
       await this.assertNewFileName(targetPath, targetAbsolutePath);
       await this.resolveRealPathForWrite(targetParent, context);
-      await assertHeadlessSyncWriteAllowed(context);
+      await assertHeadlessSyncWriteAllowed(context, this.vaultRoot);
       await mkdir(targetParent, { recursive: true });
       await this.assertRealPathInsideVault(targetParent, context);
 
       await this.assertUnchanged(targetPath, targetAbsolutePath, target?.hash, context);
       await this.assertUnchanged(sourcePath, sourceAbsolutePath, previous.hash, context);
-      await rename(sourceAbsolutePath, targetAbsolutePath);
+      if (config.obsidianRuntimeMode.startsWith("headless-") && (!target || !config.headlessAllowTransientAbsence)) {
+        const sourceBytes = await readFile(sourceAbsolutePath);
+        const targetBytes = target ? await readFile(targetAbsolutePath) : null;
+        if (createHash("sha1").update(sourceBytes).digest("hex") !== previous.hash ||
+            targetBytes && createHash("sha1").update(targetBytes).digest("hex") !== target?.hash) {
+          throw new McpError(BaseErrorCode.CONFLICT, "The direct move preconditions changed.", context);
+        }
+        await this.applyHeadlessImages([
+          ...(targetBytes?.equals(sourceBytes) ? [] : [{ path: targetPath, before: targetBytes, after: sourceBytes }]),
+          { path: sourcePath, before: sourceBytes, after: null },
+        ]);
+      } else await rename(sourceAbsolutePath, targetAbsolutePath);
       return { previous, result: await this.read(targetPath, context) };
     });
   }
@@ -790,10 +818,27 @@ export class VaultFileService {
       const current = await this.read(filePath, context);
       this.assertWritePreconditions(current, preconditions, context);
       const absolutePath = await this.resolveUniqueVaultPath(filePath, context);
-      await assertHeadlessSyncWriteAllowed(context);
+      await assertHeadlessSyncWriteAllowed(context, this.vaultRoot);
       await this.assertUnchanged(filePath, absolutePath, current.hash, context);
-      await rm(absolutePath, { force: false });
+      if (config.obsidianRuntimeMode.startsWith("headless-")) {
+        const source = await readFile(absolutePath);
+        if (createHash("sha1").update(source).digest("hex") !== current.hash) {
+          throw new McpError(BaseErrorCode.CONFLICT, "The direct delete precondition changed.", context);
+        }
+        await this.applyHeadlessImages([{ path: filePath, before: source, after: null }]);
+      } else await rm(absolutePath, { force: false });
       return current;
     });
+  }
+
+  private async applyHeadlessImages(edits: VaultImageEdit[]) {
+    const transaction = new VaultImageTransaction(this.vaultRoot);
+    transaction.assertSupported(edits);
+    const plan = await transaction.seal(edits);
+    const result = await transaction.apply(plan.id, plan.digest);
+    if (result.state !== "committed") {
+      throw new McpError(BaseErrorCode.CONFLICT, "The headless transaction was not confirmed.",
+        { reasonCode: "headless_transaction_conflict", operationId: result.id });
+    }
   }
 }

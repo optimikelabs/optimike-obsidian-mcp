@@ -2,16 +2,21 @@ import { normalizeVaultPathIdentity, isVaultPathCollision, PATH_NORMALIZATION_CO
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { NATIVE_MOVE_PREFIX, nativeDigest } from "../nativeNoteMoveContract.js";
 import { NOTE_DELETE_PREFIX } from "../noteDeleteContract.js";
 import { assertNewNotePath } from "../noteNameMcp.js";
 import { HEADLESS_LINK_COVERAGE_INCOMPLETE, incompleteHeadlessLinkCoverageError } from "../headlessLinkCoverage.js";
 import { assertWriteAllowed } from "../writePolicy.js";
+import { assertHeadlessSyncWriteAllowed } from "../upstreamSyncEvidence.js";
+import { requestContextService } from "../../utils/index.js";
 import type { VaultCacheService } from "../obsidianRestAPI/vaultCache/service.js";
 import type { MarkdownLinkReference } from "../obsidianRestAPI/vaultCache/markdownLinkReferences.js";
 import { MarkdownLinkResolver } from "../obsidianRestAPI/vaultCache/markdownLinkResolver.js";
 import { HeadlessOperationJournal, type HeadlessRow } from "./headlessOperationJournal.js";
+import { headlessVaultWriteLock } from "./headlessWriteAuthority.js";
+import { VaultImageTransaction, type VaultImageEdit } from "./vaultImageTransaction.js";
 import {
   applyLinkEdits, rewriteIncoming,
 } from "./headlessMoveLinks.js";
@@ -22,7 +27,7 @@ import {
 const PREVIEW_LIMIT = 12;
 const BACKLINK_LIMIT = 100;
 const BACKLINK_INSPECTION_LIMIT = 1000;
-type RecoveryAction = "resume" | "abandon";
+type RecoveryAction = "resume" | "abandon" | "rollback";
 const PREFIX = { move: NATIVE_MOVE_PREFIX, delete: NOTE_DELETE_PREFIX };
 const WRITE_OPERATIONS = {
   move: { plan: "obsidian_note_move_plan", apply: "obsidian_note_move_apply" },
@@ -33,6 +38,7 @@ type Intent = { kind: "move"; source: string; destination: string } |
 type Rewrite = NonNullable<ReturnType<typeof rewriteIncoming>["rewrite"]> & { path: string; beforeHash: string };
 type Snapshot = {
   intent: Intent; destination: string; beforeHash: string; identity: string; size: number;
+  sourceImage?: string;
   settings: ReturnType<typeof readVaultAppSettings>; rewrites: Rewrite[];
   graphProofs?: Array<{ path: string; digest: string }>;
   backlinks: Array<{ sourcePath: string; count: number }>;
@@ -60,6 +66,8 @@ function inverseEdits(rewrite: Rewrite) {
 }
 
 export class HeadlessNoteOperations {
+  private readonly context = requestContextService.createRequestContext({ operation: "HeadlessNoteOperations" });
+
   constructor(private readonly root: string, private readonly journalPath: string, private readonly cache: VaultCacheService) {
     void startProbeCleanup(root);
   }
@@ -87,7 +95,7 @@ export class HeadlessNoteOperations {
     return source.references;
   }
 
-  private async capture(intent: Intent, files: HeadlessVaultFiles): Promise<Snapshot> {
+  private async capture(intent: Intent, files: HeadlessVaultFiles, native = !config.headlessAllowTransientAbsence): Promise<Snapshot> {
     const diskPath = (relative: string, moveDestination = false) =>
       path.relative(files.root, files.locate(relative, false, moveDestination)).split(path.sep).join("/");
     const sourcePath = diskPath(intent.source);
@@ -110,7 +118,7 @@ export class HeadlessNoteOperations {
     if (!inventory.paths.includes(source) || !this.cache.allowsHeadlessOperationSource(intent.source)) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "The source is outside the filesystem link inventory.");
     }
-    const original = files.state(intent.source, { readBytes: settings.updateLinks && intent.kind === "move" &&
+    const original = files.state(intent.source, { readBytes: native || settings.updateLinks && intent.kind === "move" &&
       intent.source.toLowerCase().endsWith(".md") });
     if (!original) throw new McpError(BaseErrorCode.NOT_FOUND, "Source file unavailable.");
     const before = MarkdownLinkResolver.fromPaths(inventory.paths);
@@ -126,6 +134,7 @@ export class HeadlessNoteOperations {
     const after = MarkdownLinkResolver.fromPaths(inventory.paths.filter(item => item !== source).concat("/" + destination));
     const snapshot: Snapshot = { intent, destination, beforeHash: original.hash, identity: original.identity,
       size: original.size, settings, rewrites: [], backlinks: [], graphProofs: [] };
+    if (native) snapshot.sourceImage = original.bytes!.toString("base64");
     const scoped = new Set(inventory.sources);
     if (intent.kind === "move" && intent.source.toLowerCase().endsWith(".md")) scoped.add(source);
     for (const indexedPath of scoped) {
@@ -210,7 +219,8 @@ export class HeadlessNoteOperations {
     const existing = journal.transaction(tx => tx.read(internalKey, true));
     if (existing) return replay(existing);
     const payload = await this.capture(intent, files);
-    files.probeHardLinks(intent.source, payload.destination, intent.kind === "delete");
+    if (payload.sourceImage === undefined) files.probeHardLinks(intent.source, payload.destination, intent.kind === "delete");
+    else this.imageAuthority(files, payload).assertSupported(this.imageEdits(payload));
     return journal.transaction(tx => {
       const winner = tx.read(internalKey, true);
       if (winner) return replay(winner);
@@ -239,6 +249,10 @@ export class HeadlessNoteOperations {
   }
 
   async apply(kind: Intent["kind"], ref: string, key: string) {
+    return headlessVaultWriteLock(this.root, this.journalPath).run(() => this.applyUnderVaultLock(kind, ref, key));
+  }
+
+  private async applyUnderVaultLock(kind: Intent["kind"], ref: string, key: string) {
     const { files, journal, fingerprint } = this.bound();
     const row = this.get(kind, ref, journal, key);
     if (row.phase !== "planned") return this.status(kind, ref);
@@ -250,7 +264,7 @@ export class HeadlessNoteOperations {
     let eligible = false;
     let conflictReason = "headless_plan_stale";
     try {
-      const fresh = await this.capture(row.payload.intent, files);
+      const fresh = await this.capture(row.payload.intent, files, row.payload.sourceImage !== undefined);
       eligible = nativeDigest(fresh) === nativeDigest(row.payload) && this.allBefore(files, row.payload);
     }
     catch (error) {
@@ -258,6 +272,10 @@ export class HeadlessNoteOperations {
       conflictReason = planConflictReason(error);
     }
     if (this.bound().fingerprint !== fingerprint) filesystemConflict("The configured vault changed.");
+    if (eligible) {
+      await assertHeadlessSyncWriteAllowed(this.context, this.root);
+      if (row.payload.sourceImage !== undefined) this.imageAuthority(files, row.payload).assertSupported(this.imageEdits(row.payload));
+    }
     const claimed = journal.transaction(tx => {
       const current = tx.read(row.id)!;
       if (current.phase !== "planned") return { row: current, run: false };
@@ -272,6 +290,10 @@ export class HeadlessNoteOperations {
   }
 
   async status(kind: Intent["kind"], ref: string) {
+    return headlessVaultWriteLock(this.root, this.journalPath).run(() => this.statusUnderVaultLock(kind, ref));
+  }
+
+  private async statusUnderVaultLock(kind: Intent["kind"], ref: string) {
     const { files, journal } = this.bound();
     const row = this.get(kind, ref, journal);
     const result = await (row.phase === "applying" ? this.runPending(files, journal, row, "status") :
@@ -281,9 +303,15 @@ export class HeadlessNoteOperations {
   }
 
   async recover(kind: Intent["kind"], ref: string, key: string, action: RecoveryAction = "resume") {
+    return headlessVaultWriteLock(this.root, this.journalPath).run(() => this.recoverUnderVaultLock(kind, ref, key, action));
+  }
+
+  private async recoverUnderVaultLock(kind: Intent["kind"], ref: string, key: string, action: RecoveryAction) {
     const { files, journal } = this.bound();
     const row = this.get(kind, ref, journal, key);
+    if (action === "rollback") return this.rollbackImages(row, files, journal);
     if (row.phase === "applying") this.authorize(kind, "apply", row.payload.intent.source);
+    if (row.phase === "applying" && action === "resume") await assertHeadlessSyncWriteAllowed(this.context, this.root);
     await files.cleanProbes(this.paths(row.payload));
     if (row.phase !== "applying") return this.withCache(row, files, journal);
     return this.runPending(files, journal, row, action);
@@ -305,7 +333,8 @@ export class HeadlessNoteOperations {
     const target = files.state(plan.destination, { allowMissingParents: plan.intent.kind === "delete" });
     const validSource = source?.identity === plan.identity && source.hash === plan.beforeHash;
     const movedRewrite = plan.rewrites.find(item => item.path === plan.intent.source);
-    const publishedOriginal = target?.identity === plan.identity && target.hash === plan.beforeHash;
+    const publishedOriginal = target?.hash === plan.beforeHash &&
+      (plan.sourceImage !== undefined || target.identity === plan.identity);
     const moved = !source && (publishedOriginal || (!!movedRewrite && target?.hash === movedRewrite.afterHash));
     if (!(validSource && (!target || publishedOriginal) || moved)) return { safe: false, complete: false };
     let complete = !!moved;
@@ -334,6 +363,7 @@ export class HeadlessNoteOperations {
     const settle = (phase: HeadlessRow<Snapshot>["phase"], reason?: string) =>
       journal.transaction(tx => tx.settle(row, phase, reason));
     try {
+      if (plan.sourceImage !== undefined) return await this.runImages(files, journal, row, action, settle);
       try {
         for (const target of this.paths(plan)) files.locate(target, plan.intent.kind === "delete");
       } catch (error) {
@@ -359,7 +389,7 @@ export class HeadlessNoteOperations {
       }
       if (action === "resume" && noEffect()) {
         try {
-          const fresh = await this.capture(plan.intent, files);
+          const fresh = await this.capture(plan.intent, files, false);
           if (nativeDigest(fresh) !== nativeDigest(plan)) return this.receipt(settle("conflict", "headless_plan_stale"));
         } catch (error) {
           if (!(error instanceof McpError) || error.code === BaseErrorCode.SERVICE_UNAVAILABLE) throw error;
@@ -398,6 +428,65 @@ export class HeadlessNoteOperations {
     } finally {
       journal.transaction(tx => tx.endAttempt(row.id, token));
     }
+  }
+
+  private imageAuthority(files: HeadlessVaultFiles, plan: Snapshot) {
+    return new VaultImageTransaction(files.root, this.journalPath, undefined,
+      plan.intent.kind === "delete" ? plan.settings.trashFolder : undefined);
+  }
+
+  private imageEdits(plan: Snapshot): VaultImageEdit[] {
+    const source = Buffer.from(plan.sourceImage!, "base64");
+    const moved = plan.rewrites.find(edit => edit.path === plan.intent.source);
+    return [
+      { path: plan.destination, before: null, after: moved ? Buffer.from(applyLinkEdits(moved.beforeText, moved.edits)) : source },
+      { path: plan.intent.source, before: source, after: null },
+      ...plan.rewrites.filter(edit => edit !== moved).map(edit => ({
+        path: edit.path, before: Buffer.from(edit.beforeText), after: Buffer.from(applyLinkEdits(edit.beforeText, edit.edits)),
+      })),
+    ];
+  }
+
+  private async runImages(files: HeadlessVaultFiles, journal: HeadlessOperationJournal<Snapshot>, row: HeadlessRow<Snapshot>,
+    action: "apply" | "status" | RecoveryAction,
+    settle: (phase: HeadlessRow<Snapshot>["phase"], reason?: string) => HeadlessRow<Snapshot>) {
+    const authority = this.imageAuthority(files, row.payload);
+    const observed = authority.has(row.id) ? authority.status(row.id) : undefined;
+    if (action === "abandon") {
+      if (observed?.state !== "uncertain") filesystemConflict("The sealed transaction can still be recovered.", "headless_operation_pending");
+      return this.withCache(settle("abandoned", "headless_manual_repair_required"), files, journal);
+    }
+    if (action === "status") {
+      if (observed?.state === "committed") {
+        await authority.cleanupCommitted(row.id);
+        return this.withCache(settle("committed"), files, journal);
+      }
+      if (observed?.state === "conflict") return this.receipt(settle("conflict", "headless_plan_stale"));
+      return { ...this.receipt(row, false, observed?.state !== "uncertain",
+        observed?.state === "uncertain" ? "headless_manual_repair_required" : undefined),
+        ...(observed ? { transaction: observed } : {}) };
+    }
+    const seal = observed ?? await authority.seal(this.imageEdits(row.payload), row.id);
+    const applied = await authority.apply(row.id, seal.digest);
+    if (applied.state === "committed") return { ...await this.withCache(settle("committed"), files, journal), transaction: applied };
+    if (applied.state === "conflict") return { ...this.receipt(settle("conflict", "headless_plan_stale")), transaction: applied };
+    return { ...this.receipt(row, false, false, "headless_manual_repair_required"), transaction: applied };
+  }
+
+  private async rollbackImages(row: HeadlessRow<Snapshot>, files: HeadlessVaultFiles, journal: HeadlessOperationJournal<Snapshot>) {
+    this.authorize(row.payload.intent.kind, "apply", row.payload.intent.source);
+    if (row.phase === "abandoned" && row.reason === "headless_transaction_rolled_back") return this.withCache(row, files, journal);
+    if (row.payload.sourceImage === undefined || !["committed", "applying"].includes(row.phase)) {
+      filesystemConflict("The operation has no reversible transaction.", "headless_transaction_conflict");
+    }
+    const authority = this.imageAuthority(files, row.payload);
+    const seed = nativeDigest(["rollback", row.id]).slice(0, 32);
+    const inverseId = [seed.slice(0, 8), seed.slice(8, 12), seed.slice(12, 16), seed.slice(16, 20), seed.slice(20)].join("-");
+    const inverse = await authority.revertPlan(row.id, inverseId);
+    const rollback = await authority.apply(inverse.id, inverse.digest);
+    if (rollback.state !== "committed") return { ...this.receipt(row), rollback };
+    const settled = journal.transaction(tx => tx.settle(row, "abandoned", "headless_transaction_rolled_back"));
+    return { ...await this.withCache(settled, files, journal), rollback };
   }
 
   private noEffect(files: HeadlessVaultFiles, plan: Snapshot, published: boolean): boolean {
