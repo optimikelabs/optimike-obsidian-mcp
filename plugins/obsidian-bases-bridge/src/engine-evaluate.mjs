@@ -242,9 +242,13 @@ export function buildProbeCandidate(
       if (typeof property !== "string" || !property) continue;
       const normalized = normalizeColumn(property);
       if (!visible.has(normalized) || order.includes(normalized)) continue;
+      const propertyConfig = candidate.properties[normalized];
+      if (propertyConfig != null && typeof propertyConfig !== "object") {
+        throw new EngineUnavailable("invalid_yaml");
+      }
       order.push(normalized);
       candidate.properties[normalized] = {
-        ...candidate.properties[normalized],
+        ...propertyConfig,
         displayName: PROBE_PREFIX + "sort_" + index,
       };
     }

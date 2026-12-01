@@ -49,6 +49,9 @@ test("the native selection probe keeps effective sort columns without shadowing 
   assert.deepEqual(selected.sort, baseView.sort);
   assert.notEqual(candidate.properties["note.score"].displayName, "path");
   assert.equal(doc.properties["note.score"].displayName, "path");
+  const malformed = { ...doc, properties: { "note.score": "invalid" } };
+  assert.throws(() => buildProbeCandidate(malformed, [], { parseProbes: false, baseView }),
+    error => error.reason === "invalid_yaml");
 });
 
 test("classifies each formula on every row with syntax > runtime > all_null > ok", async () => {
