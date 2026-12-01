@@ -6,6 +6,44 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
+## Optional filesystem Bases selection
+
+Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
+and a configured vault with the shared cache enabled to use strict disk
+selection for `bases_query`. It reads the Base and inventory directly from
+the vault. The row set follows the native `base:query` handler used by the live
+Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
+The Bases interface can also display attachments.
+Give the exact vault-relative `.base` path and optionally an exact view name.
+An omitted name selects the first view. List and schema reads keep their
+existing behavior.
+
+The disk selector supports table views with path and extension comparisons,
+`file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
+Additional request filters can use the Bridge's JSON property tables on
+supported file values and a restricted subset of YAML frontmatter, including
+simple strings, dates returned as strings, and simple lists.
+Multi-row results require an explicit numeric request sort with no remaining
+ties before pagination. This request sort can override a supported stored
+view sort. Table column widths do not affect selection. Unused formula
+declarations are allowed when evaluation is off. Unsupported expressions,
+formula evaluation, stored view limits and ambiguous identities require Desktop.
+
+The selector checks Obsidian's Excluded files setting in
+`.obsidian/app.json` before and after the query. It applies path prefixes and
+simple slash-delimited expressions. Unreadable settings (including an `app.json`
+with a UTF-8 BOM), unsupported
+expressions and detected alternate config directories require Desktop.
+MCP path exclusions cause a refusal if a candidate can still be selected.
+A change detected during the read is transient. Retry the query after the
+vault settles.
+
+Successful responses report `source: filesystem-selection`,
+`freshness: local-disk`, `upstreamSync: unknown`, `warnings` and a
+`baseSnapshot` bound to the local vault. This is a checked local
+disk observation and upstream Sync freshness remains unknown. The setting is
+off by default and has no effect in the other runtime modes.
+
 ## Optional filesystem links
 
 Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the

@@ -8,6 +8,7 @@ import {
   BASE_QUERY_FILTER_VERSION,
   compileBaseQueryFilter,
 } from "../../../services/baseQueryFilter.js";
+import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
 import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import {
@@ -82,6 +83,7 @@ export async function processBasesQuery(
   parentContext: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   localBasesService?: LocalBasesService,
+  headlessBaseSelection?: HeadlessBaseSelectionService,
 ): Promise<BaseQueryResponse> {
   const payload: BaseQueryRequest = {
     view: params.view,
@@ -113,6 +115,7 @@ export async function processBasesQuery(
     }
     return result;
   }
+  if (headlessBaseSelection) return headlessBaseSelection.queryBase(params.base_id, payload);
   if (localBasesService) {
     logger.debug("Querying base via local fallback", context);
     return localBasesService.queryBase(params.base_id, payload, context);

@@ -1,0 +1,74 @@
+{
+  "obsidianVersion": "1.15.1",
+  "basesApi": "base:query",
+  "files": {
+    "ParityJudgeReady.md": "# Ready\n",
+    "ParityJudgeProbe.md": "[[ParityJudgeReady]]\n",
+    "C/markdown-rows/upper.MD": "---\nrank: 1\n---\n",
+    "C/markdown-rows/keep.md": "---\nrank: 2\n---\n",
+    "C/markdown-rows/drop.txt": "text",
+    "C/markdown-rows/drop.pdf": "%PDF-1.4\n",
+    "C/markdown-rows/drop.canvas": "{\"nodes\":[],\"edges\":[]}",
+    "C/markdown-rows/drop.md.txt": "not markdown",
+    "C/markdown-rows/noext": "text",
+    "B/markdown-rows.base": "filters: 'file.inFolder(\"C/markdown-rows\")'\nproperties:\n  file.ext: {}\n  note.rank: {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/attachment-only/excluded.log": "log",
+    "C/attachment-only/drop.txt": "text",
+    "C/attachment-only/drop.base": "views:\n  - type: table\n    name: Rows\n",
+    "B/attachment-only.base": "filters: 'file.inFolder(\"C/attachment-only\")'\nproperties:\n  file.name: {}\nviews:\n  - type: table\n    name: Rows\n"
+  },
+  "probes": [
+    {
+      "path": "B/markdown-rows.base",
+      "view": "Rows",
+      "request": {
+        "sort": [
+          {
+            "prop": "note.rank",
+            "dir": "desc"
+          }
+        ]
+      },
+      "expected": {
+        "total": 2,
+        "page": 1,
+        "evaluate": false,
+        "warnings": [],
+        "rows": [
+          {
+            "file": {
+              "path": "C/markdown-rows/keep.md",
+              "name": "keep"
+            },
+            "props": {
+              "file.ext": "md",
+              "note.rank": 2
+            }
+          },
+          {
+            "file": {
+              "path": "C/markdown-rows/upper.MD",
+              "name": "upper"
+            },
+            "props": {
+              "file.ext": "md",
+              "note.rank": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/attachment-only.base",
+      "view": "Rows",
+      "request": {},
+      "expected": {
+        "total": 0,
+        "page": 1,
+        "evaluate": false,
+        "warnings": [],
+        "rows": []
+      }
+    }
+  ]
+}

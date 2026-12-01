@@ -512,12 +512,16 @@ export interface BaseQueryRow {
  * Response payload emitted by the query endpoint.
  */
 export interface BaseQueryResponse {
+  warnings?: string[];
+  baseSnapshot?: { contractVersion: 1; path: string; sha256: string; bindingFingerprint: string };
   filterVersion?: number;
   total: number;
   page: number;
   rows: BaseQueryRow[];
   evaluate?: boolean;
-  source?: "engine" | "fallback" | "local-fallback";
+  source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection";
+  freshness?: "local-disk";
+  upstreamSync?: "unknown";
   limitations?: string[];
 }
 
