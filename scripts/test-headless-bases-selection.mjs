@@ -205,6 +205,10 @@ test("ambiguity, excluded candidates, and incomplete requests never return parti
     'filters: \'file.path == "tmp/Excluded.md"\'\nviews:\n  - type: table\n    name: Rows\n');
   await assert.rejects(service.queryBase("Excluded.base", {}), error =>
     requiresDesktop(error) && error.details.feature === "excluded_entries");
+  await writeFile(path.join(root, "Mixed.base"),
+    'filters:\n  or:\n    - \'file.path == "tmp/Excluded.md"\'\n    - \'file.path == "Data/a.md"\'\nviews:\n  - type: table\n    name: Rows\n');
+  const filtered = await service.queryBase("Mixed.base", { filter: { "file.path": "Data/a.md" } });
+  assert.deepEqual(filtered.rows.map(row => row.file.path), ["Data/a.md"]);
   assert.equal(await readFile(path.join(root, "Rows.base"), "utf8"), base);
   const aliasVault = await vault(t, { "Rows.base": base });
   await symlink(root, path.join(aliasVault, "Data"), process.platform === "win32" ? "junction" : "dir");
