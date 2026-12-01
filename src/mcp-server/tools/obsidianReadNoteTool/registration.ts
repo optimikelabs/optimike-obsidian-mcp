@@ -124,14 +124,21 @@ export const registerObsidianReadNoteTool = async (
               context: handlerContext,
               input: params, // Log the full input parameters if an error occurs.
               // Custom error mapping for consistent error reporting.
-              errorMapper: (error: unknown) =>
-                new McpError(
+              errorMapper: (error: unknown) => {
+                const reasonCode = error instanceof McpError ? error.details?.reasonCode : undefined;
+                const includesPublicReadReason = typeof reasonCode === "string" &&
+                  (reasonCode === "path_normalization_collision" || reasonCode.startsWith("headless_"));
+                return new McpError(
                   error instanceof McpError
                     ? error.code
                     : BaseErrorCode.INTERNAL_ERROR,
                   `Error processing ${toolName} tool: ${error instanceof Error ? error.message : "Unknown error"}`,
-                  { ...handlerContext }, // Include context
-                ),
+                  {
+                    ...handlerContext,
+                    ...(includesPublicReadReason && { reasonCode }),
+                  },
+                );
+              },
             },
           ); // End of inner ErrorHandler.tryCatch
         },
