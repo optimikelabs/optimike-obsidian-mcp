@@ -167,6 +167,7 @@ export const processObsidianReadNote = async (
     includeStat,
   } = params;
   const needsFormattedStat = requestedFormat === "json" || includeStat;
+  const needsVerifiedStat = needsFormattedStat && config.obsidianHeadlessNoteStatProvenance;
   let effectiveFilePath = originalFilePath; // Track the actual path used (might change during fallback)
 
   logger.debug(
@@ -180,6 +181,7 @@ export const processObsidianReadNote = async (
   const formatLocalRead = async (
     matchedPath: string,
     entry: { content: string; ctime: number; mtime: number; size: number },
+    ctimeSource?: NonNullable<ObsidianReadNoteResponse["statProvenance"]>["ctime"]["source"],
   ): Promise<ObsidianReadNoteResponse> => {
     effectiveFilePath = matchedPath;
     const noteJson = buildLocalNoteJson(matchedPath, entry);
@@ -188,10 +190,37 @@ export const processObsidianReadNote = async (
       noteJson.content ?? "",
       { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
     ) : undefined;
-    if (requestedFormat === "json") {
-      return { content: noteJson, stats: formattedStat ?? undefined };
+    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
+    if (ctimeSource && formattedStat) {
+      const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
+      const creation = await readManagedFilesystemCreationDate(
+        config.obsidianVaultPath, matchedPath, noteJson.content,
+        parseContentFrontmatter(noteJson.content, true) ?? {},
+      );
+      formattedStat.createdTime = creation.status === "recorded"
+        ? formatTimestamp(creation.epochMs, context) : "N/A";
+      statProvenance = {
+        source: "filesystem",
+        ctime: { source: ctimeSource, reliability: "local-only" },
+        createdTime: creation.status === "recorded"
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
+          : { source: "unavailable", reason: creation.status },
+        modifiedTime: { source: "filesystem", reliability: "observed" },
+      };
     }
-    return { content: noteJson.content ?? "", stats: includeStat ? formattedStat ?? undefined : undefined };
+    if (requestedFormat === "json") {
+      return {
+        content: noteJson,
+        ...(statProvenance && { statProvenance }),
+        stats: formattedStat ?? undefined,
+      };
+    }
+
+    return {
+      content: noteJson.content ?? "",
+      stats: includeStat ? formattedStat ?? undefined : undefined,
+      ...(statProvenance && { statProvenance }),
+    };
   };
 
   const readFromSharedCache = async (
@@ -217,18 +246,12 @@ export const processObsidianReadNote = async (
     }
 
     effectiveFilePath = matchedPath;
-    const observation = needsFormattedStat && config.obsidianHeadlessNoteStatProvenance
+    const observation = needsVerifiedStat
       ? await vaultCacheService.observeCachedFilesystemNote(matchedPath, context)
       : undefined;
-    if (needsFormattedStat && config.obsidianHeadlessNoteStatProvenance && !observation) {
+    if (needsVerifiedStat && !observation) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Could not verify note statistics on disk.", context);
     }
-    const noteJson = buildLocalNoteJson(matchedPath, observation ?? cacheEntry);
-    const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
-      noteJson.stat,
-      noteJson.content ?? "",
-      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
-    ) : undefined;
 
     const fallbackMode = observation ? "filesystem" : "shared-cache";
     logger.info(`Serving ${matchedPath} from ${observation ? "filesystem" : "shared cache fallback"}.`, {
@@ -236,44 +259,16 @@ export const processObsidianReadNote = async (
       fallbackMode,
     });
 
-    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
-    if (observation && formattedStat) {
-      const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
-      const creation = await readManagedFilesystemCreationDate(
-        config.obsidianVaultPath, matchedPath, noteJson.content,
-        parseContentFrontmatter(noteJson.content, true) ?? {},
-      );
-      formattedStat.createdTime = creation.status === "recorded"
-        ? formatTimestamp(creation.epochMs, context) : "N/A";
-      statProvenance = {
-        source: "filesystem",
-        ctime: { source: observation.ctimeSource, reliability: "local-only" },
-        createdTime: creation.status === "recorded"
-          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
-          : { source: "unavailable", reason: creation.status },
-        modifiedTime: { source: "filesystem", reliability: "observed" },
-      };
-    }
-    if (requestedFormat === "json") {
-      return {
-        content: noteJson,
-        ...(statProvenance && { statProvenance }),
-        stats: formattedStat ?? undefined,
-      };
-    }
-
-    return {
-      content: noteJson.content ?? "",
-      stats: includeStat ? formattedStat ?? undefined : undefined,
-      ...(statProvenance && { statProvenance }),
-    };
+    return formatLocalRead(matchedPath, observation ?? cacheEntry, observation?.ctimeSource);
   };
 
   try {
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
       const file = await directReader.readNote(originalFilePath);
-      const response = await formatLocalRead(file.path, file);
+      const ctimeSource = file.birthtime === undefined ? "filesystem-change-time" : "filesystem-reported-birthtime";
+      const entry = needsVerifiedStat ? { ...file, ctime: file.birthtime ?? file.ctime } : file;
+      const response = await formatLocalRead(file.path, entry, needsVerifiedStat ? ctimeSource : undefined);
       return { ...response, headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()) };
     }
     let noteJson: NoteJson;

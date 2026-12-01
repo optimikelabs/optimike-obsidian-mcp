@@ -13,7 +13,14 @@ import {
 } from "./vaultPathIdentity.js";
 
 const MAX_NOTE_BYTES = 16 * 1024 * 1024;
-type FileSnapshot = { path: string; content: string; ctime: number; mtime: number; size: number };
+type FileSnapshot = {
+  path: string;
+  content: string;
+  ctime: number;
+  birthtime?: number;
+  mtime: number;
+  size: number;
+};
 
 function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
   return first.dev === second.dev && first.ino === second.ino &&
@@ -213,6 +220,7 @@ class HeadlessVaultReader {
         path: "/" + diskPath,
         content,
         ctime: Math.round(Number(after.ctimeNs) / 1e6),
+        ...(after.birthtimeNs > 0n && { birthtime: Math.round(Number(after.birthtimeNs) / 1e6) }),
         mtime: Math.round(Number(after.mtimeNs) / 1e6),
         size: Number(after.size),
       };

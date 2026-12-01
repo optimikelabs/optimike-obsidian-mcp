@@ -29,10 +29,14 @@ try {
   await writeFile(path.join(scratch, "Elsewhere.md"), "Outside fixture.");
   await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
 
-  const { OBSIDIAN_HEADLESS_DIRECT_READS: _ignore, ...environment } = process.env;
+  const {
+    OBSIDIAN_HEADLESS_DIRECT_READS: _directFlag,
+    OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: _provenanceFlag,
+    ...environment
+  } = process.env;
   const readArgs = { filePath: "Team Note.md" };
   const listArgs = { dirPath: "/", recursionDepth: 0 };
-  async function run(direct, test, mode = "headless-readonly") {
+  async function run(direct, test, mode = "headless-readonly", provenance = false) {
     const client = new Client({ name: "headless-direct-reads-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -55,6 +59,11 @@ try {
           MCP_LOG_LEVEL: "error",
           SEMANTIC_SEARCH_PREWARM: "false",
           ...(direct && { OBSIDIAN_HEADLESS_DIRECT_READS: "true" }),
+          ...(provenance && {
+            OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "true",
+            OPTIMIKE_VAULT_TIMEZONE: "Europe/Paris",
+            TZ: "Europe/Paris",
+          }),
         },
       }));
       return await test(client);
@@ -115,6 +124,8 @@ try {
     assert.deepEqual(read.payload.headlessRead, responseFreshness);
     assert.deepEqual(read.payload.content.frontmatter, { label: "fixture" });
     assert.equal(read.payload.content.stat.size, bytes.length);
+    assert.equal(read.payload.content.stat.ctime, Math.round((await fs.stat(physical)).ctimeMs));
+    assert.equal(read.payload.statProvenance, undefined);
     assert.equal(read.payload.sha256, createHash("sha256").update(bytes).digest("hex"));
 
     const list = await call(client, "obsidian_list_notes", listArgs);
@@ -220,6 +231,66 @@ try {
       assert.equal(unique.payload.content, "Only full match");
     }
   });
+  const obsidian = path.join(vault, ".obsidian");
+  const fdm = path.join(obsidian, "plugins", "frontmatter-date-manager");
+  await mkdir(fdm, { recursive: true });
+  await writeFile(path.join(obsidian, "community-plugins.json"), '["frontmatter-date-manager"]');
+  await writeFile(path.join(fdm, "data.json"), JSON.stringify({
+    headerCreated: "created", enableCreateTime: true, timezone: "Europe/Paris",
+  }));
+  const cases = [
+    {
+      filePath: "Dated.md",
+      content: "---\ncreated: 2023-01-02T03:04\n---\nDated fixture.\n",
+      createdTime: "03:04:00 AM | 01-02-2023",
+      creationSource: { source: "frontmatter", reliability: "recorded", property: "created", precision: "minute" },
+    },
+    {
+      filePath: "Undated.md",
+      content: "Undated fixture.\n",
+      createdTime: "N/A",
+      creationSource: { source: "unavailable", reason: "property_missing_or_invalid" },
+    },
+  ];
+  const modified = new Date("2025-05-05T05:05:05.000Z");
+  for (const { filePath, content } of cases) {
+    await writeFile(path.join(vault, filePath), content);
+    await utimes(path.join(vault, filePath), modified, modified);
+  }
+
+  await run(true, async client => {
+    const actual = [];
+    const expected = [];
+    for (const { filePath, createdTime, creationSource } of cases) {
+      const disk = await fs.stat(path.join(vault, filePath));
+      const hasBirthtime = disk.birthtimeMs > 0;
+      const statProvenance = {
+        source: "filesystem",
+        ctime: {
+          source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+          reliability: "local-only",
+        },
+        createdTime: creationSource,
+        modifiedTime: { source: "filesystem", reliability: "observed" },
+      };
+      for (const format of ["json", "markdown"]) {
+        const { failed, payload } = await call(client, "obsidian_read_note", { filePath, format, includeStat: true });
+        assert.equal(failed, false, JSON.stringify(payload));
+        assert.equal(payload.headlessRead.source, "filesystem-direct");
+        actual.push({
+          filePath, format, statProvenance: payload.statProvenance,
+          createdTime: payload.stats.createdTime, modifiedTime: payload.stats.modifiedTime,
+          ...(format === "json" && { ctime: payload.content.stat.ctime }),
+        });
+        expected.push({
+          filePath, format, statProvenance, createdTime, modifiedTime: "07:05:05 AM | 05-05-2025",
+          ...(format === "json" && { ctime: Math.round(hasBirthtime ? disk.birthtimeMs : disk.ctimeMs) }),
+        });
+      }
+    }
+    assert.deepEqual(actual, expected, "direct reads with statistics retain timestamp provenance");
+  }, "headless-readonly", true);
+
   // Force equal-length edits after the bytes are captured and before the
   // second stat. This exercises the check and retry without timing races.
   process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
