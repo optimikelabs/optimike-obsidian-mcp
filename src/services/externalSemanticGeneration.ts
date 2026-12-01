@@ -188,18 +188,12 @@ export async function readExternalSemanticGeneration(generation: ExternalSemanti
   });
   const { sources, artifacts } = metadataSchema.parse(JSON.parse(manifestText));
   const sourceProofs = sources ? new Map(Object.entries(sources)) : undefined;
-  const checkChecksum = async (file: string, expected: string) => {
+  const checkChecksum = async (file: string, expected: string, kind: "vector" | "source" = "vector") => {
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(file)) hash.update(chunk);
-    if (hash.digest("hex") !== expected) throw new Error("Invalid semantic generation artifact checksum");
+    if (hash.digest("hex") !== expected) throw new Error(`Invalid semantic generation ${kind} checksum`);
   };
-  const verifySources = sourceProofs ? generation.sourceFiles.map(file => {
-    const expected = artifacts?.[file]?.sha256;
-    if (!expected) throw new Error("Missing semantic generation source verification");
-    return checkChecksum(path.join(directory, file), expected);
-  }) : [];
   await Promise.all([
-    ...verifySources,
     checkChecksum(path.join(directory, "smart_sources", fingerprint), vectors.notes.sha256),
     checkChecksum(smartBlockVectorFile(directory, fingerprint), vectors.sections.sha256),
   ]);
@@ -215,6 +209,13 @@ export async function readExternalSemanticGeneration(generation: ExternalSemanti
   });
   if (index?.blocks?.model !== model.model_key || index.blocks.dimensions !== model.dimensions)
     throw new Error("Semantic generation registry does not match its manifest");
+  // Preserve structural refusals before checking the producer source seal.
+  const verifySources = sourceProofs ? generation.sourceFiles.map(file => {
+    const expected = artifacts?.[file]?.sha256;
+    if (!expected) throw new Error("Missing semantic generation source verification");
+    return { file, expected };
+  }) : [];
+  await Promise.all(verifySources.map(({ file, expected }) => checkChecksum(path.join(directory, file), expected, "source")));
   if (sourceProofs && (index.notes.length !== sourceProofs.size ||
       index.notes.some(note => !sourceProofs.has(note.notePath))))
     throw new Error("Semantic generation source proofs do not match note vectors");
