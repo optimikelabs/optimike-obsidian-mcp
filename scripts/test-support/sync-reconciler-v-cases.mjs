@@ -65,7 +65,9 @@ async function basic(id,description,b,a,h,opts={}){
 
 if(process.argv[2]?.startsWith("--crash")){
   const file=path.join(dir,"governed.sqlite");
-  const journal=new ObsidianNoteReplaceJournal(file);
+  // The interrupted-plan sweep is due at every read, so also inside the publication confirmation: it must not open a
+  // nested transaction there (a slower runner made it due there about once in 30 runs).
+  const journal=new ObsidianNoteReplaceJournal(file,{executionSweepIntervalMs:0});
   const phase=process.argv[2];
   const vault=path.join(dir,"vault"); mkdirSync(vault); process.env.OBSIDIAN_VAULT=vault;
   mkdirSync(path.join(vault,".obsidian/plugins/frontmatter-date-manager"),{recursive:true});

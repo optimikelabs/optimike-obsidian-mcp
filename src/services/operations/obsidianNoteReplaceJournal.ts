@@ -1104,9 +1104,12 @@ export class ObsidianNoteReplaceJournal {
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {
     // The receipt and the publication intent move together: a confirmed publication is never left "in flight".
+    // The periodic sweeps open their own transaction: run them first, then read the row without them inside.
+    this.maybeMarkInterruptedPlans();
+    this.maybePurgeTerminalPlans();
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true });
+      this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true }, this.readPlan(operationId));
       this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
       this.db.exec("COMMIT");
     } catch (error) {
@@ -1182,8 +1185,8 @@ export class ObsidianNoteReplaceJournal {
     if (Number(result.changes) !== 1) throw new ObsidianNoteReplaceConcurrencyError();
   }
 
-  private updateFilesystemAttempt(operationId: string, attemptId: string, evidence: Partial<NonNullable<ObsidianNoteReplacePlan["filesystem"]>>): void {
-    const current = this.get(operationId);
+  private updateFilesystemAttempt(operationId: string, attemptId: string, evidence: Partial<NonNullable<ObsidianNoteReplacePlan["filesystem"]>>,
+    current = this.get(operationId)): void {
     if (!current?.filesystem || current.status !== "applying" ||
         current.executionOwner?.attemptId !== attemptId) throw new ObsidianNoteReplaceConcurrencyError();
     const updated = { ...current, filesystem: { ...current.filesystem, ...evidence } };
