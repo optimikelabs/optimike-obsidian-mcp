@@ -943,6 +943,10 @@ export const OperonFilterQuerySchema = z.object({
   limit: z.number().int().positive().max(500).optional().default(100),
 });
 
+export const FilesystemOperonFilterQuerySchema = OperonFilterQuerySchema.extend({
+  forceRefresh: z.boolean().optional().default(false),
+}).strict();
+
 const OperonIdSchema = z.string().regex(/^[a-z0-9]{7}$/u, {
   message: "Operon ids must contain exactly seven lowercase letters or digits.",
 });
@@ -1664,7 +1668,7 @@ export type OperonRecoverMutation = z.infer<typeof OperonRecoverMutationSchema>;
 export type OperonMutationResult = z.infer<typeof OperonMutationResultSchema>;
 
 export interface OperonSnapshotEnvelope {
-  source: "operon-live" | "operon-cache";
+  source: "operon-live" | "operon-cache" | "filesystem";
   stale: boolean;
   snapshotAt: string;
   snapshotAgeMs: number;
@@ -1782,7 +1786,7 @@ function tagSet(task: OperonTask): Set<string> {
 
 export function filterOperonTasks(
   tasks: OperonTask[],
-  query: OperonQuery,
+  query: Omit<OperonQuery, "limit" | "includeProperties" | "forceRefresh">,
 ): OperonTask[] {
   const ids = new Set(query.operonIds ?? []);
   const sources = new Set(query.sources ?? []);
@@ -1921,6 +1925,7 @@ function sortValue(
 export function sortOperonTasks(
   tasks: OperonTask[],
   query: OperonQuery,
+  compareIdentity?: (left: OperonTask, right: OperonTask) => number,
 ): OperonTask[] {
   const rules = query.sort?.length
     ? query.sort
@@ -1939,7 +1944,7 @@ export function sortOperonTasks(
           : String(leftValue).localeCompare(String(rightValue));
       if (compared !== 0) return compared * direction;
     }
-    return left.operonId.localeCompare(right.operonId);
+    return compareIdentity ? compareIdentity(left, right) : left.operonId.localeCompare(right.operonId);
   });
 }
 
@@ -1961,11 +1966,13 @@ export function stripOperonTaskProperties(task: OperonTask): OperonTask {
 export function queryOperonSnapshot(
   snapshot: OperonSnapshotEnvelope,
   queryInput: unknown,
+  compareIdentity?: (left: OperonTask, right: OperonTask) => number,
 ): OperonTaskPage {
   const query = OperonQuerySchema.parse(queryInput);
   const filtered = sortOperonTasks(
     filterOperonTasks(snapshot.tasks, query),
     query,
+    compareIdentity,
   );
   const offset = parseOperonCursor(query.cursor);
   const page = filtered.slice(offset, offset + query.limit);

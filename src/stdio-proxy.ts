@@ -63,6 +63,7 @@ import {
 } from "./mcp-server/tools/externalRootsTools/registration.js";
 import {
   compileToolProfileNames,
+  OPERON_FILESYSTEM_READ_META,
   selectAvailableToolProfileNames,
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
@@ -1250,6 +1251,7 @@ async function filteredBackendTools(
     selectAvailableToolProfileNames({
       profile: toolProfile,
       availableNames: result.tools.map((tool) => tool.name),
+      operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
       planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
       publishingFamilies: configuredHeadlessMarkdownPublications(),
     }),

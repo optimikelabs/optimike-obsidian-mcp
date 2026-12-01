@@ -6,6 +6,44 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
+## Optional filesystem Bases selection
+
+Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
+and a configured vault with the shared cache enabled to use strict disk
+selection for `bases_query`. It reads the Base and inventory directly from
+the vault. The row set follows the native `base:query` handler used by the live
+Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
+The Bases interface can also display attachments.
+Give the exact vault-relative `.base` path and optionally an exact view name.
+An omitted name selects the first view. List and schema reads keep their
+existing behavior.
+
+The disk selector supports table views with path and extension comparisons,
+`file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
+Additional request filters can use the Bridge's JSON property tables on
+supported file values and a restricted subset of YAML frontmatter, including
+simple strings, dates returned as strings, and simple lists.
+Multi-row results require an explicit numeric request sort with no remaining
+ties before pagination. This request sort can override a supported stored
+view sort. Table column widths do not affect selection. Unused formula
+declarations are allowed when evaluation is off. Unsupported expressions,
+formula evaluation, stored view limits and ambiguous identities require Desktop.
+
+The selector checks Obsidian's Excluded files setting in
+`.obsidian/app.json` before and after the query. It applies path prefixes and
+simple slash-delimited expressions. Unreadable settings (including an `app.json`
+with a UTF-8 BOM), unsupported
+expressions and detected alternate config directories require Desktop.
+MCP path exclusions cause a refusal if a candidate can still be selected.
+A change detected during the read is transient. Retry the query after the
+vault settles.
+
+Successful responses report `source: filesystem-selection`,
+`freshness: local-disk`, `upstreamSync: unknown`, `warnings` and a
+`baseSnapshot` bound to the local vault. This is a checked local
+disk observation and upstream Sync freshness remains unknown. The setting is
+off by default and has no effect in the other runtime modes.
+
 ## Optional filesystem links
 
 Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
@@ -140,6 +178,35 @@ and path normalization collisions. Live and hybrid ignore this setting.
 - When a Sync receipt is configured, the response ages the receipt sampled
   **before** the read. `syncRunning: true` marks an observed running pull.
   A recent pull is upstream evidence independent of the cache checkpoint.
+
+### Operon reads from the local vault
+
+Set `OBSIDIAN_HEADLESS_OPERON_READS=true` in a `headless-*` mode with the
+shared cache enabled and `OBSIDIAN_CACHE_SOURCE=filesystem`. The `tasks`,
+`full` and `operational` profiles can read Operon status, configuration,
+tasks, validation, supported saved filters and stored or derived relationships.
+Responses identify the filesystem source and report cache freshness and
+incompleteness. The synchronized copy may lag behind Desktop. Operon settings
+and mappings come from the copy's plugin data. Missing settings are reported
+as degraded coverage, and queries that require those settings are refused.
+
+Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
+runtime-only expressions. Project-tree conditions can match tasks and their
+descendants across a complete vault inventory. A project-tree condition with
+an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
+can differ from Desktop's order within a tied group. The API returns flat task
+pages. Group and subgroup settings apply in the Operon UI. Stored appointments
+use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.
+The response identifies the fallback zone used for other reads. A malformed
+appointment stays visible as stored and filters depending on it are refused.
+Queries that depend on task-file dates derived from the synchronized copy are
+refused. Duplicate task IDs require the Desktop Bridge for task listings and
+saved filters. Text search can be refused if its scope includes a file task
+with a filesystem-derived date. Path and source filters narrow that scope.
+Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
+disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
+Native ranking, inferred relationships, active timers and Operon writes
+require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
 
 ## Environment
 
@@ -329,6 +396,42 @@ setting.
   the scan and preserves completed reads for an immediate retry. A worker that
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
+
+### Optional hybrid ranking
+
+Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
+opt-in in `headless-readonly`. It applies to ranked requests. Configure
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
+query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
+using reciprocal rank fusion, then paginates at most 100 results. On hybrid
+responses, `totalFilesFound` counts the fused results and `hybridSearch.lexicalTotal`
+counts all lexical matches in scope. `hybridSearch.lexicalTruncated` indicates that
+at least one lexical match is outside the fused results. A semantic-only
+hit has zero lexical matches. `hybridSearch` reports the generation used, or
+reports lexical fallback and its reason. A still-loading generation or encoder
+ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
+which may be cached as described by `headlessRead`. A generation change during
+the request discards its semantic results. A separate worker keeps one validated
+generation for up to 60 seconds of hybrid inactivity. Index loading runs
+alongside the lexical scan. If the index is still loading when the scan
+finishes, search returns lexical results with `slow` or the last known failure.
+The readiness check and query encoder have up to 150 ms of additional grace.
+The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
+and 60,000 vector rows (up to 4,096 dimensions).
+A generation that fails validation is refused until its identity changes. A
+failed or stalled worker or encoder reports `unavailable` with its reason and
+backs off for 30 seconds before another hybrid request can retry. The worker
+has 30 seconds for index preparation and 10 seconds for encoding and scoring.
+A timed-out worker is terminated even while requests continue.
+
+`hybridSearch.freshness` reports `sha256` for producer byte digests matched to
+the search observation. Older generations and vectors imported using the 32-bit
+Smart Connections hash report `approximate`, with `partial` status and a reason.
+SHA-256 mismatches exclude those vectors. `partial` also reports incomplete
+coverage or missing verified sections. `headlessRead` describes how recently
+the Markdown observation was made.
 
 ## Validation
 

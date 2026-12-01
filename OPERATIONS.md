@@ -185,7 +185,7 @@ The final server can expose different capabilities depending on which Obsidian p
 
 - Optimike Operon Bridge (bundled)
 
-  - required for the Operon tools; see [Operon MCP Contract](docs/operon-mcp-contract.md)
+  - required for live Operon operations; see [Operon MCP Contract](docs/operon-mcp-contract.md). A separate [local read opt-in](docs/headless-server-profile.md#operon-reads-from-the-local-vault) is available in headless mode.
 
 - Local Bases fallback
 

@@ -1,0 +1,436 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "snapshot-parity",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/and.base",
+    "Bases/body-tag.base",
+    "Bases/date.base",
+    "Bases/empty.base",
+    "Bases/folder.base",
+    "Bases/formula-case.base",
+    "Bases/formula-column.base",
+    "Bases/formula.base",
+    "Bases/front-tag.base",
+    "Bases/limit.base",
+    "Bases/link.base",
+    "Bases/list.base",
+    "Bases/missing.base",
+    "Bases/native-sort.base",
+    "Bases/not.base",
+    "Bases/null-vs-missing.base",
+    "Bases/number.base",
+    "Bases/or.base",
+    "Bases/other-view.base",
+    "Bases/single-projection.base",
+    "Bases/sort-numeric.base",
+    "Bases/sort-ties.base",
+    "Bases/sorted-limit.base",
+    "Data/Alpha.md",
+    "Data/Asset.txt",
+    "Data/Beta.md",
+    "Data/Gamma.md",
+    "Data/Target.md",
+    "Data2/Neighbor.md",
+    "ParityJudgeProbe.md",
+    "ParityJudgeReady.md",
+    "Typed/Properties.md"
+  ],
+  "notes": {
+    "Data/Alpha.md": {
+      "contentSha256": "5a69513a406a8cded78a98408564d10c6cb3c8ef577f2c1d7b546cb0783d0b9b",
+      "frontmatter": {
+        "score": 10,
+        "label": "open",
+        "active": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "Data/Beta.md": {
+      "contentSha256": "524d923436eadd1e1521df24097757c0f9bd8f7265b1181ce3a2740ab13b8aa7",
+      "frontmatter": {
+        "score": 2,
+        "label": "",
+        "active": false
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "Data/Gamma.md": {
+      "contentSha256": "fcf6a289ded939c08537dba9e828075724a2c827a59f21c6deac29d55e4c0446",
+      "frontmatter": {
+        "score": 2,
+        "active": true
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "Data/Target.md": {
+      "contentSha256": "07a3c75513ccce94c2a6bf88be3af124eea021c299f45bbde8c457efee90dc35",
+      "frontmatter": {
+        "score": 30
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "Data2/Neighbor.md": {
+      "contentSha256": "2cea1a8527e13afcd1d9b16ef6a17053ec409a6f6e49ffaad64876781e4dd6f6",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "ParityJudgeProbe.md": {
+      "contentSha256": "8a37cb997e01d23e5561bdbbb68ecca272593db46487a6798c5b0a9c21f5301f",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 20,
+              "offset": 20
+            }
+          },
+          "link": "ParityJudgeReady",
+          "original": "[[ParityJudgeReady]]",
+          "displayText": "ParityJudgeReady"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "ParityJudgeReady.md": 1
+      },
+      "unresolved": {},
+      "tasks": []
+    },
+    "ParityJudgeReady.md": {
+      "contentSha256": "e0bea46e7eefaad71dc475ae40fe3ae4e4418635f7ab29112c50c758e7d12d68",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {},
+      "tasks": []
+    },
+    "Typed/Properties.md": {
+      "contentSha256": "94e9b8485c8a893a7e7582d6ec569a8424748cf95c5803fcdcb764017f422552",
+      "frontmatter": {
+        "when": "2026-02-03",
+        "items": [
+          "red",
+          "blue"
+        ],
+        "related": "[[Target]]",
+        "score": 8,
+        "tags": [
+          "front/tag"
+        ]
+      },
+      "tags": [
+        "body/tag",
+        "front/tag"
+      ],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [
+        {
+          "key": "related",
+          "link": "Target",
+          "original": "[[Target]]",
+          "displayText": "Target"
+        }
+      ],
+      "resolved": {
+        "Data/Target.md": 1
+      },
+      "unresolved": {},
+      "tasks": []
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/and.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/or.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Beta.md",
+        "Data/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/not.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/number.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/date.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/list.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/missing.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/empty.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Beta.md"
+      ]
+    },
+    {
+      "path": "Bases/link.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/formula.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/formula-column.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md"
+      ]
+    },
+    {
+      "path": "Bases/formula-case.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Bases/and.base",
+        "Bases/body-tag.base",
+        "Bases/date.base",
+        "Bases/empty.base",
+        "Bases/folder.base",
+        "Bases/formula-case.base",
+        "Bases/formula-column.base",
+        "Bases/formula.base",
+        "Bases/front-tag.base",
+        "Bases/limit.base",
+        "Bases/link.base",
+        "Bases/list.base",
+        "Bases/missing.base",
+        "Bases/native-sort.base",
+        "Bases/not.base",
+        "Bases/null-vs-missing.base",
+        "Bases/number.base",
+        "Bases/or.base",
+        "Bases/other-view.base",
+        "Bases/single-projection.base",
+        "Bases/sort-numeric.base",
+        "Bases/sort-ties.base",
+        "Bases/sorted-limit.base",
+        "Data/Alpha.md",
+        "Data/Asset.txt",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md",
+        "Data2/Neighbor.md",
+        "ParityJudgeProbe.md",
+        "ParityJudgeReady.md",
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/sort-numeric.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/sort-ties.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/native-sort.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/limit.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md"
+      ]
+    },
+    {
+      "path": "Bases/sorted-limit.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Beta.md",
+        "Data/Gamma.md"
+      ]
+    },
+    {
+      "path": "Bases/folder.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Asset.txt",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/front-tag.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/body-tag.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Typed/Properties.md"
+      ]
+    },
+    {
+      "path": "Bases/single-projection.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md"
+      ]
+    },
+    {
+      "path": "Bases/null-vs-missing.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Alpha.md",
+        "Data/Beta.md",
+        "Data/Gamma.md",
+        "Data/Target.md"
+      ]
+    },
+    {
+      "path": "Bases/other-view.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Data/Gamma.md"
+      ]
+    }
+  ],
+  "corpusDigest": "65835b31a92c05ddc0d073a840a5d050478552ff9a2c535b4da52e1964ba9dde",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

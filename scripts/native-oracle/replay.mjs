@@ -134,13 +134,7 @@ function projectLinks(result) {
   };
 }
 
-async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
-  const diskNotes = Object.keys(files).filter(markdown);
-  const entry = (path) => pathToFileURL(join(dist, path)).href;
-  const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
-  const { LocalBasesService } = await import(entry("services/localBasesService.js"));
-  const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
-
+export async function loadReplaySelector(dist, adapterFile, selectorDist) {
   // An adapter receives only synthetic YAML and candidate paths, never oracle rows.
   const selectorPath = join(selectorDist || dist, "services/headlessBaseRowFilter.js");
   let select;
@@ -160,6 +154,17 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
       }
     };
   }
+  return select;
+}
+
+async function collect(dist, work, adapterFile, selectorDist, { bases, files }) {
+  const diskNotes = Object.keys(files).filter(markdown);
+  const entry = (path) => pathToFileURL(join(dist, path)).href;
+  const { VaultCacheService } = await import(entry("services/obsidianRestAPI/vaultCache/service.js"));
+  const { LocalBasesService } = await import(entry("services/localBasesService.js"));
+  const { processObsidianReadNote } = await import(entry("mcp-server/tools/obsidianReadNoteTool/logic.js"));
+
+  const select = await loadReplaySelector(dist, adapterFile, selectorDist);
 
   const cache = new VaultCacheService();
   try {

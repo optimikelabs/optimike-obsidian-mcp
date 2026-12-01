@@ -57,6 +57,10 @@ const TASK_GROUPS = [
   "validation",
 ] as const satisfies readonly ToolGroupId[];
 
+export const OPERON_FILESYSTEM_READ_META = "optimike.net/operon-filesystem-read";
+
+const OPERON_FILESYSTEM_READ_TOOLS = new Set(["operon_query_saved_filter", "operon_get_relationships"]);
+
 const OPERON_LIVE_ONLY_READ_TOOLS = new Set([
   "operon_query_saved_filter",
   "operon_get_diagnostics",
@@ -125,6 +129,7 @@ export interface CompileToolProfileInput {
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   availableStaticRequirements?: readonly ToolStaticRequirement[];
+  operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
 }
@@ -201,19 +206,21 @@ function operonLiveForRegistrationMode(
 function modernRuntimeAvailable(
   entry: ToolSurfaceEntry,
   operonLive: boolean,
+  operonFilesystemReads: boolean,
 ): boolean {
   if (entry.group === "tasks.operon.write") return operonLive;
   if (
     entry.group === "tasks.operon.read" &&
     OPERON_LIVE_ONLY_READ_TOOLS.has(entry.name)
   ) {
-    return operonLive;
+    return operonLive || (operonFilesystemReads && OPERON_FILESYSTEM_READ_TOOLS.has(entry.name));
   }
   return true;
 }
 
 interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
+  operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
 }
@@ -229,7 +236,7 @@ function finalizeProfileEntries(
   let selected =
     definition.id === "full" || definition.id === "operational"
       ? entries
-      : entries.filter((entry) => modernRuntimeAvailable(entry, operonLive));
+      : entries.filter((entry) => modernRuntimeAvailable(entry, operonLive, options.operonFilesystemReads === true));
 
   // A concrete McpServer registers tools one at a time. During that transient
   // construction phase a governed family is necessarily incomplete. Keep the
@@ -256,6 +263,7 @@ export function compileToolProfile({
   profile,
   registrationMode,
   availableStaticRequirements,
+  operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
 }: CompileToolProfileInput): readonly ToolSurfaceEntry[] {
@@ -272,7 +280,11 @@ export function compileToolProfile({
     definition,
     entries,
     operonLiveForRegistrationMode(registrationMode),
-    { planningOnlyFamilies: headless ? planningOnlyFamilies : [], publishingFamilies: headless ? publishingFamilies : [] },
+    {
+      operonFilesystemReads,
+      planningOnlyFamilies: headless ? planningOnlyFamilies : [],
+      publishingFamilies: headless ? publishingFamilies : [],
+    },
   );
 }
 
@@ -285,6 +297,7 @@ export function compileToolProfileNames(
 export interface SelectAvailableToolProfileInput {
   profile: ToolProfileId;
   availableNames: readonly string[];
+  operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
 }
@@ -307,6 +320,7 @@ export interface SelectAvailableToolProfileInput {
 export function selectAvailableToolProfileNames({
   profile,
   availableNames,
+  operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
 }: SelectAvailableToolProfileInput): readonly string[] {
@@ -325,6 +339,7 @@ export function selectAvailableToolProfileNames({
 
   return finalizeProfileEntries(definition, entries, operonLive, {
     tolerateIncompleteRegistration: true,
+    operonFilesystemReads,
     planningOnlyFamilies,
     publishingFamilies,
   }).map((entry) => entry.name);

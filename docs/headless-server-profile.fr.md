@@ -8,6 +8,46 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
+## Sélection Bases sur disque en option
+
+Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
+`OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
+partagé activé pour que `bases_query` sélectionne directement sur disque.
+Le fichier Base et son inventaire sont relus dans le coffre. La sélection suit
+le gestionnaire natif `base:query` utilisé par le Bridge Bases en mode live.
+Seuls les fichiers Markdown, y compris les extensions `.MD` en majuscules,
+peuvent figurer dans les résultats. L’interface Bases peut aussi afficher des
+pièces jointes. Donner le chemin relatif exact du
+fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
+première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
+
+Le sélecteur accepte les vues de type table avec comparaisons de chemin et
+d’extension, `file.inFolder()` et groupes imbriqués `and`, `or` et `not`
+à un seul opérande. Les filtres de requête peuvent utiliser les tables de
+propriétés JSON du Bridge sur les champs de fichier et sur certaines valeurs
+YAML, dont les chaînes simples, les dates rendues en chaînes et les listes
+simples. Plusieurs lignes exigent un tri numérique explicite sans égalité
+restante avant la pagination. Ce tri peut remplacer un tri de vue pris en
+charge. La largeur des colonnes ne change pas la sélection. Les formules
+déclarées et inutilisées sont admises si leur évaluation est désactivée.
+Les expressions hors périmètre, l’évaluation de formules, les limites de
+vue et les identités ambiguës exigent Desktop.
+
+Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
+`.obsidian/app.json` avant et après la requête. Il applique les préfixes de
+chemin et les expressions simples entre barres obliques. Un réglage illisible
+(y compris un `app.json` avec un BOM UTF-8),
+une expression hors périmètre ou un dossier de configuration alternatif
+détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
+peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+est transitoire. Relancer la requête quand le coffre est stable.
+
+Une réponse acceptée indique `source: filesystem-selection`,
+`freshness: local-disk`, `upstreamSync: unknown`, `warnings` et un
+`baseSnapshot` lié au coffre local. La réponse reflète une
+observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
+Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
+
 ## Liens filesystem facultatifs
 
 Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`
@@ -151,6 +191,42 @@ Les modes live et hybrid ignorent ce réglage.
 - Si un reçu Sync est configuré, la réponse calcule l’âge du reçu échantillonné
   **avant** la lecture. `syncRunning: true` indique un pull observé en cours.
   Un pull récent renseigne sur Sync indépendamment du dernier scan du cache.
+
+### Lecture Operon depuis le coffre local
+
+Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
+le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
+`tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
+tâches, la validation, les filtres enregistrés pris en charge et les relations
+stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
+sur Desktop. Les réglages et correspondances de champs proviennent des données
+du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
+comme partielle et les requêtes qui en dépendent sont refusées.
+
+L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
+et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
+d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
+complet du coffre. Si la requête précise un chemin, cette condition exige le
+Bridge Desktop. Les ex æquo
+sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
+différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
+réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous
+stockés utilisent l’heure locale.
+Les filtres relatifs exigent un `OPERON_TIMEZONE` explicite. La réponse indique le
+fuseau de repli pour les autres lectures. Un rendez-vous mal formé reste
+visible tel qu’il est stocké. Les filtres qui en dépendent sont refusés,
+ainsi que les requêtes qui dépendent des dates de tâches-fichiers issues
+de la copie synchronisée.
+La recherche texte peut être refusée si son périmètre contient une tâche-fichier
+dont une date vient du système de fichiers. Les filtres de chemin ou de source
+limitent ce périmètre. Les listes et les filtres enregistrés passent par le
+Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
+changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
+y compris pour un filtre enregistré.
+Le classement natif, les relations inférées, les minuteurs et les écritures
+Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
 
 ## Environnement
 
@@ -357,6 +433,46 @@ option.
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
   il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
   son cache.
+
+### Classement hybride facultatif
+
+Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur
+disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
+`ranked`. Configurer `SMART_ENV_GENERATION_POINTER`,
+`SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
+[producteur d’index sémantique](semantic-index-producer.fr.md).
+
+Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
+vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
+résultats. En mode hybride, `totalFilesFound` compte les résultats fusionnés et
+`hybridSearch.lexicalTotal` compte toutes les notes qui correspondent en lexical
+dans la portée. `hybridSearch.lexicalTruncated` indique qu’au moins une de ces
+notes manque dans les résultats fusionnés. Un résultat purement sémantique compte zéro
+occurrence lexicale. `hybridSearch` indique la génération utilisée ou le
+motif du repli lexical. Un index ou un encodeur en chargement indique `slow`.
+Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
+du cache selon `headlessRead`. Si la génération change pendant la requête,
+ses résultats sémantiques sont écartés. Un worker séparé conserve une génération
+validée jusqu’à 60 secondes d’inactivité hybride. Le chargement de l’index
+s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
+du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
+motif d’échec connu. La vérification
+de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
+plus 160 Mio de vecteurs, 48 Mio de métadonnées et 60 000 lignes de vecteurs
+(jusqu’à 4 096 dimensions). Une génération invalide reste refusée jusqu’à ce que
+son identité change. Un worker ou un encodeur en panne indique `unavailable`
+avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
+puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
+10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
+dépassement, même si les requêtes continuent.
+
+`hybridSearch.freshness` indique `sha256` quand l’empreinte des octets publiée
+par le producteur correspond au texte observé. Les anciennes générations et les
+vecteurs importés sur la base de l’empreinte 32 bits de Smart Connections
+donnent `approximate`, avec le statut `partial` et un motif. Les vecteurs dont
+le SHA-256 diffère sont écartés. Le statut `partial` signale aussi une
+couverture incomplète ou l’absence de sections vérifiées. `headlessRead`
+indique quand le texte Markdown a été observé.
 
 ## Validation
 

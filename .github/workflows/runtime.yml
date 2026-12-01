@@ -87,7 +87,11 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-direct-read.mjs
       - if: env.RUN_SUITE == 'true'
+        run: node --test scripts/test-headless-bases-selection.mjs
+      - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-read-provenance.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-operon-headless.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-governed-frontmatter-model.mjs
       - if: env.RUN_SUITE == 'true'
@@ -95,7 +99,7 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
-        run: node --test scripts/test-headless-lexical-search.mjs
+        run: node --test scripts/test-headless-lexical-search.mjs scripts/test-headless-hybrid-search.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-admission.mjs
       - if: env.RUN_SUITE == 'true'

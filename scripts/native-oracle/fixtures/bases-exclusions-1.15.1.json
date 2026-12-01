@@ -1,0 +1,343 @@
+{
+  "obsidianVersion": "1.15.1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": {
+    "C/ign-only/ignored/x.md": "---\nscore: 1\n---\n",
+    "B/ign-only.base": "filters: 'file.inFolder(\"C/ign-only\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-sorted/ignored/x.md": "---\nscore: 1\n---\n",
+    "C/ign-sorted/kept.md": "---\nscore: 2\n---\n",
+    "B/ign-sorted.base": "filters: 'file.inFolder(\"C/ign-sorted\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-file/x.md": "---\nscore: 1\n---\n",
+    "B/ign-file.base": "filters: 'file.inFolder(\"C/ign-file\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-regex/secret-a.md": "---\nscore: 1\n---\n",
+    "C/ign-regex/open.md": "---\nscore: 2\n---\n",
+    "B/ign-regex.base": "filters: 'file.inFolder(\"C/ign-regex\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "B/ign-path-literal.base": "filters: 'file.path == \"C/ign-only/ignored/x.md\"'\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-not-excluded-sibling/ignoredish.md": "---\nscore: 5\n---\n",
+    "B/ign-not-excluded-sibling.base": "filters: 'file.inFolder(\"C/ign-not-excluded-sibling\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-ext/a.pdf": "%PDF-1.4\n",
+    "C/ign-ext/b.md": "---\nscore: 1\n---\n",
+    "B/ign-ext.base": "filters: 'file.inFolder(\"C/ign-ext\")'\nproperties:\n  \"file.ext\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/ign-count/ignored/x.md": "x",
+    "C/ign-count/ignored/y.md": "y",
+    "C/ign-count/kept.md": "k",
+    "B/ign-count.base": "filters: 'file.inFolder(\"C/ign-count\")'\nviews:\n  - type: table\n    name: Rows\n",
+    "C/plain-bom-date-list/a.md": "﻿---\nscore: 2\nlabel: plain words\nwhen: 2026-02-03\nitems:\n  - red\n  - \"[[Blue]]\"\n---\n",
+    "B/plain-bom-date-list.base": "filters: 'file.inFolder(\"C/plain-bom-date-list\")'\nproperties:\n  \"note.score\": {}\n  \"note.label\": {}\n  \"note.when\": {}\n  \"note.items\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/non-candidate-log/a.md": "﻿---\nscore: 2\nlabel: plain words\nwhen: 2026-02-03\nitems:\n  - red\n  - \"[[Blue]]\"\n---\n",
+    "C/non-candidate-log/ignored.log": "log",
+    "B/non-candidate-log.base": "filters: 'file.inFolder(\"C/non-candidate-log\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n",
+    "C/column-width-view-sort/a.md": "﻿---\nscore: 2\nlabel: plain words\nwhen: 2026-02-03\nitems:\n  - red\n  - \"[[Blue]]\"\n---\n",
+    "C/column-width-view-sort/b.md": "---\nscore: 1\n---\n",
+    "B/column-width-view-sort.base": "filters: 'file.inFolder(\"C/column-width-view-sort\")'\nproperties:\n  \"note.score\": {}\nviews:\n  - type: table\n    name: Rows\n    columnSize: {\"file.name\":240}\n    sort: [{\"property\":\"note.score\",\"direction\":\"ASC\"}]\n",
+    "C/unused-formula/a.md": "﻿---\nscore: 2\nlabel: plain words\nwhen: 2026-02-03\nitems:\n  - red\n  - \"[[Blue]]\"\n---\n",
+    "C/unused-formula/b.md": "---\nscore: 1\n---\n",
+    "B/unused-formula.base": "filters: 'file.inFolder(\"C/unused-formula\")'\nproperties:\n  \"note.score\": {}\nformulas:\n  double: note.score * 2\nviews:\n  - type: table\n    name: Rows\n",
+    ".obsidian/app.json": "{\"userIgnoreFilters\":[\"C/ign-only/ignored/\",\"C/ign-sorted/ignored/\",\"C/ign-file/x.md\",\"/secret-/\",\"C/ign-ext/a.pdf\",\"C/ign-count/ignored/\"]}"
+  },
+  "probes": [
+    {
+      "path": "B/ign-only.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50
+      },
+      "expected": {
+        "total": 0,
+        "page": 1,
+        "evaluate": true,
+        "rows": []
+      }
+    },
+    {
+      "path": "B/ign-sorted.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "sort": [
+          {
+            "prop": "note.score",
+            "dir": "asc"
+          }
+        ]
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/ign-sorted/kept.md",
+              "name": "kept"
+            },
+            "props": {
+              "note.score": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/ign-file.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50
+      },
+      "expected": {
+        "total": 0,
+        "page": 1,
+        "evaluate": true,
+        "rows": []
+      }
+    },
+    {
+      "path": "B/ign-regex.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "sort": [
+          {
+            "prop": "note.score",
+            "dir": "asc"
+          }
+        ]
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/ign-regex/open.md",
+              "name": "open"
+            },
+            "props": {
+              "note.score": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/ign-path-literal.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50
+      },
+      "expected": {
+        "total": 0,
+        "page": 1,
+        "evaluate": true,
+        "rows": []
+      }
+    },
+    {
+      "path": "B/ign-not-excluded-sibling.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/ign-not-excluded-sibling/ignoredish.md",
+              "name": "ignoredish"
+            },
+            "props": {
+              "note.score": 5
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/ign-ext.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "filter": {
+          "file.ext": "pdf"
+        }
+      },
+      "expected": {
+        "total": 0,
+        "page": 1,
+        "evaluate": true,
+        "rows": []
+      }
+    },
+    {
+      "path": "B/ign-count.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "filter": {
+          "file.name": "kept"
+        }
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/ign-count/kept.md",
+              "name": "kept"
+            },
+            "props": {}
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/plain-bom-date-list.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/plain-bom-date-list/a.md",
+              "name": "a"
+            },
+            "props": {
+              "note.score": 2,
+              "note.label": "plain words",
+              "note.when": "2026-02-03",
+              "note.items": [
+                "red",
+                "[[Blue]]"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/non-candidate-log.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "filter": {
+          "file.ext": "md"
+        }
+      },
+      "expected": {
+        "total": 1,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/non-candidate-log/a.md",
+              "name": "a"
+            },
+            "props": {
+              "note.score": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/column-width-view-sort.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": true,
+        "limit": 50,
+        "sort": [
+          {
+            "prop": "note.score",
+            "dir": "desc"
+          }
+        ]
+      },
+      "expected": {
+        "total": 2,
+        "page": 1,
+        "evaluate": true,
+        "rows": [
+          {
+            "file": {
+              "path": "C/column-width-view-sort/a.md",
+              "name": "a"
+            },
+            "props": {
+              "note.score": 2
+            }
+          },
+          {
+            "file": {
+              "path": "C/column-width-view-sort/b.md",
+              "name": "b"
+            },
+            "props": {
+              "note.score": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "B/unused-formula.base",
+      "view": "Rows",
+      "request": {
+        "evaluate": false,
+        "limit": 50,
+        "sort": [
+          {
+            "prop": "note.score",
+            "dir": "asc"
+          }
+        ]
+      },
+      "expected": {
+        "total": 2,
+        "page": 1,
+        "evaluate": false,
+        "rows": [
+          {
+            "file": {
+              "path": "C/unused-formula/b.md",
+              "name": "b"
+            },
+            "props": {
+              "note.score": 1
+            }
+          },
+          {
+            "file": {
+              "path": "C/unused-formula/a.md",
+              "name": "a"
+            },
+            "props": {
+              "note.score": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
