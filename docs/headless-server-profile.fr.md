@@ -251,9 +251,13 @@ option.
   symboliques. `headlessRead.source` indique l’origine filesystem. Si
   l’orthographe physique diffère du chemin normalisé, `diskPath` indique
   le chemin relatif sur disque. À chaque appel, la recherche vérifie sur disque
-  l’inventaire et les versions des fichiers. Le worker réutilise le texte et les
-  termes indexés si l’identité, la taille et les horodatages du fichier
-  concordent. Un changement détecté pendant la recherche renvoie
+  l’inventaire et les versions des fichiers. Une version identique peut
+  réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
+  modification ou de changement était à moins de deux secondes de la lecture,
+  le fichier est relu et son contenu est comparé. Un outil qui conserve la
+  taille et les deux dates d’une version plus ancienne peut laisser son ancien
+  texte en cache jusqu’à la prochaine relecture. Si une nouvelle vérification
+  échoue après un changement, la recherche renvoie
   `headless_search_snapshot_changed`. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
@@ -261,10 +265,17 @@ option.
   visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
   contient jusqu’à 500 résultats et les extraits détaillés sont limités à
   262 144 caractères. La recherche expire au bout de 30 secondes et
-  l’évaluation des regex a son propre délai d’une seconde. Deux recherches
-  peuvent tourner en parallèle, chacune avec son worker et son cache en
-  mémoire. Les demandes excédentaires reçoivent `headless_search_busy`.
-  Une annulation MCP ou une déconnexion HTTP arrête le worker concerné.
+  l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
+  contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
+  seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
+  jusqu’à 128 Mio de Markdown (taille sur disque) et 16 Mio estimés d’index
+  réutilisables pour la recherche classée. Les recherches en cours et les
+  regex utilisent aussi de la mémoire de travail. Les demandes excédentaires
+  reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
+  déconnexion HTTP arrête la recherche et conserve les lectures terminées
+  pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
+  il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
+  son cache.
 
 ## Validation
 

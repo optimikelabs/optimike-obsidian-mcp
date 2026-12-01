@@ -60,3 +60,15 @@ export function queryPlan(params: ObsidianGlobalSearchInput) {
   }
   return { pattern, flags };
 }
+
+export enum SearchStop {
+  Running,
+  Cancelled,
+  Timeout,
+}
+
+export function searchStopError(reason: SearchStop) {
+  return reason === SearchStop.Cancelled
+    ? headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "cancelled")
+    : headlessSearchError(BaseErrorCode.TIMEOUT, "scan_timeout");
+}

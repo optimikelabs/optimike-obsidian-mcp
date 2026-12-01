@@ -128,6 +128,7 @@ export function rankLexical<T extends { path: string }>(
   documents: T[],
   indexes: LexicalIndex[],
   query: Set<string>,
+  checkStop?: () => void,
 ): LexicalHit<T>[] {
   const count = documents.length;
   if (!count) return [];
@@ -137,6 +138,7 @@ export function rankLexical<T extends { path: string }>(
   const matchCounts = new Uint32Array(count);
   const frequencies = new Float64Array(count);
   for (const term of query) {
+    checkStop?.();
     const touched: number[] = [];
     for (const [id, index] of indexes.entries()) {
       for (const [field, { length, frequencies: terms }] of index.entries()) {

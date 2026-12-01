@@ -234,18 +234,27 @@ setting.
   `headlessRead.source` identifies the local filesystem. Where the physical
   spelling differs from the normalized result path, `diskPath` carries the
   vault-relative filesystem spelling. Each call checks inventory and file
-  versions against disk. The worker reuses text and ranked terms for files of
-  the same identity, size and timestamps. A detected change during the search
-  returns `headless_search_snapshot_changed`. Notes are observed individually
+  versions against disk. A matching version can reuse text for at most 60
+  seconds from the read. Files whose modification or change time was within two
+  seconds of the read are re-read and compared by content. A writer that
+  preserves an older version's size and both timestamps can still leave cached
+  text visible until the next re-read. A detected change during the search
+  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
 - The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
   per scope and 16 MiB per note. The page limit is 500 results and detailed
   snippets are capped at 256 Ki characters. A search has a 30-second deadline
-  and regex evaluation has a separate one-second budget. Two searches can run
-  concurrently, each with a worker and an in-memory cache. Excess requests
-  receive `headless_search_busy`. MCP cancellation or an HTTP disconnect stops
-  the affected worker.
+  and regex evaluation has a separate one-second budget across batches of up
+  to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
+  concurrently. Each worker caches up to 128 MiB of Markdown file bytes plus
+  a 16 MiB estimated budget for reusable ranked indexes. Active scans and
+  regex evaluation also need working memory. Excess requests receive
+  `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
+  the scan and preserves completed reads for an immediate retry. A worker that
+  fails to stop within 1.5 seconds is terminated. Idle workers release their
+  caches after 10 seconds.
 
 ## Validation
 

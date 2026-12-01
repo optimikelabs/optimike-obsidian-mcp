@@ -1,6 +1,8 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync, watch } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -54,6 +56,10 @@ before(async () => {
       return reply({ content: "sourceword from simulated Desktop", frontmatter: {}, path: "Desktop.md",
         stat: { ctime: 1735689600000, mtime: 1735689600000, size: 33 }, tags: [] });
     }
+    if (request.url === "/search-worker-exited") {
+      rest.emit("search-worker-exited");
+      return reply({});
+    }
     response.writeHead(404).end();
   });
   rest.listen(0, "127.0.0.1");
@@ -66,7 +72,7 @@ after(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
 
-async function withClient(run, { mode = "headless-readonly", enabled = true, preload, env = {} } = {}) {
+async function withClient(run, { mode = "headless-readonly", enabled = true, preload, env = {}, vaultPath = vault } = {}) {
   const client = new Client({ name: "headless-search-fixture", version: "1" });
   const usingRest = mode === "live" || mode === "hybrid";
   const { OBSIDIAN_HEADLESS_SEARCH: _search, OBSIDIAN_HEADLESS_DIRECT_READS: _reader, ...environment } = process.env;
@@ -78,7 +84,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, pre
         ...environment,
         ...env,
         OBSIDIAN_RUNTIME_MODE: mode,
-        OBSIDIAN_VAULT: vault,
+        OBSIDIAN_VAULT: vaultPath,
         OBSIDIAN_API_KEY: usingRest ? "fixture" : "",
         OBSIDIAN_BASE_URL: usingRest ? restUrl : "http://127.0.0.1:1",
         OBSIDIAN_ENABLE_CACHE: usingRest ? "true" : "false",
@@ -315,6 +321,17 @@ test("ambiguous note names and unreadable notes identify the failure without a p
   });
 });
 
+async function preloadScript(name, code) {
+  const file = path.join(scratch, name + ".mjs");
+  await writeFile(file, code);
+  return file;
+}
+
+const stableClock = `
+  const now = Date.now;
+  Date.now = () => now() + 10_000;
+`;
+
 test("warm ranked and exact search observe edits, replacements and new names", () => withScope("Changes", async directory => {
   const file = path.join(directory, "Version.md");
   const fixedTime = new Date("2025-01-01");
@@ -323,6 +340,10 @@ test("warm ranked and exact search observe edits, replacements and new names", (
     await utimes(target, fixedTime, fixedTime);
   };
   await update(file, "before");
+  const preload = await preloadScript("stable-clock", `
+    import { isMainThread } from "node:worker_threads";
+    if (!isMainThread) { ${stableClock} }
+  `);
   await withClient(async client => {
     const args = { query: "before", searchInPath: "Changes" };
     assert.equal((await good(client, { ...args, mode: "ranked" })).totalFilesFound, 1);
@@ -337,7 +358,7 @@ test("warm ranked and exact search observe edits, replacements and new names", (
     assert.deepEqual((await good(client, { ...args, query: "latest", mode: "ranked" })).results.map(hit => hit.path),
       ["Changes/Renamed.md"]);
     assert.equal((await good(client, { ...args, query: "middle" })).totalFilesFound, 0);
-  });
+  }, { preload });
 }));
 
 test("a change after reading aborts the result instead of returning stale text", () =>
@@ -350,6 +371,7 @@ test("a change after reading aborts the result instead of returning stale text",
       'import { syncBuiltinESMExports } from "node:module";',
       'import { isMainThread } from "node:worker_threads";',
       'if (!isMainThread) {',
+      stableClock,
       '  const original = fs.lstatSync;',
       '  let observations = 0;',
       '  fs.lstatSync = (entry, options) => {',
@@ -368,51 +390,293 @@ test("a change after reading aborts the result instead of returning stale text",
     }, { preload, env: { SEARCH_CHANGE_FIXTURE: file } });
   }));
 
-test("two searches can run at once, excess work is refused and cancellation frees its slot", () =>
+test("a new note during a warm search invalidates the directory inventory", () =>
+  withScope("Growing", async directory => {
+    const file = path.join(directory, "First.md");
+    const newcomer = path.join(directory, "Second.md");
+    await writeFile(file, "growing needle");
+    const preload = await preloadScript("grow-inventory", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, parentPort } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let request = 0;
+        parentPort.on("message", () => { request++; });
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (request === 2 && entry === process.env.SEARCH_CHANGE_FIXTURE &&
+              !fs.existsSync(process.env.SEARCH_SECOND_FIXTURE)) {
+            fs.writeFileSync(process.env.SEARCH_SECOND_FIXTURE, "growing needle");
+            const changed = new Date("2020-01-01");
+            fs.utimesSync(process.env.SEARCH_SCOPE_FIXTURE, changed, changed);
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "Growing", responseMode: "compact" };
+      assert.equal((await good(client, args)).totalFilesFound, 1);
+      const during = await search(client, args);
+      if (during.failed) assert.equal(during.payload.error.details.reasonCode, "headless_search_snapshot_changed");
+      else assert.equal(during.payload.totalFilesFound, 2);
+      assert.equal((await good(client, args)).totalFilesFound, 2);
+    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_SECOND_FIXTURE: newcomer, SEARCH_SCOPE_FIXTURE: directory } });
+  }));
+
+test("retargeting the vault alias during a read invalidates the old scope", () =>
+  withScope("OldRoot", async directory => withScope("NewRoot", async replacement => {
+    const alias = path.join(scratch, "vault-alias");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await symlink(directory, alias, linkType);
+    const file = path.join(directory, "Before.md");
+    await writeFile(file, "pivot needle");
+    await writeFile(path.join(replacement, "After.md"), "pivot needle");
+    const preload = await preloadScript("retarget-scope", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let calls = 0;
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (entry === process.env.SEARCH_CHANGE_FIXTURE && ++calls === 2) {
+            fs.unlinkSync(process.env.SEARCH_ALIAS_FIXTURE);
+            fs.symlinkSync(process.env.SEARCH_NEW_ROOT, process.env.SEARCH_ALIAS_FIXTURE, ${JSON.stringify(linkType)});
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", responseMode: "detailed" };
+      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
+      const next = await good(client, args);
+      assert.deepEqual(next.results.map(hit => hit.path), ["After.md"]);
+    }, { vaultPath: alias, preload, env: {
+      SEARCH_ALIAS_FIXTURE: alias, SEARCH_NEW_ROOT: replacement, SEARCH_CHANGE_FIXTURE: file,
+    } });
+  })));
+
+test("the link count invalidates a snapshot even when its dates do not change", async () => {
+  const { sameVersion } = await import("../dist/services/headlessVaultFilesystem.js");
+  const { lstat } = await import("node:fs/promises");
+  const file = path.join(scratch, "original.md");
+  const alias = path.join(scratch, "extra-link.md");
+  await writeFile(file, "needle");
+  const before = await lstat(file, { bigint: true });
+  await link(file, alias);
+  const linked = await lstat(file, { bigint: true });
+  // Isolate nlink from the independent ctime defense. An ordinary link()
+  // updates both on some systems, making a filesystem-only test ambiguous.
+  assert.equal(sameVersion(before, { ...linked, ctimeNs: before.ctimeNs }), false);
+  await rm(alias);
+  const unlinked = await lstat(file, { bigint: true });
+  assert.equal(sameVersion(before, { ...unlinked, ctimeNs: before.ctimeNs }), true);
+});
+
+test("recent and expired cache entries re-read text when the fingerprint is unchanged", () =>
+  withScope("Frozen", async directory => {
+    const file = path.join(directory, "Note.md");
+    const clock = path.join(scratch, "cache-clock.txt");
+    await writeFile(file, "alpha");
+    await writeFile(clock, "0");
+    const preload = await preloadScript("freeze-fingerprint", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        const file = process.env.SEARCH_CHANGE_FIXTURE;
+        const lstat = fs.lstatSync;
+        const before = lstat(file, { bigint: true });
+        function freeze(stat) {
+          stat.mtimeNs = before.mtimeNs;
+          stat.ctimeNs = before.ctimeNs;
+          return stat;
+        }
+        Date.now = () => Number(before.ctimeNs / 1_000_000n) +
+          Number(fs.readFileSync(process.env.SEARCH_CLOCK_FIXTURE, "utf8"));
+        fs.lstatSync = (entry, options) => {
+          const stat = lstat(entry, options);
+          return entry === file && options?.bigint ? freeze(stat) : stat;
+        };
+        const open = fs.promises.open;
+        fs.promises.open = async (entry, ...args) => {
+          const handle = await open(entry, ...args);
+          if (entry === file) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = async options => freeze(await stat(options));
+          }
+          return handle;
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const hits = async (query, expected) => assert.equal((await good(client, {
+        query, searchInPath: "Frozen", mode: "ranked", responseMode: "compact",
+      })).totalFilesFound, expected);
+      await hits("alpha", 1);
+      await writeFile(file, "omega");
+      await hits("omega", 1);
+      await hits("alpha", 0);
+      await writeFile(clock, "10000");
+      await hits("omega", 1);
+      await writeFile(file, "sigma");
+      await writeFile(clock, "71000");
+      await hits("sigma", 1);
+    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_CLOCK_FIXTURE: clock } });
+  }));
+
+test("a timed-out build retains completed reads for an immediate retry", () =>
+  withScope("Progress", async directory => {
+    await Promise.all(Array.from({ length: 49 }, (_, i) => writeFile(path.join(directory, i + ".md"), "needle")));
+    const log = path.join(scratch, "progress-reads.log");
+    const preload = await preloadScript("limit-cold-reads", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, parentPort } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let stop, opens;
+        parentPort.on("message", job => { stop = job.stop; opens = 0; });
+        const original = fs.promises.open;
+        fs.promises.open = async (...args) => {
+          const handle = await original(...args);
+          fs.appendFileSync(process.env.SEARCH_READ_LOG, ".");
+          // Trigger the same deadline signal as the parent after an I/O quota,
+          // without relying on the speed of a particular CI runner.
+          if (++opens === 12) Atomics.store(stop, 0, 2);
+          return handle;
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "Progress" };
+      await refused(client, args, "TIMEOUT", "headless_search_scan_timeout");
+      const partial = (await readFile(log, "utf8")).length;
+      assert.ok(partial > 0 && partial < 49, "deadline should stop additional I/O");
+      for (let attempts = 0; attempts < 5; attempts++) {
+        const { failed, payload } = await search(client, args);
+        if (!failed) {
+          assert.equal(payload.totalFilesFound, 49);
+          return;
+        }
+        assert.equal(payload.error.details.reasonCode, "headless_search_scan_timeout");
+      }
+      assert.fail("Retries did not finish building the cache");
+    }, { preload, env: { SEARCH_READ_LOG: log } });
+  }));
+
+test("cache text is evicted across scopes when their total exceeds the budget", () =>
+  withScope("EvictA", async first => withScope("EvictB", async second => {
+    // Each search is within its own corpus limit. Their combined size is not.
+    const size = 14 * 1024 * 1024;
+    const text = "needle " + "x".repeat(size - 7);
+    for (const dir of [first, second]) {
+      for (let i = 0; i < 5; i++) await writeFile(path.join(dir, i + ".md"), text);
+    }
+    const log = path.join(scratch, "opened-notes.log");
+    const preload = await preloadScript("count-cache-reads", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        const original = fs.promises.open;
+        fs.promises.open = (file, ...args) => {
+          if (typeof file === "string" && file.endsWith(".md"))
+            fs.appendFileSync(process.env.SEARCH_READ_LOG, file + "\\n");
+          return original(file, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const check = async searchInPath => assert.equal(
+        (await good(client, { query: "needle", searchInPath })).totalFilesFound, 5);
+      await check("EvictA");
+      await check("EvictA");
+      assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 5);
+      await check("EvictB");
+      await check("EvictA");
+      assert.ok((await readFile(log, "utf8")).trim().split("\n").length > 10, "Evicted text should be re-read");
+    }, { preload, env: { SEARCH_READ_LOG: log } });
+  })));
+
+test("two searches can run at once, excess work is refused and cancellation stops a blocked worker", () =>
   withScope("Held", async directory => {
     const file = path.join(directory, "Slow.md");
-    const preload = path.join(scratch, "hold-search-worker.mjs");
+    const entered = path.join(scratch, "blocked-workers.log");
+    await writeFile(entered, "");
     await writeFile(file, "held needle");
-    await writeFile(preload, [
-      'import fs from "node:fs";',
-      'import { syncBuiltinESMExports } from "node:module";',
-      'import { isMainThread } from "node:worker_threads";',
-      'if (!isMainThread) {',
-      '  const original = fs.lstatSync;',
-      '  fs.lstatSync = (entry, options) => {',
-      '    if (entry === process.env.SEARCH_HOLD_FIXTURE) {',
-      '      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);',
-      '    }',
-      '    return original(entry, options);',
-      '  };',
-      '  syncBuiltinESMExports();',
-      '}',
-    ].join("\n"));
+    const preload = await preloadScript("hold-search-worker", `
+      import fs from "node:fs";
+      import { get } from "node:http";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, Worker } from "node:worker_threads";
+      if (isMainThread) {
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function(job, ...args) {
+          if (job?.scope === "Held") this.once("exit", () => {
+            get(process.env.SEARCH_EXIT_URL, response => response.resume()).on("error", () => {});
+          });
+          return post.call(this, job, ...args);
+        };
+      } else {
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (entry === process.env.SEARCH_HOLD_FIXTURE) {
+            fs.appendFileSync(process.env.SEARCH_ENTER_LOG, ".");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
     await withClient(async client => {
       const fast = { query: "scopeword", searchInPath: "Path" };
       await Promise.all([good(client, fast), good(client, fast)]);
       const slow = { query: "needle", searchInPath: "Held" };
       const firstCancel = new AbortController();
       const secondCancel = new AbortController();
+      const watchdog = new AbortController();
+      const enteredBoth = new Promise((resolve, reject) => {
+        watch(entered, { signal: watchdog.signal }, () => {
+          if (readFileSync(entered).length >= 2) resolve();
+        }).on("error", reject);
+      });
       const first = search(client, slow, firstCancel.signal);
       let secondSettled = false;
       const second = search(client, slow, secondCancel.signal).finally(() => { secondSettled = true; });
       const outcomes = Promise.allSettled([first, second]);
       try {
+        await Promise.race([
+          enteredBoth,
+          delay(7000, undefined, { signal: watchdog.signal }).then(() => assert.fail("Workers did not reach the blocked read")),
+        ]);
         await refused(client, fast, "RATE_LIMITED", "headless_search_busy");
+        const exited = once(rest, "search-worker-exited", { signal: watchdog.signal });
         firstCancel.abort();
-        let next;
-        do {
-          next = await search(client, fast);
-          if (next.failed) await new Promise(resolve => setTimeout(resolve, 10));
-        } while (next.failed && next.payload.error?.details?.reasonCode === "headless_search_busy" && !secondSettled);
-        assert.equal(next.failed, false, JSON.stringify(next.payload.error));
+        await Promise.race([
+          exited,
+          delay(7000, undefined, { signal: watchdog.signal }).then(() => assert.fail("Blocked worker did not exit")),
+        ]);
         assert.equal(secondSettled, false, "cancellation must release a slot while the other search is active");
-        assert.equal(next.payload.totalFilesFound, 1);
+        assert.equal((await good(client, fast)).totalFilesFound, 1);
       } finally {
+        watchdog.abort();
         firstCancel.abort();
         secondCancel.abort();
         await outcomes;
       }
-    }, { preload, env: { SEARCH_HOLD_FIXTURE: file } });
+    }, { preload, env: {
+      SEARCH_HOLD_FIXTURE: file, SEARCH_ENTER_LOG: entered, SEARCH_EXIT_URL: restUrl + "/search-worker-exited",
+    } });
   }));
