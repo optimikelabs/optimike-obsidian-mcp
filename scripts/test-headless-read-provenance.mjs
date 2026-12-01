@@ -280,6 +280,12 @@ if (modes.includes(mode)) {
       assert.equal(stale.payload.provenance.upstreamSync, "current");
       assert.equal(stale.payload.provenance.partial, true);
       assert.equal(stale.payload.results.length, 0, "reject contents from another inventory generation");
+      config.upstreamSyncHeartbeatFile = undefined;
+      const foreignCommit = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(foreignCommit.partial, true, "a foreign commit invalidates the process inventory independently of Sync");
+      assert.equal(foreignCommit.lastRefreshAt, loaded.lastRefreshAt);
+      config.upstreamSyncHeartbeatFile = receiptPath;
+
       const refreshed = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
       assert.equal(refreshed.lastRefreshAt, now);
       assert.equal(refreshed.partial, false);
