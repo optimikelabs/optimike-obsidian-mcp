@@ -1,0 +1,540 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "fuzz-v2-2718",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/and.base",
+    "Bases/context.base",
+    "Bases/ext.base",
+    "Bases/name.base",
+    "Bases/not-equal.base",
+    "Bases/not.base",
+    "Bases/or-supported.base",
+    "Bases/or.base",
+    "Bom.md",
+    "Crlf.md",
+    "Empty.md",
+    "Group/Café a9e.md",
+    "Group/Sub/Non breaking a9e.md",
+    "Group/Sub/Résumé a9e.md",
+    "Groupie/Neighbor.md",
+    "Probe.md",
+    "Ready.md",
+    "Subject.md",
+    "Target a9e.md",
+    "Upper.MD",
+    "group/Case a9e.md"
+  ],
+  "notes": {
+    "Bom.md": {
+      "contentSha256": "f7fb80feb258c5703d90888e82c1b5976b67c6453a0c488ec7db230f057a284e",
+      "frontmatter": {
+        "format": "BOM"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Crlf.md": {
+      "contentSha256": "4580c03614e02085cf2b1e799f13ee139f58e71d585e543af5748cfabc54def6",
+      "frontmatter": {
+        "format": "CRLF"
+      },
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Empty.md": {
+      "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Café a9e.md": {
+      "contentSha256": "b40f078c38acb54d4c9190b002dad6db2cf464302b946dd30208263dd256469f",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 2,
+              "col": 0,
+              "offset": 12
+            },
+            "end": {
+              "line": 2,
+              "col": 14,
+              "offset": 26
+            }
+          },
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Target a9e.md": 1
+      },
+      "unresolved": {}
+    },
+    "Group/Sub/Non breaking a9e.md": {
+      "contentSha256": "27976258db3f1bc4cb8ddd6e5c86f3e3057e6249a7d4f768bb34128f2d44fc43",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Group/Sub/Résumé a9e.md": {
+      "contentSha256": "f1952eb97f0b3f68394ded3a09668ceb6eb6730b9c4d1f905875453d38bb16ae",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Groupie/Neighbor.md": {
+      "contentSha256": "9a2ce6e5d09318bdab9a12627db911fb7c41cdcf0466b7c81c5b84600f0fd848",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Subject.md": {
+      "contentSha256": "86abfcb81aaf77c08ef5b679c370331a890cdf0dd663cfc42618c43a9ac4ceca",
+      "frontmatter": {
+        "flag": false,
+        "count": 17,
+        "date": "2026-02-03",
+        "when": "2026-02-03T08:45:00-05:00",
+        "plain": "[[Target a9e]]",
+        "prose": "before [[Target a9e]] after",
+        "items": [
+          "[[Target a9e]]",
+          "[[Target a9e#Part|Label]]"
+        ],
+        "obj": {
+          "nested": [
+            {
+              "inner": "[[Target a9e]]"
+            }
+          ]
+        },
+        "defaults": {
+          "value": "[[Target a9e]]",
+          "labels": [
+            "red",
+            "blue"
+          ]
+        },
+        "inherit": {
+          "<<": {
+            "value": "[[Target a9e]]",
+            "labels": [
+              "red",
+              "blue"
+            ]
+          }
+        },
+        "tags": [
+          "one",
+          "nested/tag"
+        ]
+      },
+      "tags": [
+        "nested/tag",
+        "one",
+        "unterminated"
+      ],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 14,
+              "col": 0,
+              "offset": 354
+            },
+            "end": {
+              "line": 14,
+              "col": 29,
+              "offset": 383
+            }
+          },
+          "link": "Target a9e#Part",
+          "original": "[[Target a9e#Part|Shown a9e]]",
+          "displayText": "Shown a9e"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 18,
+              "col": 3,
+              "offset": 412
+            },
+            "end": {
+              "line": 18,
+              "col": 17,
+              "offset": 426
+            }
+          },
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 21,
+              "col": 0,
+              "offset": 434
+            },
+            "end": {
+              "line": 21,
+              "col": 17,
+              "offset": 451
+            }
+          },
+          "link": "Multiline a9e",
+          "original": "[[Multiline a9e]]",
+          "displayText": "Multiline a9e"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 24,
+              "col": 2,
+              "offset": 458
+            },
+            "end": {
+              "line": 24,
+              "col": 16,
+              "offset": 472
+            }
+          },
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 30,
+              "col": 6,
+              "offset": 506
+            },
+            "end": {
+              "line": 30,
+              "col": 20,
+              "offset": 520
+            }
+          },
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 34,
+              "col": 0,
+              "offset": 547
+            },
+            "end": {
+              "line": 34,
+              "col": 27,
+              "offset": 574
+            }
+          },
+          "link": "Does not exist#fragment",
+          "original": "[[Does not exist#fragment]]",
+          "displayText": "Does not exist > fragment"
+        },
+        {
+          "position": {
+            "start": {
+              "line": 37,
+              "col": 0,
+              "offset": 579
+            },
+            "end": {
+              "line": 37,
+              "col": 14,
+              "offset": 593
+            }
+          },
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        }
+      ],
+      "embeds": [
+        {
+          "position": {
+            "start": {
+              "line": 16,
+              "col": 0,
+              "offset": 385
+            },
+            "end": {
+              "line": 16,
+              "col": 22,
+              "offset": 407
+            }
+          },
+          "link": "Target a9e#^point",
+          "original": "![[Target a9e#^point]]",
+          "displayText": "Target a9e > ^point"
+        }
+      ],
+      "frontmatterLinks": [
+        {
+          "key": "plain",
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "key": "items.0",
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "key": "items.1",
+          "link": "Target a9e#Part",
+          "original": "[[Target a9e#Part|Label]]",
+          "displayText": "Label"
+        },
+        {
+          "key": "obj.nested.0.inner",
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "key": "defaults.value",
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        },
+        {
+          "key": "inherit.<<.value",
+          "link": "Target a9e",
+          "original": "[[Target a9e]]",
+          "displayText": "Target a9e"
+        }
+      ],
+      "resolved": {
+        "Target a9e.md": 12
+      },
+      "unresolved": {
+        "Multiline a9e": 1,
+        "Does not exist": 1
+      }
+    },
+    "Target a9e.md": {
+      "contentSha256": "c4c65e295ea0adf79cc2a45f3435c00277b3c8b5c1f06a907ba1df46b925ef0d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Upper.MD": {
+      "contentSha256": "fd8f38decfee499feede763e21ebb6e8f76c8e3e5807f9c7747c96ac0bad1d1d",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "group/Case a9e.md": {
+      "contentSha256": "9d70bcde6885ca71b2604dabbe2eac4f7cf26c009160850af429ea6d6b7f41a5",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/and.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Café a9e.md",
+        "Group/Sub/Non breaking a9e.md",
+        "Group/Sub/Résumé a9e.md"
+      ]
+    },
+    {
+      "path": "Bases/or.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Café a9e.md",
+        "Target a9e.md"
+      ]
+    },
+    {
+      "path": "Bases/or-supported.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Group/Café a9e.md",
+        "Group/Sub/Non breaking a9e.md",
+        "Group/Sub/Résumé a9e.md",
+        "Ready.md"
+      ]
+    },
+    {
+      "path": "Bases/not.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Bases/and.base",
+        "Bases/context.base",
+        "Bases/ext.base",
+        "Bases/name.base",
+        "Bases/not-equal.base",
+        "Bases/not.base",
+        "Bases/or-supported.base",
+        "Bases/or.base",
+        "Bom.md",
+        "Crlf.md",
+        "Empty.md",
+        "Group/Café a9e.md",
+        "Groupie/Neighbor.md",
+        "Probe.md",
+        "Ready.md",
+        "Subject.md",
+        "Target a9e.md",
+        "Upper.MD",
+        "group/Case a9e.md"
+      ]
+    },
+    {
+      "path": "Bases/not-equal.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Bases/and.base",
+        "Bases/context.base",
+        "Bases/ext.base",
+        "Bases/name.base",
+        "Bases/not-equal.base",
+        "Bases/not.base",
+        "Bases/or-supported.base",
+        "Bases/or.base",
+        "Bom.md",
+        "Crlf.md",
+        "Empty.md",
+        "Group/Café a9e.md",
+        "Group/Sub/Non breaking a9e.md",
+        "Groupie/Neighbor.md",
+        "Probe.md",
+        "Ready.md",
+        "Subject.md",
+        "Target a9e.md",
+        "Upper.MD",
+        "group/Case a9e.md"
+      ]
+    },
+    {
+      "path": "Bases/ext.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/name.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/context.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Bases/context.base"
+      ]
+    }
+  ],
+  "corpusDigest": "537d0332c44d5d8bed100aad4a011b9974f5c2b8a591f835334ab67037dfcec4",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

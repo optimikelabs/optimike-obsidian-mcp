@@ -6,6 +6,7 @@ export const readiness = {
   "ParityJudgeReady.md": "# Metadata readiness target\n",
   "ParityJudgeProbe.md": "[[ParityJudgeReady]]\n",
 };
+export const snapshotCorpusId = "snapshot-parity";
 export const probe = { source: "ParityJudgeProbe.md", target: "ParityJudgeReady.md" };
 
 export function safeRelativePath(path) {
@@ -23,7 +24,7 @@ export async function readSnapshotInput(input) {
     throw new Error("Invalid snapshot oracle input");
   }
   return {
-    files, bases, probe, corpusId: "snapshot-parity",
+    files, bases, probe, corpusId: snapshotCorpusId,
     corpusDigest: createHash("sha256").update(JSON.stringify({ files, bases })).digest("hex"),
   };
 }
