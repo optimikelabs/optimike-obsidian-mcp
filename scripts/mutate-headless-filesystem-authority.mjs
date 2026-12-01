@@ -17,6 +17,8 @@ const cases = [
   ["discard-late-result", supervisor, /let forceDue = false;[\s\S]*?result = incoming;/u, block => block.replace("let forceDue = false;", "let forceDue = false; let cancelled = false;").replace("if (child.connected)", "if (cancelled = true, child.connected)").replace("result = incoming;", "if (cancelled) return; result = incoming;"), /Check the operation journal before retrying/u],
   ["no-lost-result-reconciliation", supervisor, "if (prepared) {", "if (false) {", /Check the operation journal before retrying/u],
   ["allow-arbitrary-command", effect, 'if ((command.kind !== "replace"', 'if (command.kind === "arbitrary-handler") return { operationId: command.operationId, phase: "committed" }; if ((command.kind !== "replace"', /worker only accepts fixed commands/u],
+  ["ignore-vault-root-binding", effect, /^.*assertVaultBinding\((?:context\.root, context\.binding|root, binding)\);\r?\n/gmu, "",
+    /a replaced vault root must refuse the sealed command/u],
   ["no-before-image", journal, "tx.prepareWrite(row, image)", "tx.claim(row)", /reading 'relativePath'/u],
   ["accept-corrupt-image", effect, /row\.payload\.planDigest !== operationDigest\(\["replace", image\.relativePath, digest\(image\.before\), digest\(image\.after\)\]\)/u, "false", /recovery must close a corrupt image/u],
   ["unverified-abandon", effect, "if (expected !== undefined && expected !== from)", "if (false)", /Missing expected rejection/u],

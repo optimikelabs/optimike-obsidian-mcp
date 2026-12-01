@@ -4,6 +4,7 @@ import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
+import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 
@@ -111,9 +112,11 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   return { operationId: row.id, phase, ...(reason ? { reason } : {}) };
 }
 
-async function stageFor(root: string, image: BeforeWrite) {
+async function stageFor(context: FilesystemWriteWorkerContext, image: BeforeWrite) {
+  const { root, binding } = context;
   const relativeParent = path.posix.dirname(image.relativePath);
   const parent = relativeParent === "." ? root : await resolveUniqueVaultDiskPath(root, relativeParent);
+  assertVaultBinding(root, binding);
   return path.join(parent, image.stageName);
 }
 
@@ -129,6 +132,7 @@ async function finishEffect(
   const stage = path.join(path.dirname(target), image.stageName);
   const verify = async (expected: string) => {
     const current = await currentFile(context.root, image.relativePath);
+    assertVaultBinding(context.root, context.binding);
     if (!current || current.target !== target || current.state.digest !== expected) throw changed();
   };
   const cancel = async () => {
@@ -151,7 +155,7 @@ async function finishEffect(
     if (isFileChange(error)) {
       // Only remove this operation's ordinary staging entry. A replaced
       // parent must never redirect cleanup outside the physical vault.
-      await clearStage(await stageFor(context.root, image), image.relativePath);
+      await clearStage(await stageFor(context, image), image.relativePath);
       settle(journal, row, "conflict", externalReason);
       throw new McpError(BaseErrorCode.CONFLICT, error instanceof Error ? error.message : "The file changed.",
         { reasonCode: "headless_operation_file_changed", outcome: externalReason, retryable: false });
@@ -180,11 +184,12 @@ async function resolvePending(
     return settle(journal, row, "conflict", missingImage);
   }
   const current = await currentFile(context.root, image.relativePath);
+  assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null;
   if (expected !== undefined && expected !== from) throw changed();
   control.prepared();
   if (!current || (from !== digest(image.before) && from !== digest(image.after))) {
-    try { await clearStage(await stageFor(context.root, image), image.relativePath); } catch (error) {
+    try { await clearStage(await stageFor(context, image), image.relativePath); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT"
         && !(error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) throw error;
     }
@@ -205,6 +210,7 @@ export async function executeFilesystemWrite(
   if ((command.kind !== "replace" && command.kind !== "recover" && command.kind !== "startup-recover") || !validDigest.test(command.operationId)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
   }
+  assertVaultBinding(context.root, context.binding);
   const journal = new HeadlessOperationJournal(context);
   const { row, pending } = journal.transaction(tx => {
     const pendingId = tx.pending();
@@ -241,6 +247,7 @@ export async function executeFilesystemWrite(
   const afterHash = digest(plan.bytes);
   if (row.payload.planDigest !== operationDigest(["replace", plan.relativePath, plan.expectedBefore, afterHash])) throw changed();
   const current = await currentFile(context.root, plan.relativePath);
+  assertVaultBinding(context.root, context.binding);
   const from = current ? current.state.digest : null;
   if (command.kind === "recover" && command.expectedCurrent !== from) throw changed();
   if (from !== plan.expectedBefore || !current) {

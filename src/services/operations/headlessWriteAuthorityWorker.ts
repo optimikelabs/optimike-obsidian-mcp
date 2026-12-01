@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { executeFilesystemWrite } from "./filesystemWriteEffect.js";
+import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { HEADLESS_VAULT_LOCK_BUSY } from "./contract.js";
 import {
   filesystemJournalPath, overdue,
@@ -14,8 +15,15 @@ import {
 
 async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => boolean) {
   const { lockDirectory, context, waitMs } = request;
-  if (filesystemJournalPath(context.root, lockDirectory) !== lockDirectory) {
-    throw new McpError(BaseErrorCode.CONFLICT, "The headless lock directory changed.");
+  try {
+    if (filesystemJournalPath(context.root, lockDirectory) !== lockDirectory) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The headless lock directory changed.");
+    }
+  } catch (error) {
+    // Lock path resolution needs an existing root. Preserve the binding
+    // refusal if it is the root, rather than the lock directory, that changed.
+    assertVaultBinding(context.root, context.binding);
+    throw error;
   }
   mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
   if (path.relative(lockDirectory, realpathSync.native(lockDirectory))) {

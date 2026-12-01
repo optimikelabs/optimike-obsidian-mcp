@@ -1,4 +1,5 @@
-import { statSync, type BigIntStats } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { operationDigest } from "./contract.js";
 
 export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
@@ -8,9 +9,19 @@ export const filesystemIdentity = (stat: BigIntStats) => process.platform === "w
   ? `${stat.dev}:${stat.ino}` : `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 
 export function vaultIdentity(root: string) {
-  const stat = statSync(root, { bigint: true });
+  const stat = lstatSync(root, { bigint: true });
   if (!stat.isDirectory()) throw new Error("The vault root must be a directory.");
   return operationDigest({ backend: FILESYSTEM_AUTHORITY,
     root: process.platform === "win32" ? root.toLowerCase() : root,
     identity: filesystemIdentity(stat) });
+}
+
+export function assertVaultBinding(root: string, binding: string): void {
+  try {
+    if (vaultIdentity(root) === binding) return;
+  } catch {
+    // A missing, inaccessible or redirected root cannot prove its identity.
+  }
+  throw new McpError(BaseErrorCode.CONFLICT, `The vault root at "${root}" changed or could not be verified. Restore the original directory before attempting this operation again.`,
+    { reasonCode: "headless_vault_root_changed", retryable: false, filePath: root });
 }
