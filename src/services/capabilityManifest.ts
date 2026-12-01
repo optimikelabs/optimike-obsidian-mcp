@@ -212,12 +212,13 @@ export interface CapabilityManifestProjectionInput {
     embedderReady: boolean;
     queryUnverified?: boolean;
   }>;
-  /** Set only when the semantic probe timed out while the cache was still loading. */
+  /** A timed-out observation while the cache is loading. */
   semanticIndexLoading?: {
     persistedVectorCount: number;
     /** Query provider checked independently of the load; "unknown" if that check did not finish. */
     queryProvider: "verified" | "unverified" | "unusable" | "unknown";
   };
+  semanticLegacyCacheLoading?: boolean;
   operonMutationsEnabled: boolean;
   writeMode: "readonly" | "guarded" | "full";
   operonAllowedPathPrefixesConfigured: boolean;
@@ -247,6 +248,7 @@ export interface CapabilityProbeDependencies {
   semanticLoading?: () => {
     startedAt: number;
     persistedVectorCount: number;
+    recoveringLegacyCache?: boolean;
     dominantModel?: string;
     dominantDimension?: number;
   } | null;
@@ -568,6 +570,11 @@ function semanticCapability(
       "semantic_query_embedding_disabled",
       "enable_query_embedding",
     );
+  }
+  if (input.semanticLegacyCacheLoading) {
+    const loading = entry(input, "semantic-search", false, false,
+      "semantic_index_loading", "wait_for_semantic_index");
+    return loading.discoverable ? { ...loading, state: "degraded" } : loading;
   }
   if (input.semanticIndex.state === "timed_out" && input.semanticIndexLoading) {
     // Queries wait for the in-flight load. Confirm usability with a validated
@@ -1541,42 +1548,48 @@ export async function collectCapabilityManifest(options: {
     baseAtomicWriteProbe ? probe(baseAtomicWriteProbe) : unavailable,
     probe(operonProbe),
   ]);
-  const semanticIndex = await (semanticIndexProbe
+  const observeSemanticLoad = () => {
+    try {
+      return options.probes?.semanticIndex
+        ? options.probes.semanticLoading?.()
+        : getSemanticCacheService().loadInProgress();
+    } catch {
+      return undefined;
+    }
+  };
+  const existingLoad = semanticIndexProbe ? observeSemanticLoad() : undefined;
+  const semanticIndex = await (semanticIndexProbe && !existingLoad?.recoveringLegacyCache
     ? probe(semanticIndexProbe)
     : unavailable);
+  // A prior readiness observation cannot certify a search that must wait for
+  // a migration or for its fallback rebuild.
+  const loading = existingLoad?.recoveringLegacyCache
+    ? existingLoad
+    : semanticIndexProbe ? observeSemanticLoad() : undefined;
+  const semanticLegacyCacheLoading = loading?.recoveringLegacyCache === true;
   // A probe that lost the race against a cold cache load is not a failure:
   // report the load while it is recent, and a timeout once it is stale.
   let semanticIndexLoading:
     | CapabilityManifestProjectionInput["semanticIndexLoading"]
     | undefined;
-  if (semanticIndexProbe && semanticIndex.state === "timed_out") {
-    let loading: ReturnType<
-      NonNullable<CapabilityProbeDependencies["semanticLoading"]>
-    > | undefined;
-    try {
-      loading = options.probes?.semanticIndex
-        ? options.probes.semanticLoading?.()
-        : getSemanticCacheService().loadInProgress();
-    } catch {
-      loading = undefined;
-    }
-    if (
-      loading &&
-      Date.now() - loading.startedAt < SEMANTIC_INITIAL_LOAD_GRACE_MS
-    ) {
-      const checkProvider = options.probes?.semanticIndex
-        ? options.probes.semanticQueryProvider
-        : queryProviderHealth;
-      const provider = checkProvider
-        ? await probe(() =>
-            checkProvider(loading.dominantModel, loading.dominantDimension),
-          )
-        : undefined;
-      semanticIndexLoading = {
-        persistedVectorCount: loading.persistedVectorCount,
-        queryProvider: provider?.state === "ready" ? provider.value : "unknown",
-      };
-    }
+  if (
+    !semanticLegacyCacheLoading &&
+    semanticIndex.state === "timed_out" &&
+    loading &&
+    Date.now() - loading.startedAt < SEMANTIC_INITIAL_LOAD_GRACE_MS
+  ) {
+    const checkProvider = options.probes?.semanticIndex
+      ? options.probes.semanticQueryProvider
+      : queryProviderHealth;
+    const provider = checkProvider
+      ? await probe(() =>
+          checkProvider(loading.dominantModel, loading.dominantDimension),
+        )
+      : undefined;
+    semanticIndexLoading = {
+      persistedVectorCount: loading.persistedVectorCount,
+      queryProvider: provider?.state === "ready" ? provider.value : "unknown",
+    };
   }
   const unavailableGovernedNames = new Set<string>([
     ...(!options.governedRuntimes.note
@@ -1617,6 +1630,7 @@ export async function collectCapabilityManifest(options: {
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,
     semanticIndexLoading,
+    semanticLegacyCacheLoading,
     operonMutationsEnabled: config.operonMutationsEnabled,
     writeMode: config.mcpWriteMode,
     operonAllowedPathPrefixesConfigured:
