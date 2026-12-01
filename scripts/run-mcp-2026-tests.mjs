@@ -31,9 +31,9 @@ const delegatedGates = [
   { script: "test-agentgateway-compatibility.mjs", owner: "MCP 2026 dual-stack / gateway (Linux)" },
   { script: "test-tool-routing-scorer.mjs", owner: "P6 Tool Routing Evaluation / Linux" },
   // Real process kills per interruption point exceed the per-script budget.
-  { script: "test-headless-markdown-publish.mjs", owner: "Runtime / Linux and Windows" },
-  { script: "test-headless-markdown-recovery.mjs", owner: "Runtime / Linux and Windows" },
-  { script: "test-vault-image-transaction.mjs", owner: "Runtime / Linux and Windows" },
+  { script: "test-headless-markdown-publish.mjs", owner: "Runtime / headless-markdown-publish (Linux and Windows)" },
+  { script: "test-headless-markdown-recovery.mjs", owner: "Runtime / headless-markdown-recovery (Linux and Windows)" },
+  { script: "test-vault-image-transaction.mjs", owner: "Runtime / headless-markdown-recovery (Linux and Windows)" },
 ];
 if (mode === "all") {
   for (const file of (await readdir("scripts"))
