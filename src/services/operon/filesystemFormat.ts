@@ -270,13 +270,22 @@ function hasAmbiguousLinks(text: string): boolean {
   return /\[\[|\]\(/u.test(text.replace(protectedMarkdown, " "));
 }
 
-function taskDescription(parts: string[], tags: string[]) {
-  // Extract tags from the original spans. After fields and tags are removed,
-  // code spans or links may become contiguous again and retain their whitespace.
-  const prose = parts.map(part => transformProse(part, text => text.replace(tagToken, (_, tag: string) => {
+function stripProseTags(part: string, tags: string[]): string {
+  const ranges = [...part.matchAll(protectedMarkdown)];
+  let rangeIndex = 0;
+  return part.replace(tagToken, (token, tag: string, start: number) => {
+    while (rangeIndex < ranges.length && ranges[rangeIndex].index + ranges[rangeIndex][0].length <= start) rangeIndex++;
+    // A tag can start before a URL scheme and end inside it.
+    if (ranges[rangeIndex] && ranges[rangeIndex].index <= start) return token;
     tags.push(tag);
     return "";
-  }))).join("");
+  });
+}
+
+function taskDescription(parts: string[], tags: string[]) {
+  // After fields and tags are removed, code spans or links may become
+  // contiguous again and retain their whitespace.
+  const prose = parts.map(part => stripProseTags(part, tags)).join("");
   return transformProse(prose, text => text.replace(/\s+/gu, " ")).trim();
 }
 

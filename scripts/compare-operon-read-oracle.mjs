@@ -26,6 +26,7 @@ const linkAndFieldEdges = [
   "[img #tag](<target with spaces>)",
   "<#hash@example.org>",
   "ab://part#keep xx",
+  "Ref #foohttps://example.org/a#frag",
   "abcd\\  #tag",
   "[[wiki {{priority:: A}} #tag]]",
   "[inline {{priority:: A}} #tag](target #tail)",
