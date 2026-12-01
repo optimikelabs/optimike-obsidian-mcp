@@ -63,6 +63,38 @@ vault-relative paths and extracted link text.
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Do not claim Desktop parity. Move/delete, frontmatter or inline tags, batch frontmatter, minimal Bases writes, format validation, and minimal Canvas helpers exist as bounded filesystem/local features, not as Obsidian Desktop behavior.
 
+## Optional direct note reads
+
+Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
+`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
+from the local filesystem. They work before the shared cache is ready. This
+setting leaves search, Tasks and Bases on their existing backends.
+
+Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
+case-sensitive path first, then accept a unique case-insensitive match. Multiple
+matches return a conflict asking for the exact path. The shared cache silently
+uses the first matching entry in its index. Directory lists include empty
+folders and omit symbolic links, hidden entries and exclusions.
+`omittedAmbiguousEntries` counts entries omitted for normalization collisions
+across the directories visited, before response filters and pagination.
+
+Direct reads, listings and runtime status report `headlessRead.source` as
+`filesystem-direct` and `freshness` as `local-disk`. The local disk can be
+behind Sync. The optional Sync receipt described below supplies the last observed
+pull. With no valid evidence, `upstreamSync` is `unknown`.
+
+Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
+and line endings, and refuse notes over 16 MiB or with multiple hard links.
+A hard-linked file may still appear in a directory listing. If a change is
+detected during the read, the reader retries once and returns a conflict if
+the change persists. A writer that pauses on a partial file can leave an
+apparently stable snapshot. Recursive listings also retry each changed directory
+once. A second detected change fails the entire listing with a conflict.
+Directories are observed separately during traversal.
+
+This setting is off by default and is ignored by live, hybrid and writable
+headless modes.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.
