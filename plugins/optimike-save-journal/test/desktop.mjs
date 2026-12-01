@@ -73,18 +73,26 @@ async function typingBurst(session) {
   return p95(durations);
 }
 
-async function receipt(evaluate, sha256, event = "modify", origin) {
-  return evaluate(async ({ id, sha256, event, origin }) => {
+async function receipt(evaluate, sha256, event = "modify", origin, benchmark = false) {
+  return evaluate(async ({ id, sha256, event, origin, benchmark }) => {
     const matches = data => data.entry.sha256 === sha256 && data.entry.event === event &&
       (origin === undefined || data.entry.origin === origin);
     const existing = window.fixtureReceipts.find(matches);
     if (existing) return existing;
     const plugin = app.plugins.plugins[id];
+    function observedFailure() {
+      if (!plugin.indicator.textContent.endsWith("capture gap")) return;
+      // A following benchmark save may race an older event snapshot. The
+      // exact native receipt is still required, even if the snapshot failed.
+      if (benchmark && plugin.lastGap === "Markdown changed during snapshot") return;
+      return new Error(plugin.indicator.title);
+    }
     return new Promise((resolve, reject) => {
       const observer = new MutationObserver(() => {
-        if (!plugin.indicator.textContent.endsWith("capture gap")) return;
+        const error = observedFailure();
+        if (!error) return;
         cleanup();
-        reject(new Error(plugin.indicator.title));
+        reject(error);
       });
       function cleanup() {
         observer.disconnect();
@@ -95,11 +103,12 @@ async function receipt(evaluate, sha256, event = "modify", origin) {
         cleanup();
         resolve(message.detail);
       }
-      if (plugin.indicator.textContent.endsWith("capture gap")) return reject(new Error(plugin.indicator.title));
+      const error = observedFailure();
+      if (error) return reject(error);
       observer.observe(plugin.indicator, { childList: true });
       plugin.receipts.addEventListener("durable", listener);
     });
-  }, { id, sha256, event, origin });
+  }, { id, sha256, event, origin, benchmark });
 }
 
 async function save(evaluate, document, overwrite) {
@@ -195,7 +204,7 @@ await desktop(exe, async session => {
         await evaluate(() => window.fixtureView.editor.setValue(("x".repeat(99) + "\n").repeat(200)));
         const warmup = await type(session, " warmup");
         await save(evaluate, warmup.document);
-        if (enabled) await receipt(evaluate, hash(warmup.document));
+        if (enabled) await receipt(evaluate, hash(warmup.document), "modify", "editor-save", true);
 
         mark(phase + " samples");
         const input = [];
@@ -214,10 +223,10 @@ await desktop(exe, async session => {
         await save(evaluate, burst);
         if (enabled) {
           mark(phase + " burst receipt");
-          await receipt(evaluate, hash(burst));
+          await receipt(evaluate, hash(burst), "modify", "editor-save", true);
           for (const [index, document] of documents.entries()) {
             mark(phase + " receipt " + (index + 1));
-            const entry = await receipt(evaluate, hash(document), "modify", "editor-save");
+            const entry = await receipt(evaluate, hash(document), "modify", "editor-save", true);
             assert.equal(entry.entry.origin, "editor-save");
             assert.equal(entry.entry.actorId, "fixture-author");
             assert.deepEqual(reader.restore(entry.entry.sha256), Buffer.from(document));
