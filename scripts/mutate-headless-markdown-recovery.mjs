@@ -26,7 +26,7 @@ const cases = [
     "abandonUnstarted: abandonUnstarted,", recovery, "crashes"],
   ["dispatch-not-recorded", publication, "journal.transaction(tx => tx.markDispatched(applying.id));", "void 0;", recovery, "crashes"],
   ["resume-after-dispatch", publication, "if (dispatch !== \"unsent\" || !command.resume)", "if (!command.resume)", recovery, "crashes"],
-  ["not-published-without-proof", publication, "if (untouched && tracked === \"unsent\") {", "if (untouched) {", recovery, "crashes"],
+  ["not-published-without-proof", publication, "if (tracked === \"unsent\") {", "if (tracked !== undefined) {", recovery, "crashes"],
   ["confirmation-any-digest", journal, "current.afterSha256 !== observedSha256 || ", "", recovery, "confirmation"],
   ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "crashes"],
   ["revert-overwrites-external", planner, "if (basis.sha256 !== published) {", "if (false) {", recovery, "external"],

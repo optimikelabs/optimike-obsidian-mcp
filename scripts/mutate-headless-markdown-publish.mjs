@@ -19,14 +19,14 @@ const exchange = operations + "filesystemAtomicExchange.js";
 const receipt = "dist/services/upstreamSyncReceipt.js";
 const windows = process.platform === "win32";
 const intentLate = `await pauseAt("after_exchange");
-    journal.transaction(tx => tx.recordPublicationIntent(applying.id, { path: command.relativePath, kind: create ? "create" : "replace", beforeSha256: command.expectedBefore, afterSha256: after }));`;
+    journal.transaction(tx => tx.recordPublicationIntent(applying.id, { path: command.relativePath, kind: command.expectedBefore === null ? "create" : "replace", beforeSha256: command.expectedBefore, afterSha256: after }));`;
 
 // [name, origin, files, searches, replacements, sections, options]
 // options.posix: needs a native exchange or POSIX modes; options.windows: Windows only;
 // options.equivalent: why a survivor cannot change observable behaviour.
 const cases = [
   ["non-atomic-exchange", "author", publication, [
-    "            exchange(admitted.target, stage);",
+    "            swap(admitted.target, stage);",
     "        if (!displaced || displaced.digest !== command.expectedBefore) {",
   ], [
     "            await (await import(\"node:fs/promises\")).rename(stage, admitted.target);",
@@ -40,15 +40,15 @@ const cases = [
     "const admitted = verdict.refusal || !verdict.receipt ? undefined : \"renewed\";", "refusals"],
   ["intent-after-effect", "author", [journal, publication, publication, publication], [
     "        if (publication)\n            this.recordPublicationIntent(row.id, publication);",
-    "            journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));",
-    "        journal.transaction(tx => tx.recordPublicationSync(row.id, last.sync.fingerprint, last.sync.renewed));",
+    "                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));",
+    "        journal.transaction(tx => tx.recordPublicationSync(applying.id, last.sync.fingerprint, last.sync.renewed));",
     'await pauseAt("after_exchange");'], ["", "", "", intentLate], "crashes"],
   ["never-published-after-recovery", "author", publication, '"unconfirmed", untouched ? PUBLICATION_UNCONFIRMED',
     'untouched ? "not_published" : "unconfirmed", untouched ? PUBLICATION_UNCONFIRMED', "crashes"],
   ["never-published-after-readback", "author", publication, 'settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED)',
     'settle(journal, applying, "conflict", "not_published", PUBLICATION_UNCONFIRMED)', "lastminute"],
-  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back"',
-    '"not_published", "headless_exchange_rolled_back"', "lastminute", { posix: true }],
+  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back", retain(command.recovery',
+    '"not_published", "headless_exchange_rolled_back", retain(command.recovery', "lastminute", { posix: true }],
   ["committed-without-readback", "author", publication,
     "if (!published || published.digest !== after || published.identity !== stagedIdentity || published.nlink !== 1n) {", "if (false) {", "lastminute"],
   ["unconfirmed-reported-committed", "author", planner, 'return { status: "failed", reason: publication === "published"',
@@ -62,7 +62,7 @@ const cases = [
     'if (name === segment) throw refused("headless_create_target_exists", "The create target already exists.");', "refusals"],
   ["create-overwrites", "author", publication, "            await link(stage, admitted.target);",
     "            await (await import(\"node:fs/promises\")).rename(stage, admitted.target);", "lastminute"],
-  ["protected-recheck-removed", "author+review", planner, '                if (!isDeepStrictEqual(entries(before), entries(after)))\n                    return { refusal: "protected_field" };', "", "refusals",
+  ["protected-recheck-removed", "author+review", planner, '                    if (!isDeepStrictEqual(entries(before), entries(after)))\n                        return { refusal: "protected_field" };', "", "refusals",
     { equivalent: "the existing write policy refuses a protected key (FORBIDDEN) before this recheck, in every family" }],
   ["apply-exposed-without-opt-in", "author", policy, "config.headlessMarkdownApplyFamilies.includes(family)", "true", "inert"],
   ["readonly-policy-ignored", "author", policy, 'config.mcpWriteMode !== "guarded"', "false", "inert,refusals"],
@@ -75,7 +75,7 @@ const cases = [
   ["ignore-create-parent-identity", "review", publication, "if (located.identity !== command.expectedIdentity)",
     "if (!create && located.identity !== command.expectedIdentity)", "refusals"],
   ["forget-create-stage-unlink", "review", publication, "if (second && filesystemIdentity(second) === stagedIdentity)", "if (false)", "functional"],
-  ["skip-status-recovery", "review", publication, 'if (row.phase === "applying" && pending === row.id)', "if (false)", "crashes"],
+  ["skip-status-recovery", "review", publication, 'if (row.phase === "applying" && pending === row.id)\n        return resolvePublication(context, journal, row, control, hold);', "if (false)\n        return undefined;", "crashes"],
   ["recover-marks-untouched-published", "review", publication, 'untouched ? "abandoned" : "conflict", "unconfirmed"',
     'untouched ? "abandoned" : "conflict", "published"', "crashes"],
   ["recover-accepts-any-present-note", "review", publication, "current?.nlink === 1n && current.digest === publication.afterSha256",
@@ -97,7 +97,7 @@ const cases = [
   ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore) {", "if (false) {", "lastminute", { posix: true }],
   ["readback-identity-ignored", "review", publication, "published.identity !== stagedIdentity || ", "", "lastminute"],
   ["recovery-deletes-foreign-stage", "review", publication,
-    'return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");', "await clearStage(stage, image.relativePath);", "attribution"],
+    'return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", keep);', "await clearStage(stage, image.relativePath);", "attribution"],
   ["rollback-without-exchange-back", "review", publication, "        exchange(target, stage);", "        void 0;", "lastminute", { posix: true }],
   ["outcome-ignores-intent-state", "review", planner, 'if (publication === "unconfirmed" || publication === "intent" || publication === "published")',
     'if (publication === "unconfirmed")', "crashes,lastminute",
@@ -110,7 +110,8 @@ const cases = [
     ["if (!current ||", "return refusal ? { evidence, refusal, receiptFingerprint: sample.receiptFingerprint, ...(sample.receipt ? { receipt: sample.receipt } : {}) }"],
     "refusals,renewal"],
   ["seal-omits-receipt-bindings", "sync-rule", planner,
-    "            syncReceipt: { vaultBinding: receipt.vaultBinding, clientBinding: receipt.clientBinding, pullStartedAt: receipt.pullStartedAt },\n", "", "renewal"],
+    "            syncReceipt: { vaultBinding: receipt.vaultBinding, clientBinding: receipt.clientBinding, pullStartedAt: receipt.pullStartedAt },\n            projectedSha256: hash(proposed),",
+    "            projectedSha256: hash(proposed),", "renewal"],
   ["final-sync-read-removed", "sync-rule", publication, "if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {", "if (false) {", "lastminute"],
   ["renewal-not-recorded", "sync-rule", publication, "last.sync.fingerprint, last.sync.renewed));", "last.sync.fingerprint, false));", "renewal"],
   ["planner-requires-same-receipt", "sync-rule", planner, "if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal)))",
