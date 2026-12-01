@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { requireOracleLab } from "./opt-in.mjs";
+import { isOracleEntryPoint, requireOracleLab } from "./opt-in.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedDigest, pinnedVersion } from "./corpus.mjs";
 import { defaultCorpus, materialize } from "./fuzz/corpus.mjs";
@@ -477,11 +477,35 @@ async function verifySyntheticVault(work, files) {
   if (expected.size) throw new Error("Replay vault does not match the synthetic corpus");
 }
 
-export async function runReplay(values) {
-  const optIn = requireOracleLab();
+export function refuseDeclaredVault() {
   if (Object.keys(process.env).some((key) => key.toUpperCase() === "OBSIDIAN_VAULT")) {
     throw new Error("Unset OBSIDIAN_VAULT before running the native oracle replay");
   }
+}
+
+function collectorState(work) {
+  return {
+    HOME: work, USERPROFILE: work, LOCALAPPDATA: work, APPDATA: work, XDG_STATE_HOME: work, XDG_CONFIG_HOME: work,
+    TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"),
+    OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
+  };
+}
+
+function verifyCollectorState(work) {
+  for (const [key, path] of Object.entries(collectorState(work))) {
+    if (process.env[key] !== path) throw new Error(`Replay collector requires isolated state for ${key}`);
+  }
+  for (const name of Object.keys(process.env)) {
+    const key = name.toUpperCase();
+    if (key === "OBSIDIAN_VAULT_EXCLUDE_PATTERNS" || /^(?:MCP_|OBSIDIAN_).*_JOURNAL_PATH$/u.test(key)) {
+      throw new Error(`Replay collector requires ${key} to be unset`);
+    }
+  }
+}
+
+export async function runReplay(values) {
+  const optIn = requireOracleLab();
+  refuseDeclaredVault();
   if (values.selector && values["selector-dist"]) throw new Error("Choose --selector or --selector-dist");
   if (values["path-spaces-probe"] && values.input) throw new Error("Choose one corpus");
   const request = values["path-spaces-probe"] ? { kind: "path-spaces" } : values.input
@@ -512,10 +536,9 @@ export async function runReplay(values) {
       cwd: work, timeout: 60_000, windowsHide: true, stdio: "ignore",
       env: {
         ...optIn,
-        HOME: work, USERPROFILE: work, LOCALAPPDATA: work, APPDATA: work, XDG_STATE_HOME: work, XDG_CONFIG_HOME: work,
-        TEMP: work, TMP: work, TMPDIR: work, LOGS_DIR: join(work, "logs"), MCP_LOG_LEVEL: "error",
+        ...collectorState(work), MCP_LOG_LEVEL: "error",
         OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
-        OBSIDIAN_VAULT: vault, OBSIDIAN_SHARED_CACHE_DB_PATH: join(work, "cache.sqlite"),
+        OBSIDIAN_VAULT: vault,
         OBSIDIAN_BASE_URL: "http://127.0.0.1:1", DOTENV_CONFIG_QUIET: "true", TZ: "America/Los_Angeles",
       },
     });
@@ -535,6 +558,7 @@ async function collectInChild() {
   const [, , , dist, work, adapter, selectorDist] = process.argv;
   const corpus = replayCorpus(JSON.parse(await readFile(join(work, "corpus.json"), "utf8")));
   await verifySyntheticVault(work, corpus.files);
+  verifyCollectorState(work);
   try {
     await collect(dist, work, adapter, selectorDist, corpus);
   } catch (error) {
@@ -544,7 +568,7 @@ async function collectInChild() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === script) {
+if (isOracleEntryPoint(import.meta.url)) {
   try {
     requireOracleLab();
     if (process.argv[2] === "--collect") await collectInChild();

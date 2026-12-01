@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { requireOracleLab } from "./opt-in.mjs";
+import { isOracleEntryPoint, requireOracleLab } from "./opt-in.mjs";
 import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
@@ -38,14 +38,14 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-export function desktopProfile() {
+function desktopProfile() {
   return {
     vaults: { "0123456789abcdef": { path: "/work/vault", ts: Date.now(), open: true } },
     updateDisabled: true,
   };
 }
 
-async function provision(work, archive, { bases, corpusId, files, rename }) {
+async function provision(work, { bases, corpusId, files, rename }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -71,7 +71,9 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
   }
   await mkdir(join(work, "home"));
   await json(join(work, "profile", "obsidian", "obsidian.json"), desktopProfile());
+}
 
+async function installDesktop(work, archive) {
   const deb = archive ?? join(work, "obsidian.deb");
   if (!archive) {
     await finished(spawn("/usr/bin/curl", ["-fLsS", "--retry", "2", "--max-time", "120", "-o", deb, release],
@@ -104,7 +106,7 @@ async function main() {
   await withCaptureWorkspace(localRoot, (work) => capture(work, displayRoot, values, corpus));
 }
 
-export function sandboxArgs(work, displayRoot) {
+function sandboxArgs(work, displayRoot) {
   const args = [
     "--unshare-pid", "--unshare-net", "--unshare-ipc", "--die-with-parent", "--new-session",
     "--ro-bind", "/usr", "/usr", "--ro-bind", "/usr/bin", "/run/system-bin",
@@ -124,6 +126,14 @@ export function sandboxArgs(work, displayRoot) {
   return args;
 }
 
+function bwrapLaunch(work, displayRoot, optIn, signal) {
+  return {
+    command: "/usr/bin/bwrap",
+    args: sandboxArgs(work, displayRoot),
+    options: { env: { ...clean, ...optIn }, signal, stdio: ["ignore", "inherit", "inherit"] },
+  };
+}
+
 export async function withCaptureWorkspace(root, run) {
   const work = await mkdtemp(join(root, "native-oracle-"));
   try {
@@ -133,14 +143,19 @@ export async function withCaptureWorkspace(root, run) {
   }
 }
 
-async function capture(work, displayRoot, values, corpus) {
+export async function capture(work, displayRoot, values, corpus, {
+  install = installDesktop, spawnProcess = spawn,
+} = {}) {
+  const optIn = requireOracleLab();
   const abort = new AbortController();
   const cancel = () => abort.abort();
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await provision(work, values.deb && resolve(values.deb), corpus);
-    const child = spawn("/usr/bin/bwrap", sandboxArgs(work, displayRoot), { env: { ...clean, ...requireOracleLab() }, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
+    await provision(work, corpus);
+    await install(work, values.deb && resolve(values.deb));
+    const launch = bwrapLaunch(work, displayRoot, optIn, abort.signal);
+    const child = spawnProcess(launch.command, launch.args, launch.options);
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
     if (capture.status === "capture-failed") {
@@ -233,7 +248,7 @@ function sandboxEnvironment() {
   };
 }
 
-export function desktopLaunch(display) {
+function desktopLaunch(display) {
   return {
     command: "/work/install/opt/Obsidian/obsidian",
     args: [
@@ -247,7 +262,7 @@ export function desktopLaunch(display) {
   };
 }
 
-export function displayLaunch(portable) {
+function displayLaunch(portable) {
   const env = sandboxEnvironment();
   return {
     command: portable ? "/display/usr/bin/Xvfb" : "/run/system-bin/Xvfb",
@@ -259,7 +274,7 @@ export function displayLaunch(portable) {
   };
 }
 
-async function runDesktop(portable) {
+export async function runDesktop(portable, spawnProcess = spawn) {
   const children = [];
   const watchdog = setTimeout(() => {
     console.error("Synthetic Desktop capture timed out");
@@ -267,7 +282,7 @@ async function runDesktop(portable) {
   }, 85_000);
   try {
     const displayProcess = displayLaunch(portable);
-    const server = spawn(displayProcess.command, displayProcess.args, displayProcess.options);
+    const server = spawnProcess(displayProcess.command, displayProcess.args, displayProcess.options);
     children.push(server);
     let display = "";
     for await (const chunk of server.stdio[3]) {
@@ -276,7 +291,7 @@ async function runDesktop(portable) {
     }
     if (!/^\d+\s*$/u.test(display)) throw new Error("Xvfb did not allocate a display");
     const desktopProcess = desktopLaunch(display.trim());
-    const desktop = spawn(desktopProcess.command, desktopProcess.args, desktopProcess.options);
+    const desktop = spawnProcess(desktopProcess.command, desktopProcess.args, desktopProcess.options);
     children.push(desktop);
     await bootstrap(desktop);
     for (let tries = 0; tries < 500 && desktop.exitCode === null; tries++) {
@@ -299,7 +314,7 @@ async function runDesktop(portable) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isOracleEntryPoint(import.meta.url)) {
   try {
     requireOracleLab();
     if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable");
