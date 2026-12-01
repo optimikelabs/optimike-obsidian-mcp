@@ -72,6 +72,7 @@ import {
 } from "../services/vaultFormatCheck.js";
 // Import registration functions for specific resources and tools.
 import { registerObsidianDeleteNoteTool } from "./tools/obsidianDeleteNoteTool/index.js";
+import { headlessSearchEnabled } from "../services/headlessVaultSearch.js";
 import { registerObsidianGlobalSearchTool } from "./tools/obsidianGlobalSearchTool/index.js";
 import { registerObsidianListNotesTool } from "./tools/obsidianListNotesTool/index.js";
 import { registerObsidianNoteLinksTool } from "./tools/obsidianNoteLinksTool/index.js";
@@ -1927,7 +1928,7 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
-    if (vaultCacheService) {
+    if (vaultCacheService || headlessSearchEnabled()) {
       await registerObsidianGlobalSearchTool(
         server,
         obsidianService,

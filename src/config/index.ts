@@ -146,6 +146,7 @@ const EnvSchema = z
       .string()
       .transform((val) => val.toLowerCase() === "true")
       .default("true"),
+    OBSIDIAN_HEADLESS_SEARCH: z.string().optional(),
     OBSIDIAN_API_SEARCH_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -556,6 +557,7 @@ export const config = {
   obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,
   obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
+  obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
   obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
+import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
@@ -40,7 +41,8 @@ import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
-import { configuredHeadlessVaultReader, directVaultFreshness } from "../../../services/headlessVaultReader.js";
+import { headlessSearchEnabled } from "../../../services/headlessVaultSearch.js";
+import { configuredHeadlessVaultReader, directVaultFreshness, HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 
 const MaintenanceInputSchema = z.object({
@@ -92,10 +94,16 @@ export async function registerRuntimeTools(
     },
     async (params: z.infer<typeof RuntimeStatusInputSchema>) => {
       const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
-      const [runtimeStatus, upstreamSync, directVaultReadAvailable] = await Promise.all([
+      const searchEnabled = headlessSearchEnabled();
+      const searchReader = searchEnabled && config.obsidianVaultPath
+        ? directReader ?? new HeadlessVaultReader(config.obsidianVaultPath)
+        : undefined;
+      const directAvailability = directReader?.isAvailable();
+      const [runtimeStatus, upstreamSync, directVaultReadAvailable, searchAvailable] = await Promise.all([
         collectRuntimeStatus(vaultCacheService),
         readConfiguredHeadlessSync(),
-        directReader?.isAvailable(),
+        directAvailability,
+        searchReader === directReader ? directAvailability : searchReader?.isAvailable(),
       ]);
       const headlessRead = directReader
         ? { ...directVaultFreshness(upstreamSync), available: directVaultReadAvailable }
@@ -107,6 +115,7 @@ export async function registerRuntimeTools(
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
         directVaultReadAvailable,
+        directVaultSearchAvailable: searchEnabled && Boolean(searchAvailable),
         probes: capabilityProbes,
         governedRuntimes: {
           note: Boolean(governedNoteReplaceRuntime),
@@ -126,6 +135,9 @@ export async function registerRuntimeTools(
                     params.expectedDestructiveVaultAttestation,
                 }),
                 ...(headlessRead && { headlessRead }),
+                ...(searchEnabled && {
+                  headlessSearch: { source: "filesystem-direct", available: Boolean(searchAvailable) },
+                }),
                 capabilityManifest,
               },
               null,

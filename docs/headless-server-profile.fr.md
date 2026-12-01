@@ -107,6 +107,42 @@ du chemin passe par le cache existant. La représentation du frontmatter et des
 étiquettes est identique avec ou sans l’option. La lecture d’une clé seule, la recherche
 de notes, Bases et les écritures conservent leur contrat.
 
+## Recherche locale optionnelle
+
+Définir `OBSIDIAN_HEADLESS_SEARCH=true` en mode `headless-readonly` pour
+rechercher dans les notes Markdown UTF-8 du disque avec
+`obsidian_global_search`. Le cache partagé et l’option de lecture directe
+des notes sont facultatifs. Sans cette option, la recherche historique
+s’applique. Les modes live, hybrid et headless en écriture ignorent cette
+option.
+
+- Le mode `mode: "exact"` recherche par défaut une chaîne littérale. Avec
+  `useRegex: true`, les expressions JavaScript utilisent les ancres de ligne
+  `^` et `$`. Un saut de ligne explicite ou une classe comme `[\s\S]`
+  permet de traverser plusieurs lignes. Activer `caseSensitive: true` pour
+  respecter la casse. Les résultats sont triés par modification, puis par chemin.
+- Le mode `mode: "ranked"` applique BM25F au texte, au nom de fichier sans
+  extension, aux alias YAML et aux titres Markdown. Il normalise la casse et les
+  accents et rapproche certains pluriels. Ce mode refuse les regex et la casse
+  stricte. À score égal, le chemin départage les résultats. Le nombre de
+  correspondances inclut les métadonnées indexées et peut dépasser le nombre
+  d’extraits.
+- Les opérateurs Obsidian, les expressions entre guillemets et les regex entre
+  barres obliques sont refusés. Passer le motif JavaScript directement avec
+  `useRegex`.
+- La recherche ignore les chemins masqués ou exclus, ainsi que les liens
+  symboliques. `headlessRead.source` indique l’origine filesystem. Si
+  l’orthographe physique diffère du chemin normalisé, `diskPath` indique
+  le chemin relatif sur disque. La recherche relit son périmètre à chaque
+  appel. La pagination est stable si les contenus, chemins et filtres de date
+  restent identiques.
+- La recherche inspecte au maximum 5 000 entrées visibles et 8 Mio de Markdown,
+  avec jusqu’à 500 résultats par page. Les motifs utilisateur tournent dans
+  un worker limité à une seconde. Un délai dépassé, un dépassement de taille
+  ou une lecture impossible dans le périmètre renvoie une erreur. Une seule
+  recherche locale s’exécute à la fois. Les notes sont observées
+  individuellement et peuvent être en retard sur Obsidian Sync.
+
 ## Validation
 
 ```bash

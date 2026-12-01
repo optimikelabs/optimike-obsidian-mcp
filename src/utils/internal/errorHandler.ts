@@ -253,7 +253,19 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
+const HEADLESS_SEARCH_MESSAGES = new Map([
+  ["headless_search_invalid_input", "Invalid input for local filesystem search. Check the directory, dates and matching mode."],
+  ["headless_search_unsupported_query", "Local filesystem search cannot interpret Obsidian query syntax. Use plain text, or set useRegex for a JavaScript pattern."],
+  ["headless_search_invalid_regex", "Invalid JavaScript pattern for local filesystem search."],
+  ["headless_search_budget", "Local filesystem search exceeded a size limit. Narrow the scope or request fewer results or snippets."],
+  ["headless_search_regex_timeout", "Pattern matching in local filesystem search exceeded its time budget."],
+  ["headless_search_scope_unavailable", "The requested directory is unavailable to local filesystem search."],
+  ["headless_search_snapshot_unavailable", "Local filesystem search could not read its complete scope."],
+  ["headless_search_busy", "Another local filesystem search is in progress."],
+]);
+
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  ...HEADLESS_SEARCH_MESSAGES.keys(),
   "invalid_tool_arguments",
   "path_normalization_collision",
   "headless_entry_changed",
@@ -724,6 +736,8 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
+  if (searchMessage) return searchMessage;
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")

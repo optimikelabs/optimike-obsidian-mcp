@@ -98,7 +98,7 @@ async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
   return stat;
 }
 
-class HeadlessVaultReader {
+export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 

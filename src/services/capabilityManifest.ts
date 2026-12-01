@@ -207,6 +207,7 @@ export interface CapabilityManifestProjectionInput {
   transport: "stdio" | "http";
   cacheReady: boolean;
   directVaultReadAvailable?: boolean;
+  directVaultSearchAvailable?: boolean;
   semanticEnabled: boolean;
   queryEmbeddingEnabled: boolean;
   semanticIndex: NormalizedProbe<{
@@ -519,6 +520,13 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.directVaultSearchAvailable) {
+    const preferredTools = [
+      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      "obsidian_global_search",
+    ];
+    return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
+  }
   if (input.directVaultReadAvailable !== undefined) {
     const available = input.directVaultReadAvailable;
     return {
@@ -1476,6 +1484,7 @@ export async function collectCapabilityManifest(options: {
   obsidianService: ObsidianRestApiService | undefined;
   vaultCacheAvailable: boolean;
   directVaultReadAvailable?: boolean;
+  directVaultSearchAvailable?: boolean;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
@@ -1639,6 +1648,7 @@ export async function collectCapabilityManifest(options: {
     transport: config.mcpTransportType,
     cacheReady: runtimeBoolean(options.runtimeStatus, "sharedCache", "ready"),
     directVaultReadAvailable: options.directVaultReadAvailable,
+    directVaultSearchAvailable: options.directVaultSearchAvailable,
     semanticEnabled,
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,
