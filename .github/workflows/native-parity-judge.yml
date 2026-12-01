@@ -1,0 +1,24 @@
+name: Native parity judge contracts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/native-oracle/**'
+      - '.github/workflows/native-parity-judge.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/native-oracle/host-judge/*.test.mjs

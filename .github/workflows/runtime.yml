@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Merge queue: the required `runtime` checks must also report on the
+  # temporary merge-group commit, otherwise queued pull requests never merge.
+  # Under merge_group the pull_request fields are empty, so the `changes` job
+  # sees no base and runs everything.
+  merge_group:
 
 jobs:
   # LICENSE and NOTICE are read by no test. A change limited to them still
