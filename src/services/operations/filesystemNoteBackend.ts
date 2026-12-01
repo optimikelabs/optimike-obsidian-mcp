@@ -813,6 +813,8 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
     // publication fails before its confirmation, and kept after it until the reconciler has inscribed it.
     let intent: { rank: number; write: PendingPublication } | undefined;
     let confirmed = false;
+    // Whether the exchange or the link put the server's bytes at the note's place (from then on, never proof of "not published").
+    let swapped = false;
     try {
     return await this.withWriteLock(plan, async () => {
       const target = await this.target(relative, true);
@@ -888,6 +890,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
           await recheck();
           exchange(target, temp);
           exchanged = true;
+          swapped = true;
         } catch (error) {
           const unavailable = isExchangeUnavailable(error);
           if (!unavailable || !allowLegacy) {
@@ -927,7 +930,7 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
           }
           throw error;
         }
-        try { await link(temp, target); } catch (error) {
+        try { await link(temp, target); swapped = true; } catch (error) {
           if (!occupied(error)) throw error;
           await this.verifyPublication(plan);
           throw conflict("Another writer recreated the note before publication.");
@@ -967,10 +970,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       return { sha256, size: Buffer.byteLength(content, "utf8") };
     });
     } catch (error) {
-      // The intent goes only when the publication is settled "not published" (failed or conflict). Any other failure
-      // (the confirmation itself failing, a temporary file that cannot be removed after the link) may follow a real
-      // publication: the intent stays, and the recovery's verified commit confirms it.
-      if (intent && !confirmed) {
+      // The intent goes only when this publish() settled it "not published" (failed or conflict) before the exchange
+      // or the link happened: the note never held the server's bytes. Any other failure (the confirmation itself
+      // failing, a temporary file that cannot be removed after the link, a settlement after the exchange) may follow
+      // a real publication: the intent stays, and is watched as unconfirmed unless a verified commit confirms it.
+      if (intent && !confirmed && !swapped) {
         const settled = this.journal.get(plan.operationId)?.status;
         if (settled === "failed" || settled === "conflict") {
           try { this.journal.clearPendingPublication(plan.operationId); } catch { /* left: an intent of a settled plan is never imported */ }

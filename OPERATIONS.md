@@ -654,9 +654,10 @@ detects both cases after the fact. It never applies a repair.
   before ranks existed come first, without reordering ranked ones). An intent
   of a running owner (this process, or another one whose lease heartbeat
   changed within the last lease period, 30 s, measured with the reader's own
-  clock) is a publication in flight: a check leaves it alone. A writer whose
-  clock runs ahead can hide a stopped publication for one lease period at
-  most. Its confirmation moves with
+  clock) is a publication in flight: a check leaves it alone, for 2 minutes at
+  most; after that it is watched as unconfirmed, even when its owner is alive.
+  A writer whose clock runs ahead can hide a stopped publication for one lease
+  period at most. Its confirmation moves with
   the governed receipt, in one transaction, so a confirmed publication is
   never left in flight. Each pending publication is imported on its own: a
   persistent error on one (counted in `pendingImportErrors`, its message kept
@@ -666,11 +667,17 @@ detects both cases after the fact. It never applies a repair.
   notification stays visible by proposal. A check that saw an older head than
   one already recorded never replaces it. A surveillance ends only after a
   last check that completed (not failed, not truncated); while the history is
-  unavailable, it goes on, and a loss is cited as soon as it can be. A loss episode closes only after a complete check, per
+  unavailable, it goes on, and a loss is cited as soon as it can be. A check
+  that keeps failing is tried again along the same intervals (up to 6 h);
+  any check that succeeds brings the failed ones due at once. A loss episode closes only after a complete check, per
   occurrence; an incomplete history gives no repair text. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed
-  it. An intent is removed without inscription only when its publication is
-  settled unpublished (`failed` or `conflict`). After a crash at any point, the
+  it. An intent is removed without inscription only when the publication
+  itself settled it unpublished (`failed` or `conflict`) before the exchange or
+  the link put the server's bytes in place. A plan settled `failed` or
+  `conflict` later (by the recovery after a crash, or after the exchange)
+  proves nothing: its intent is watched as unconfirmed, then leaves the
+  governed journal. After a crash at any point, the
   reconciler imports it from there. An intent never confirmed is imported too
   and stays in the governed journal until its publication is settled: its
   losses are reported as `check_unverified` with

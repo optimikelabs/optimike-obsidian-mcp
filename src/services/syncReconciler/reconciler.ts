@@ -39,7 +39,8 @@ export type SyncReconcilerOptions = {
 
 /** Publications recorded by the governed journal and not yet in the reconciler's ledger. */
 export type PendingPublications = {
-  list(): LedgerWrite[];
+  /** `settled`: an unconfirmed intent whose plan is settled, so no confirmation will follow. */
+  list(): (LedgerWrite & { settled?: boolean })[];
   done(operationId: string): void;
 };
 
@@ -131,7 +132,7 @@ export class SyncReconciler {
   /** Import the publications the governed journal kept because their inscription here failed. */
   private importPending(): void {
     if (!this.pending) return;
-    let writes: LedgerWrite[];
+    let writes: (LedgerWrite & { settled?: boolean })[];
     try { writes = this.pending.list(); } catch (error) {
       this.lastError = `pending_list_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
       return;
@@ -144,7 +145,7 @@ export class SyncReconciler {
         if (!known || (known.unconfirmed && !write.unconfirmed)) this.recordWrite(write);
         // An unconfirmed intent stays in the governed journal until its publication is settled: its later confirmation
         // (published, or a verified commit by the recovery) reaches the inscription on a next pass.
-        if (!write.unconfirmed) this.pending.done(write.operationId);
+        if (!write.unconfirmed || write.settled) this.pending.done(write.operationId);
         this.pendingImportErrorsByOperation.delete(write.operationId);
       } catch (error) {
         // Left pending (retried next pass) and exposed until it is imported; the next publications are still imported.
@@ -415,12 +416,17 @@ export class SyncReconciler {
       this.checks++;
       this.lastCheckAt = now;
       this.lastError = null;
+      // The history answers again: checks that failed are due now, so a loss is cited without waiting for their backoff.
+      this.options.ledger.retryFailedChecks(now);
       return outcome;
     } catch (error) {
       const message = String((error as Error)?.message ?? error).slice(0, 300);
       this.failedChecks++;
       this.lastError = message;
-      this.options.ledger.updateWatch({ ...row, lastError: message, nextCheckMs: now + this.schedule[0] });
+      // A check that keeps failing backs off along the schedule (up to its last interval); the first failure is tried
+      // again soon. Any check that succeeds brings the failed ones due again (see retryFailedChecks).
+      const failStep = row.lastError !== null && row.lastError !== "history_truncated" ? Math.min(row.step + 1, this.schedule.length - 1) : 0;
+      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep, nextCheckMs: now + this.schedule[failStep] });
       // A check that cannot judge is visible as an unverified proposal, never silent.
       const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
         severity: "alert", reason: message };

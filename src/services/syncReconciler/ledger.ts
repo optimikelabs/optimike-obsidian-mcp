@@ -215,6 +215,12 @@ export class SyncReconcilerLedger {
       .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError, row.path);
   }
 
+  /** Bring every watch whose last check failed (not a truncated history) due now. */
+  retryFailedChecks(nowMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = 0
+      WHERE last_error IS NOT NULL AND last_error <> 'history_truncated' AND next_check_ms > ?`).run(nowMs, nowMs);
+  }
+
   unwatch(notePath: string): void {
     this.db.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
   }

@@ -582,4 +582,44 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   for (const id of ["E1", "E2", "E3", "E4", "E5", "E6", "E7"]) assert.ok(get11(id).notice, `${id}: notified`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E)`);
+// v12 cases (counter-check v12): a real process stops after the exchange or the link, before the confirmation.
+{
+  const { results: r12 } = await import("./test-support/sync-reconciler-v12-cases.mjs");
+  const g = new Map(r12.map(x => [x.id, x]));
+  const get12 = id => { const x = g.get(id); assert.ok(x, id); assert.ok(!x.crash, `${id}: ${x.crash}`); return x; };
+  const A = "Contrôle comptable intégral.";
+  for (const id of ["X-ctl-r", "X4", "X4d", "X4a", "X4r", "X-ctl-c", "X1", "X2", "X3"]) {
+    const x = get12(id);
+    assert.equal(x.childExit, 91, `${id}: the writing process stopped inside the confirmation`);
+    assert.equal(x.onDiskAfterStop, `${A}\n`, `${id}: the note held the server's bytes`);
+    assert.deepEqual(x.ledger.map(([own]) => own), [true], `${id}: the publication is inscribed ${JSON.stringify(x)}`);
+    assert.ok(x.findings.some(f => f[2] === "alert" && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
+    assert.equal(x.notice, true, `${id}: notified`);
+  }
+  // A plan the recovery settled `conflict` proves nothing: the intent is watched as unconfirmed, then leaves the journal.
+  for (const id of ["X4", "X4d", "X4a", "X4r", "X1", "X2"]) {
+    assert.equal(get12(id).planStatus, "conflict", `${id}: settled conflict by the recovery`);
+    assert.deepEqual(get12(id).ledger, [[true, true]], `${id}: unconfirmed`);
+    assert.deepEqual(get12(id).pendingAfter, [], `${id}: a settled intent leaves the journal once inscribed`);
+  }
+  assert.deepEqual(get12("X-ctl-r").ledger, [[true, false]], "X-ctl-r: committed by the recovery, confirmed");
+  // X5: a settlement after the exchange, inside the same publish(), is no proof either.
+  const x5 = get12("X5");
+  assert.equal(x5.planStatus, "conflict", "X5: settled conflict after the exchange");
+  assert.equal(x5.onDisk, `${A}\n`, "X5: the note held the server's bytes");
+  assert.deepEqual(x5.ledger, [[true, true]], `X5: the intent is kept and watched ${JSON.stringify(x5)}`);
+  assert.ok(x5.findings.some(f => f[2] === "alert" && f[3].includes(A)) && x5.notice, "X5: cited and notified");
+  for (const id of ["X-ctl-c", "X3"]) assert.deepEqual(get12(id).pendingAfter, [["x.md", true]], `${id}: unsettled, kept pending`);
+  // N1: an intent in flight is watched after two minutes, even when its owner is alive.
+  assert.ok(get12("N1").firstLedgerAtS <= 130, `N1: watched after the in-flight bound ${JSON.stringify(get12("N1"))}`);
+  assert.equal(get12("N1").firstNoticeAtS, 300, "N1: the loss at +300 s is notified at once");
+  // Z2: a failed last check backs off (not one attempt per pass); Z2b: another successful check brings it due.
+  assert.ok(get12("Z2").checks <= 30, `Z2: attempts back off ${get12("Z2").checks}`);
+  assert.ok(get12("Z2").lossCited && get12("Z2").notifiedAtMin - get12("Z2").historyBackAtMin <= 6 * 60, "Z2: cited within one interval of the return");
+  assert.ok(get12("Z2b").notifiedAtMin - get12("Z2b").historyBackAtMin <= 10, `Z2b: cited at the next passes ${JSON.stringify(get12("Z2b"))}`);
+  // Z3: a truncated last check never ends the surveillance, even passes later.
+  assert.ok(get12("Z3").lossCited, "Z3: the loss is cited");
+  assert.equal(get12("Z3").watchedAtEnd, 1, "Z3: a truncated history keeps the surveillance");
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z)`);

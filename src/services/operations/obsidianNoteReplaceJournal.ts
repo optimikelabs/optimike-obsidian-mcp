@@ -195,6 +195,8 @@ export type ObsidianNoteReplaceJournalOptions = {
   proposalTraceRetentionMs?: number;
   purgeIntervalMs?: number;
   executionLeaseMs?: number;
+  /** How long an intent of a running owner counts as in flight (this reader's clock) before it is watched. */
+  publicationInFlightMs?: number;
   executionSweepIntervalMs?: number;
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
@@ -346,6 +348,9 @@ export type PendingPublication = {
   sequence?: number;
   /** The intent was recorded but its publication on disk was never confirmed (a crash in between). */
   unconfirmed?: boolean;
+  /** Its plan is settled without a confirmation (failed or conflict after the publication may have happened): no
+   * confirmation will follow, so the intent can leave the journal once inscribed. */
+  settled?: boolean;
 };
 
 export class ObsidianNoteReplaceJournal {
@@ -365,6 +370,9 @@ export class ObsidianNoteReplaceJournal {
   private readonly executionOwner = { instanceId: randomUUID() };
   /** Lease heartbeats of other instances, with the time (this reader's clock) they were first seen. */
   private readonly ownerHeartbeats = new Map<string, { heartbeat: string; seenAt: number }>();
+  /** When each intent in flight was first seen (this reader's clock). */
+  private readonly inFlightSince = new Map<string, number>();
+  private readonly publicationInFlightMs: number;
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
@@ -383,6 +391,7 @@ export class ObsidianNoteReplaceJournal {
     this.proposalTraceRetentionMs = options.proposalTraceRetentionMs ?? 365 * 24 * 60 * 60 * 1000;
     this.purgeIntervalMs = options.purgeIntervalMs ?? 60 * 60 * 1000;
     this.executionLeaseMs = options.executionLeaseMs ?? 30_000;
+    this.publicationInFlightMs = options.publicationInFlightMs ?? 120_000;
     this.executionSweepIntervalMs = options.executionSweepIntervalMs ?? 1_000;
     this.sqliteBusyTimeoutMs = Math.max(
       1,
@@ -631,30 +640,41 @@ export class ObsidianNoteReplaceJournal {
    * Publications not inscribed yet, in publication rank. An intent of this running instance is a publication in
    * flight: it is left alone (its confirmation will mark it). An intent of an instance that stopped is returned as
    * `unconfirmed`, and stays here until its publication is settled: a committed plan confirms it (the recovery's
-   * verified commit), a failed or conflicting one removes it.
+   * verified commit). A failed or conflicting plan proves nothing here (the recovery settles it after a crash that may
+   * have followed the exchange or the link): its intent is delivered as unconfirmed and `settled`. Only publish()
+   * removes an intent it settled before the exchange or the link. An intent in flight for longer than
+   * `publicationInFlightMs` is delivered as unconfirmed too, even when its owner is alive.
    */
   pendingPublications(): PendingPublication[] {
-    const unpublished: string[] = [];
+    const now = this.now();
+    const present = new Set<string>();
+    const settled = new Set<string>();
     const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+      const operationId = String(row.operation_id);
+      present.add(operationId);
       if (row.state === "published") return true;
       // An intent whose receipt confirms the publication is published, whatever happened to its own flag.
-      const plan = this.get(String(row.operation_id));
+      const plan = this.get(operationId);
       if (plan?.filesystem?.publicationConfirmed || plan?.status === "committed") { row.state = "published"; return true; }
-      // A publication that settled unpublished never changed the note: its intent goes.
-      if (plan && (plan.status === "failed" || plan.status === "conflict")) { unpublished.push(String(row.operation_id)); return false; }
-      // An intent whose owner is still running (this instance or another with a fresh lease) is in flight.
+      // Settled without a confirmation: the note may hold the server's bytes, so it is watched, unconfirmed.
+      if (plan && (plan.status === "failed" || plan.status === "conflict")) { settled.add(operationId); return true; }
+      // An intent whose owner is still running (this instance or another with a fresh lease) is in flight, for a
+      // bounded time of this reader's clock.
       const owner = row.owner === null ? undefined : String(row.owner);
-      if (owner && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) return false;
+      if (owner && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
+        const since = this.inFlightSince.get(operationId) ?? now;
+        this.inFlightSince.set(operationId, since);
+        return now - since >= this.publicationInFlightMs;
+      }
       return true;
     });
-    for (const operationId of unpublished) {
-      try { this.clearPendingPublication(operationId); } catch { /* removed on a later pass; never imported meanwhile */ }
-    }
+    for (const operationId of this.inFlightSince.keys()) if (!present.has(operationId)) this.inFlightSince.delete(operationId);
     return rows.map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
       ...(row.state === "intent" ? { unconfirmed: true } : {}),
+      ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
     }));
   }
 

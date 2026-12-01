@@ -639,9 +639,10 @@ après coup. Il n'applique jamais de réparation.
   sans réordonner les autres). Une intention d'un propriétaire encore actif (ce
   processus, ou un autre dont le battement de bail a changé pendant la dernière
   période de bail, 30 s, mesurée avec l'horloge du lecteur) est une publication
-  en vol : un contrôle n'y touche pas. Une instance dont l'horloge avance ne
-  peut cacher une publication arrêtée que pendant une période de bail au
-  plus. Sa confirmation suit le reçu gouverné, dans une
+  en vol : un contrôle n'y touche pas, pendant 2 minutes au plus ; au-delà,
+  elle est surveillée comme non confirmée, même si son propriétaire est
+  vivant. Une instance dont l'horloge avance ne peut cacher une publication
+  arrêtée que pendant une période de bail au plus. Sa confirmation suit le reçu gouverné, dans une
   même transaction : une publication confirmée ne reste jamais en vol. Chaque
   publication en attente est reprise isolément : une erreur persistante sur
   l'une (comptée dans `pendingImportErrors`, son message gardé dans
@@ -653,12 +654,18 @@ après coup. Il n'applique jamais de réparation.
   contrôle qui a vu une tête plus ancienne qu'une tête déjà enregistrée ne la
   remplace jamais. Une surveillance ne se termine qu'après un dernier contrôle
   complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
-  elle continue, et une perte est citée dès qu'elle peut l'être.
+  elle continue, et une perte est citée dès qu'elle peut l'être. Un contrôle
+  qui échoue encore est retenté selon les mêmes intervalles (jusqu'à 6 h) ;
+  tout contrôle réussi remet aussitôt à l'heure ceux qui ont échoué.
   Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
   occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe
   à publiée quand la publication est confirmée, et disparaît une fois inscrite
-  par le réconciliateur. Elle n'est retirée sans inscription que si sa
-  publication est réglée « non publiée » (`failed` ou `conflict`). Après un
+  par le réconciliateur. Elle n'est retirée sans inscription que si la
+  publication elle-même l'a réglée « non publiée » (`failed` ou `conflict`)
+  avant que l'échange ou le lien ne mette les octets du serveur en place. Un
+  plan réglé `failed` ou `conflict` plus tard (par la reprise après un arrêt,
+  ou après l'échange) ne prouve rien : son intention est surveillée comme non
+  confirmée, puis quitte le journal gouverné. Après un
   arrêt à n'importe quel moment, le réconciliateur la reprend de là. Une
   intention jamais confirmée est reprise aussi et reste dans le journal
   gouverné jusqu'à ce que sa publication soit réglée : ses pertes sont
