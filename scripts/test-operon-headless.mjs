@@ -451,6 +451,12 @@ try {
     const { parseOperonMarkdown, projectFilesystemConfiguration, projectFilesystemTask } =
       await import("../dist/services/operon/filesystemFormat.js");
     const cfg = projectFilesystemConfiguration(pluginData);
+    const [contradictory] = parseOperonMarkdown(
+      "- [x] Status controls the checkbox {{operonId:: state01}} {{État:: CN.Planifié}}",
+      "Checkbox.md", cfg,
+    ).tasks;
+    const workflowTask = projectFilesystemTask(contradictory, "Checkbox.md", { mtime: 1 }, cfg);
+    assert.equal(workflowTask.checkbox, "open", "The configured status overrides the checkbox without a completion date.");
     const ambiguousConfiguration = projectFilesystemConfiguration({ pipelines: [
       pipeline, { ...pipeline, id: "another-cn", statuses: [{ ...statuses[2], id: "other-finished" }] },
     ] });
