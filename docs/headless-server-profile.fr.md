@@ -8,6 +8,70 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
+## Liens filesystem facultatifs
+
+Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`
+avec le cache filesystem partagé pour exposer `obsidian_note_links`. Le cache
+conserve l'index dans sa base SQLite locale. Un worker le construit après le
+premier rafraîchissement filesystem. Le reste du serveur continue de répondre.
+Les rafraîchissements suivants analysent les notes nouvelles ou modifiées et
+retirent les sources supprimées. Un redémarrage avec le même cache réutilise
+l'index. Le réglage est désactivé par défaut. Il n'affecte ni l'outil Desktop
+ni l'admission des écritures.
+
+L'outil renvoie `link_index_building` pendant la construction de l'index au
+schéma courant. En cas d'échec, `link_index_refresh_failed` invite à rafraîchir
+le cache filesystem. `link_snapshot_corrupt` demande une nouvelle base de cache.
+Des serveurs de versions différentes peuvent partager un cache. Un serveur ne
+supprime jamais un index écrit sous un schéma plus récent : il le laisse
+intact, écrit un avertissement et répond `link_index_version_newer` (non
+réessayable) jusqu'à sa mise à jour ou son redémarrage sur la version courante.
+Le serveur plus récent reconstruit une fois l'index plus ancien qu'il trouve.
+Ensuite, `indexFreshness` indique `current` ou `lagging` avec `lagNotes`.
+Cette fraîcheur est relative au cache, dont l'état est indiqué séparément.
+La fraîcheur sur disque et la validation des ancres restent inconnues.
+`incompleteSources` indique jusqu'à 100 chemins et leurs motifs.
+`incompleteSourcesTotal` donne le total. Si une note épuise la mémoire du
+parseur, l'index la marque `parse_failed` et poursuit avec les autres notes.
+Une modification de la note permet de réessayer au prochain rafraîchissement.
+Éviter les réparations de liens à partir d'une source incomplète.
+
+`backlinksComplete` est prouvé pour la note interrogée, jamais estimé. Il vaut
+`true` quand aucune source incomplète ne peut contenir un lien vers elle : les
+lettres et chiffres ASCII de son nom de fichier, et de ses alias, sont absents de
+chaque source incomplète, y compris après annulation du codage en pourcentage,
+des références de caractères et des échappements YAML. Un nom plus long qui les
+contient reste non prouvé. Il vaut `false` quand la preuve est impossible :
+index `degraded`, nom sans lettre ni chiffre ASCII, source incomplète de plus de
+4 Mio ou dont le texte en cache n'est pas le fichier entier, ou plus de 128
+sources incomplètes.
+
+L'index indique `degraded` si un scan est incomplet ou si le montage du coffre
+ne peut pas être vérifié. Les liens en cache restent visibles comme observations
+antérieures. Le cache attend un scan vérifié avant de retirer les notes absentes.
+Si le coffre a été déplacé volontairement vers un autre répertoire, utiliser
+une nouvelle base de cache pour ce coffre.
+
+Une note Markdown du dossier source l'emporte sur les homonymes. La recherche
+de pièces jointes par nom privilégie le dossier source, puis la racine et le
+chemin le plus court. L'inventaire des pièces jointes suit le rafraîchissement
+complet du cache. Il exclut les liens symboliques, les dossiers à point et les
+exclusions configurées. Un point dans un nom ne suffit pas à en faire une
+pièce jointe. Les liens ambigus, les recherches de pièces jointes incomplètes
+et les liens cassés ont des états distincts.
+
+L'inventaire des requêtes accepte 50 000 notes et 8 Mio de chemins. Au-delà,
+réduire le périmètre du cache après `link_snapshot_capacity`. Le nombre total
+de références n'est pas plafonné. Chaque note est limitée à 2 Mio de texte
+UTF-8 et à 8 192 références. L'inventaire des pièces jointes lit jusqu'à 32 768
+entrées et conserve jusqu'à 2 Mio de chemins. Chaque requête vérifie jusqu'à
+256 pièces jointes. Le délai des requêtes est de huit secondes, sans nouvel
+essai au même périmètre. Les requêtes identiques partagent leur résultat.
+Huit requêtes distinctes peuvent être en cours ou en attente. Chaque worker
+limite l'ancienne génération V8 à 96 Mio. Conserver le cache partagé dans un
+dossier privé. L'index contient aussi les chemins relatifs et le texte des
+liens extraits.
+
 ## Contrat
 
 - Utiliser un vault dédié ou copié, pas le vault Desktop vivant.
@@ -117,6 +181,21 @@ Sans cette variable, l'observation est absente. Les modes live et hybride
 l'ignorent. Ce réglage ajoute uniquement un diagnostic au statut du serveur.
 La politique d'écriture, la disponibilité des outils et les réponses HTTP
 de santé gardent leur fonctionnement actuel.
+
+### Seuil d'admission des écritures Sync
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` fixe l'âge maximal pour le contrôle
+interne d'admission des écritures Sync, mesuré depuis le début du dernier pull
+réussi. Il n'a pas de valeur par défaut et n'est lu qu'avec
+`OBSIDIAN_RUNTIME_MODE=headless-filesystem` et une politique d'écriture
+différente de `MCP_WRITE_MODE=readonly`. Indiquer un nombre entier de secondes
+de 1 à 600 (par exemple 60). Toute autre valeur, y compris une valeur vide,
+empêche le démarrage du serveur dans ce mode. Dans les autres modes, la
+variable est ignorée, même invalide. L'admission exige aussi un reçu v3 avec
+les deux liaisons, stocké comme fichier ordinaire hors du coffre. Un lien
+symbolique, une jonction Windows, un lien dans un dossier parent et un fichier à
+plusieurs liens physiques sont refusés. Ce contrôle prépare les futures
+écritures gouvernées et ne change aucun outil, route ni permission.
 
 ## Provenance des horodatages sur activation
 

@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
@@ -17,7 +18,8 @@ import { mcpSchema } from "../../mcpSchema.js";
 
 export async function registerObsidianNoteLinksTool(
   server: McpServer,
-  obsidianService: ObsidianRestApiService,
+  obsidianService: ObsidianRestApiService | undefined,
+  vaultCache?: VaultCacheService,
 ): Promise<void> {
   const toolName = "obsidian_note_links";
   const registrationContext: RequestContext =
@@ -32,8 +34,9 @@ export async function registerObsidianNoteLinksTool(
       server.registerTool(
         toolName,
         {
-          description:
-            "Observe the bounded semantic neighborhood of one Markdown note from Obsidian Desktop public MetadataCache APIs. Returns outgoing links, embeds and frontmatter links with actual resolution; requested subpaths with honest anchor validation; unresolved aggregates; resolved backlinks; truncation; provenance; and cache-freshness limits. Read-only and no graph-preservation claim.",
+          description: !obsidianService && vaultCache
+            ? "Read links and backlinks from the persistent filesystem cache index. Reports unresolved references, incomplete source paths and index freshness relative to the filesystem cache. Anchor validation and live freshness are unavailable."
+            : "Observe the bounded semantic neighborhood of one Markdown note from Obsidian Desktop public MetadataCache APIs. Returns outgoing links, embeds and frontmatter links with actual resolution; requested subpaths with honest anchor validation; unresolved aggregates; resolved backlinks; truncation; provenance; and cache-freshness limits. Read-only and no graph-preservation claim.",
           inputSchema: mcpSchema(ObsidianNoteLinksInputSchema.shape),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,
         },
@@ -48,6 +51,7 @@ export async function registerObsidianNoteLinksTool(
             params,
             context,
             obsidianService,
+            vaultCache,
           );
           return {
             content: [
