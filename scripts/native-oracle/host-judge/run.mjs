@@ -100,7 +100,9 @@ async function cycle(offset) {
       const resourceFile = join(work, "native-resource.txt");
       const args = [captureScript, "--snapshot-input", input, "--deb", archive, "--out", capture];
       if (values["xvfb-root"]) args.push("--xvfb-root", resolve(values["xvfb-root"]));
-      await command("/usr/bin/time", ["-f", "%M %U %S", "-o", resourceFile, process.execPath, ...args]);
+      await command("/usr/bin/time", ["-f", "%M %U %S", "-o", resourceFile, process.execPath, ...args], {
+        env: { ...process.env, OBSIDIAN_NATIVE_ORACLE_ENABLED: "true" },
+      });
       const [maxRssKiB, userSeconds, systemSeconds] = (await readFile(resourceFile, "utf8")).trim().split(" ").map(Number);
       metrics.native = { seconds: (performance.now() - nativeStart) / 1000, maxRssKiB, userSeconds, systemSeconds };
       const native = JSON.parse(await readFile(capture, "utf8"));
