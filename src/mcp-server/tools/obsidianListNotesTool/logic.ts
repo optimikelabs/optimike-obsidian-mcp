@@ -10,6 +10,7 @@ import { z } from "zod/v3";
 import {
   configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
 } from "../../../services/headlessVaultReader.js";
+import type { NoteReadObservation } from "../noteReadResult.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
@@ -323,6 +324,7 @@ export const processObsidianListNotes = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService?: VaultCacheService,
+  readObservation?: NoteReadObservation,
 ): Promise<ObsidianListNotesResponse> => {
   const { dirPath } = params;
   const dirPathForLog = dirPath === "" || dirPath === "/" ? "/" : dirPath;
@@ -415,7 +417,7 @@ export const processObsidianListNotes = async (
     }
 
     const directMetadata = directReader ? {
-      headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()),
+      headlessRead: directVaultFreshness(readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync()),
       omittedAmbiguousEntries,
     } : undefined;
 

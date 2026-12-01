@@ -19,12 +19,12 @@ import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.
 // Import necessary types, schema, and logic function from the logic file
 import type {
   ObsidianListNotesInput,
-  ObsidianListNotesResponse,
 } from "./logic.js";
 import {
   ObsidianListNotesInputSchema,
   processObsidianListNotes,
 } from "./logic.js";
+import { noteReadResult } from "../noteReadResult.js";
 import { mcpSchema } from "../../mcpSchema.js";
 
 /**
@@ -90,28 +90,13 @@ export const registerObsidianListNotesTool = async (
 
           try {
             // Delegate the actual file listing and filtering logic to the processing function.
-            const response: ObsidianListNotesResponse =
-              await processObsidianListNotes(
-                params,
-                handlerContext,
-                obsidianService,
-                vaultCacheService,
+            return await noteReadResult(async observation => {
+              const response = await processObsidianListNotes(
+                params, handlerContext, obsidianService, vaultCacheService, observation,
               );
-            logger.debug(
-              `'${toolName}' processed successfully`,
-              handlerContext,
-            );
-
-            // Format the successful response object from the logic function into the required MCP CallToolResult structure.
-            return {
-              content: [
-                {
-                  type: "text", // Standard content type for structured JSON data
-                  text: JSON.stringify(response, null, 2), // Pretty-print JSON
-                },
-              ],
-              isError: false, // Indicate successful execution
-            };
+              logger.debug("'obsidian_list_notes' processed successfully", handlerContext);
+              return response;
+            }, vaultCacheService, { operation: "processing obsidian_list_notes handler", toolName, params });
           } catch (error) {
             return {
               content: [

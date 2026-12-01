@@ -50,60 +50,75 @@ async function readReceipt(filename: string): Promise<unknown> {
   }
 }
 
-async function observe(vaultRoot: string, filename: string): Promise<UpstreamSyncEvidence> {
+// Retain the sampled receipt; callers can age it without re-reading a newer pull.
+export type UpstreamSyncSample = {
+  (now?: number): UpstreamSyncEvidence;
+  readonly running?: boolean;
+};
+
+const unknownSample: UpstreamSyncSample = () => unknownEvidence;
+
+async function observe(vaultRoot: string, filename: string): Promise<UpstreamSyncSample> {
   const [vault, receiptPath] = await Promise.all([realpath(vaultRoot), realpath(filename)]);
   const relative = path.relative(vault, receiptPath);
   if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) {
-    return unknownEvidence;
+    return unknownSample;
   }
 
   const [raw, vaultBinding] = await Promise.all([readReceipt(receiptPath), syncVaultBinding(vault)]);
   const receipt = receiptSchema.safeParse(raw);
-  if (!receipt.success || receipt.data.vaultBinding !== vaultBinding) return unknownEvidence;
+  if (!receipt.success || receipt.data.vaultBinding !== vaultBinding) return unknownSample;
 
   const { heartbeatAt, state, lastSuccessfulPull } = receipt.data;
-  const now = Date.now();
+  const sampledAt = Date.now();
   const heartbeat = Date.parse(heartbeatAt);
   const started = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.startedAt) : null;
   const completed = lastSuccessfulPull ? Date.parse(lastSuccessfulPull.completedAt) : null;
-  if (heartbeat > now || (started !== null && completed !== null &&
-      (started > completed || completed > heartbeat))) return unknownEvidence;
+  if (heartbeat > sampledAt || (started !== null && completed !== null &&
+      (started > completed || completed > heartbeat))) return unknownSample;
 
-  // A running pull leaves the previous successful observation intact.
-  const lagSecondsUpperBound = started === null ? null : Math.ceil((now - started) / 1000);
-  let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
-  if (now - heartbeat > STALL_SECONDS * 1000) upstreamSync = "stalled";
-  else if (state === "error") upstreamSync = "error";
-  else if (lagSecondsUpperBound !== null) {
-    upstreamSync = lagSecondsUpperBound > CURRENT_SECONDS ? "lagging" : "current";
-  }
-
-  return {
-    upstreamSync,
-    lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
-    lagSecondsUpperBound,
-    evidenceSource: "heartbeat-file",
+  const evaluate = (now = sampledAt): UpstreamSyncEvidence => {
+    const time = Math.max(now, sampledAt);
+    // A running pull leaves the previous successful observation intact.
+    const lagSecondsUpperBound = started === null ? null : Math.ceil((time - started) / 1000);
+    let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
+    if (time - heartbeat > STALL_SECONDS * 1000) upstreamSync = "stalled";
+    else if (state === "error") upstreamSync = "error";
+    else if (lagSecondsUpperBound !== null) {
+      upstreamSync = lagSecondsUpperBound > CURRENT_SECONDS ? "lagging" : "current";
+    }
+    return {
+      upstreamSync,
+      lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
+      lagSecondsUpperBound,
+      evidenceSource: "heartbeat-file",
+    };
   };
+  return Object.assign(evaluate, { running: state === "running" });
 }
 
-let inFlight: Promise<UpstreamSyncEvidence> | undefined;
+let inFlight: Promise<UpstreamSyncSample> | undefined;
 
-export async function readConfiguredHeadlessSync(): Promise<UpstreamSyncEvidence | undefined> {
+export async function captureConfiguredHeadlessSync(): Promise<UpstreamSyncSample | undefined> {
   const file = config.upstreamSyncHeartbeatFile;
   if (!config.obsidianRuntimeMode.startsWith("headless-") || !file) return undefined;
   const vault = config.obsidianVaultPath;
-  if (!vault || !path.isAbsolute(file)) return unknownEvidence;
+  if (!vault || !path.isAbsolute(file)) return unknownSample;
   if (inFlight) return inFlight;
 
   // Keep the slot occupied until the I/O settles, even after the reply budget.
   const controller = new AbortController();
-  const observation = observe(vault, file).catch(() => unknownEvidence).finally(() => {
+  const observation = observe(vault, file).catch(() => unknownSample).finally(() => {
     controller.abort();
     inFlight = undefined;
   });
   inFlight = Promise.race([
     observation,
-    delay(OBSERVATION_TIMEOUT_MS, unknownEvidence, { signal: controller.signal }).catch(() => unknownEvidence),
+    delay(OBSERVATION_TIMEOUT_MS, unknownSample, { signal: controller.signal }).catch(() => unknownSample),
   ]);
   return inFlight;
+}
+
+export async function readConfiguredHeadlessSync(): Promise<UpstreamSyncEvidence | undefined> {
+  return (await captureConfiguredHeadlessSync())?.();
 }
