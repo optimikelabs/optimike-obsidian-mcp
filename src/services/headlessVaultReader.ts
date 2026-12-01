@@ -13,6 +13,7 @@ import {
 } from "./vaultPathIdentity.js";
 
 const MAX_NOTE_BYTES = 16 * 1024 * 1024;
+const MAX_BASE_BYTES = 256 * 1024;
 type FileSnapshot = {
   path: string;
   content: string;
@@ -155,9 +156,10 @@ export class HeadlessVaultReader {
     return resolveUniqueVaultDiskPath(root, match);
   }
 
-  private async target(requested: string, directory: boolean) {
+  private async target(requested: string, directory: boolean, base = false) {
     const relative = relativeVaultPath(requested);
-    if (!this.visible(relative, directory) || (!directory && !/\.md$/iu.test(relative))) throw missing();
+    if (!this.visible(relative, directory) ||
+        (!directory && !(base ? relative.endsWith(".base") : /\.md$/iu.test(relative)))) throw missing();
     const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
       // Resolve an alias again on the next read, since it can be retargeted.
       if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
@@ -172,7 +174,7 @@ export class HeadlessVaultReader {
         entry = await observe(() => resolveUniqueVaultDiskPath(root, relative));
         if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
       } catch (error) {
-        if (directory || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+        if (directory || base || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
         entry = await this.caseInsensitiveNote(root, relative);
       }
     }
@@ -185,8 +187,12 @@ export class HeadlessVaultReader {
     return retryChangedEntry(() => this.readSnapshot(requested));
   }
 
-  private async readSnapshot(requested: string): Promise<FileSnapshot> {
-    const { root, entry, diskPath } = await this.target(requested, false);
+  readBase(requested: string): Promise<FileSnapshot> {
+    return retryChangedEntry(() => this.readSnapshot(requested, true));
+  }
+
+  private async readSnapshot(requested: string, base = false): Promise<FileSnapshot> {
+    const { root, entry, diskPath } = await this.target(requested, false, base);
     const initial = await checkedStat(root, entry);
     if (!initial.isFile()) throw missing();
     if (initial.nlink > 1n) {
@@ -194,7 +200,7 @@ export class HeadlessVaultReader {
         reasonCode: "headless_note_hard_link",
       });
     }
-    if (initial.size > MAX_NOTE_BYTES) {
+    if (initial.size > (base ? MAX_BASE_BYTES : MAX_NOTE_BYTES)) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The note exceeds the direct read size limit.", {
         reasonCode: "headless_note_too_large",
       });

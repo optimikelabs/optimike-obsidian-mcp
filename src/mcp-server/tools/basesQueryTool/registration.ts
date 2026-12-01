@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import { BaseQueryFilterError } from "../../../services/baseQueryFilter.js";
+import type { HeadlessBaseSelectionService } from "../../../services/headlessBaseSelectionService.js";
 import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -27,6 +28,7 @@ export async function registerBasesQueryTool(
   server: McpServer,
   obsidianService: ObsidianRestApiService | undefined,
   localBasesService?: LocalBasesService,
+  headlessBaseSelection?: HeadlessBaseSelectionService,
 ): Promise<void> {
   const registrationContext: RequestContext =
     requestContextService.createRequestContext({
@@ -41,7 +43,9 @@ export async function registerBasesQueryTool(
       server.registerTool(
         TOOL_NAME,
         {
-          description: TOOL_DESCRIPTION,
+          description: headlessBaseSelection
+            ? "Read a supported Base view directly from disk. Unsupported selection or ordering requires Desktop."
+            : TOOL_DESCRIPTION,
           inputSchema: {
             "~standard": { ...advertisedSchema, validate: dispatchSchema.validate },
           },
@@ -61,6 +65,7 @@ export async function registerBasesQueryTool(
               handlerContext,
               obsidianService,
               localBasesService,
+              headlessBaseSelection,
             );
 
             return {

@@ -518,7 +518,9 @@ export interface BaseQueryResponse {
   page: number;
   rows: BaseQueryRow[];
   evaluate?: boolean;
-  source?: "engine" | "fallback" | "local-fallback";
+  source?: "engine" | "fallback" | "local-fallback" | "filesystem-selection";
+  freshness?: "local-disk";
+  upstreamSync?: "unknown";
   limitations?: string[];
 }
 

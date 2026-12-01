@@ -158,6 +158,7 @@ const EnvSchema = z
     OBSIDIAN_CACHE_CONCURRENCY: z.coerce.number().int().positive().default(8),
     OBSIDIAN_VAULT_EXCLUDE_PATTERNS: z.string().optional(),
     OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
+    OBSIDIAN_HEADLESS_BASES_SELECTION: z.string().optional(),
     OBSIDIAN_HEADLESS_DIRECT_READS: z.string().optional(),
     OBSIDIAN_HEADLESS_READ_PROVENANCE: z.string().optional(),
     OBSIDIAN_SHARED_CACHE_DB_PATH: z.string().optional(),
@@ -578,6 +579,7 @@ export const config = {
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
+  obsidianHeadlessBasesSelection: env.OBSIDIAN_HEADLESS_BASES_SELECTION === "true",
   obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
   obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
   obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&

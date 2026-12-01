@@ -8,6 +8,29 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
+## Sélection Bases sur disque en option
+
+Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
+`OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
+partagé activé pour que `bases_query` sélectionne directement sur disque.
+Le Base et son inventaire sont relus dans le coffre. Donner le chemin relatif exact du
+fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
+première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
+
+Le sélecteur accepte les vues de type table avec comparaisons de chemin et
+d’extension, `file.inFolder()` et groupes imbriqués `and`, `or` et `not`
+à un seul opérande. Les filtres de requête peuvent utiliser les tables de
+propriétés JSON du Bridge sur les champs de fichier et sur certaines valeurs
+YAML scalaires. Plusieurs lignes exigent un tri numérique explicite sans
+égalité restante avant la pagination. Les expressions non prises en charge,
+les formules, les tris et limites de vue, les collisions, les exclusions et les
+lectures incertaines déclenchent un refus. Utiliser Desktop pour ces requêtes.
+
+Une réponse acceptée indique `source: filesystem-selection`,
+`freshness: local-disk` et `upstreamSync: unknown`. La réponse reflète une
+observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
+Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
+
 ## Liens filesystem facultatifs
 
 Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`

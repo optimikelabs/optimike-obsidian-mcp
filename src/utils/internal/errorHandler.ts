@@ -310,6 +310,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "frontmatter_envelope_invalid",
   "invalid_frontmatter",
   "ambiguous_base_view",
+  "base_row_selection_requires_desktop",
   "base_query_row_disappeared",
   "base_query_selection_unavailable",
   "base_view_not_found",
@@ -757,6 +758,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
     return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
+  if (reasonCode === "base_row_selection_requires_desktop")
+    return "This Base selection requires the Obsidian Desktop engine.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_row_disappeared")
     return "A selected Base row is no longer available. Run the query again.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_selection_unavailable")

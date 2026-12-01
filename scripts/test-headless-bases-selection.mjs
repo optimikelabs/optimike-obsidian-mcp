@@ -1,0 +1,279 @@
+import "./test-support/isolated-state.mjs";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, mkdir, mkdtemp, writeFile, rename, rm, realpath, symlink } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
+import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
+import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
+import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
+import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
+
+process.env.OBSIDIAN_RUNTIME_MODE = "live";
+process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
+process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
+const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
+
+const oracle = new URL("./native-oracle/fixtures/", import.meta.url);
+const fixture = async file => JSON.parse(await readFile(new URL(file + ".json", oracle), "utf8"));
+const desktopRequired = "base_row_selection_requires_desktop";
+const requiresDesktop = error => error.details?.reasonCode === desktopRequired;
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+async function vault(t, files) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "base-selection-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
+  for (const [file, text] of Object.entries(files)) {
+    const target = path.join(root, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, text, { flag: "wx" });
+  }
+  return root;
+}
+
+function projection(row, properties, observation) {
+  const extension = path.posix.extname(row);
+  const slash = row.lastIndexOf("/");
+  const basename = path.posix.basename(row, extension);
+  return {
+    file: { path: row, name: basename },
+    props: Object.fromEntries(properties.flatMap(key => {
+      const known = {
+        "file.ext": extension.slice(1).toLowerCase(),
+        "file.folder": slash === -1 ? "" : row.slice(0, slash),
+      };
+      const value = key.startsWith("file.") ? known[key] :
+        observation.notes[row]?.frontmatter[key.replace(/^note\./u, "")];
+      return value === undefined ? [] : [[key, value]];
+    })),
+  };
+}
+
+test("native Bases captures agree with every accepted disk selection", async t => {
+  const captures = [
+    [defaultCorpus, await fixture("obsidian-1.15.1")],
+    [pathSpacesProbe, await fixture("path-spaces-1.15.1")],
+    ...await Promise.all([1729, 2718].map(async seed => [
+      materialize(await fixture("fuzz/seed-" + seed + ".input")),
+      await fixture("fuzz/seed-" + seed + ".native"),
+    ])),
+    [{ ...basesSelectionInput, corpusDigest: digest(basesSelectionInput) }, await fixture("bases-selection-1.15.1")],
+  ];
+  let identical = 0;
+  let refused = 0;
+  let count = 0;
+  for (const [corpus, observation] of captures) {
+    assert.equal(observation.corpusDigest, corpus.corpusDigest);
+    assert.equal(observation.obsidianVersion, "1.15.1");
+    assert.equal(observation.basesApi, "Plugin.registerBasesView/BasesView.data.data");
+    const root = await vault(t, corpus.files);
+    const service = new HeadlessBaseSelectionService(root);
+    for (const entry of observation.bases) {
+      count++;
+      assert.equal(entry.status, "observed", entry.path);
+      const name = observation.corpus + "/" + entry.path;
+      const yaml = corpus.files[entry.path];
+      let compiled;
+      try {
+        compiled = compileHeadlessBaseSelection(yaml, entry.view);
+      } catch (error) {
+        assert.equal(error.details?.reasonCode, desktopRequired, name);
+      }
+      if (compiled) {
+        // Check native membership independently, even when the public query
+        // must refuse because native order or path identity is ambiguous.
+        assert.deepEqual(observation.files.filter(compiled.matches).sort(), entry.paths, name);
+      }
+      const sortable = observation.corpus === "snapshot-parity" &&
+        ["/and.base", "/not.base", "/sort-numeric.base", "/sort-ties.base", "/null-vs-missing.base"].some(suffix => entry.path.endsWith(suffix));
+      const request = { view: entry.view, evaluate: true, ...(sortable && {
+        sort: [{ prop: "note.score", dir: "desc" }], limit: 1, page: 2,
+      }) };
+      const eligibleSort = sortable && entry.path.endsWith("/sort-numeric.base");
+      const expectedOrder = eligibleSort ? ["Data/Target.md", "Data/Alpha.md", "Data/Beta.md"] : entry.paths;
+      if (eligibleSort) {
+        assert.deepEqual([...expectedOrder].sort(), entry.paths, name);
+        assert.deepEqual(expectedOrder.map(row => observation.notes[row].frontmatter.score), [30, 10, 2]);
+      }
+      let result;
+      try {
+        result = await service.queryBase(entry.path, request);
+      } catch (error) {
+        assert.ok([desktopRequired, "path_normalization_collision"].includes(error.details?.reasonCode), name);
+        assert.ok(!eligibleSort && !entry.path.endsWith("/single-projection.base") &&
+          !entry.path.endsWith("/other-view.base"), "qualified case was refused: " + name);
+        refused++;
+        continue;
+      }
+      assert.ok(compiled, "an unsupported Base was accepted: " + name);
+      assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
+      if (sortable) assert.ok(eligibleSort, "an unresolved sort tie was accepted: " + name);
+      if (!sortable) assert.ok(entry.paths.length <= 1, "an unproven native order was accepted: " + name);
+      const expectedRows = eligibleSort ? expectedOrder.slice(1, 2) : expectedOrder;
+      assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+        source: "filesystem-selection", freshness: "local-disk", upstreamSync: "unknown",
+        evaluate: true, total: entry.paths.length, page: eligibleSort ? 2 : 1,
+        rows: expectedRows.map(row => projection(row, compiled.properties, observation)),
+      }, name);
+      identical++;
+    }
+  }
+  assert.ok(count >= 40 && identical > 0 && refused > 0);
+  t.diagnostic("Native captures " + count + ", identical " + identical +
+    ", refused " + refused + ", accepted discrepancies 0");
+});
+
+test("qualified request property filters distinguish missing from empty and refresh from disk", async t => {
+  const root = await vault(t, basesSelectionInput.files);
+  const service = new HeadlessBaseSelectionService(root);
+  const id = "Bases/null-vs-missing.base";
+  const request = { filter: { "note.label": "" }, evaluate: false };
+  const names = async filter => (await service.queryBase(id, { ...request, filter })).rows.map(row => row.file.name);
+  assert.deepEqual(await names(request.filter), ["Beta"]);
+  assert.deepEqual(await names({ and: [{ "note.score": { gt: 9 } }, { "note.active": true }] }), ["Alpha"]);
+  assert.deepEqual(await names({ "note.label": null }), []);
+  assert.deepEqual(await names({ and: [{ not: { "note.label": "" } }, { "note.score": 2 }] }), ["Gamma"]);
+  const beta = path.join(root, "Data/Beta.md");
+  const target = path.join(root, "Data/Gamma.md");
+  const replacement = path.join(root, "Data/Gamma.tmp");
+  const original = await readFile(beta, "utf8");
+  await writeFile(replacement, '---\nscore: 2\nlabel: "closed"\n---\n');
+  await rename(replacement, target);
+  assert.deepEqual(await names({ and: [{ "note.label": "closed" }, { "note.score": 2 }] }), ["Gamma"]);
+  assert.equal(await readFile(beta, "utf8"), original);
+  await writeFile(path.join(root, "Typed.base"),
+    'filters: \'file.path == "Typed/Properties.md"\'\nviews:\n  - type: table\n    name: Rows\n');
+  for (const [prop, value] of [["when", "2026-02-03"], ["items", "red"], ["related", "[[Target]]"]]) {
+    const filter = { and: [{ "file.path": "Typed/Properties.md" }, { ["note." + prop]: value }] };
+    await assert.rejects(service.queryBase("Typed.base", { filter }), requiresDesktop);
+  }
+  await assert.rejects(service.queryBase(id, { filter: { and: ['file.hasTag("x")'] } }), requiresDesktop);
+  await assert.rejects(service.queryBase(id, { sort: [{ prop: "note.score" }] }), requiresDesktop);
+  assert.equal(await readFile(beta, "utf8"), original);
+});
+
+test("ambiguity, excluded candidates, and incomplete requests never return partial selections", async t => {
+  const base = 'filters: \'file.inFolder("Data")\'\nviews:\n  - type: table\n    name: Primary\n  - type: table\n    name: Second\n    filters: \'file.path == "Data/a.md"\'\n';
+  const root = await vault(t, { "Rows.base": base, "Data/a.md": "# a", "Data/b.md": "# b" });
+  const service = new HeadlessBaseSelectionService(root);
+  await assert.rejects(service.queryBase("Rows.base", { view: "second" }), requiresDesktop);
+  await assert.rejects(service.queryBase("Rows.base", {}), requiresDesktop);
+  assert.deepEqual((await service.queryBase("Rows.base", { view: "Second" })).rows.map(row => row.file.path), ["Data/a.md"]);
+
+  await writeFile(path.join(root, "Data", "a\u00a0note.md"), "NFC identity");
+  await writeFile(path.join(root, "Data", "a note.md"), "Second spelling");
+  await assert.rejects(service.queryBase("Rows.base", {}), {
+    details: { reasonCode: "path_normalization_collision" },
+  });
+  assert.equal((await service.queryBase("Rows.base", { view: "Second" })).rows.length, 1);
+
+  await mkdir(path.join(root, "tmp"));
+  await writeFile(path.join(root, "tmp", "Excluded.md"), "Excluded from MCP, potentially visible on Desktop");
+  await assert.rejects(service.queryBase("Rows.base", { view: "Second" }), requiresDesktop);
+  assert.equal(await readFile(path.join(root, "Rows.base"), "utf8"), base);
+  const aliasVault = await vault(t, { "Rows.base": base });
+  await symlink(root, path.join(aliasVault, "Data"), process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(new HeadlessBaseSelectionService(aliasVault).queryBase("Rows.base", {}), requiresDesktop);
+});
+
+const call = async (client, args) => {
+  const reply = await client.callTool({ name: "bases_query", arguments: args });
+  return { isError: reply.isError, payload: JSON.parse(reply.content[0].text) };
+};
+
+test("the five runtime modes and every tool profile preserve the default Bases dispatch", async t => {
+  const root = await vault(t, {
+    "Rows.base": 'filters: \'file.path == "A.md"\'\nviews:\n  - type: table\n    name: Rows\n',
+    "A.md": "---\nlabel: \"open\"\n---\n",
+    "B.md": "# B",
+  });
+  const fakeDesktop = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.method === "POST" && request.url.includes("/bases/") && request.url.endsWith("/query")) {
+      response.end(JSON.stringify({ source: "engine", evaluate: false, page: 1, total: 1, rows: [
+        { file: { path: "Desktop.md", name: "Desktop" }, props: {} },
+      ] }));
+    } else if (request.url === "/") {
+      response.end(JSON.stringify({
+        service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "1.15.1", self: "test" },
+      }));
+    } else {
+      response.statusCode = 404;
+      response.end("{}");
+    }
+  });
+  await new Promise(resolve => fakeDesktop.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => fakeDesktop.close(resolve)));
+  const { OBSIDIAN_HEADLESS_BASES_SELECTION: _flag, ...env } = process.env;
+  const args = { base_id: "Rows.base", evaluate: false };
+  async function run(mode, profile, enabled, verify) {
+    const client = new Client({ name: "bases-dispatch-fixture", version: "1" });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: ["dist/index.js"],
+        env: {
+          ...env,
+          OBSIDIAN_RUNTIME_MODE: mode,
+          OBSIDIAN_VAULT: root,
+          OBSIDIAN_CACHE_SOURCE: "filesystem",
+          OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, ".scratch", "cache.sqlite"),
+          OBSIDIAN_ENABLE_CACHE: "true",
+          OBSIDIAN_API_KEY: "synthetic-loopback-key",
+          OBSIDIAN_BASE_URL: "http://127.0.0.1:" + fakeDesktop.address().port,
+          MCP_TRANSPORT_TYPE: "stdio",
+          MCP_PROTOCOL_MODE: "legacy",
+          MCP_WRITE_MODE: "readonly",
+          MCP_TOOL_PROFILE: profile,
+          MCP_LOG_LEVEL: "error",
+          SEMANTIC_SEARCH_PREWARM: "false",
+          ...(enabled && { OBSIDIAN_HEADLESS_BASES_SELECTION: "true" }),
+        },
+      }));
+      await verify(client, (await client.listTools()).tools.some(tool => tool.name === "bases_query"));
+    } finally {
+      await client.close();
+    }
+  }
+
+  for (const profile of TOOL_PROFILE_IDS) {
+    await run("headless-readonly", profile, false, async (client, registered) => {
+      assert.equal(registered, profile !== "tasks", profile);
+      if (!registered) return;
+      const reply = await call(client, args);
+      assert.equal(reply.isError, false, profile);
+      assert.equal(reply.payload.source, "local-fallback", profile);
+      assert.equal(reply.payload.total, 2, profile);
+      assert.equal(reply.payload.freshness, undefined, profile);
+      assert.deepEqual(reply.payload.rows.map(row => row.file.path).sort(), ["/A.md", "/B.md"], profile);
+    });
+  }
+  for (const mode of ["live", "hybrid", "headless-guarded", "headless-filesystem"]) {
+    for (const enabled of [false, true]) {
+      await run(mode, "full", enabled, async (client, registered) => {
+        assert.equal(registered, true, mode);
+        const reply = await call(client, args);
+        const desktop = ["live", "hybrid"].includes(mode);
+        assert.equal(reply.isError, false, mode);
+        assert.equal(reply.payload.source, desktop ? "engine" : "local-fallback", mode);
+        assert.equal(reply.payload.total, desktop ? 1 : 2, mode);
+        if (desktop) assert.equal(reply.payload.rows[0].file.path, "Desktop.md");
+      });
+    }
+  }
+  await run("headless-readonly", "full", true, async (client, registered) => {
+    assert.equal(registered, true);
+    const reply = await call(client, args);
+    assert.equal(reply.isError, false);
+    assert.equal(reply.payload.source, "filesystem-selection");
+    assert.equal(reply.payload.freshness, "local-disk");
+    assert.deepEqual(reply.payload.rows.map(row => row.file.path), ["A.md"]);
+    const refusal = await call(client, { ...args, view: "wrong" });
+    assert.equal(refusal.isError, true);
+    assert.equal(refusal.payload.error.details.reasonCode, desktopRequired);
+  });
+});
