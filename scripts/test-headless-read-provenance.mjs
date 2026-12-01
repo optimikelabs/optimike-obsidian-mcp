@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -10,6 +10,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 
@@ -142,13 +143,21 @@ if (modes.includes(mode)) {
     });
   });
 } else {
-  test("the opt-in is absent in five profiles and ignored by live and hybrid", () => {
+  test("the opt-in is absent in five profiles and ignored by live and hybrid", async () => {
+    const runProfile = promisify(execFile);
+    const env = { ...process.env };
+    // These are standalone processes, even when this file runs under node --test.
+    delete env.NODE_TEST_CONTEXT;
     for (const runtime of modes) {
       const flags = runtime === "live" || runtime === "hybrid" ? ["absent", "enabled"] : ["absent"];
       for (const flag of flags) {
-        execFileSync(process.execPath, [fileURLToPath(import.meta.url), runtime, flag], {
-          stdio: "pipe", timeout: 30_000,
-        });
+        try {
+          await runProfile(process.execPath, [fileURLToPath(import.meta.url), runtime, flag], {
+            env, timeout: 30_000,
+          });
+        } catch (error) {
+          throw new Error("Read projection failed in " + runtime + " with opt-in " + flag, { cause: error });
+        }
       }
     }
   });
