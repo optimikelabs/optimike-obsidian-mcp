@@ -17,7 +17,7 @@ import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathI
 import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import { publicationPlanDigest, SYNC_RUNNING_RETRY, usableIdentity } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
 import {
@@ -299,6 +299,16 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       throw new McpError(BaseErrorCode.CONFLICT, "The note changed after this operation. A revert would overwrite that change.",
         { reasonCode: "headless_revert_target_changed", mutationMayHaveApplied: false });
     }
+    if (published !== null) {
+      // Same bytes are not enough: the note must be the very file this operation
+      // published (the stage identity of its intent), as in tranche 13.
+      const intent = new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(this.publicationId(source)));
+      if (intent?.state !== "published" || !usableIdentity(intent.stageIdentity) || intent.stageIdentity !== basis.identity) {
+        throw new McpError(BaseErrorCode.CONFLICT,
+          "The note at this path is not the file this operation published, even if its bytes match. A revert would remove or overwrite another writer's file.",
+          { reasonCode: "headless_revert_identity_mismatch", mutationMayHaveApplied: false });
+      }
+    }
     const afterSha256 = restored && !restoreAbsence ? hash(restored) : this.absence(source.path);
     const seal = {
       family: origin.family, composedFrontmatter: false, intentDigest, basis,
@@ -439,7 +449,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     // its row planned: nothing ran, and the same apply may be sent again.
     if (error instanceof McpError && error.details?.reasonCode === SYNC_RUNNING_RETRY) {
       try {
-        if (new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id))?.phase === "planned") {
+        // Planned: before any intent. Applying: a resume refused before any effect, still reserved.
+        const phase = new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id))?.phase;
+        if (phase === "planned" || phase === "applying") {
           return { status: "retry", reason: SYNC_RUNNING_RETRY };
         }
       } catch { return { status: "outcome_unknown", reason: "publication_unverified" }; }
@@ -491,6 +503,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     let refusal: string | undefined;
     if (plan.status === "outcome_unknown") {
       const admitted = await this.publicationRefusal(plan);
+      // Like a first apply: a running Sync changes nothing, the same recover can be sent again.
+      if ("refusal" in admitted && admitted.refusal === "sync_running") return { status: "retry", reason: SYNC_RUNNING_RETRY };
       if ("command" in admitted) resume = admitted.command;
       else refusal = "headless_markdown_seal_" + admitted.refusal;
     }

@@ -293,6 +293,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_revert_source_mismatch",
   "headless_revert_source_unverified",
   "headless_revert_target_changed",
+  "headless_revert_identity_mismatch",
   "headless_revert_image_unavailable",
   "headless_revert_plan_mismatch",
   "headless_revert_idempotency_conflict",

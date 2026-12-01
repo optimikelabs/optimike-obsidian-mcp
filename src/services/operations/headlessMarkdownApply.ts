@@ -55,7 +55,10 @@ export async function recoverHeadlessMarkdown(
   journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan,
 ): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "outcome_unknown" && plan.status !== "failed") return reconcileHeadlessMarkdown(journal, planner, plan, true);
-  return settle(journal, plan, await planner.recover(plan));
+  const outcome = await planner.recover(plan);
+  // A running Sync leaves the interrupted publication as it was: nothing is persisted.
+  if (outcome.status === "retry") return retryLater(plan);
+  return settle(journal, plan, outcome);
 }
 
 /** Apply one sealed headless Markdown plan. A refused seal names its reason
@@ -79,7 +82,7 @@ export async function applyHeadlessMarkdown(
 }
 
 export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
-  if (plan.headlessMarkdown && plan.status === "planned" && plan.failure === SYNC_RUNNING_RETRY) {
+  if (plan.headlessMarkdown && (plan.status === "planned" || plan.status === "outcome_unknown") && plan.failure === SYNC_RUNNING_RETRY) {
     return {
       reasonCode: SYNC_RUNNING_RETRY,
       message: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment, without a new plan or validation.",

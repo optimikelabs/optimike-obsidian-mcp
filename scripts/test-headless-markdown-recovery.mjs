@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -143,6 +143,50 @@ async function stages() {
   };
   await walk("");
   return found.sort();
+}
+
+/** The stage name journaled for the last publication intent at this path. */
+function stageName(relative) {
+  authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+  const id = intents(relative).at(-1).operationId;
+  const db = new DatabaseSync(path.join(path.dirname(authority.journal), "recovery", authority.binding, "images.sqlite"), { readOnly: true });
+  try { return db.prepare("SELECT stageName FROM before_write WHERE id = ?").get(id).stageName; } finally { db.close(); }
+}
+
+/** A publication (or a revert of a creation) stopped for real at one point. */
+async function interrupted(kind, label, point) {
+  const setup = await server();
+  let relative, planned, idempotencyKey;
+  try {
+    if (kind === "revert") {
+      const source = await published(setup, "create", label);
+      relative = source.relative;
+      idempotencyKey = key("revert-" + label);
+      planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: source.planned.planRef });
+    } else {
+      await freshReceipt();
+      relative = await newNote(label);
+      idempotencyKey = key(label);
+      planned = await plan(setup, "replace", relative, idempotencyKey);
+    }
+  } finally { await setup.close(); }
+  const holder = await pausing(point);
+  const pending = apply(holder, kind, planned, idempotencyKey).catch(() => undefined);
+  const worker = Number(await waitFor(holder.marker));
+  kill(holder.pid);
+  kill(worker);
+  await Promise.all([gone(holder.pid), gone(worker), pending]);
+  started.delete(holder.pid);
+  return { relative, planned, idempotencyKey };
+}
+
+/** Names, digests and identities of a note and of every stage-like entry. */
+async function vaultState(relative) {
+  const names = [relative, ...await stages()];
+  return JSON.stringify(await Promise.all(names.map(async name => {
+    const entry = await lstat(path.join(vault, name), { bigint: true }).catch(() => undefined);
+    return [name, entry ? `${entry.ino}:${entry.birthtimeNs}` : null, await digestOf(name)];
+  })));
 }
 
 /** Every leftover entry is a retained witness of the journal, byte for byte. */
@@ -325,6 +369,8 @@ try {
       assert.equal(await bytes(created.relative), undefined);
       assert.deepEqual(intents(created.relative).map(row => [row.kind, row.state]), [["create", "published"], ["remove", "published"]]);
       assert.equal((await apply(live, "revert", revertPlan, revertKey)).body.outcome, "committed", "idempotent revert");
+      const wrongKey = await apply(live, "revert", revertPlan, key("wrong"));
+      assert.ok(wrongKey.error && /headless_revert_plan_mismatch/u.test(JSON.stringify(wrongKey.body)), JSON.stringify(wrongKey.body));
       assert.equal(intents(created.relative).length, 2);
       const againKey = key("revert-revert");
       const again = await plan(live, "revert", created.relative, againKey, { operationRef: revertPlan.planRef });
@@ -430,6 +476,19 @@ try {
       assert.equal(intents(relative)[0].state, "unconfirmed");
       assert.equal(confirmHeadlessPublication(authority, intent.operationId, intent.afterSha256), true);
       assert.equal(intents(relative)[0].state, "published");
+      // An intent proven not published is never confirmed, even with its exact digest.
+      const never = `Allowed/Never-${++sequence}.md`;
+      const kNever = key("never");
+      const runner = await pausing("after_stage");
+      try {
+        const neverPlan = await plan(runner, "create", never, kNever);
+        await paused(runner, "create", neverPlan, kNever, () => freshReceipt({ state: "running" }));
+      } finally { await runner.close(); }
+      await freshReceipt();
+      const [neverIntent] = intents(never);
+      assert.equal(neverIntent.state, "not_published");
+      assert.equal(confirmHeadlessPublication(authority, neverIntent.operationId, neverIntent.afterSha256), false);
+      assert.equal(intents(never)[0].state, "not_published");
       assert.equal((await status(live, "create", planned)).body.outcome, "failed", "status of a family without recovery is unchanged");
       if (replaceable) {
         // Explicit recover observes the exact published bytes again.
@@ -452,6 +511,21 @@ try {
         assert.equal(confirmed.body.outcome, "committed", JSON.stringify(confirmed.body));
         assert.ok((await bytes(note)).equals(exact));
         assert.equal(intents(note)[0].state, "published");
+        // Another file with the exact bytes is not the published file: no confirmation.
+        const other = await newNote("LateOther");
+        const k3 = key("late-other");
+        const replacer2 = await pausing("after_exchange");
+        let replacement2, exact2;
+        try {
+          replacement2 = await plan(replacer2, "replace", other, k3);
+          exact2 = Buffer.from(sealed(replacement2).nextContent, "utf8");
+          await paused(replacer2, "replace", replacement2, k3, () => writeFile(path.join(vault, other), "Overwritten.\n"));
+        } finally { await replacer2.close(); }
+        await writeFile(path.join(vault, other + ".tmp"), exact2);
+        await rename(path.join(vault, other + ".tmp"), path.join(vault, other));
+        const unattributed = await recover(live, "replace", replacement2, k3);
+        assert.equal(unattributed.body.outcome, "failed", JSON.stringify(unattributed.body));
+        assert.equal(intents(other)[0].state, "unconfirmed", "another file with the same bytes is not attributed");
         record("confirmation", true, "exact digest or exact bytes confirm; anything else stays unconfirmed");
       } else record("confirmation", true, "exact digest confirms, other digest refused");
     }
@@ -512,25 +586,26 @@ try {
               assert.equal(direct.body.outcome, "failed", `${scenario.kind} after_dispatch direct recover: ${JSON.stringify(direct.body)}`);
               assert.equal(await digestOf(relative), before, "a dispatched publication is not resumed");
             }
-            const first = await observed(resumed, scenario.kind, planned);
             const label = `${scenario.kind}${scenario.source ? "(" + scenario.source + ")" : ""} ${point}`;
-            if (point === "after_exchange" || point === "after_check") {
+            const atStatus = await vaultState(relative);
+            const first = await observed(resumed, scenario.kind, planned);
+            if (scenario.recoverable && point !== "after_dispatch") {
+              // With recovery, status only observes: the vault is untouched and recover settles.
+              assert.equal(first.outcome, "outcome_unknown", `${label}: ${JSON.stringify(first)}`);
+              assert.equal(first.recoveryAllowed, true);
+              assert.equal(await vaultState(relative), atStatus, label + ": status never writes");
+              const resumedResult = await recover(resumed, scenario.kind, planned, idempotencyKey);
+              assert.equal(resumedResult.body.outcome, "committed", `${label} recover: ${JSON.stringify(resumedResult.body)}`);
+              assert.equal(await digestOf(relative), after);
+              const again = await recover(resumed, scenario.kind, planned, idempotencyKey);
+              assert.equal(again.body.outcome, "committed", label + ": idempotent recover");
+            } else if (point === "after_exchange" || point === "after_check") {
               assert.equal(first.outcome, "committed", `${label}: ${JSON.stringify(first)}`);
               assert.equal(await digestOf(relative), after);
             } else if (unsent.has(point)) {
               assert.equal(await digestOf(relative), before, label + ": status never writes");
-              if (scenario.recoverable) {
-                assert.equal(first.outcome, "outcome_unknown", `${label}: ${JSON.stringify(first)}`);
-                assert.equal(first.recoveryAllowed, true);
-                const resumedResult = await recover(resumed, scenario.kind, planned, idempotencyKey);
-                assert.equal(resumedResult.body.outcome, "committed", `${label} recover: ${JSON.stringify(resumedResult.body)}`);
-                assert.equal(await digestOf(relative), after);
-                const again = await recover(resumed, scenario.kind, planned, idempotencyKey);
-                assert.equal(again.body.outcome, "committed", label + ": idempotent recover");
-              } else {
-                assert.equal(first.outcome, "rejected", `${label}: ${JSON.stringify(first)}`);
-                assert.equal(first.refusal?.mutationMayHaveApplied, false, label);
-              }
+              assert.equal(first.outcome, "rejected", `${label}: ${JSON.stringify(first)}`);
+              assert.equal(first.refusal?.mutationMayHaveApplied, false, label);
             } else {
               // Dispatched but not exchanged: possibly visible, never "not published".
               assert.equal(first.outcome, "failed", `${label}: ${JSON.stringify(first)}`);
@@ -555,37 +630,17 @@ try {
   }
 
   if (section("resume-refusals")) {
-    // A resumable publication resumes only with the same valid seal, checked
-    // again under the lock. Windows uses the revert of a creation (a removal).
+    // A resumable publication resumes only with a still valid seal, checked again
+    // under the lock. A running Sync is a retry, as for a first apply; another
+    // change settles it as not published. Windows uses the revert of a creation.
     const kind = replaceable ? "replace" : "revert";
     for (const [name, change, reason, point] of [
-      ["receipt-running", () => freshReceipt({ state: "running" }), "headless_markdown_seal_sync_receipt"],
+      ["receipt-running", () => freshReceipt({ state: "running" }), "headless_markdown_sync_running_retry"],
+      ["receipt-running-under-lock", () => freshReceipt({ state: "running" }), "headless_markdown_sync_running_retry", "before_resume"],
       ["external-edit", relative => writeFile(path.join(vault, relative), "External edit.\n"), "headless_markdown_seal_basis"],
-      ["receipt-running-under-lock", () => freshReceipt({ state: "running" }), "upstream_sync_write_blocked", "before_resume"],
     ]) {
-      const setup = await server();
-      let relative, planned, idempotencyKey;
-      try {
-        if (kind === "revert") {
-          const source = await published(setup, "create", "Resume-" + name);
-          relative = source.relative;
-          idempotencyKey = key("resume-revert");
-          planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: source.planned.planRef });
-        } else {
-          await freshReceipt();
-          relative = await newNote("Resume-" + name);
-          idempotencyKey = key("resume");
-          planned = await plan(setup, "replace", relative, idempotencyKey);
-        }
-      } finally { await setup.close(); }
+      const { relative, planned, idempotencyKey } = await interrupted(kind, "Resume-" + name, "after_intent");
       const witnessCount = witnesses().length;
-      const holder = await pausing("after_intent");
-      const pending = apply(holder, kind, planned, idempotencyKey).catch(() => undefined);
-      const worker = Number(await waitFor(holder.marker));
-      kill(holder.pid);
-      kill(worker);
-      await Promise.all([gone(holder.pid), gone(worker), pending]);
-      started.delete(holder.pid);
       const resumed = point ? await pausing(point) : await server();
       try {
         assert.equal((await observed(resumed, kind, planned)).outcome, "outcome_unknown");
@@ -602,11 +657,162 @@ try {
         assert.equal(result.body.refusal?.reasonCode, reason, JSON.stringify(result.body));
         assert.equal(result.body.refusal?.mutationMayHaveApplied, false);
         assert.equal(await digestOf(relative), expected, "the refused recover changed nothing");
-        assert.equal(intents(relative).at(-1).state, "not_published");
         await accounted("resume " + name);
         assert.equal(witnesses().length, witnessCount, "no new witness");
+        if (reason === "headless_markdown_sync_running_retry") {
+          // Nothing was settled: the same recover succeeds once Sync is idle.
+          assert.equal(result.body.refusal.retryable, true);
+          assert.equal(result.body.outcome, "outcome_unknown", JSON.stringify(result.body));
+          assert.equal(intents(relative).at(-1).state, "intent");
+          await freshReceipt();
+          const plain = point ? await server() : resumed;
+          try {
+            const again = await recover(plain, kind, planned, idempotencyKey);
+            assert.equal(again.body.outcome, "committed", JSON.stringify(again.body));
+          } finally { if (plain !== resumed) await plain.close(); }
+        } else assert.equal(intents(relative).at(-1).state, "not_published");
       } finally { await resumed.close(); }
       record(`resume refused ${kind} ${name}`, true, reason);
+    }
+  }
+
+  if (section("retry")) {
+    // The revert follows the tranche 13 rule: Sync running before its intent is
+    // a retry of the same apply, before the lock and under it.
+    for (const point of [undefined, "before_admission"]) {
+      const setup = await server();
+      let source, k, inverse;
+      try {
+        source = await published(setup, "create", "RetryRevert");
+        k = key("retry-revert");
+        inverse = await plan(setup, "revert", source.relative, k, { operationRef: source.planned.planRef });
+      } finally { await setup.close(); }
+      const holder = point ? await pausing(point) : await server();
+      try {
+        const before = await digestOf(source.relative);
+        let result;
+        if (point) result = await paused(holder, "revert", inverse, k, () => freshReceipt({ state: "running" }));
+        else {
+          await freshReceipt({ state: "running" });
+          result = await apply(holder, "revert", inverse, k);
+        }
+        assert.equal(result.body.refusal?.reasonCode, "headless_markdown_sync_running_retry", JSON.stringify(result.body));
+        assert.equal(result.body.refusal.retryable, true);
+        assert.equal(result.body.phase, "planned", JSON.stringify(result.body));
+        assert.equal(await digestOf(source.relative), before, "the retried revert changed nothing");
+      } finally { await holder.close(); }
+      await freshReceipt();
+      const plain = await server();
+      try {
+        assert.equal((await apply(plain, "revert", inverse, k)).body.outcome, "committed");
+        assert.equal(await bytes(source.relative), undefined);
+      } finally { await plain.close(); }
+      record(`retry revert ${point ?? "before the lock"}`, true, "headless_markdown_sync_running_retry, then committed");
+    }
+  }
+
+  if (section("foreign")) {
+    // A file another process leaves under the journaled stage name is never
+    // removed: neither by status, nor by recover. Only an empty file without a
+    // recorded identity, or the recorded identity itself, would be ours.
+    const kinds = [...(replaceable ? ["replace"] : []), "revert"];
+    for (const kind of kinds) {
+      for (const label of ["one-byte", "copy-of-note"]) {
+        const { relative, planned, idempotencyKey } = await interrupted(kind, "Foreign-" + label, "after_intent");
+        const stage = path.join(path.dirname(path.join(vault, relative)), stageName(relative));
+        const content = label === "one-byte" ? Buffer.from("x") : await readFile(path.join(vault, relative));
+        await writeFile(stage, content);
+        const identity = String((await lstat(stage, { bigint: true })).ino);
+        const note = await digestOf(relative);
+        const resumed = await server();
+        try {
+          const first = await observed(resumed, kind, planned);
+          assert.equal(first.outcome, "outcome_unknown", JSON.stringify(first));
+          assert.ok((await readFile(stage)).equals(content), "status kept the foreign file");
+          const result = await recover(resumed, kind, planned, idempotencyKey);
+          assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+          assert.ok((await readFile(stage)).equals(content), `${kind} ${label}: recover kept the foreign file`);
+          assert.equal(String((await lstat(stage, { bigint: true })).ino), identity, "same file, not a copy");
+          assert.equal(await digestOf(relative), note, "the note is unchanged");
+          assert.ok(witnesses().some(item => item.name === path.basename(stage) && item.sha256 === sha(content)),
+            "the foreign file is a recorded witness");
+          await accounted(`foreign ${kind} ${label}`);
+        } finally { await resumed.close(); }
+        record(`foreign stage ${kind} ${label}`, true, "kept by status and recover");
+      }
+    }
+  }
+
+  if (section("identity")) {
+    // Same bytes are not the published file: a revert is refused, nothing moves.
+    for (const kind of [...(replaceable ? ["replace"] : []), "create"]) {
+      const setup = await server();
+      try {
+        const source = await published(setup, kind, "Identity-" + kind);
+        const file = path.join(vault, source.relative);
+        const content = await readFile(file);
+        await writeFile(file + ".tmp-other", content);
+        await rename(file + ".tmp-other", file);
+        const recreated = String((await lstat(file, { bigint: true })).ino);
+        const refused = await call(setup, tool.revert + "_plan",
+          { path: source.relative, operationRef: source.planned.planRef, idempotencyKey: key("identity") });
+        assert.ok(refused.error && /headless_revert_identity_mismatch/u.test(JSON.stringify(refused.body)), JSON.stringify(refused.body));
+        assert.ok((await readFile(file)).equals(content));
+        assert.equal(String((await lstat(file, { bigint: true })).ino), recreated, "the other writer's file is untouched");
+      } finally { await setup.close(); }
+      record("identity " + kind, true, "headless_revert_identity_mismatch");
+    }
+  }
+
+  if (section("displaced")) {
+    // X3: someone replaces the note just before the revert of its creation moves
+    // it, and the server stops before checking. Recover puts that file back at
+    // its path when the path is free, otherwise keeps it as a witness.
+    for (const free of [true, false]) {
+      const setup = await server();
+      let source, k, inverse;
+      try {
+        source = await published(setup, "create", "Displaced");
+        k = key("displaced");
+        inverse = await plan(setup, "revert", source.relative, k, { operationRef: source.planned.planRef });
+      } finally { await setup.close(); }
+      const file = path.join(vault, source.relative);
+      const holder = await pausing("after_dispatch|after_exchange");
+      const pending = apply(holder, "revert", inverse, k).catch(() => undefined);
+      await waitFor(holder.marker);
+      await writeFile(file + ".human", "Human edit.\n");
+      await rename(file + ".human", file);
+      const human = String((await lstat(file, { bigint: true })).ino);
+      await rm(holder.marker, { force: true });
+      await delay(100);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      assert.equal(await bytes(source.relative), undefined, "the move took the human file");
+      const hidden = path.posix.join(path.posix.dirname(source.relative), stageName(source.relative));
+      if (!free) await writeFile(file, "Recreated meanwhile.\n");
+      const resumed = await server();
+      try {
+        const first = await observed(resumed, "revert", inverse);
+        assert.equal(first.outcome, "outcome_unknown", JSON.stringify(first));
+        const result = await recover(resumed, "revert", inverse, k);
+        assert.equal(result.body.outcome, "failed", JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.mutationMayHaveApplied, true);
+        if (free) {
+          assert.equal(result.body.refusal?.reasonCode, "displaced_external_change_restored", JSON.stringify(result.body));
+          assert.equal((await bytes(source.relative)).toString(), "Human edit.\n");
+          assert.equal(String((await lstat(file, { bigint: true })).ino), human, "the very human file is back");
+          assert.ok(!(await stages()).includes(hidden), "nothing is left hidden");
+        } else {
+          assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(result.body));
+          assert.equal((await bytes(source.relative)).toString(), "Recreated meanwhile.\n");
+          await accounted("displaced kept");
+          assert.ok(witnesses().some(item => item.sha256 === sha("Human edit.\n") && item.state === "retained"));
+        }
+      } finally { await resumed.close(); }
+      record("displaced human note " + (free ? "restored" : "kept"), true, free ? "displaced_external_change_restored" : "displaced_external_change");
     }
   }
 } catch (error) {

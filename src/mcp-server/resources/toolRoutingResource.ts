@@ -86,10 +86,11 @@ With \`mutationMayHaveApplied: true\`, read the note before planning again.
 const HEADLESS_RECOVERY_GUIDANCE = `
 ## Headless Markdown recovery
 
-Here step 5 exists. Status never resumes a publication. With
-\`recoveryAllowed: true\`, \`*_recover\` resumes the same sealed plan only when
-the journal proves it never reached its exchange and the seal is still
-valid. Otherwise it confirms or settles the plan from the note.
+Here step 5 exists. Status only observes: it never writes, resumes or
+settles. With \`recoveryAllowed: true\`, \`*_recover\` resumes the same sealed
+plan only when the journal proves it never reached its exchange and the seal
+is still valid. Otherwise it confirms or settles the plan from the note. A
+\`retryable\` refusal means Sync was running: send the same call again later.
 `;
 
 const HEADLESS_PLANNING_GUIDANCE = `

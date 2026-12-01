@@ -338,18 +338,24 @@ Two more settings, both `false` by default, act only when a family publishes.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true` records in the private journal the
 moment just before each exchange, link or move. It exposes recover for the
-replacement, text and frontmatter families. Creation has no recover tool. Status
-still never writes and never resumes. When the journal proves that an
-interrupted publication never reached its exchange, status leaves it
-`outcome_unknown` with `recoveryAllowed: true`. Recover then resumes the same
-sealed bytes under the same intent. It first repeats every check of a first
-apply under the lock, including the same fresh Sync receipt. Otherwise the
-publication is `rejected` with `mutationMayHaveApplied: false`. For an
-unconfirmed publication, recover writes nothing. It confirms the publication
-only if the note holds exactly the sealed bytes again. A Sync reconciler can
-confirm it the same way, with only the exact written SHA-256. When two writers
-act between the exchange and its check, the displaced bytes stay next to the
-note as a witness. The journal records the witness for later maintenance.
+replacement, text and frontmatter families, and for reverts. Creation has no
+recover tool and keeps the publication status above. For the other families,
+status only observes: it never touches the vault, never resumes and never
+settles an interrupted publication. It answers `outcome_unknown` with
+`recoveryAllowed: true`. Recover then decides. When the journal proves that
+the publication never reached its exchange, recover resumes the same sealed
+bytes under the same intent, after every check of a first apply under the
+lock. A running Sync is a retry
+(`headless_markdown_sync_running_retry`): nothing changes and the same recover
+can be sent again. Any other refusal ends as `rejected` with
+`mutationMayHaveApplied: false`. A file found under the stage name is removed
+only if it carries the stage identity recorded in the journal, or, while none
+is recorded, if it is empty. Anything else stays next to the note and is
+recorded as a witness. For an unconfirmed publication, recover writes nothing.
+It confirms the publication only if the note is again the very file the
+worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
+with only the exact written SHA-256. An intent proven not published is never
+confirmed.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` exposes the
 `obsidian_operation_revert_*` family. Its plan takes a committed headless
@@ -357,9 +363,14 @@ operation and seals its exact inverse at the same path. A replacement gets back
 its earlier bytes, including BOM and line endings. A creation is removed by an
 exclusive move, and a revert can itself be reverted. The plan reads the note
 first. If the note no longer holds the published bytes, the plan is refused
-with `headless_revert_target_changed`. Apply goes through the same seal, lock,
-receipt and identity checks as a publication. A note changed in the meantime
-is never overwritten. The earlier bytes are kept in the seal only for plans
+with `headless_revert_target_changed`. If it holds them but is not the very
+file the operation published (another writer recreated or rewrote it), the
+plan is refused with `headless_revert_identity_mismatch`. Apply goes through
+the same seal, lock, receipt and identity checks as a publication, including
+the retry when Sync is running. A note changed in the meantime is never
+overwritten. If another writer's note is moved aside by the revert of a
+creation, recover puts it back at its path when the path is free
+(`displaced_external_change_restored`), and otherwise keeps it as a witness. The earlier bytes are kept in the seal only for plans
 made with this setting. Older plans cannot be reverted.
 
 ## Opt-in note timestamp provenance
