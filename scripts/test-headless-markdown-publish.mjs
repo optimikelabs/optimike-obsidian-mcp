@@ -103,6 +103,7 @@ async function status(instance, kind, planned) {
 function planRows() {
   const file = path.join(authorityDirectory, readdirSync(authorityDirectory).find(name => name.endsWith(".markdown-plans")));
   const db = new DatabaseSync(file, { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
   try { return db.prepare("SELECT payload_json FROM obsidian_note_replace_plans").all().map(row => JSON.parse(row.payload_json)); }
   finally { db.close(); }
 }
@@ -328,7 +329,8 @@ try {
       assert.deepEqual(proofOf(createResult.body), { fingerprint: createRow.headlessMarkdown.syncReceiptFingerprint, renewed: false },
         "the receipt names the Sync receipt used");
       assert.equal(await digestOf(createPath), createRow.afterSha256);
-      assert.deepEqual(intents(createPath).map(row => [row.kind, row.state, row.beforeSha256]), [["create", "published", null]]);
+      assert.deepEqual(intents(createPath).map(row => [row.kind, row.state, row.beforeSha256, row.afterSha256]),
+        [["create", "published", null, createRow.afterSha256]]);
       const again = await apply(live, "create", created.body, createKey);
       assert.equal(again.body.outcome, "committed");
       assert.equal(intents(createPath).length, 1, "idempotent apply records one intent");
@@ -505,6 +507,7 @@ try {
         const planned = await plan(live, kind, relative, idempotencyKey);
         const file = path.join(authorityDirectory, readdirSync(authorityDirectory).find(name => name.endsWith(".markdown-plans")));
         const db = new DatabaseSync(file);
+        db.exec("PRAGMA busy_timeout = 5000");
         try {
           for (const row of db.prepare("SELECT rowid, payload_json FROM obsidian_note_replace_plans").all()) {
             const payload = JSON.parse(row.payload_json);
@@ -679,6 +682,30 @@ try {
         const holder = await pausing("before_admission");
         try { await accept("under-lock", "create", async () => { await delay(5); await freshReceipt(); }, holder); }
         finally { await holder.close(); }
+      }
+      // A newer heartbeat whose last pull has aged past the admission bound refuses,
+      // before the lock and again in the worker.
+      for (const where of ["before the lock", "under the lock"]) {
+        const short = where === "before the lock" ? await server({ OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "4" })
+          : await pausing("before_admission", { OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "4" });
+        try {
+          const pulled = Date.now() - 1_500;
+          const aged = { lastSuccessfulPull: { startedAt: iso(pulled), completedAt: iso(pulled + 200) } };
+          await freshReceipt(aged);
+          const relative = `Allowed/AgedPull-${++sequence}.md`;
+          const idempotencyKey = key("aged-pull");
+          const planned = await plan(short, "create", relative, idempotencyKey);
+          assert.ok(!planned.error, JSON.stringify(planned.body));
+          const age = async () => { await delay(5_000); await freshReceipt(aged); };
+          const result = where === "before the lock"
+            ? (await age(), await apply(short, "create", planned.body, idempotencyKey))
+            : await paused(short, "create", planned.body, idempotencyKey, "before_admission", age);
+          assert.equal(result.body.refusal?.reasonCode,
+            where === "before the lock" ? "headless_markdown_seal_sync_receipt" : "upstream_sync_write_blocked", JSON.stringify(result.body));
+          assert.equal(result.body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await bytes(relative), undefined);
+          record("renewal refused aged pull " + where, true, result.body.refusal.reasonCode);
+        } finally { await short.close(); }
       }
       // The other conditions are still checked with a newer receipt.
       const refusedWithNewer = async (name, kind, change, expected, restore) => {
@@ -872,7 +899,8 @@ try {
         const { relative, body } = await stopAndResume(kind, "after_exchange", "Foreign", relative => replaceFile(relative, "Foreign.\n"));
         assert.equal(body.outcome, "failed", JSON.stringify(body));
         assert.equal((await bytes(relative)).toString(), "Foreign.\n");
-        assert.deepEqual(intents(relative).map(item => item.state), ["unconfirmed"]);
+        assert.equal(body.refusal?.reasonCode, "aborted_external_change", JSON.stringify(body));
+        assert.deepEqual(intents(relative).map(item => [item.state, item.reason]), [["unconfirmed", "aborted_external_change"]]);
         assert.deepEqual(await stages(), []);
         record("attribution foreign note " + kind, true, body.refusal?.reasonCode);
       }

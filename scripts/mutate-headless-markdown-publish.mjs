@@ -70,7 +70,8 @@ const cases = [
   ["rewrite-sealed-bytes", "review", publication, "await file.writeFile(command.bytes);",
     "await file.writeFile(Buffer.concat([command.bytes, Buffer.from([10])]));", "functional"],
   ["journal-wrong-after-hash", "review", publication, "afterSha256: after }", "afterSha256: '0'.repeat(64) }", "functional"],
-  ["ignore-seal-digest", "review", planner, / \|\| digest !== this\.sealDigest\(seal, plan\.afterSha256\)/u, "", "refusals"],
+  ["ignore-seal-digest", "review", planner, / \|\| digest !== this\.sealDigest\(seal, plan\.afterSha256\)/u, "", "refusals",
+    { equivalentOnWindows: "only creation publishes there, and a creation row is also bound by its request digest (create_seal_mismatch); the replacement families reach this check on Linux and macOS" }],
   ["ignore-create-parent-identity", "review", publication, "if (located.identity !== command.expectedIdentity)",
     "if (!create && located.identity !== command.expectedIdentity)", "refusals"],
   ["forget-create-stage-unlink", "review", publication, "if (second && filesystemIdentity(second) === stagedIdentity)", "if (false)", "functional"],
@@ -81,7 +82,7 @@ const cases = [
     "current?.nlink === 1n", "attribution"],
   ["skip-date-policy-under-lock", "review", publication, "if (await datePolicyDigest(context.root) !== command.datePolicyDigest) {", "if (false) {", "lastminute"],
   ["native-exchange-advertised-on-windows", "review", exchange, /if \(process\.platform !== "linux" && process\.platform !== "darwin"\)\s*return undefined;/u,
-    'if (process.platform === "win32") return () => {};', "activation", { windows: true }],
+    'if (process.platform === "win32") { exchange = () => {}; return exchange; }', "activation", { windows: true }],
   ["skip-final-admission", "review", publication, "const last = await admit(context, command);",
     "const last = { sync: { fingerprint: command.sync.sealed.fingerprint, renewed: false } };", "lastminute"],
   ["skip-plan-opt-in-for-apply", "review", policy, "config.headlessMarkdownApplyFamilies.includes(family)", "config.headlessMarkdownPlanFamilies.includes(family)", "inert"],
@@ -101,13 +102,13 @@ const cases = [
   ["outcome-ignores-intent-state", "review", planner, 'if (publication === "unconfirmed" || publication === "intent" || publication === "published")',
     'if (publication === "unconfirmed")', "crashes,lastminute",
     { equivalent: "the row phase and the intent state are written in one transaction, so a non-applying row never carries `intent`, and `published` only comes with `committed`, which returns earlier" }],
-  ["sync-age-relaxed-under-lock", "review", publication, "command.sync.file, command.sync.maximumAge)", "command.sync.file, 600)", "refusals"],
+  ["sync-age-relaxed-under-lock", "review", publication, "command.sync.file, command.sync.maximumAge)", "command.sync.file, 600)", "refusals,renewal"],
 
   ["client-binding-ignored", "sync-rule", receipt, "        || !sealed.clientBinding || current.clientBinding !== sealed.clientBinding\n", "", "refusals"],
   ["pull-order-ignored", "sync-rule", receipt, "now >= then ? \"renewed\"", "true ? \"renewed\"", "refusals"],
   ["refusal-ignored-for-renewal", "sync-rule", [receipt, receipt], ["if (verdict.refusal || !current ||", "return refusal ? { evidence, refusal }"],
     ["if (!current ||", "return refusal ? { evidence, refusal, receiptFingerprint: sample.receiptFingerprint, ...(sample.receipt ? { receipt: sample.receipt } : {}) }"],
-    "refusals"],
+    "refusals,renewal"],
   ["seal-omits-receipt-bindings", "sync-rule", planner,
     "            syncReceipt: { vaultBinding: receipt.vaultBinding, clientBinding: receipt.clientBinding, pullStartedAt: receipt.pullStartedAt },\n", "", "renewal"],
   ["final-sync-read-removed", "sync-rule", publication, "if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {", "if (false) {", "lastminute"],
@@ -141,8 +142,9 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
     const run = spawnSync(process.execPath, ["scripts/test-headless-markdown-publish.mjs", `--only=${sections}`, "--trials=1"],
       { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;
+    const equivalent = options.equivalent ?? (windows ? options.equivalentOnWindows : undefined);
     results.push([name, origin, run.status === 0
-      ? options.equivalent ? "SURVIVED (equivalent: " + options.equivalent + ")" : "SURVIVED"
+      ? equivalent ? "SURVIVED (equivalent: " + equivalent + ")" : "SURVIVED"
       : "killed: " + failure.slice(0, 200)]);
   } finally {
     for (const [file, bytes] of originals) writeFileSync(path.join(root, file), bytes);
