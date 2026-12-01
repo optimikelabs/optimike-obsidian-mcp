@@ -29,6 +29,13 @@ import {
   OperonUpdateRecurrenceSchema,
 } from "../../../services/operon/contract.js";
 import { config } from "../../../config/index.js";
+import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
+import {
+  configuredFilesystemOperonReads,
+  filesystemOperonService,
+  type FilesystemOperonService,
+} from "../../../services/operon/filesystemService.js";
+import { OPERON_FILESYSTEM_READ_META } from "../../toolProfiles.js";
 import { OperonService } from "../../../services/operon/service.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import { mcpSchema } from "../../mcpSchema.js";
@@ -42,6 +49,18 @@ const GetTaskSchema = z.object({
   includeProperties: z.boolean().optional().default(false),
   forceRefresh: z.boolean().optional().default(false),
 });
+
+// Keep the advertised schema, and let the filesystem reader validate the raw
+// request so a refused filter keeps the same provenance as successful reads.
+function filesystemReadInput<S extends z.ZodRawShape>(shape: S) {
+  const advertised = mcpSchema(shape);
+  return {
+    "~standard": {
+      ...advertised["~standard"],
+      validate: (input: unknown) => ({ value: input as z.output<z.ZodObject<S>> }),
+    },
+  };
+}
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -66,6 +85,7 @@ async function runTool(
   toolName: string,
   params: unknown,
   operation: () => Promise<unknown>,
+  filesystem?: FilesystemOperonService,
 ) {
   try {
     const result = await operation();
@@ -81,11 +101,14 @@ async function runTool(
         {
           type: "text" as const,
           text: JSON.stringify(
-            publicMcpToolErrorPayload(error, {
-              operation: toolName,
-              toolName,
-              params,
-            }),
+            {
+              ...filesystem?.provenance(),
+              ...publicMcpToolErrorPayload(error, {
+                operation: toolName,
+                toolName,
+                params,
+              }),
+            },
             null,
             2,
           ),
@@ -105,8 +128,11 @@ async function runTool(
 const RECOVERY_BLOCKED_NOTICE =
   "UNAVAILABLE in this runtime: OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set, so every call is refused with reasonCode operon_recovery_blocked_by_path_scope (a refusal, not an empty list; retrying cannot succeed). Do not call it; ask the vault owner to review uncertain Operon mutations. ";
 
-export async function registerOperonTools(server: McpServer): Promise<void> {
+export async function registerOperonTools(server: McpServer, cache?: VaultCacheService): Promise<void> {
+  const filesystem = configuredFilesystemOperonReads() ? filesystemOperonService(cache) : undefined;
   const service = new OperonService();
+  const reader = filesystem ?? service;
+  const runRead: typeof runTool = (name, params, operation) => runTool(name, params, operation, filesystem);
   const recoveryNotice =
     config.operonMutationAllowedPathPrefixes.length > 0
       ? RECOVERY_BLOCKED_NOTICE
@@ -114,79 +140,92 @@ export async function registerOperonTools(server: McpServer): Promise<void> {
   server.registerTool(
     "operon_status",
     {
-      description:
-        "Inspect the live Optimike Operon Bridge and the persisted MCP snapshot. forceRefresh=true rebuilds the snapshot only when Obsidian Desktop, Local REST API, Operon, and the Bridge are available. This surface is read-only.",
+      description: filesystem
+        ? "Report the local Operon settings and filesystem cache readiness. forceRefresh rebuilds the shared cache."
+        : "Inspect the live Optimike Operon Bridge and the persisted MCP snapshot. forceRefresh=true rebuilds the snapshot only when Obsidian Desktop, Local REST API, Operon, and the Bridge are available. This surface is read-only.",
       inputSchema: mcpSchema(ForceRefreshSchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (params: z.infer<typeof ForceRefreshSchema>) =>
-      runTool("operon_status", params, () =>
-        service.status(params.forceRefresh),
+      runRead("operon_status", params, () =>
+        reader.status(params.forceRefresh),
       ),
   );
   server.registerTool(
     "operon_get_configuration",
     {
-      description:
-        "Read the task-semantic Operon configuration from the live plugin runtime: language, stable workflow/status IDs, priority definitions, canonical-to-visible key mappings, creation targets/templates, task automations, excluded folders, and documentation location. A saved-filter catalog is included only when the official runtime exposes one. Falls back only to an explicitly stale persisted snapshot.",
+      description: filesystem
+        ? "Read task-semantic Operon settings stored in the synchronized vault copy."
+        : "Read the task-semantic Operon configuration from the live plugin runtime: language, stable workflow/status IDs, priority definitions, canonical-to-visible key mappings, creation targets/templates, task automations, excluded folders, and documentation location. A saved-filter catalog is included only when the official runtime exposes one. Falls back only to an explicitly stale persisted snapshot.",
       inputSchema: mcpSchema(ForceRefreshSchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (params: z.infer<typeof ForceRefreshSchema>) =>
-      runTool("operon_get_configuration", params, () =>
-        service.configuration(params.forceRefresh),
+      runRead("operon_get_configuration", params, () =>
+        reader.configuration(params.forceRefresh),
       ),
   );
   server.registerTool(
     "operon_list_tasks",
     {
-      description:
-        "List Operon tasks from a live-generation-validated snapshot or an explicitly stale persisted fallback. Supports pagination and optional filters. No task mutation is performed.",
-      inputSchema: mcpSchema(OperonQuerySchema.shape),
+      description: filesystem
+        ? "List tasks decoded from the local Operon format. Supports pagination and returns filesystem provenance."
+        : "List Operon tasks from a live-generation-validated snapshot or an explicitly stale persisted fallback. Supports pagination and optional filters. No task mutation is performed.",
+      inputSchema: filesystem
+        ? filesystemReadInput(OperonQuerySchema.shape)
+        : mcpSchema(OperonQuerySchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (
       params: z.infer<typeof OperonQuerySchema>,
       ctx?: { mcpReq?: { signal?: AbortSignal } },
     ) =>
-      runTool("operon_list_tasks", params, () =>
-        service.query(params, ctx?.mcpReq?.signal),
+      runRead("operon_list_tasks", params, () =>
+        reader.query(params, ctx?.mcpReq?.signal),
       ),
   );
   server.registerTool(
     "operon_query_tasks",
     {
-      description:
-        "Query Operon tasks by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness.",
-      inputSchema: mcpSchema(OperonQuerySchema.shape),
+      description: filesystem
+        ? "Query local Operon tasks with supported fields, dates, relations and list membership. Unsupported fields are refused."
+        : "Query Operon tasks by identity, text, source, checkbox, stable workflow/status IDs, visible workflow labels, priority, tier, path, tags, parent, dates, canonical/custom fields, or unmanaged file-task properties. Prefer pipelineIds/statusIds from operon_get_configuration so UI language changes do not break automations. fieldEquals matches a whole value (a list only in full and in order); use fieldIncludes for list membership, e.g. fieldIncludes: { assignees: \"Claude\" }. Responses always declare source and freshness.",
+      inputSchema: filesystem
+        ? filesystemReadInput(OperonQuerySchema.shape)
+        : mcpSchema(OperonQuerySchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (
       params: z.infer<typeof OperonQuerySchema>,
       ctx?: { mcpReq?: { signal?: AbortSignal } },
     ) =>
-      runTool("operon_query_tasks", params, () =>
-        service.query(params, ctx?.mcpReq?.signal),
+      runRead("operon_query_tasks", params, () =>
+        reader.query(params, ctx?.mcpReq?.signal),
       ),
   );
   server.registerTool(
     "operon_query_saved_filter",
     {
-      description:
-        "Evaluate one saved Operon filter through Operon's native filter engine. filterSetId must be an exact ID obtained from Operon's UI/configuration or an operator workflow; Operon 3.2 can execute a filter but does not expose the saved-filter catalog through its official Developer API. optional scopePath limits results to one note or folder. This capability is live-only because headless snapshots cannot reproduce plugin filter semantics.",
-      inputSchema: mcpSchema(OperonFilterQuerySchema.shape),
+      description: filesystem
+        ? "Evaluate a saved filter from the local Operon settings by exact ID. Unsupported conditions and sorts are refused."
+        : "Evaluate one saved Operon filter through Operon's native filter engine. filterSetId must be an exact ID obtained from Operon's UI/configuration or an operator workflow; Operon 3.2 can execute a filter but does not expose the saved-filter catalog through its official Developer API. optional scopePath limits results to one note or folder. This capability is live-only because headless snapshots cannot reproduce plugin filter semantics.",
+      inputSchema: filesystem
+        ? filesystemReadInput(OperonFilterQuerySchema.shape)
+        : mcpSchema(OperonFilterQuerySchema.shape),
+      ...(filesystem && { _meta: { [OPERON_FILESYSTEM_READ_META]: true } }),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonFilterQuerySchema>) =>
-      runTool("operon_query_saved_filter", params, () =>
-        service.querySavedFilter(params),
+      runRead("operon_query_saved_filter", params, () =>
+        reader.querySavedFilter(params),
       ),
   );
   server.registerTool(
     "operon_get_task",
     {
-      description:
-        "Read one Operon task by stable operonId: from the live-generation-validated snapshot when it is current, otherwise from a live single-task read fenced on the same index generation, or from the last persisted stale fallback.",
+      description: filesystem
+        ? "Read one local Operon task by stable operonId. Its revision describes the filesystem read authority."
+        : "Read one Operon task by stable operonId: from the live-generation-validated snapshot when it is current, otherwise from a live single-task read fenced on the same index generation, or from the last persisted stale fallback.",
       inputSchema: mcpSchema(GetTaskSchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -194,21 +233,22 @@ export async function registerOperonTools(server: McpServer): Promise<void> {
       params: z.infer<typeof GetTaskSchema>,
       ctx?: { mcpReq?: { signal?: AbortSignal } },
     ) =>
-      runTool("operon_get_task", params, () =>
-        service.getTask(params, ctx?.mcpReq?.signal),
+      runRead("operon_get_task", params, () =>
+        reader.getTask(params, ctx?.mcpReq?.signal),
       ),
   );
   server.registerTool(
     "operon_validate",
     {
-      description:
-        "Validate the live Operon duplicate/source/workflow graph when available, otherwise run a limited snapshot-only validation and state its limitations.",
+      description: filesystem
+        ? "Check the local Operon inventory for duplicate IDs, workflow mismatches and unresolved relationships."
+        : "Validate the live Operon duplicate/source/workflow graph when available, otherwise run a limited snapshot-only validation and state its limitations.",
       inputSchema: mcpSchema(ForceRefreshSchema.shape),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (params: z.infer<typeof ForceRefreshSchema>) =>
-      runTool("operon_validate", params, () =>
-        service.validate(params.forceRefresh),
+      runRead("operon_validate", params, () =>
+        reader.validate(params.forceRefresh),
       ),
   );
 
@@ -248,14 +288,18 @@ export async function registerOperonTools(server: McpServer): Promise<void> {
   server.registerTool(
     "operon_get_relationships",
     {
-      description:
-        "Read the bounded native relationship graph for one stable operonId, including explicit, derived, and inferred edges plus hydrated task summaries. Depth is capped at 3 and results at 100.",
-      inputSchema: mcpSchema(OperonRelationshipsSchema.shape),
+      description: filesystem
+        ? "Read explicit and derived Operon relationships stored in the vault copy. Desktop-inferred edges require the live Bridge."
+        : "Read the bounded native relationship graph for one stable operonId, including explicit, derived, and inferred edges plus hydrated task summaries. Depth is capped at 3 and results at 100.",
+      inputSchema: filesystem
+        ? filesystemReadInput(OperonRelationshipsSchema.shape)
+        : mcpSchema(OperonRelationshipsSchema.shape),
+      ...(filesystem && { _meta: { [OPERON_FILESYSTEM_READ_META]: true } }),
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (params: z.infer<typeof OperonRelationshipsSchema>) =>
-      runTool("operon_get_relationships", params, () =>
-        service.relationships(params),
+      runRead("operon_get_relationships", params, () =>
+        reader.relationships(params),
       ),
   );
   server.registerTool(

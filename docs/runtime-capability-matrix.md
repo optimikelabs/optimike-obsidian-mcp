@@ -141,6 +141,8 @@ confirmation in the owning Obsidian vault window; unattended consent fails
 closed after 45 seconds. See the [Operon MCP contract](operon-mcp-contract.md)
 and [CLI/API audit](operon-cli-audit.md).
 
+Optional [local Operon reads](headless-server-profile.md#operon-reads-from-the-local-vault) are available in headless mode when explicitly enabled. They do not grant any Operon write authority.
+
 The governed note-replacement and body text-patch quartets are registered only when a shared live
 Obsidian REST service exists: `live`, or `hybrid` with API credentials. Their
 presence does not open writes. `obsidian_note_replace_plan`,

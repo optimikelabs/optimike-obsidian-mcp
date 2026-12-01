@@ -764,6 +764,11 @@ export class VaultCacheService {
       this.upsertMetadataValue("refresh_state", "building");
       const startTime = Date.now();
       const refreshSource = await this.pickRefreshSource();
+      // A local Operon snapshot needs filesystem bytes even when old REST
+      // rows happen to have identical mtimes and sizes.
+      const reproveOperonSource =
+        config.operonHeadlessReads && config.obsidianRuntimeMode.startsWith("headless-") &&
+        refreshSource === "filesystem" && this.readMetadataValue("last_refresh_source") !== "filesystem";
       const remoteFiles =
         refreshSource === "filesystem"
           ? await this.listAllMarkdownFilesFromFilesystem(context)
@@ -800,7 +805,7 @@ export class VaultCacheService {
             const remoteMtime = Math.round(stats.mtimeMs);
             const remoteSize = stats.size;
             const needsRefresh =
-              isInitialBuild ||
+              isInitialBuild || reproveOperonSource ||
               !cachedEntry ||
               cachedEntry.mtime !== remoteMtime ||
               cachedEntry.size !== remoteSize;

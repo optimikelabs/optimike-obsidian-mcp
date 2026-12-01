@@ -47,6 +47,25 @@ Directories are observed separately during traversal.
 This setting is off by default and is ignored by live, hybrid and writable
 headless modes.
 
+### Operon reads from the local vault
+
+Set `OBSIDIAN_HEADLESS_OPERON_READS=true` in a `headless-*` mode with the
+shared cache enabled and `OBSIDIAN_CACHE_SOURCE=filesystem`. The `tasks`,
+`full` and `operational` profiles can read Operon status, configuration,
+tasks, validation, supported saved filters and stored or derived relationships.
+Responses identify the filesystem source and report cache freshness and
+incompleteness. The synchronized copy may lag behind Desktop. Operon settings
+and mappings come from the copy's plugin data. Missing settings are reported
+as degraded coverage, and queries that require those settings are refused.
+
+Saved filters reject unsupported fields, operators, grouping, sorts and
+runtime-only expressions. Ties use NFC path, source line and ID, so results
+can differ from Desktop's order within a tied group. Stored appointment values
+are local wall times. `OPERON_TIMEZONE` overrides the stored time zone. The
+response identifies the server fallback when no configured zone is available.
+Native ranking, inferred relationships, active timers and Operon writes
+require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

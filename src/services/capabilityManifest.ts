@@ -207,6 +207,7 @@ export interface CapabilityManifestProjectionInput {
   transport: "stdio" | "http";
   cacheReady: boolean;
   directVaultReadAvailable?: boolean;
+  filesystemOperonRead?: NormalizedProbe<Record<string, unknown>>;
   semanticEnabled: boolean;
   queryEmbeddingEnabled: boolean;
   semanticIndex: NormalizedProbe<{
@@ -1257,7 +1258,7 @@ function projectSlowObservation(
   if (reasonCode !== "probe_slow") return capability;
 
   const governed = id.startsWith("governed-");
-  const bridge = governed || id === "operon-read" || id === "operon-write";
+  const bridge = governed || (id === "operon-read" && !input.filesystemOperonRead) || id === "operon-write";
   const restUnauthorized = input.localRest.state === "unauthorized" ||
     (input.localRest.state === "ready" && input.localRest.value.authenticated === false);
   const refusal = bridge && restUnauthorized;
@@ -1292,6 +1293,17 @@ export function projectCapabilityManifest(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifest {
   const operon = operonCapabilities(input);
+  const filesystemOperon = input.filesystemOperonRead;
+  const filesystemConfigured = filesystemOperon?.state === "ready" &&
+    boolean(filesystemOperon.value.configured);
+  const filesystemReady = filesystemConfigured && input.cacheReady &&
+    filesystemOperon.state === "ready" && boolean(filesystemOperon.value.filesystemCache);
+  const operonRead = filesystemOperon === undefined ? operon.read :
+    entry(input, "operon-read", filesystemReady, filesystemReady,
+      filesystemReady ? "ready" : filesystemOperon.state === "timed_out" ? "probe_slow" :
+        filesystemConfigured ? "vault_backend_unavailable" : "operon_read_capability_missing",
+      filesystemReady ? "none" : filesystemOperon.state === "timed_out" ? "retry_capability_probe" :
+        filesystemConfigured ? "refresh_vault_cache" : "check_vault_filesystem");
   const capabilities: CapabilityManifestEntry[] = [
     localRestCapability(input),
     vaultReadCapability(input),
@@ -1310,7 +1322,7 @@ export function projectCapabilityManifest(
     input.assetImportEnabled === true
       ? [assetCapability(input)]
       : []),
-    operon.read,
+    operonRead,
     operon.write,
   ].map((capability) => projectSlowObservation(capability, input));
   const summary = {
@@ -1476,6 +1488,7 @@ export async function collectCapabilityManifest(options: {
   obsidianService: ObsidianRestApiService | undefined;
   vaultCacheAvailable: boolean;
   directVaultReadAvailable?: boolean;
+  filesystemOperonRead?: () => Promise<Record<string, unknown>>;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
@@ -1494,6 +1507,7 @@ export async function collectCapabilityManifest(options: {
   const modeToolNames = compileToolProfileNames({
     profile: options.profile,
     registrationMode: options.registrationMode,
+    operonFilesystemReads: options.filesystemOperonRead !== undefined,
     availableStaticRequirements: staticRequirements,
   });
   const semanticEnabled = runtimeBoolean(
@@ -1554,11 +1568,12 @@ export async function collectCapabilityManifest(options: {
   });
   // Cold semantic validation can perform synchronous vector decoding on this
   // event loop. Collect the HTTP observations before it can delay their replies.
-  const [localRest, atomicWrite, baseAtomicWrite, operon] = await Promise.all([
+  const [localRest, atomicWrite, baseAtomicWrite, operon, filesystemOperonRead] = await Promise.all([
     localRestProbe ? probe(localRestProbe) : unavailable,
     atomicWriteProbe ? probe(atomicWriteProbe) : unavailable,
     baseAtomicWriteProbe ? probe(baseAtomicWriteProbe) : unavailable,
     probe(operonProbe),
+    options.filesystemOperonRead ? probe(options.filesystemOperonRead) : undefined,
   ]);
   const observeSemanticLoad = () => {
     try {
@@ -1639,6 +1654,7 @@ export async function collectCapabilityManifest(options: {
     transport: config.mcpTransportType,
     cacheReady: runtimeBoolean(options.runtimeStatus, "sharedCache", "ready"),
     directVaultReadAvailable: options.directVaultReadAvailable,
+    filesystemOperonRead,
     semanticEnabled,
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,

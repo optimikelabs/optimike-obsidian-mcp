@@ -53,6 +53,27 @@ observés séparément pendant le parcours.
 Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
 écriture l'ignorent.
 
+### Lecture Operon depuis le coffre local
+
+Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
+le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
+`tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
+tâches, la validation, les filtres enregistrés pris en charge et les relations
+stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
+sur Desktop. Les réglages et correspondances de champs proviennent des données
+du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
+comme partielle et les requêtes qui en dépendent sont refusées.
+
+Les filtres enregistrés refusent les champs, opérateurs, regroupements, tris
+et expressions propres à Desktop qui ne sont pas pris en charge. Les ex æquo
+sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
+différer de l’ordre Desktop. Les rendez-vous stockés utilisent l’heure locale.
+`OPERON_TIMEZONE` prime sur le fuseau enregistré. Si aucun fuseau configuré
+n’est disponible, la réponse indique le recours au fuseau du serveur.
+Le classement natif, les relations inférées, les minuteurs et les écritures
+Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.
