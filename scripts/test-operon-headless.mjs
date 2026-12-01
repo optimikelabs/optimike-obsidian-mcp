@@ -523,9 +523,15 @@ try {
       "---\n" + values.join("\n") + "\n---\n", "Edge.md", configuration,
     );
 
-    for (const visiblePropertyName of ["title", "Display name"]) {
+    for (const titleMapping of [
+      { visiblePropertyName: "title", isSystem: true },
+      { visiblePropertyName: "Display name", isSystem: true },
+      { visiblePropertyName: "Description", isSystem: true },
+      { visiblePropertyName: "title" },
+    ]) {
+      const { visiblePropertyName } = titleMapping;
       const mapped = projectFilesystemConfiguration({ keyMappings: [
-        { canonicalKey: "fileTaskDisplayTitle", visiblePropertyName, type: "text", isSystem: true },
+        { canonicalKey: "fileTaskDisplayTitle", type: "text", ...titleMapping },
         { canonicalKey: "operonId", visiblePropertyName: "Task ID", type: "text", isSystem: true },
       ] });
       const titles = ["2026", "true", "[A title]", "\n  - A title", "[[Link]]", '"2026"'];
@@ -543,6 +549,13 @@ try {
       assert.equal(yamlShape(["Task ID: title07", "title: 'unclosed"], mapped).invalidFrontmatter, true);
       assert.equal(yamlShape([String.raw`"Task\x20ID": title07`, "title: 'unclosed"], mapped).invalidFrontmatter, true);
     }
+    const reservedTitle = projectFilesystemConfiguration({ keyMappings: [
+      { canonicalKey: "fileTaskDisplayTitle", visiblePropertyName: "tags", type: "text", isSystem: true },
+    ] });
+    const [tagged] = yamlShape(["operonId: title08", "tags: [sample]"], reservedTitle).tasks;
+    assert.equal(tagged.fields.fileTaskDisplayTitle, undefined);
+    assert.deepEqual(tagged.tags, ["sample"]);
+
     assert.equal(yamlShape(["title: 'unclosed"]).invalidFrontmatter, false);
     assert.equal(yamlShape(["title: 'mentions operonId in prose"]).invalidFrontmatter, false);
     assert.deepEqual(yamlShape(["title: 'unclosed"]).tasks, []);

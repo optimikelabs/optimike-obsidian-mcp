@@ -27,6 +27,8 @@ const virtualFields = [
   ["representation", "Representation", "text"], ["locator", "Source locator", "text"],
   ["pinned", "Pinned", "checkbox"], ["related", "Related", "list"],
 ] as const;
+const displayTitleField = "fileTaskDisplayTitle";
+const yamlDisplayTitleConfigurations = new WeakSet<FilesystemConfiguration>();
 const reservedCustomKeys = new Set(["reminderdatetimes", "reminderrules"]);
 
 export function projectFilesystemConfiguration(data: RecordValue): FilesystemConfiguration {
@@ -78,7 +80,7 @@ export function projectFilesystemConfiguration(data: RecordValue): FilesystemCon
       return {
         canonicalKey: k.canonicalKey, visiblePropertyName: k.visiblePropertyName,
         type: str(k.type), sync: str(k.sync), enabled: k.enabled !== false,
-        isSystem: k.isSystem === true,
+        isSystem: k.isSystem === true || (k.canonicalKey === displayTitleField && k.isSystem !== false),
         isInternal: k.isSystem === false && reservedCustomKeys.has(str(k.canonicalKey)?.toLowerCase() ?? ""),
       };
     }),
@@ -121,6 +123,8 @@ export function projectFilesystemConfiguration(data: RecordValue): FilesystemCon
   });
   const { defaultPriority, items } = configuration.priorities;
   configuration.priorities.defaultPriority = resolveOperonPriorityStableId(defaultPriority, items) ?? defaultPriority;
+  // Only actual Operon mappings can reserve a display title property.
+  if (hasYamlDisplayTitle(configuration.keys)) yamlDisplayTitleConfigurations.add(configuration);
   for (const [canonicalKey, visiblePropertyName, type] of [...virtualFields].reverse()) {
     if (configuration.keys.some(key => key.canonicalKey === canonicalKey)) continue;
     configuration.keys.unshift({ canonicalKey, visiblePropertyName, type, enabled: true, isSystem: true, isInternal: false, sync: null });
@@ -186,17 +190,16 @@ function splitGallery(value: string): string[] {
     bracket => bracket.length === 2 ? bracket : "\\" + bracket)).filter(Boolean);
 }
 
-const displayTitleField = "fileTaskDisplayTitle";
 const reservedDisplayTitleNames = new Set(["aliases", "cssclasses", "position", "tags", "pinned", "datecreated"]);
 const canonicalFieldNames = new Set([...managed].filter(key => key !== displayTitleField).map(key => key.toLowerCase()));
 
-function hasYamlDisplayTitle(configuration: FilesystemConfiguration): boolean {
-  const title = configuration.keys.find(key => key.canonicalKey === displayTitleField && key.isSystem);
+function hasYamlDisplayTitle(keys: FilesystemConfiguration["keys"]): boolean {
+  const title = keys.find(key => key.canonicalKey === displayTitleField && key.isSystem);
   const name = title?.visiblePropertyName;
   if (!name?.trim() || name.startsWith("_")) return false;
   const normalized = name.toLowerCase();
   return !reservedDisplayTitleNames.has(normalized) && !canonicalFieldNames.has(normalized) &&
-    !configuration.keys.some(key => key.canonicalKey !== displayTitleField &&
+    !keys.some(key => key.canonicalKey !== displayTitleField &&
       (key.visiblePropertyName.toLowerCase() === normalized || key.canonicalKey.toLowerCase() === normalized));
 }
 
@@ -206,10 +209,11 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const fields: Record<string, OperonFieldValue> = Object.create(null);
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
   let unsupportedStoredField = false;
-  const yamlDisplayTitle = !inline && hasYamlDisplayTitle(configuration);
+  const yamlDisplayTitle = !inline && yamlDisplayTitleConfigurations.has(configuration);
   for (const [key, value] of entries) {
     const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
-    if (!inline && key === "title" && canonical !== displayTitleField) continue;
+    if (!inline && (key === "tags" || key === "position" || key === "pinned" || key.startsWith("_") ||
+        (key === "title" && canonical !== displayTitleField))) continue;
     if (yamlDisplayTitle && canonical === displayTitleField && typeof value !== "string") continue;
     // Stored values remain readable. Filter and sort support excludes counters
     // because Operon can evaluate aggregates from its live index.
