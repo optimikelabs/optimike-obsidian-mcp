@@ -1,12 +1,14 @@
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker, type MessagePort } from "node:worker_threads";
 import { config } from "../config/index.js";
 import type {
   ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { directVaultFreshness } from "./headlessVaultReader.js";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
+import type { SemanticJob } from "./headlessHybridSearchWorker.js";
 import type { SearchJob, SearchReply } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
@@ -16,6 +18,55 @@ const SEARCH_STOP_GRACE_MS = 1_500;
 const SEARCH_IDLE_MS = 10_000;
 const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout }> =
   [{ busy: false }, { busy: false }];
+
+// One independently retained generation for both lexical slots. A busy
+// semantic worker never queues extra work behind an in-flight load or encoder.
+const SEMANTIC_IDLE_MS = 60_000;
+let semanticWorker: Worker | undefined;
+let semanticBusy = false;
+let semanticIdle: NodeJS.Timeout | undefined;
+
+function startSemanticSearch(query: string, scope: string): MessagePort | null | undefined {
+  let worker = semanticWorker;
+  if (!worker) {
+    try {
+      worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
+        resourceLimits: { maxOldGenerationSizeMb: 256 },
+      });
+    } catch {
+      return null;
+    }
+    const created = worker;
+    created.on("message", () => { if (semanticWorker === created) semanticBusy = false; });
+    created.on("error", () => {});
+    created.once("exit", () => {
+      if (semanticWorker !== created) return;
+      semanticWorker = undefined;
+      semanticBusy = false;
+    });
+    created.unref();
+    semanticWorker = created;
+  }
+  clearTimeout(semanticIdle);
+  const active = worker;
+  semanticIdle = setTimeout(() => {
+    if (semanticWorker !== active) return;
+    semanticBusy = true;
+    active.terminate().catch(() => {});
+  }, SEMANTIC_IDLE_MS).unref();
+  if (semanticBusy) return undefined;
+  const { port1, port2 } = new MessageChannel();
+  const work: SemanticJob = { query, scope, port: port2 };
+  try {
+    worker.postMessage(work, [port2]);
+    semanticBusy = true;
+    return port1;
+  } catch {
+    port1.close();
+    port2.close();
+    return null;
+  }
+}
 
 export function headlessSearchEnabled(): boolean {
   return config.obsidianRuntimeMode === "headless-readonly" && config.obsidianHeadlessSearch;
@@ -55,10 +106,11 @@ export async function searchHeadless(
       slot.worker = worker;
     }
     worker.ref();
+    const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
+    const semanticPort = hybrid ? startSemanticSearch(params.query, normalizeVaultPathIdentity(scope)) : undefined;
     const job: SearchJob = {
       vault, scope, params, dates, plan, scanStartedAt: Date.now(),
-      ...(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true"
-        && { hybrid: true }),
+      ...(hybrid && { hybrid: true, semanticPort }),
       excludePatterns: config.obsidianVaultExcludePatterns,
       stop: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     };
@@ -124,8 +176,9 @@ function runJob(worker: Worker, job: SearchJob, signal?: AbortSignal): Promise<S
     signal?.addEventListener("abort", cancelled, { once: true });
     if (signal?.aborted) cancelled();
     try {
-      worker.postMessage(job);
+      worker.postMessage(job, job.semanticPort ? [job.semanticPort] : []);
     } catch {
+      job.semanticPort?.close();
       failed();
     }
   });

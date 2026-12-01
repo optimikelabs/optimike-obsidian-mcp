@@ -319,13 +319,29 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 `SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
 [producteur d’index sémantique](semantic-index-producer.fr.md).
 
-Le classement fusionne les rangs lexicaux, des vecteurs de notes et de la
-meilleure section par note. Un résultat purement sémantique compte zéro
+Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
+vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
+résultats. Un résultat purement sémantique compte zéro
 occurrence lexicale. `hybridSearch` indique la génération utilisée ou le
 motif du repli lexical. Un index ou un encodeur en chargement indique `slow`.
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
 du cache selon `headlessRead`. Si la génération change pendant la requête,
-ses résultats sémantiques sont écartés.
+ses résultats sémantiques sont écartés. Un worker séparé conserve une génération
+validée jusqu’à 60 secondes d’inactivité hybride. Le chargement de l’index
+s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
+du balayage, la recherche renvoie les résultats lexicaux avec `slow`. La vérification
+de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
+plus 160 Mio de vecteurs, 48 Mio de métadonnées et 60 000 lignes de vecteurs
+(jusqu’à 4 096 dimensions). Un index trop volumineux ou un encodeur en échec
+donne `unavailable`.
+
+`hybridSearch.freshness` indique `sha256` quand l’empreinte des octets publiée
+par le producteur correspond au texte observé. Les anciennes générations et les
+vecteurs importés sur la base de l’empreinte 32 bits de Smart Connections
+donnent `approximate`, avec le statut `partial` et un motif. Les vecteurs dont
+le SHA-256 diffère sont écartés. Le statut `partial` signale aussi une
+couverture incomplète ou l’absence de sections vérifiées. `headlessRead`
+indique quand le texte Markdown a été observé.
 
 ## Validation
 

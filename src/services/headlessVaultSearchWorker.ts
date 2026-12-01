@@ -1,5 +1,5 @@
 import path from "node:path/posix";
-import { parentPort, Worker } from "node:worker_threads";
+import { parentPort, Worker, type MessagePort } from "node:worker_threads";
 import type {
   GlobalSearchResult, ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
@@ -27,8 +27,12 @@ const CACHE_MAX_AGE_MS = 60_000;
 const CACHE_RACY_WINDOW_NS = 2_000_000_000n;
 const REGEX_BATCH_CHARS = 4 * 1024 * 1024;
 
+type HybridModule = typeof import("./headlessHybridSearch.js");
+type HybridAttempt = { module: HybridModule; preparation: ReturnType<HybridModule["beginHybridSearch"]> };
+
 export type SearchJob = {
   hybrid?: boolean;
+  semanticPort?: MessagePort | null;
   vault: string;
   scope: string;
   params: ObsidianGlobalSearchInput;
@@ -305,7 +309,7 @@ async function regexMatches(work: ExactSearchWork, checkStop: CheckStop): Promis
 }
 
 async function search(
-  job: SearchJob, useCachedVersions = true, readInRequest = new WeakSet<CachedNote>(),
+  job: SearchJob, hybrid?: HybridAttempt, useCachedVersions = true, readInRequest = new WeakSet<CachedNote>(),
 ): Promise<SearchSuccess> {
   const { vault, scope, params, dates, excludePatterns, plan, scanStartedAt } = job;
   const checkStop = () => {
@@ -315,8 +319,6 @@ async function search(
   checkStop();
   // Create the reader per search so replacing the configured root or its
   // symlink cannot equate the old root with the new one on a warm search.
-  const hybridModule = job.hybrid ? await import("./headlessHybridSearch.js") : undefined;
-  const semantic = hybridModule?.beginHybridSearch(params.query);
   const reader = new HeadlessVaultReader(vault, excludePatterns);
   const { directories, notes, usedCachedVersions } = await inventory(reader, scope,
     useCachedVersions && !params.freshRead && !params.useRegex && params.responseMode === "compact", checkStop);
@@ -348,10 +350,10 @@ async function search(
       .filter(hit => hit.matchCount)
       .sort((a, b) => b.document.mtime - a.document.mtime || comparePaths(a.document.path, b.document.path));
   const start = (params.page - 1) * params.pageSize;
-  const prepared = semantic && await semantic.finish();
+  const prepared = await hybrid?.preparation.finish();
   const attempt = prepared && "generation" in prepared ? {
     generation: prepared.generation,
-    fusion: hybridModule!.fuseHybrid(documents.map(note => note.document), lexicalHits, prepared, checkStop),
+    fusion: hybrid!.module.fuseHybrid(documents.map(note => note.document), lexicalHits, prepared, checkStop),
   } : undefined;
   function renderHits(hits: readonly { document: Document; matchCount: number; score: number | undefined }[]) {
     let snippetChars = 0;
@@ -416,11 +418,11 @@ async function search(
     if (currentScope.entry !== directories[0]!.entry || currentScope.root !== directories[0]!.root) throw snapshotChanged();
   } catch {
     checkStop();
-    if (usedCachedVersions) return search(job, false, readInRequest);
+    if (usedCachedVersions) return search(job, hybrid, false, readInRequest);
     throw snapshotChanged();
   }
   let hybridSearch = prepared && "mode" in prepared ? prepared : attempt?.fusion.provenance;
-  if (attempt && !await hybridModule!.hybridGenerationStillCurrent(attempt.generation)) {
+  if (attempt && !await hybrid!.module.hybridGenerationStillCurrent(attempt.generation)) {
     hybridSearch = { mode: "lexical", semanticStatus: "stale",
       reason: "The external semantic generation changed during this search." };
     results = renderHits(lexicalHits);
@@ -438,11 +440,18 @@ async function search(
 
 parentPort!.on("message", async (job: SearchJob) => {
   let reply: SearchReply;
+  let hybrid: HybridAttempt | undefined;
   try {
-    reply = await search(job);
+    if (job.hybrid) {
+      const module = await import("./headlessHybridSearch.js");
+      hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort) };
+    }
+    reply = await search(job, hybrid);
   } catch (error) {
     const failure = error instanceof McpError ? error : snapshotError(error);
     reply = { error: { code: failure.code, message: failure.message, details: failure.details } };
+  } finally {
+    hybrid?.preparation.close();
   }
   parentPort!.postMessage(reply);
 });
