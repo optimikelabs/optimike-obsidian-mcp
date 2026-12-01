@@ -51,7 +51,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         node: [22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       RUN_SUITE: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
     steps:
@@ -104,8 +104,6 @@ jobs:
         run: node scripts/test-headless-sync-admission.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-markdown-plans.mjs
-      - if: env.RUN_SUITE == 'true'
-        run: node scripts/test-headless-markdown-publish.mjs --trials=1
       - if: env.RUN_SUITE == 'true'
         run: npm run test:semantic-index-producer
       - if: env.RUN_SUITE == 'true'
@@ -288,6 +286,29 @@ jobs:
           cache: npm
       - run: npm ci --silent
       - run: npm run test:http-observability
+
+  headless-markdown-publish:
+    # Real process stops at each publication point: kept out of the 20-minute runtime job.
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --silent
+      - run: npm run build
+      - run: node scripts/test-headless-markdown-publish.mjs --trials=1
 
   http-headless-multiclient:
     needs: changes
