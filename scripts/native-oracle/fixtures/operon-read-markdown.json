@@ -197,8 +197,7 @@
         ],
         "fields": {}
       }
-    ],
-    "refused": true
+    ]
   },
   {
     "content": "- [ ] <#hash@example.org> {{operonId:: task001}}",

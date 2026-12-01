@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { parse } from "yaml";
+import { isMap, isScalar, parseDocument } from "yaml";
 import type { z } from "zod/v3";
 import { unsupportedStoredScheduleValue, type ScheduleValueField } from "./filesystemScheduleValues.js";
 import {
@@ -186,16 +186,34 @@ function splitGallery(value: string): string[] {
     bracket => bracket.length === 2 ? bracket : "\\" + bracket)).filter(Boolean);
 }
 
+const displayTitleField = "fileTaskDisplayTitle";
+const reservedDisplayTitleNames = new Set(["aliases", "cssclasses", "position", "tags", "pinned", "datecreated"]);
+const canonicalFieldNames = new Set([...managed].filter(key => key !== displayTitleField).map(key => key.toLowerCase()));
+
+function hasYamlDisplayTitle(configuration: FilesystemConfiguration): boolean {
+  const title = configuration.keys.find(key => key.canonicalKey === displayTitleField && key.isSystem);
+  const name = title?.visiblePropertyName;
+  if (!name?.trim() || name.startsWith("_")) return false;
+  const normalized = name.toLowerCase();
+  return !reservedDisplayTitleNames.has(normalized) && !canonicalFieldNames.has(normalized) &&
+    !configuration.keys.some(key => key.canonicalKey !== displayTitleField &&
+      (key.visiblePropertyName.toLowerCase() === normalized || key.canonicalKey.toLowerCase() === normalized));
+}
+
 function readFields(entries: [string, unknown][], configuration: FilesystemConfiguration, inline = false) {
   const mappings = new Map(configuration.keys.map(k => [k.visiblePropertyName, k]));
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
   let unsupportedStoredField = false;
+  const yamlDisplayTitle = !inline && hasYamlDisplayTitle(configuration);
   for (const [key, value] of entries) {
     const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
-    if (canonical === "progress") unsupportedStoredField = true;
-    if (canonical === "pinned" || storedCounters.has(canonical) || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
+    if (!inline && key === "title" && canonical !== displayTitleField) continue;
+    if (yamlDisplayTitle && canonical === displayTitleField && typeof value !== "string") continue;
+    // Stored values remain readable. Filter and sort support excludes counters
+    // because Operon can evaluate aggregates from its live index.
+    if (canonical === "pinned" || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
     // A task is identified by its first inline identifier.
     if (inline && canonical === "operonId" && Object.hasOwn(fields, canonical)) continue;
     if (unsupportedStoredScheduleValue(canonical, value)) unsupportedScheduleFields.add(canonical);
@@ -284,10 +302,18 @@ function transformProse(text: string, transform: (part: string) => string) {
   return output + transform(text.slice(offset));
 }
 
+const spacedAngleLink = new RegExp(
+  simpleLinkLabel + "\\(\\s*" + /<[^<>\[\]\\\x00-\x1f\x7f]* [^<>\[\]\\\x00-\x1f\x7f]*>/u.source +
+    "(?:\\s+" + linkTitle + ")?\\s*\\)", "gu",
+);
+
 function hasAmbiguousLinks(text: string): boolean {
   // A nested label or an unexpected destination may change which tags are visible.
   // Leave these links to Desktop when the bounded Markdown decoder cannot classify them.
-  return /\[\[|\]\(/u.test(text.replace(protectedMarkdown, " "));
+  // Operon leaves a destination with literal spaces in prose. Its whitespace
+  // and tags are processed normally, even though the link is unambiguous here.
+  const unclassified = text.replace(protectedMarkdown, " ").replace(spacedAngleLink, " ");
+  return /\[\[|\]\(/u.test(unclassified);
 }
 
 function stripProseTags(part: string, tags: string[]): string {
@@ -321,7 +347,16 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
     try {
-      const raw = object(parse(frontmatter[1], { maxAliasCount: 0 }));
+      const yaml = parseDocument(frontmatter[1], { logLevel: "silent" });
+      if (yaml.errors.length) {
+        const idNames = ["operonId", ...configuration.keys
+          .filter(key => key.canonicalKey === "operonId").map(key => key.visiblePropertyName)];
+        // Malformed YAML with no evidence of a file task does not affect the inventory.
+        // Include parsed keys for quoted YAML keys that use character escapes.
+        invalidFrontmatter = isMap(yaml.contents) && yaml.contents.items.some(({ key }) =>
+            isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+      }
+      const raw = yaml.errors.length ? {} : object(yaml.toJS({ maxAliasCount: 0 }));
       const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
       const yamlId = raw.operonId;
       const directId = typeof yamlId === "string" || typeof yamlId === "number" ? String(yamlId) : "";

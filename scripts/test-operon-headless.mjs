@@ -504,6 +504,7 @@ try {
       ["\\\x60\x60a  #tag\x60 b", "Read \\\x60\x60a  #tag\x60 b", [], {}],
       ["\\\\\x60\x60a  #tag\x60 b", "Read \\\\\x60\x60a \x60 b", ["tag"], {}],
       ["\\![img #tag](url)", "Read \\!![img #tag](url)", [], {}],
+      ["[Reference  #label](<a  b.md#anchor>) #outside", "Read [Reference ](<a b.md>)", ["anchor", "label", "outside"], {}],
       ["{{taskGallery:: [[a.png]]; [Label](doc.pdf)}}", "Read", [],
         { taskGallery: ["\\[\\[a.png\\]\\]", "\\[Label\\](doc.pdf)"] }],
     ];
@@ -514,11 +515,63 @@ try {
       assert.deepEqual([task.description, task.tags], [description, tags], syntax);
       for (const [key, value] of Object.entries(fields)) assert.deepEqual(task.fields[key], value, key);
     }
-    for (const syntax of ["{{progress:: 50}}", "{{taskGallery:: [[photo;detail.png]]}}"]) {
-      const decoded = parseOperonMarkdown("- [ ] Read " + syntax + " {{operonId:: edge002}}", "Edge.md", cfg);
-      assert.equal(decoded.unsupportedTaskSyntax, true, syntax);
+    const ambiguousGallery = parseOperonMarkdown(
+      "- [ ] Read {{taskGallery:: [[photo;detail.png]]}} {{operonId:: edge002}}", "Edge.md", cfg,
+    );
+    assert.equal(ambiguousGallery.unsupportedTaskSyntax, true);
+    const yamlShape = (values, configuration = cfg) => parseOperonMarkdown(
+      "---\n" + values.join("\n") + "\n---\n", "Edge.md", configuration,
+    );
+
+    for (const visiblePropertyName of ["title", "Display name"]) {
+      const mapped = projectFilesystemConfiguration({ keyMappings: [
+        { canonicalKey: "fileTaskDisplayTitle", visiblePropertyName, type: "text", isSystem: true },
+        { canonicalKey: "operonId", visiblePropertyName: "Task ID", type: "text", isSystem: true },
+      ] });
+      const titles = ["2026", "true", "[A title]", "\n  - A title", "[[Link]]", '"2026"'];
+      const projected = titles.map((value, i) => {
+        const [raw] = yamlShape(["Task ID: title0" + i, visiblePropertyName + ": " + value], mapped).tasks;
+        return projectFilesystemTask(raw, "Edge.md", { mtime: 0 }, mapped);
+      });
+      assert.deepEqual(projected.map(task => task.fields.fileTaskDisplayTitle), [
+        undefined, undefined, undefined, undefined, undefined, "2026",
+      ], visiblePropertyName);
+      const inline = parseOperonMarkdown(
+        "- [ ] Work {{Task ID:: title06}} {{" + visiblePropertyName + ":: 2026}}", "Edge.md", mapped,
+      );
+      assert.equal(inline.tasks[0].fields.fileTaskDisplayTitle, "2026");
+      assert.equal(yamlShape(["Task ID: title07", "title: 'unclosed"], mapped).invalidFrontmatter, true);
+      assert.equal(yamlShape([String.raw`"Task\x20ID": title07`, "title: 'unclosed"], mapped).invalidFrontmatter, true);
     }
-    const yamlShape = values => parseOperonMarkdown("---\n" + values.join("\n") + "\n---\n", "Edge.md", cfg);
+    assert.equal(yamlShape(["title: 'unclosed"]).invalidFrontmatter, false);
+    assert.equal(yamlShape(["title: 'mentions operonId in prose"]).invalidFrontmatter, false);
+    assert.deepEqual(yamlShape(["title: 'unclosed"]).tasks, []);
+    const malformedWithInline = parseOperonMarkdown(
+      "---\ntitle: 'unclosed\n---\n- [ ] Work {{operonId:: inline1}}", "Edge.md", cfg,
+    );
+    assert.equal(malformedWithInline.invalidFrontmatter, false);
+    assert.deepEqual(malformedWithInline.tasks.map(raw => raw.id), ["inline1"]);
+    assert.equal(yamlShape(["id: &id alias01", "operonId: *id"]).invalidFrontmatter, true);
+
+    const progress = [
+      parseOperonMarkdown("- [ ] Parent {{operonId:: parent1}} {{progress:: 50}} {{directSubtaskCount:: 2}}", "Edge.md", cfg),
+      yamlShape(["operonId: parent2", "progress: 50", "directSubtaskCount: 2"]),
+    ];
+    for (const decoded of progress) {
+      assert.equal(decoded.unsupportedTaskSyntax, false);
+      assert.equal(decoded.tasks.length, 1);
+      const task = projectFilesystemTask(decoded.tasks[0], "Edge.md", { mtime: 0 }, cfg);
+      assert.deepEqual([task.fields.progress, task.fields.directSubtaskCount], ["50", "2"]);
+    }
+
+    const completed = parseOperonMarkdown([
+      "- [ ] No status {{operonId:: done001}} {{dateCompleted:: 2026-03-28}}",
+      "- [ ] Unknown status {{operonId:: done002}} {{État:: Unknown}} {{dateCompleted:: 2026-03-28}}",
+      "- [ ] Known open status {{operonId:: done003}} {{État:: CN.Planifié}} {{dateCompleted:: 2026-03-28}}",
+      "- [ ] Cancelled {{operonId:: done004}} {{dateCompleted:: 2026-03-28}} {{dateCancelled:: 2026-03-29}}",
+    ].join("\n"), "Edge.md", cfg).tasks;
+    assert.deepEqual(completed.map(raw => projectFilesystemTask(raw, "Edge.md", { mtime: 0 }, cfg).checkbox),
+      ["done", "done", "open", "cancelled"]);
     assert.deepEqual(yamlShape(["operonId: [edge002]"]).tasks, []);
     assert.deepEqual({ ...yamlShape(["operonId: edge002", "dateCreated: 2026-05-01",
       "datetimeCreated: [2026-03-01, '']", "related: 'a\\;b; c'"]).tasks[0].fields }, {
@@ -557,6 +610,7 @@ try {
     const projection = projectFilesystemTask(decoded[0], "Retained.md", { mtime: 1 }, cfg);
     assert.deepEqual(projection.fields, {
       description: "Retained", priority: "pr_a", note: "first\nsecond }", contexts: ["Alpha", "Beta", "Gamma"],
+      directSubtaskCount: "2",
       datetimeStart: "2099-01-01T12:00", datetimeEnd: "invalid", tags: ["x", "y", "other"],
     });
     assert.deepEqual(projection.tags, ["other", "x", "y"]);
@@ -579,6 +633,10 @@ try {
     assert.equal(clock.plainCheckboxProgress, undefined);
     const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder } = await import("../dist/services/operon/filesystemFilters.js");
     const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
+    assert.throws(() => compileSavedFilter(filterSpec({ field: "progress", fieldType: "number", operator: "gt", value: "25" }),
+      new Set(), cfg, new Date()), /unsupported field/);
+    assert.throws(() => compileSavedFilterOrder({ sorts: [{ field: "directSubtaskCount", order: "asc" }] },
+      cfg), /unsupported sorting/);
     const creationDate = compileSavedFilter(filterSpec({
       field: "datetimeCreated", fieldType: "datetime", operator: "dateIs", value: "2026-03-01",
     }), null, cfg, new Date());
