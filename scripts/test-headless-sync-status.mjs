@@ -1,6 +1,6 @@
-import "./test-support/isolated-state.mjs";
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -15,10 +15,10 @@ let server;
 let logs;
 try {
   await mkdir(vault);
-  delete process.env.OBSIDIAN_RUNTIME_MODE;
+  process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
+  delete process.env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
   process.env.OBSIDIAN_SYNC_HEARTBEAT_FILE = receiptPath;
   process.env.OBSIDIAN_VAULT = vault;
-  process.env.OBSIDIAN_API_KEY = "local-fixture-key";
   process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
   process.env.OBSIDIAN_SHARED_CACHE_DB_PATH = path.join(scratch, "cache.sqlite");
   const logsBase = path.resolve("logs");
@@ -30,7 +30,7 @@ try {
 
   const { config } = await import("../dist/config/index.js");
   const { registerRuntimeTools } = await import("../dist/mcp-server/tools/runtimeTools/registration.js");
-  assert.equal(config.obsidianRuntimeMode, "live");
+  assert.equal(config.obsidianRuntimeMode, "headless-readonly");
   assert.equal(config.upstreamSyncHeartbeatFile, receiptPath);
 
   const vaultBinding = await syncVaultBinding(vault);
@@ -85,6 +85,8 @@ try {
   }
 
   await writeFile(receiptPath, JSON.stringify({ ...receipt, vaultBinding: "0".repeat(64) }), "utf8");
+  await assert.rejects(stat(path.join(isolatedStateDirectory, "optimike-mcp", "headless")), { code: "ENOENT" },
+    "status in all five modes leaves filesystem write authority dormant without opt-in");
   const unknown = {
     upstreamSync: "unknown", lastSuccessfulPullAt: null, lagSecondsUpperBound: null, evidenceSource: "heartbeat-file",
   };

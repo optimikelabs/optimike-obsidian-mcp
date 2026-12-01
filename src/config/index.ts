@@ -6,6 +6,7 @@ import os from "node:os";
 import path, { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { z } from "zod/v3";
+import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 
@@ -332,6 +333,7 @@ const EnvSchema = z
       .default("optimike semantic search warmup"),
     OBSIDIAN_VAULT: z.string().optional(),
     OBSIDIAN_SYNC_HEARTBEAT_FILE: z.string().optional(),
+    OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     if (env.OBSIDIAN_RUNTIME_MODE === "live" && !env.OBSIDIAN_API_KEY) {
@@ -427,6 +429,22 @@ const EnvSchema = z
         });
       }
     }
+  })
+  .transform((env, ctx) => {
+    const raw = env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
+    let maximumAge: number | undefined;
+    if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" && env.MCP_WRITE_MODE !== "readonly" && raw !== undefined) {
+      maximumAge = Number(raw);
+      if (!Number.isInteger(maximumAge) || maximumAge < 1 || maximumAge > STALL_SECONDS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS"],
+          message: "Expected a whole number of seconds between 1 and " + STALL_SECONDS,
+        });
+        return z.NEVER;
+      }
+    }
+    return { ...env, OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: maximumAge };
   });
 
 const parsedEnv = EnvSchema.safeParse(process.env);
@@ -687,6 +705,7 @@ export const config = {
   semanticSearchPrewarmText: env.SEMANTIC_SEARCH_PREWARM_TEXT,
   obsidianVaultPath: env.OBSIDIAN_VAULT,
   upstreamSyncHeartbeatFile: env.OBSIDIAN_SYNC_HEARTBEAT_FILE,
+  upstreamSyncWriteMaxAgeSeconds: env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS,
 };
 
 /**

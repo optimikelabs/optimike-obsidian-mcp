@@ -143,6 +143,18 @@ Agent routing guidance lives in [MCP Routing Guide](docs/mcp-routing-guide.md).
 
 Use `obsidian_validate_format` before generated Markdown, `.base`, or `.canvas` content is written. It validates local syntax/shape; Desktop rendering, plugin behavior, and exact Bases UI semantics still require Obsidian Desktop.
 
+### External Sync heartbeat
+
+From a built checkout, run the receipt producer with an explicitly configured Obsidian Sync CLI. The receipt directory must already exist outside the served vault.
+
+```text
+node scripts/obsidian-sync-heartbeat.mjs --vault <absolute-vault> --heartbeat <absolute-receipt-file> --ob-cli <absolute-cli-entrypoint>
+```
+
+Run one producer at a time per vault and keep the receipt on private local storage. The producer publishes `running` before invoking Sync and confirms the same vault and client binding before recording success. `--timeout-seconds` defaults to 300. Set `OBSIDIAN_SYNC_HEARTBEAT_FILE` to the receipt path for the optional read diagnostic in headless modes.
+
+The internal admission check requires `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, a write policy other than `readonly`, and an explicit whole number of seconds from 1 to 600 in `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (for example 60). The receipt must be a regular file: a symbolic link, a junction or a hard-linked file is refused. It bounds age from the **start** of the last successful pull and requires a v3 receipt with both bindings. This prepares later governed filesystem writes. MCP and HTTP operations retain their existing permissions.
+
 ## Required Dependencies
 
 The final server can expose different capabilities depending on which Obsidian plugins and local services are available.
