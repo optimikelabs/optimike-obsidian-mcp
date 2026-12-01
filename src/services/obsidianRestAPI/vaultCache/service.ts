@@ -176,7 +176,7 @@ export class VaultCacheService {
   private readonly contentHotCache = new Map<string, CacheEntry>();
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
-  private readonly db: DatabaseSync;
+  protected readonly db: DatabaseSync;
   private linkIndexer?: HeadlessLinkIndexer;
   private readonly vaultExclusionMatcher = createVaultExclusionMatcher(
     config.obsidianVaultExcludePatterns,
@@ -212,7 +212,7 @@ export class VaultCacheService {
   private eventSupervisor: CacheEventSupervisor | null = null;
   private eventStop: Promise<void> = Promise.resolve();
 
-  constructor(obsidianService?: ObsidianRestApiService) {
+  constructor(obsidianService?: ObsidianRestApiService, private readonly isolatedLinkIndex = false) {
     this.obsidianService = obsidianService;
     this.db = this.initializeDatabase();
     this.ensureMetadata();
@@ -902,7 +902,7 @@ export class VaultCacheService {
       isInitialBuild ||= foreignPaths !== undefined;
       if (foreignPaths !== undefined) this.isCacheReady = false;
       const startTime = Date.now();
-      const vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
+      const vaultIdentity = this.linkIndexer || this.isolatedLinkIndex ? await this.proveLinkIndexVaultIdentity() : undefined;
       const refreshSource = await this.pickRefreshSource();
       if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       // A local Operon snapshot needs filesystem bytes even when old REST
@@ -1113,9 +1113,9 @@ export class VaultCacheService {
 
   private initializeDatabase(): DatabaseSync {
     const dbPath = config.obsidianSharedCacheDbPath;
-    const dirPath = path.dirname(dbPath);
-    if (!existsSync(dirPath)) {
-      mkdirSync(dirPath, { recursive: true });
+    if (dbPath !== ":memory:") {
+      const dirPath = path.dirname(dbPath);
+      if (!existsSync(dirPath)) mkdirSync(dirPath, { recursive: true });
     }
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");

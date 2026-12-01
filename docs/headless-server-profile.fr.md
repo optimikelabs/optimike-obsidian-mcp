@@ -221,7 +221,11 @@ de la copie synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
 limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+Bridge Desktop en cas d’identifiant dupliqué. Un lien Markdown ambigu dont la
+destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
+(`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
+de source peuvent exclure les tâches concernées. Pour un filtre enregistré,
+utiliser un périmètre de chemin qui les exclut. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
 changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
 y compris pour un filtre enregistré.
@@ -298,7 +302,13 @@ tout ceci tient au moment de l’application : même coffre et même client Sync
 de `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` et commencé au plus tôt avec celui du
 sceau, et une note de base, une politique, des permissions et une racine du
 coffre inchangées. Tout autre reçu refuse le plan avec
-`headless_markdown_seal_sync_receipt`.
+`headless_markdown_seal_sync_receipt`. Un reçu qui montre Sync `running` au
+moment de l'application n'est pas définitif : la note reste intacte, le plan
+reste `planned`, et le reçu renvoie `headless_markdown_sync_running_retry` avec
+`retryable: true`. Renvoyez le même apply plus tard, sans nouveau plan ni
+nouvelle validation. Cela vaut tant que le processus n'a pas inscrit son
+intention de publication ; un Sync vu seulement juste avant l'échange ou le
+lien termine la tentative en `not_published`.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
 
@@ -333,10 +343,19 @@ vérifiée, et un lien ne remplace jamais une note existante.
 
 Le statut règle une publication interrompue à partir du journal et des
 fichiers, sans réécrire. Il ne confirme une publication que si la note est le
-fichier même que le processus a préparé. Les octets scellés écrits par un autre
-processus, Sync par exemple, se terminent en `failed` avec le motif
-`matching_bytes_unattributed`. Le statut retire le fichier temporaire du
-processus, même partiel, et garde tout autre fichier trouvé sous ce nom. Une
+fichier même que le processus a préparé. Une note qui porte les octets scellés
+dans un autre fichier se termine en `failed` avec le motif
+`matching_bytes_unattributed` : un autre processus, Sync par exemple, les a
+apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
+octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
+temporaire du processus, même partiel, reconnu à son identité inscrite. Le
+processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
+statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
+note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
+base. Il garde tout autre fichier trouvé sous ce nom et le signale par
+`displaced_external_change`. Sous Linux et macOS, l'identité inclut la date de
+création du fichier ; un système de fichiers qui n'en fournit pas refuse la
+publication avec `headless_stage_identity_unavailable`. Une
 publication impossible à confirmer se termine en `failed` avec
 `mutationMayHaveApplied: true`. Les intentions restent lisibles dans l'ordre
 pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
@@ -645,3 +664,82 @@ Ne jamais utiliser cette phase pour modifier des notes de production existantes 
 ## Décision go/no-go serveur
 
 Go si `test:runtime`, `smoke:headless-server-profile`, une validation longue courte puis longue, et `npm pack --dry-run` sont verts. No-go si le vault serveur synchronise encore dans le même emplacement que le Desktop vivant, si le cache est dans le vault, ou si les écritures sont activées avant snapshot/rollback.
+
+## Échantillonner les lectures live au laboratoire
+
+La garde SQLite de ce diagnostic exige Node 24.10 ou plus récent. Sur un
+**serveur live de laboratoire** avec `OBSIDIAN_VAULT` renseigné, définir
+`MCP_SHADOW_PARITY=true` et `MCP_SHADOW_SAMPLE_RATE` à un nombre strictement
+positif et inférieur ou égal à 1. Un taux nul, absent ou invalide laisse le
+diagnostic désactivé. Le serveur échantillonne les résultats MCP transmis
+puis rejoue les requêtes admissibles dans un processus en lecture seule. Le
+client reçoit la réponse habituelle. Le lanceur donne au processus un accès
+en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
+`package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
+dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
+SQLite live reste dans le serveur. Le cache et l’index de liens du processus
+utilisent la même connexion SQLite en mémoire, avec une garde chargée au
+démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
+liens symboliques accessibles depuis ces emplacements. Le
+[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+ne restreint pas le réseau et ne transmet pas les permissions du processus
+aux threads de recherche. Le processus de rejeu et ses threads exécutent du
+code et des dépendances de confiance.
+
+Les notes sont lues directement et le processus extrait les propriétés typées
+du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
+(`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
+du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
+que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
+query et filtres enregistrés pris en charge, il rafraîchit son cache avant
+chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
+lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
+`OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
+`SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers
+un modèle Transformers déjà installé et compatible avec l’index. Le modèle,
+l’index sémantique et son pointeur de génération doivent se trouver dans le
+coffre ou la copie choisie. Installer le paquet Transformers facultatif et sa
+dépendance native depuis une source de confiance. Le chargement désactive les modèles distants et le cache disque.
+Un repli lexical d’une recherche hybride reste non concluant, comme le finder
+Operon et les curseurs opaques.
+
+Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
+`MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
+reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
+le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
+cours ou un reçu modifié rend l’échantillon non concluant.
+La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
+les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
+horodatages et autres champs de provenance propres au moteur sont exclus de
+la comparaison. Les données manquantes, refus, plantages et délais dépassés
+sont exclus du taux d’accord.
+
+L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
+vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
+de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
+`MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
+place est disponible. La fraction effectivement comparée peut baisser sous
+charge. Le processus est réutilisé entre les échantillons et s’arrête après
+cinq minutes d’inactivité.
+
+Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
+synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite
+d’inactivité de 30 secondes a entraîné 33 démarrages pour 139 échantillons.
+Les processus de rejeu ont consommé au moins 74 secondes de CPU, avec une
+médiane de 2,0 secondes par processus et un pic de mémoire résidente de
+155 Mio. Le serveur live a consommé environ 1,1 seconde de CPU supplémentaire
+sur l’heure. La limite de cinq minutes garde la mémoire allouée plus longtemps
+entre les échantillons et réduit les démarrages à froid. Le coût CPU dépend de
+l’espacement des échantillons, des outils sollicités et de la taille du coffre.
+
+Après compilation, `node dist/shadow-parity.js report` affiche les accords,
+les écarts et les cas non concluants. L’état reste dans le répertoire local
+de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
+Utiliser un dossier privé. Le journal contient des formes bornées, des codes
+et des empreintes à clé pour les requêtes et les chemins. Si un partage est
+nécessaire, transmettre seulement `shadow.jsonl`. Le dossier contient aussi
+`fingerprint.key`, qui reste privée. Les commandes `pause` et `resume`
+utilisent le même dossier et exigent `OBSIDIAN_VAULT` dans leur environnement.
+Le [juge natif planifié](../scripts/native-oracle/host-judge/README.fr.md)
+reste disponible pour le banc Sync synthétique.

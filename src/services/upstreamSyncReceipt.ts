@@ -69,6 +69,7 @@ export type SyncReceiptSummary = {
 
 export async function captureUpstreamSync(
   vaultRoot: string, filename: string, requireClientBinding = false, clock = Date.now,
+  fingerprintReceipt = requireClientBinding,
 ): Promise<UpstreamSyncSample> {
   const [vault, receiptPath] = await Promise.all([realpath(vaultRoot), realpath(filename)]);
   const relative = path.relative(vault, receiptPath);
@@ -116,8 +117,9 @@ export async function captureUpstreamSync(
   const fingerprint = createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex");
   return Object.assign(evaluate, {
     running: state === "running",
+    ...(fingerprintReceipt ? { receiptFingerprint: fingerprint } : {}),
+    // The bound summary exists only on the admission path, where both bindings are required.
     ...(requireClientBinding ? {
-      receiptFingerprint: fingerprint,
       receipt: { fingerprint, vaultBinding: receipt.data.vaultBinding, clientBinding: receipt.data.clientBinding!, state,
         pullStartedAt: lastSuccessfulPull?.startedAt ?? null },
     } : {}),

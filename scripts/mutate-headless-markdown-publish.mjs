@@ -69,7 +69,7 @@ const cases = [
 
   ["rewrite-sealed-bytes", "review", publication, "await file.writeFile(command.bytes);",
     "await file.writeFile(Buffer.concat([command.bytes, Buffer.from([10])]));", "functional"],
-  ["journal-wrong-after-hash", "review", publication, "afterSha256: after }", "afterSha256: '0'.repeat(64) }", "functional"],
+  ["journal-wrong-after-hash", "review", publication, "afterSha256: after, baseIdentity", "afterSha256: '0'.repeat(64), baseIdentity", "functional"],
   ["ignore-seal-digest", "review", planner, / \|\| digest !== this\.sealDigest\(seal, plan\.afterSha256\)/u, "", "refusals",
     { equivalentOnWindows: "only creation publishes there, and a creation row is also bound by its request digest (create_seal_mismatch); the replacement families reach this check on Linux and macOS" }],
   ["ignore-create-parent-identity", "review", publication, "if (located.identity !== command.expectedIdentity)",
@@ -92,8 +92,7 @@ const cases = [
   ["supervisor-close-applying-committed", "review", authority, ['if (row?.phase === "committed" ||', "resolve({ operationId: row.id, phase: row.phase,"],
     ['if (row?.phase === "applying" || row?.phase === "committed" ||', 'resolve({ operationId: row.id, phase: "committed",'], "workerkill"],
   ["stage-chmod-removed", "review", publication, "await file.chmod(image.mode);", "", "functional", { posix: true }],
-  ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional",
-    { equivalent: "durability after a power loss is not observable without cutting power; a killed process keeps the page cache" }],
+  ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional"],
   ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore) {", "if (false) {", "lastminute", { posix: true }],
   ["readback-identity-ignored", "review", publication, "published.identity !== stagedIdentity || ", "", "lastminute"],
   ["recovery-deletes-foreign-stage", "review", publication,
@@ -119,13 +118,32 @@ const cases = [
   ["matching-bytes-attributed", "fix", publication, "return ownStage !== null && current.identity === ownStage", "return true", "attribution"],
   ["own-stage-left-in-vault", "fix", publication,
     "                // Our stage, never left under the note's name: remove it, even partial.\n                await clearStage(stage, image.relativePath);", "", "crashes"],
-  ["prefix-stage-treated-as-foreign", "fix", publication, "prefixOf(witness.bytes, image.after)", "false", "crashes"],
+
+  ["unrecorded-nonempty-stage-removed", "review-2", publication, "(publication.stageIdentity === null && witness.bytes?.byteLength === 0)",
+    "(publication.stageIdentity === null)", "attribution"],
+  ["empty-rule-despite-recorded-identity", "review-2", publication, "(publication.stageIdentity === null && witness.bytes?.byteLength === 0)",
+    "(witness.bytes?.byteLength === 0)", "attribution"],
+  ["base-copy-without-base-identity", "review-2", publication, "\n                && witness.identity === publication.baseIdentity && witness.digest", "\n                && witness.digest",
+    "attribution", { posix: true }],
+  ["identity-recorded-after-bytes", "review-2", publication,
+    ["            journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));\n", '            await pauseAt("stage_written");\n'],
+    ["", '            await pauseAt("stage_written");\n            journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));\n'], "crashes"],
+  ["final-read-accepts-another-admitted-receipt", "review-2", publication,
+    "if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {", "if (!(await admitSync(context, command))) {", "lastminute"],
+  ["renewal-strictly-newer-pull", "review-2", receipt, "now >= then ? \"renewed\"", "now > then ? \"renewed\"", "renewal"],
+  ["running-final-under-lock", "review-2", publication, '&& error.details.syncWriteRefusal === "running") {', '&& false) {', "refusals"],
+  ["running-final-before-lock", "review-2", planner, '"running" ? "sync_running" : "sync_receipt"', '"running" ? "sync_receipt" : "sync_receipt"', "refusals"],
+  ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 
-const only = process.argv.slice(2);
+const fromIndex = process.argv.findIndex(value => value.startsWith("--from="));
+const from = fromIndex >= 0 ? process.argv[fromIndex].slice(7) : undefined;
+const only = process.argv.slice(2).filter(value => !value.startsWith("--from="));
+let started = from === undefined;
 const results = [];
 for (const [name, origin, files, searches, replacements, sections, options = {}] of cases) {
-  if (only.length && !only.includes(name)) continue;
+  if (name === from) started = true;
+  if (!started || (only.length && !only.includes(name))) continue;
   if ((options.posix && windows) || (options.windows && !windows)) { results.push([name, origin, "not applicable on this platform"]); continue; }
   const targets = [files].flat();
   const finds = [searches].flat();
@@ -136,16 +154,20 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
       const file = targets[Math.min(index, targets.length - 1)];
       const current = readFileSync(path.join(root, file), "utf8");
       const found = typeof search === "string" ? current.includes(search) : search.test(current);
-      if (!found) throw new Error(`${name}: anchor not found in ${file}`);
+      if (!found) throw Object.assign(new Error(`${name}: anchor not found in ${file}`), { anchor: true });
       writeFileSync(path.join(root, file), current.replace(search, replaces[index]));
     });
     const run = spawnSync(process.execPath, ["scripts/test-headless-markdown-publish.mjs", `--only=${sections}`, "--trials=1"],
       { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;
     const equivalent = options.equivalent ?? (windows ? options.equivalentOnWindows : undefined);
+    void 0;
     results.push([name, origin, run.status === 0
       ? equivalent ? "SURVIVED (equivalent: " + equivalent + ")" : "SURVIVED"
       : "killed: " + failure.slice(0, 200)]);
+  } catch (error) {
+    if (!error.anchor) throw error;
+    results.push([name, origin, "ANCHOR MISSING"]);
   } finally {
     for (const [file, bytes] of originals) writeFileSync(path.join(root, file), bytes);
   }
@@ -154,4 +176,4 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
 const applicable = results.filter(([, , outcome]) => !outcome.startsWith("not applicable"));
 const killed = applicable.filter(([, , outcome]) => outcome.startsWith("killed")).length;
 console.log(`Killed ${killed}/${applicable.length}; equivalent survivors ${applicable.filter(([, , o]) => o.startsWith("SURVIVED (")).length}.`);
-if (results.some(([, , outcome]) => outcome === "SURVIVED")) process.exitCode = 1;
+if (results.some(([, , outcome]) => outcome === "SURVIVED" || outcome === "ANCHOR MISSING")) process.exitCode = 1;

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync, type BigIntStats } from "node:fs";
+import { appendFileSync, writeFileSync, type BigIntStats } from "node:fs";
 import { link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -30,8 +30,14 @@ type Swap = (target: string, stage: string) => void;
 type Journaled = (tx: Parameters<Parameters<HeadlessOperationJournal["transaction"]>[0]>[0]) => void;
 export const PUBLICATION_INTENT_UNAVAILABLE = "headless_publication_intent_unavailable";
 export const PUBLICATION_UNCONFIRMED = "publication_unconfirmed";
-/** The note holds the sealed bytes, but not as the file this worker published. */
+/** The note holds the sealed bytes but is not the file this worker staged:
+ * the MCP may have published and another writer rewritten the same bytes, or
+ * another writer brought them. Treat it as possibly published. */
 export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
+/** Sync was running when the worker checked it, before any intent: the plan
+ * stays applicable and the same apply can be sent again. */
+export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
+export const STAGE_IDENTITY_UNAVAILABLE = "headless_stage_identity_unavailable";
 const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
 const REASON = /^[a-z][a-z0-9_]{0,95}$/u;
 
@@ -53,6 +59,25 @@ async function pauseAt(point: string) {
     await delay(20);
     if (!await lstat(marker).catch(() => undefined)) return;
   }
+}
+
+/** Test seam: mark the effect in a trace file, so a test spy can check that the
+ * stage was synced before it. Inert unless NODE_ENV=test sets the variable. */
+function trace(step: string) {
+  const file = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE : undefined;
+  if (file) appendFileSync(file, step + "\n");
+}
+
+/** On POSIX the stage identity includes the birth time: without it, an inode
+ * reused under the same name would look like the worker's own file. */
+function birthIdentityAvailable(stat: BigIntStats) {
+  if (process.platform === "win32") return true;
+  if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_NO_BIRTHTIME === "1") return false;
+  return stat.birthtimeNs !== 0n;
+}
+
+function usableIdentity(identity: string | null) {
+  return identity !== null && (process.platform === "win32" || !identity.endsWith(":0"));
 }
 
 function refused(reason: string, message: string, extra: Record<string, unknown> = {}, code = BaseErrorCode.CONFLICT) {
@@ -183,12 +208,6 @@ function changedStage() {
   return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
 }
 
-/** Bytes written by this worker into a stage cut short: a prefix of the sealed bytes. */
-function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
-  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
-    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
-}
-
 function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string, extra?: Journaled): FilesystemWriteResult {
   journal.transaction(tx => {
@@ -207,6 +226,12 @@ function retain(tracked: boolean, id: string, name: string, observed: Observed |
 }
 
 function failBeforeAdmission(journal: HeadlessOperationJournal, row: HeadlessRow, error: unknown): never {
+  // A Sync run seen before any intent leaves the row planned: the same apply can run again.
+  if (error instanceof McpError && error.details?.reasonCode === "upstream_sync_write_blocked"
+    && error.details.syncWriteRefusal === "running") {
+    error.details = { ...error.details, reasonCode: SYNC_RUNNING_RETRY, retryable: true, mutationMayHaveApplied: false };
+    throw error;
+  }
   try { journal.transaction(tx => tx.settle(row, "rejected", reasonOf(error, "publication_refused"))); }
   catch { /* The row stays planned and unpublished. */ }
   throw error;
@@ -249,8 +274,8 @@ export async function publishMarkdown(
       throw refused("headless_before_image_capacity", "The original note exceeds the 2 MiB recovery limit.");
     }
     applying = journal.prepareWrite(row, image, { path: command.relativePath,
-      kind: create ? "create" : remove ? "remove" : "replace", beforeSha256: command.expectedBefore, afterSha256: after },
-    command.recovery === true);
+      kind: create ? "create" : remove ? "remove" : "replace", beforeSha256: command.expectedBefore, afterSha256: after,
+      baseIdentity: create ? null : command.expectedIdentity }, command.recovery === true);
   } catch (error) {
     // Fail closed: a publication whose intent is not durable never happens.
     const intentError = error instanceof McpError && error.details?.reasonCode === "headless_before_image_capacity" ? error
@@ -282,17 +307,23 @@ async function effect(
         await pauseAt("stage_opened");
         // The stage identity is durable before its first byte, so a recovery can
         // recognize this file, even partial, and attribute only it to the MCP.
-        stagedIdentity = filesystemIdentity(await file.stat({ bigint: true }));
+        const created = await file.stat({ bigint: true });
+        if (!birthIdentityAvailable(created)) {
+          throw refused(STAGE_IDENTITY_UNAVAILABLE, "This filesystem reports no file birth time, so the stage file cannot be identified safely.");
+        }
+        stagedIdentity = filesystemIdentity(created);
         journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));
         await pauseAt("stage_created");
         await file.writeFile(command.bytes);
+        await pauseAt("stage_written");
         await file.chmod(image.mode);
         await file.sync();
         if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
       } finally { await file.close(); }
       await syncDirectory(admitted.directory);
     } else {
-      // A removal moves the note itself under the stage name: its identity is the one attributed.
+      // A removal moves the note itself under the stage name: its identity, the
+      // base identity recorded with the intent, is the one attributed.
       stagedIdentity = command.expectedIdentity;
       journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));
     }
@@ -311,6 +342,7 @@ async function effect(
     }
     if (tracked) journal.transaction(tx => tx.markDispatched(applying.id));
     await pauseAt("after_dispatch");
+    trace("effect");
     if (swap) swap(admitted.target, stage);
     else await link(stage, admitted.target);
   } catch (error) {
@@ -468,7 +500,7 @@ export async function resolvePublication(
   const { image, publication, directory, target, stage } = located;
   const tracked = journal.transaction(tx => tx.dispatchState(row.id));
   control.prepared();
-  const ownStage = publication.stageIdentity;
+  const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
   let current = await inspect(target, image.relativePath);
   const witness = await inspect(stage, image.relativePath);
   const keep = retain(tracked !== undefined, row.id, image.stageName, witness, "displaced_external_change");
@@ -509,10 +541,12 @@ export async function resolvePublication(
         // Our stage, never left under the note's name: remove it, even partial.
         await clearStage(stage, image.relativePath);
       }
-    } else if (witness.nlink === 1n && ((ownStage === null && prefixOf(witness.bytes, image.after))
-      || (publication.kind === "replace" && witness.digest === publication.beforeSha256))) {
-      // A stage cut short before its identity was recorded, or the original
-      // note displaced by our exchange (its bytes are the CAS-verified base).
+    } else if (witness.nlink === 1n && ((publication.stageIdentity === null && witness.bytes?.byteLength === 0)
+      || (publication.kind === "replace" && usableIdentity(publication.baseIdentity)
+        && witness.identity === publication.baseIdentity && witness.digest === publication.beforeSha256))) {
+      // The worker writes no byte before recording the stage identity, so an
+      // unrecorded stage of ours is empty. The original note displaced by our
+      // exchange keeps its own identity and the CAS-verified base bytes.
       await clearStage(stage, image.relativePath);
     } else {
       // Anything else under the stage name came from another writer: keep it.
@@ -615,7 +649,7 @@ async function resumePublication(
   const { image, stage, publication } = located;
   const leftover = await inspect(stage, image.relativePath);
   const own = leftover?.nlink === 1n && command.bytes !== null && (publication.stageIdentity === null
-    ? prefixOf(leftover.bytes, command.bytes) : leftover.identity === publication.stageIdentity);
+    ? leftover.bytes?.byteLength === 0 : usableIdentity(publication.stageIdentity) && leftover.identity === publication.stageIdentity);
   if (leftover && !own) return resolvePublication(context, journal, row, control);
   if (leftover) await clearStage(stage, image.relativePath);
   journal.transaction(tx => tx.reopenPublicationStage(row.id));

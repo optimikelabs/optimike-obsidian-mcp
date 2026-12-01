@@ -5,6 +5,7 @@ import { ServerType } from "@hono/node-server";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { config, environment } from "./config/index.js"; // This loads .env via dotenv.config()
+import { closeShadow, initializeShadow } from "./mcp-server/transports/shadowTransport.js";
 import { initializeAndStartServer } from "./mcp-server/server.js";
 import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
@@ -133,6 +134,8 @@ const shutdown = async (signal: string) => {
       governedCanvasRuntime = undefined;
     }
 
+    const shadow = closeShadow();
+    if (shadow) await shadow;
     await vaultCacheService?.close();
     logger.flushSuppressed();
     logger.info("Graceful shutdown completed successfully", shutdownContext);
@@ -361,6 +364,8 @@ const start = async () => {
     // Start the server transport. Services are instantiated here and passed down.
     // For stdio, this returns the McpServer instance.
     // For http, it returns the http.Server instance.
+    const shadow = initializeShadow();
+    if (shadow) await shadow;
     const serverOrHttpInstance = await initializeAndStartServer(
       obsidianService,
       vaultCacheService,

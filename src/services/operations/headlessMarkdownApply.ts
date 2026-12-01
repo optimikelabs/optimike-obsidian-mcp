@@ -1,4 +1,5 @@
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
+import { SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
@@ -13,8 +14,18 @@ function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplace
   }
 }
 
+/** A plan refused only because Sync is running stays `planned`. The returned
+ * copy carries the retry reason for this receipt; nothing is persisted. */
+function retryLater(plan: ObsidianNoteReplacePlan): ObsidianNoteReplacePlan {
+  return { ...plan, failure: SYNC_RUNNING_RETRY };
+}
+
 function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, outcome: HeadlessPublicationOutcome) {
   if (outcome.status === "pending") return plan;
+  if (outcome.status === "retry") {
+    return retryLater(orReload(journal, plan, () => journal.transition(plan.operationId, ["applying"], "planned", undefined,
+      plan.executionOwner?.attemptId)));
+  }
   if (outcome.status === "committed") {
     // A late confirmation replaces an unconfirmed outcome.
     if (plan.status === "failed") {
@@ -54,6 +65,7 @@ export async function applyHeadlessMarkdown(
 ): Promise<ObsidianNoteReplacePlan> {
   if (plan.status !== "planned") return reconcileHeadlessMarkdown(journal, planner, plan);
   const admitted = await planner.publicationRefusal(plan);
+  if ("refusal" in admitted && admitted.refusal === "sync_running") return retryLater(plan);
   if ("refusal" in admitted) {
     return orReload(journal, plan, () => journal.transition(plan.operationId, ["planned"],
       SEAL_CONFLICTS.has(admitted.refusal) ? "conflict" : "rejected", "headless_markdown_seal_" + admitted.refusal));
@@ -67,6 +79,14 @@ export async function applyHeadlessMarkdown(
 }
 
 export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
+  if (plan.headlessMarkdown && plan.status === "planned" && plan.failure === SYNC_RUNNING_RETRY) {
+    return {
+      reasonCode: SYNC_RUNNING_RETRY,
+      message: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment, without a new plan or validation.",
+      mutationMayHaveApplied: false,
+      retryable: true,
+    };
+  }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
   const mutationMayHaveApplied = plan.status === "failed";
   return {
