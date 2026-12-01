@@ -243,6 +243,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "observedSha256",
   // Closed, content-free sub-cause of date_preparation_unverified.
   "preparationCheck",
+  "syncWriteRefusal",
   "httpStatus",
   "planDigest",
   "phase",
@@ -257,6 +258,16 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_tool_arguments",
   "path_normalization_collision",
   "headless_entry_changed",
+  "headless_markdown_plan_changed",
+  "headless_markdown_plan_forbidden",
+  "headless_markdown_plan_non_ordinary_path",
+  "headless_markdown_plan_protected_key",
+  "headless_note_path_spelling",
+  "headless_date_policy_unavailable",
+  "upstream_sync_write_blocked",
+  "proposal_input_invalid",
+  "proposal_authority_mismatch",
+  "proposal_base_changed",
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
   "headless_note_too_large",
@@ -645,6 +656,9 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
   if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "syncWriteRefusal") {
+    return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
+  }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.

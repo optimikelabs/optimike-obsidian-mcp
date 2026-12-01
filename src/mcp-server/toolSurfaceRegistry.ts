@@ -681,6 +681,7 @@ export interface CompileToolSurfaceInput {
   registrationMode: ToolRegistrationMode;
   groups?: readonly ToolGroupId[];
   availableStaticRequirements?: readonly ToolStaticRequirement[];
+  planningOnlyFamilies?: readonly string[];
 }
 
 function staticRequirementsSatisfied(
@@ -702,12 +703,15 @@ export function compileToolSurface({
   registrationMode,
   groups = TOOL_GROUP_IDS,
   availableStaticRequirements,
+  planningOnlyFamilies = [],
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
-      entry.registrationModes.includes(registrationMode) &&
+      (entry.registrationModes.includes(registrationMode) ||
+        (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
+          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"))) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

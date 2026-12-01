@@ -9,6 +9,8 @@ import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCrea
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
 import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
+import { headlessMarkdownPolicy } from "./headlessMarkdownPlanPolicy.js";
+import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
@@ -72,15 +74,18 @@ export class NoteCreateOperationAdapter {
           // request. User-supplied protected keys remain rejected because they
           // are parsed directly from the sealed content here.
           frontmatterKeys: noteCreateFrontmatterKeys(content) }),
+    private readonly headlessPlanner?: HeadlessMarkdownPlanner,
   ) {}
+  get planningOnly() { return Boolean(this.headlessPlanner); }
   private sealed(row: ObsidianNoteReplacePlan): NoteCreatePreflight {
     if (row.projection?.kind !== KIND || row.projection.contractVersion !== 1) bad("create_domain_mismatch");
     const plan = Preflight.parse(row.projection.proof.preflight);
     nativeNotePath(plan.path); validateCreatePolicy(plan.policy);
     if (createPolicyDigest(plan.policy) !== plan.policyDigest || row.path !== plan.path || row.bindingFingerprint !== plan.bindingFingerprint ||
-        row.idempotencyIdentity !== intent(row.path, row.afterSha256) || row.projection.intentDigest !== row.idempotencyIdentity ||
+        row.idempotencyIdentity !== intent(row.path, row.headlessMarkdown?.projectedSha256 ?? row.afterSha256) || row.projection.intentDigest !== row.idempotencyIdentity ||
         row.beforeSha256 !== absence({ path: row.path, bindingFingerprint: row.bindingFingerprint }) ||
         row.requestDigest !== operationDigest({ ...plan, contentSha256: row.afterSha256,
+          ...(row.headlessMarkdown ? { headlessMarkdown: row.headlessMarkdown } : {}),
           ...(Object.hasOwn(row.projection.proof, "typeWarnings") ? { typeWarnings: row.projection.proof.typeWarnings } : {}) }) ||
         (["planned", "applying", "outcome_unknown"].includes(row.status) && noteCreateHash(row.nextContent) !== row.afterSha256)) bad("create_seal_mismatch");
     return plan;
@@ -96,11 +101,12 @@ export class NoteCreateOperationAdapter {
   private async vaultBindingForCreate(expectedCreateBinding: string): Promise<string> {
     const status = await this.backend.status();
     const vault = HASH.safeParse(status?.backend?.bindingFingerprint);
-    if (!vault.success || status?.noteCreate?.supported !== true || status.noteCreate.enabled !== true ||
+    if (!vault.success || status?.noteCreate?.supported !== true || (!this.headlessPlanner && status.noteCreate.enabled !== true) ||
         status.noteCreate.bindingFingerprint !== expectedCreateBinding) bad("create_preflight_identity_mismatch");
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
+    if (this.headlessPlanner) headlessMarkdownPolicy("note-create", input.path);
     assertNewNotePath(input.path);
     validateNoteCreate(input.path, input.content, { version: 1, utcOffsetMinutes: 0, fields: [] });
     if (!validateObsidianMarkdown(input.content).ok) bad("create_markdown_invalid");
@@ -123,14 +129,20 @@ export class NoteCreateOperationAdapter {
     if (plan.policy.fields.length && frontmatterEnvelope(input.content)?.yaml.trim() === "{}")
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "An empty frontmatter mapping cannot be verified with automatic dates.", { reasonCode: "frontmatter_empty_mapping_date_management" });
     this.authorize("plan", input.path, input.content);
+    const sealed = await this.headlessPlanner?.seal("note-create", input.path, input.content, null, identity);
+    const nextContent = sealed?.content ?? input.content;
+    const afterSha256 = sealed ? noteCreateHash(nextContent) : hash;
+    const headlessMarkdown = sealed ? { headlessMarkdown: sealed.proof } : {};
     const row = this.journal.create({ idempotencyKey: key, idempotencyIdentity: identity, path: input.path,
-      nextContent: input.content, beforeSha256: absence({ path: input.path, bindingFingerprint: plan.bindingFingerprint }), afterSha256: hash,
-      bindingFingerprint: plan.bindingFingerprint, requestDigest: operationDigest({ ...plan, contentSha256: hash, typeWarnings: format.warnings }),
+      nextContent, beforeSha256: absence({ path: input.path, bindingFingerprint: plan.bindingFingerprint }), afterSha256,
+      ...headlessMarkdown,
+      bindingFingerprint: plan.bindingFingerprint, requestDigest: operationDigest({ ...plan, contentSha256: afterSha256, typeWarnings: format.warnings, ...headlessMarkdown }),
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity, proof: { preflight: plan, typeWarnings: format.warnings } } });
     return this.receipt(row);
   }
   async apply(ref: string, key: string) {
     let row = this.require(ref, key);
+    if (row.headlessMarkdown || this.headlessPlanner) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     if (row.status !== "planned") return this.status(ref);
     const admitted = this.sealed(row);
     this.authorize("apply", row.path, row.nextContent);
@@ -213,8 +225,8 @@ export class NoteCreateOperationAdapter {
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       automaticDateFields: plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],
-      applyAllowed: row.status === "planned", recoveryAllowed: false,
-      nextAction: row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
+      applyAllowed: !row.headlessMarkdown && row.status === "planned", recoveryAllowed: false,
+      nextAction: row.headlessMarkdown ? "none" : row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       indexing: "not_certified", authorAttribution: "not_proven", admittedAt: row.createdAt, updatedAt: row.updatedAt,
     };
   }

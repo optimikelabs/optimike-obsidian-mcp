@@ -1,5 +1,6 @@
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
+import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -77,11 +78,11 @@ const StatusSchema = z
     contractVersion: z.literal(1),
     plugin: z.object({ id: z.string().min(1), version: z.string().min(1) }),
     backend: z.object({
-      kind: z.literal("obsidian-vault-process"),
       bindingFingerprint: z.string().regex(SHA256),
-      atomicCas: z.literal(true),
-      writeEnabled: z.boolean(),
-    }),
+    }).and(z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("obsidian-vault-process"), atomicCas: z.literal(true), writeEnabled: z.boolean() }),
+      z.object({ kind: z.literal("headless-filesystem"), atomicCas: z.literal(false), writeEnabled: z.literal(false) }),
+    ])),
     limits: z.object({ markdownOnly: z.literal(true) }),
     // Unknown shapes are dropped, never fatal: they only withdraw the capability.
     datePreparation: DatePreparationStatusSchema.optional().catch(undefined),
@@ -223,7 +224,7 @@ export function markAtomicWritePreDispatchError(error: unknown): Error {
 }
 
 export interface AtomicWriteBackend {
-  status(): Promise<AtomicWriteStatusResponse>;
+  status(): Promise<AtomicWriteStatusResponse<"obsidian-vault-process" | "headless-filesystem">>;
   read(payload: AtomicWriteReadRequest): Promise<AtomicWriteReadResponse>;
   inspectFrontmatterFormat?(yaml: string): Promise<unknown>;
   prepareDate?(payload: { contractVersion: 1; path: string; expectedSha256: string; bindingFingerprint: string;
@@ -245,6 +246,7 @@ export type ObsidianNoteReplacePlanInput = {
 };
 
 export type ObsidianNoteReplaceAdapterOptions = {
+  headlessPlanner?: HeadlessMarkdownPlanner;
   modifiedTimeProtectedKeys?: readonly string[];
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
@@ -507,6 +509,7 @@ function planDigest(
   return operationDigest({
     ...(plan.datePreparation ? { datePreparation: plan.datePreparation } : {}),
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
+    ...(plan.headlessMarkdown ? { headlessMarkdown: plan.headlessMarkdown } : {}),
     contractVersion: OPERATION_RUNTIME_CONTRACT_VERSION,
     operationKind: profile.operationKind,
     operationId: plan.operationId,
@@ -572,7 +575,7 @@ function receipt(
         }
       : {}),
     backend: {
-      kind: profile.backendKind,
+      kind: plan.headlessMarkdown ? "headless-filesystem" : profile.backendKind,
       bindingFingerprint: plan.bindingFingerprint,
     },
     target: { kind: profile.targetKind, logicalRef: plan.path },
@@ -648,7 +651,7 @@ function receipt(
     ...(terminal ? { terminalAt: plan.updatedAt } : {}),
     ...(recoverable ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
     recoveryAllowed: recoverable,
-    applyAllowed: plan.status === "planned",
+    applyAllowed: !plan.headlessMarkdown && plan.status === "planned",
   };
 }
 
@@ -749,7 +752,7 @@ export class ObsidianNoteReplaceOperationAdapter
     }
     const statusReplay = this.replayIfDurableWinner(input, afterSha256);
     if (statusReplay) return statusReplay;
-    if (!status.backend.writeEnabled) {
+    if (!status.backend.writeEnabled && !this.options.headlessPlanner) {
       const replay = this.replayIfDurableWinner(input, afterSha256);
       if (replay) return replay;
       throw new Error(
@@ -820,11 +823,20 @@ export class ObsidianNoteReplaceOperationAdapter
             ),
         }
       : input.projection;
+    const family = input.projection?.kind === "obsidian.text.patch" ? "text-patch"
+      : input.projection?.kind === "obsidian.frontmatter.patch" ? "frontmatter-patch" : "note-replace";
+    const sealed = await this.options.headlessPlanner?.seal(
+      family, input.path, input.nextContent, read.sha256, input.idempotencyIdentity ?? afterSha256,
+      family === "text-patch" && !!input.projection && Object.hasOwn(input.projection, "frontmatterProof"),
+    );
+    const nextContent = sealed?.content ?? input.nextContent;
+    const finalSha256 = sealed ? createHash("sha256").update(nextContent, "utf8").digest("hex") : afterSha256;
     const requestDigest = operationDigest({
+      ...(sealed ? { headlessMarkdown: sealed.proof } : {}),
       operationKind: this.operationKind,
       path: input.path,
       beforeSha256: read.sha256,
-      afterSha256,
+      afterSha256: finalSha256,
       ...(input.frontmatterFormat ? { frontmatterFormat: input.frontmatterFormat } : {}),
       bindingFingerprint: read.bindingFingerprint,
       ...(input.idempotencyIdentity
@@ -852,8 +864,9 @@ export class ObsidianNoteReplaceOperationAdapter
         ...(sealedProjection ? { projection: sealedProjection } : {}),
         path: input.path,
         beforeSha256: read.sha256,
-        afterSha256,
-        nextContent: input.nextContent,
+        afterSha256: finalSha256,
+        nextContent,
+        ...(sealed ? { headlessMarkdown: sealed.proof } : {}),
         bindingFingerprint: read.bindingFingerprint,
         ...(modifiedTimeSettlementPolicy
           ? { modifiedTimeSettlementPolicy }
@@ -868,6 +881,7 @@ export class ObsidianNoteReplaceOperationAdapter
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference, idempotencyKey);
+    if (plan.headlessMarkdown || this.options.headlessPlanner) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     if (plan.status === "committed") return receipt(this.profile, plan);
     if (plan.status !== "planned") {
       if (plan.status === "applying") {

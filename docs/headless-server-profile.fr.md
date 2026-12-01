@@ -130,8 +130,28 @@ empêche le démarrage du serveur dans ce mode. Dans les autres modes, la
 variable est ignorée, même invalide. L'admission exige aussi un reçu v3 avec
 les deux liaisons, stocké comme fichier ordinaire hors du coffre. Un lien
 symbolique, une jonction Windows, un lien dans un dossier parent et un fichier à
-plusieurs liens physiques sont refusés. Ce contrôle prépare les futures
-écritures gouvernées et ne change aucun outil, route ni permission.
+plusieurs liens physiques sont refusés. Le planificateur Markdown vérifie ce
+reçu avant de sceller chaque nouveau plan.
+
+### Plans Markdown scellés en option
+
+En mode `headless-filesystem` avec `MCP_WRITE_MODE=guarded`, renseignez
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` avec une liste séparée par des virgules
+parmi `note-replace`, `text-patch`, `frontmatter-patch` et `note-create`.
+Renseignez aussi `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` avec les chemins
+relatifs des fichiers ou dossiers autorisés, séparés par des virgules. Une
+permission de dossier couvre ses descendants. Un plan combinant texte et
+frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
+le disque.
+
+Les familles activées exposent le plan et son statut. Le plan enregistre son
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
+réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
+les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
+reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
+aucune référence. Un reçu de plan existant reste consultable par sa référence.
+L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
+coffre et la version de base d'une proposition de patch préparée hors ligne.
 
 ## Provenance des horodatages sur activation
 
@@ -209,7 +229,7 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 
 ### Primitives d'écriture filesystem
 
-La bibliothèque attend son premier consommateur gouverné. Pour chaque coffre
+Le planificateur Markdown utilise cette bibliothèque pour l'admission Sync. Pour chaque coffre
 physique, le verrou et le journal utilisent un dossier d'état local commun aux
 profils et extérieur au coffre. Le dossier par défaut est
 `optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou

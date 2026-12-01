@@ -93,6 +93,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-admission.mjs
       - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-markdown-plans.mjs
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:semantic-index-producer
       - if: env.RUN_SUITE == 'true'
         run: npm run test:external-roots

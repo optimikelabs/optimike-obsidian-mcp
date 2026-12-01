@@ -16,6 +16,7 @@ import {
 } from "../../toolAnnotations.js";
 import {
   GovernedTextPatchRuntime,
+  TextPatchProposalSchema,
   type GovernedTextPatchPlanInput,
 } from "../../../services/textPatchProjectionRuntime.js";
 import type { GovernedNoteReplaceRuntime } from "../governedNoteReplaceTools/runtime.js";
@@ -149,51 +150,59 @@ export async function registerGovernedTextPatchTools(
     "obsidian_text_patch_plan",
     {
       description:
+        noteRuntime.planningOnly ? "Seal a bounded Markdown text patch against the exact path and base. Dates are prepared in the sealed bytes. The vault is unchanged." :
         "Plan one bounded body text patch, optionally combined with frontmatterOperations, of an existing Markdown note. Noncanonical existing frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After normalization the plan preserves bytes outside authorized body and frontmatter ranges, binds the before proof and vault identity, and does not apply the requested patch. Templates and date-manager-excluded paths are never dated. Otherwise missing creation dates may be prepared by the active vault date manager and any preparation normalization is reported. If preparation is unavailable or fails its preconditions, the plan is refused; ask the vault owner to resolve the missing date. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
-      inputSchema: mcpSchema(PlanSchema.shape),
+      inputSchema: mcpSchema(noteRuntime.planningOnly ? {
+        ...PlanSchema.shape,
+        proposal: TextPatchProposalSchema.optional().describe(
+          "Offline body patch. Supply the original vault binding and SHA-256 with idempotencyKey optimike:proposal:v1:<id>. Omit frontmatterOperations.",
+        ),
+      } : PlanSchema.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
     },
     async (params: GovernedTextPatchPlanInput) =>
       runTool("obsidian_text_patch_plan", params, () => runtime.plan(params)),
   );
-  server.registerTool(
-    "obsidian_text_patch_apply",
-    {
-      description:
-        "Apply only the exact sealed text patch. Pass planRef and its matching idempotencyKey; no target, text, operation, or hash can be replaced after planning. After a lost response, call status before any recovery.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>, ctx: ServerContext) => {
-      // Opt-in confirmation, asked after the seal/policy checks and the CAS
-      // preflight, before any effect. Off or unsupported: unchanged flow.
-      let gate: ApplyConfirmationGate;
-      try {
-        gate = await confirmGovernedApply({
-          server: server.server,
-          ctx,
-          toolName: "obsidian_text_patch_apply",
-          loadTarget: () =>
-            runtime.confirmationTarget(params.planRef, params.idempotencyKey),
+  if (!noteRuntime.planningOnly) {
+    server.registerTool(
+      "obsidian_text_patch_apply",
+      {
+        description:
+          "Apply only the exact sealed text patch. Pass planRef and its matching idempotencyKey; no target, text, operation, or hash can be replaced after planning. After a lost response, call status before any recovery.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>, ctx: ServerContext) => {
+        // Opt-in confirmation, asked after the seal/policy checks and the CAS
+        // preflight, before any effect. Off or unsupported: unchanged flow.
+        let gate: ApplyConfirmationGate;
+        try {
+          gate = await confirmGovernedApply({
+            server: server.server,
+            ctx,
+            toolName: "obsidian_text_patch_apply",
+            loadTarget: () =>
+              runtime.confirmationTarget(params.planRef, params.idempotencyKey),
+          });
+        } catch (error) {
+          return runTool("obsidian_text_patch_apply", params, () =>
+            Promise.reject(error),
+          );
+        }
+        if (gate.kind === "input_required") return gate.result;
+        return runTool("obsidian_text_patch_apply", params, async () => {
+          const receipt = await runtime.apply(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          );
+          return gate.confirmation
+            ? { ...receipt, confirmation: gate.confirmation }
+            : receipt;
         });
-      } catch (error) {
-        return runTool("obsidian_text_patch_apply", params, () =>
-          Promise.reject(error),
-        );
-      }
-      if (gate.kind === "input_required") return gate.result;
-      return runTool("obsidian_text_patch_apply", params, async () => {
-        const receipt = await runtime.apply(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
-        );
-        return gate.confirmation
-          ? { ...receipt, confirmation: gate.confirmation }
-          : receipt;
-      });
-    },
-  );
+      },
+    );
+  }
   server.registerTool(
     "obsidian_text_patch_status",
     {
@@ -207,21 +216,23 @@ export async function registerGovernedTextPatchTools(
         runtime.status(params.planRef),
       ),
   );
-  server.registerTool(
-    "obsidian_text_patch_recover",
-    {
-      description:
-        "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>) =>
-      runTool("obsidian_text_patch_recover", params, () =>
-        runtime.recover(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
+  if (!noteRuntime.planningOnly) {
+    server.registerTool(
+      "obsidian_text_patch_recover",
+      {
+        description:
+          "Recover the exact same sealed text patch after an uncertain outcome. Recovery is not undo and accepts no new patch intent; it reconciles the existing plan under its original fencing.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>) =>
+        runTool("obsidian_text_patch_recover", params, () =>
+          runtime.recover(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          ),
         ),
-      ),
-  );
+    );
+  }
 }
