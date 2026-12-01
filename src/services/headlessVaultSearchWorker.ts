@@ -146,15 +146,28 @@ async function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation)
   return note;
 }
 
-async function loadDocuments(reader: HeadlessVaultReader, files: VaultFileObservation[]): Promise<CachedNote[]> {
-  const documents: CachedNote[] = [];
-  for (let offset = 0; offset < files.length; offset += FILE_READ_CONCURRENCY) {
-    const reads = files.slice(offset, offset + FILE_READ_CONCURRENCY).map(file => loadNote(reader, file));
-    // Drain in-flight reads before reusing this worker after an error.
-    for (const result of await Promise.allSettled(reads)) {
-      if (result.status === "rejected") throw result.reason;
-      documents.push(result.value);
+async function loadDocuments(
+  reader: HeadlessVaultReader, files: VaultFileObservation[], ranked: boolean,
+): Promise<CachedNote[]> {
+  const documents = new Array<CachedNote>(files.length);
+  let failed = false;
+  const count = Math.min(FILE_READ_CONCURRENCY, files.length);
+  const reads = Array.from({ length: count }, async (_, lane) => {
+    for (let index = lane; index < files.length && !failed; index += count) {
+      try {
+        const note = await loadNote(reader, files[index]!);
+        // Index this note while the other reads are still in flight.
+        if (ranked) note.index ??= indexLexicalNote(note.document.content, note.document.path);
+        documents[index] = note;
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
+  });
+  // Drain in-flight reads before reusing this worker after an error.
+  for (const result of await Promise.allSettled(reads)) {
+    if (result.status === "rejected") throw result.reason;
   }
   return documents;
 }
@@ -198,8 +211,8 @@ async function search(job: SearchJob, useCachedVersions = true): Promise<Obsidia
     return !(dates.sinceDate && mtime < dates.sinceDate.getTime()) &&
       !(dates.untilDate && mtime > dates.untilDate.getTime());
   });
-  const documents = await loadDocuments(reader, selected);
   const terms = plan.terms;
+  const documents = await loadDocuments(reader, selected, terms !== undefined);
   const detailed = params.responseMode === "detailed";
   let matches: ExactMatches[] = [];
   if (!terms) {
@@ -213,8 +226,7 @@ async function search(job: SearchJob, useCachedVersions = true): Promise<Obsidia
   }
   const exactDetails = new Map(matches.map((hit, id) => [documents[id]!.document.path, hit.spans]));
   const hits = terms
-    ? rankLexical(documents.map(note => note.document), documents.map(note =>
-        note.index ??= indexLexicalNote(note.document.content, note.document.path)), terms)
+    ? rankLexical(documents.map(note => note.document), documents.map(note => note.index!), terms)
     : documents.map(({ document }, id) => ({ document, matchCount: matches[id]!.matchCount, score: undefined }))
       .filter(hit => hit.matchCount)
       .sort((a, b) => b.document.mtime - a.document.mtime || comparePaths(a.document.path, b.document.path));

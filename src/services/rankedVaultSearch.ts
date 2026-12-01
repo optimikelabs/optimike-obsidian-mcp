@@ -86,11 +86,17 @@ type LexicalField = { length: number; frequencies: Map<string, number> };
 export type LexicalIndex = LexicalField[];
 const normalizedTerms = new Map<string, string | undefined>();
 
+// These two character classes are equivalent within the detected alphabet.
+// Keep the Unicode tokenizer for combining marks and all other alphabets.
+const outsideLatin = /[^\x00-\x7fÀ-ÖØ-öø-ÿŒœ]/u;
+const latinTokens = /[A-Za-z0-9À-ÖØ-öø-ÿŒœ]+/g;
+const unicodeTokens = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
+
 export function indexLexicalNote(text: string, notePath: string): LexicalIndex {
   return indexNote(text, notePath).map(content => {
     const frequencies = new Map<string, number>();
     const rawCounts = new Map<string, number>();
-    for (const raw of content.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []) {
+    for (const raw of content.match(outsideLatin.test(content) ? unicodeTokens : latinTokens) ?? []) {
       rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
     }
     let length = 0;

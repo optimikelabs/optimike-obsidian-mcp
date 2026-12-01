@@ -15,6 +15,7 @@ const fixtures = new Map([
   ["Regex/Team\u00a0Note.md", "prefix\r\nMarker\r\nfirst\r\nsecond\r\nmarker\r\nsuffix"],
   ["Rank/A.md", "---\naliases: [Éclair]\n---\nNeutral text."],
   ["Rank/Body.md", "Éclair neutral context."],
+  ["Rank/Unicode.md", "# E\u0301cole\nπορτοκάλι　漢字"],
   ["Rank/Heading.md", "# Éclair\nNeutral text."],
   ["Page/A.md", "tiephrase"],
   ["Page/Z.md", "tiephrase"],
@@ -184,6 +185,9 @@ test("BM25F ranks aliases and headings, folds accents, and applies date filters"
   assert.deepEqual(ranked.results.map(hit => hit.path), ["Rank/A.md", "Rank/Heading.md", "Rank/Body.md"]);
   assert.ok(ranked.results[0].score > ranked.results[1].score && ranked.results[1].score > ranked.results[2].score);
   assert.equal(ranked.mode, "ranked");
+  for (const query of ["ECOLE", "πορτοκάλι", "漢字"]) {
+    assert.deepEqual((await good(client, { ...args, query })).results.map(hit => hit.path), ["Rank/Unicode.md"]);
+  }
   assert.deepEqual((await good(client, { ...args, modified_since: "2025-01-15" })).results.map(hit => hit.path), ["Rank/Body.md"]);
   assert.deepEqual((await good(client, { ...args, modified_until: "2025-01-15" })).results.map(hit => hit.path),
     ["Rank/A.md", "Rank/Heading.md"]);
