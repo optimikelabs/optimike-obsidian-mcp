@@ -4,6 +4,21 @@ Body and YAML intentions can share obsidian_text_patch_plan via frontmatterOpera
 Compact receipts and opt-in per-call diagnostics are additive; existing callers keep
 detailed responses. No date-settlement deadline is reduced.
 
+Cold semantic note-vector reads and decoding run in a worker. A cached
+readiness probe checks a read-only SQLite snapshot and returns only a summary.
+Semantic worker jobs time out after 30 seconds, and the server requests worker
+termination. The capability diagnostic retains its own shorter deadline.
+Source reads still coalesce with queries of the same generation and signature.
+The probe uses the worker's summary. Queries rebuild their arrays from a
+transferable buffer in short slices.
+
+Rebuilding the note cache and loading or persisting section indexes also use
+the worker. Its SQLite file is separate from the vault and Operon store, so a
+long semantic transaction cannot hold their writer lock. The old shared WAL
+file is opened read-only during the one-time snapshot import. The worker
+checks derived writes against the current refresh generation. The section cache
+continues to store references and reloads the matching block vector file.
+
 Read-only semantic readiness probes coalesce and retain only a successful observation
 for at most 60 seconds (bounded by query cache TTL). They do not write the DB manifest
 or warm the query snapshot. forceRefresh invalidates the observation and fences any

@@ -1,9 +1,12 @@
 const { createHash } = require("node:crypto");
-const { Plugin, BasesView, apiVersion, getAllTags } = require("obsidian");
+const { Plugin, BasesView, apiVersion, getAllTags, parseYaml } = require("obsidian");
 
 const viewType = "native-oracle-rows";
 const viewQuietMs = 250;
 const viewDeadlineMs = 2_000;
+const retryableViewReasons = new Set([
+  "view-did-not-settle", "desktop-view-error", "view-emitted-no-data", "base-open-failed",
+]);
 const sort = (items) => [...items].sort();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -72,7 +75,7 @@ module.exports = class NativeOracle extends Plugin {
       typeof map[path] === "object" && !Array.isArray(map[path]);
     return metadata.isCacheClean() && metadata.inProgressTaskCount === 0 &&
       metadata.linkResolverQueue.items.length === 0 &&
-      metadata.resolvedLinks["Probe.md"]?.["Ready.md"] === 1 &&
+      metadata.resolvedLinks[this.probe.source]?.[this.probe.target] === 1 &&
       markdown.every((file) => metadata.getFileCache(file) &&
         hasResolution(metadata.resolvedLinks, file.path) && hasResolution(metadata.unresolvedLinks, file.path));
   }
@@ -80,11 +83,14 @@ module.exports = class NativeOracle extends Plugin {
   async capture() {
     const { vault, metadataCache: metadata } = this.app;
     const specification = JSON.parse(await vault.adapter.read(vault.configDir + "/native-oracle-input.json"));
+    this.probe = specification.probe ?? { source: "Probe.md", target: "Ready.md" };
     await this.waitForMetadata();
 
     const bases = [];
     for (const specificationEntry of specification.bases) {
-      bases.push({ ...specificationEntry, ...await this.readBase(specificationEntry.path) });
+      const { path, view } = specificationEntry;
+      const observed = specification.probe ? await this.readSnapshotBase(path, view) : await this.readBase(path);
+      bases.push({ ...specificationEntry, ...observed });
     }
     await this.waitForMetadata();
     const files = sort(vault.getFiles().map((file) => file.path));
@@ -105,6 +111,9 @@ module.exports = class NativeOracle extends Plugin {
         frontmatterLinks: cached.frontmatterLinks ?? [],
         resolved: metadata.resolvedLinks[file.path],
         unresolved: metadata.unresolvedLinks[file.path],
+        ...(specification.probe && { tasks: (cached.listItems ?? [])
+          .filter(({ task }) => typeof task === "string")
+          .map(({ task, position }) => ({ task, line: position.start.line })) }),
       }];
     }));
     const rename = specification.rename && await this.renameProbe(specification.rename);
@@ -140,10 +149,22 @@ module.exports = class NativeOracle extends Plugin {
       : { from, to, dependent, before: before[0], after: after[0] };
   }
 
-  async readBase(path) {
+  async readSnapshotBase(path, view) {
+    const first = await this.readBase(path, view);
+    if (first.status !== "unavailable" || !retryableViewReasons.has(first.reason)) return first;
+    return { ...await this.readBase(path, view), attempts: 2, firstReason: first.reason };
+  }
+
+  async readBase(path, expectedFirstView) {
     if (!this.registered) return { status: "unavailable", reason: "view-registration-unavailable" };
     const file = this.app.vault.getFileByPath(path);
     if (!file) return { status: "unavailable", reason: "base-file-not-in-vault" };
+    if (expectedFirstView) {
+      const { views } = parseYaml(await this.app.vault.read(file)) ?? {};
+      if (views?.[0]?.name !== expectedFirstView || views[0].type !== viewType) {
+        return { status: "unavailable", reason: "snapshot-view-not-first-table" };
+      }
+    }
     const leaf = this.app.workspace.getLeaf("tab");
     this.views.clear();
     try {

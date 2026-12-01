@@ -99,9 +99,11 @@ discoverable when the corresponding Bridge runtime was not actually mounted.
 
 ## Bounded live probes
 
-One status call starts the configured Local REST, Atomic Write, Bases Atomic,
-Operon and semantic probes in parallel. Each probe has 2.5 seconds. A deadline
-normally gives `degraded`, `probe_slow`, `retry_capability_probe` and both
+One status call runs the configured Local REST, Atomic Write, Bases Atomic
+and Operon probes in parallel. It starts the semantic probe once the HTTP
+probes have settled, so a cold semantic validation cannot delay the HTTP
+observations for that call. Each probe has 2.5 seconds. A deadline normally
+gives `degraded`, `probe_slow`, `retry_capability_probe` and both
 `available: false` and `authorized: false`. `degraded` can also describe a
 usable fallback. Read the reason and both flags before acting.
 

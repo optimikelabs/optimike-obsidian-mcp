@@ -1,6 +1,9 @@
 import path from "node:path"; // Using POSIX path functions for vault path manipulation
 import { load } from "js-yaml";
 import { z } from "zod/v3";
+import { config } from "../../../config/index.js";
+import type { ManagedCreationDate } from "../../../services/filesystemCreationDate.js";
+import { formatTimestamp } from "../../../utils/obsidian/obsidianStatUtils.js";
 import {
   NoteJson,
   ObsidianRestApiService,
@@ -8,6 +11,7 @@ import {
 import { extractInlineTags } from "../../../services/markdownTags.js";
 import {
   type FrontmatterReadSignal,
+  parseContentFrontmatter,
   resolveReadFrontmatter,
 } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
@@ -116,7 +120,14 @@ export interface ObsidianReadNoteResponse {
    * Optional formatted file statistics.
    * Included if format='json', or if format='markdown' and includeStat=true.
    */
-  stats?: FormattedStat; // Renamed from stat
+  stats?: FormattedStat;
+  statProvenance?: {
+    source: "filesystem";
+    ctime: { source: "filesystem-reported-birthtime" | "filesystem-change-time"; reliability: "local-only" };
+    createdTime: { source: "frontmatter"; reliability: "recorded"; property: string; precision: "minute" | "second" } |
+      { source: "unavailable"; reason: Exclude<ManagedCreationDate["status"], "recorded"> };
+    modifiedTime: { source: "filesystem"; reliability: "observed" };
+  };
 }
 
 // ====================================================================================
@@ -184,21 +195,47 @@ export const processObsidianReadNote = async (
     }
 
     effectiveFilePath = matchedPath;
-    const noteJson = buildNoteJsonFromCache(matchedPath, cacheEntry);
+    const observation = needsFormattedStat && config.obsidianHeadlessNoteStatProvenance
+      ? await vaultCacheService.observeCachedFilesystemNote(matchedPath, context)
+      : undefined;
+    if (needsFormattedStat && config.obsidianHeadlessNoteStatProvenance && !observation) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Could not verify note statistics on disk.", context);
+    }
+    const noteJson = buildNoteJsonFromCache(matchedPath, observation ?? cacheEntry);
     const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
       noteJson.stat,
       noteJson.content ?? "",
       { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
     ) : undefined;
 
-    logger.info(`Serving ${matchedPath} from shared cache fallback.`, {
+    const fallbackMode = observation ? "filesystem" : "shared-cache";
+    logger.info(`Serving ${matchedPath} from ${observation ? "filesystem" : "shared cache fallback"}.`, {
       ...context,
-      fallbackMode: "shared-cache",
+      fallbackMode,
     });
 
+    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
+    if (observation && formattedStat) {
+      const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
+      const creation = await readManagedFilesystemCreationDate(
+        config.obsidianVaultPath, matchedPath, noteJson.content,
+        parseContentFrontmatter(noteJson.content, true) ?? {},
+      );
+      formattedStat.createdTime = creation.status === "recorded"
+        ? formatTimestamp(creation.epochMs, context) : "N/A";
+      statProvenance = {
+        source: "filesystem",
+        ctime: { source: observation.ctimeSource, reliability: "local-only" },
+        createdTime: creation.status === "recorded"
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
+          : { source: "unavailable", reason: creation.status },
+        modifiedTime: { source: "filesystem", reliability: "observed" },
+      };
+    }
     if (requestedFormat === "json") {
       return {
         content: noteJson,
+        ...(statProvenance && { statProvenance }),
         stats: formattedStat ?? undefined,
       };
     }
@@ -206,6 +243,7 @@ export const processObsidianReadNote = async (
     return {
       content: noteJson.content ?? "",
       stats: includeStat ? formattedStat ?? undefined : undefined,
+      ...(statProvenance && { statProvenance }),
     };
   };
 
