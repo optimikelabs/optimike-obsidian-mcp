@@ -23,6 +23,7 @@ type FileSnapshot = {
   };
   mtime: number;
   size: number;
+  observedAt?: number;
 };
 
 function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
@@ -157,7 +158,14 @@ export class HeadlessVaultReader {
   private async target(requested: string, directory: boolean) {
     const relative = relativeVaultPath(requested);
     if (!this.visible(relative, directory) || (!directory && !/\.md$/iu.test(relative))) throw missing();
-    const root = await (this.canonicalRoot ??= realpath(this.vault));
+    const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
+      // Resolve an alias again on the next read, since it can be retargeted.
+      if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
+      return root;
+    }, error => {
+      this.canonicalRoot = undefined;
+      throw error;
+    }));
     let entry = root;
     if (relative) {
       try {
@@ -234,6 +242,7 @@ export class HeadlessVaultReader {
         },
         mtime: Math.round(Number(after.mtimeNs) / 1e6),
         size: Number(after.size),
+        ...(config.obsidianHeadlessReadProvenance && { observedAt: Date.now() }),
       };
     } finally {
       await handle.close();
@@ -281,5 +290,14 @@ export function configuredHeadlessVaultReader(): HeadlessVaultReader | undefined
   if (config.obsidianRuntimeMode !== "headless-readonly" || !config.obsidianHeadlessDirectReads || !vault) {
     return undefined;
   }
-  return new HeadlessVaultReader(vault);
+  return config.obsidianHeadlessReadProvenance ? provenanceVaultReader(vault) : new HeadlessVaultReader(vault);
+}
+
+let provenanceReader: { vault: string; reader: HeadlessVaultReader } | undefined;
+
+export function provenanceVaultReader(vault: string): HeadlessVaultReader {
+  if (provenanceReader?.vault !== vault) {
+    provenanceReader = { vault, reader: new HeadlessVaultReader(vault) };
+  }
+  return provenanceReader.reader;
 }

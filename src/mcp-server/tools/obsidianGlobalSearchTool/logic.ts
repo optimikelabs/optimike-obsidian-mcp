@@ -489,7 +489,11 @@ export const processObsidianGlobalSearch = async (
 
         try {
           const cacheEntry = await vaultCacheService.getEntry(entry.path);
-          if (!cacheEntry) {
+          if (!cacheEntry || (config.obsidianHeadlessReadProvenance &&
+              (cacheEntry.hash !== entry.hash || cacheEntry.mtime !== entry.mtime ||
+                cacheEntry.ctime !== entry.ctime || cacheEntry.size !== entry.size))) {
+            // Search filters and timestamps belong to the inventory row.
+            // A concurrent SQLite writer can supply a different content row.
             continue;
           }
           const matches = findMatchesInContent(

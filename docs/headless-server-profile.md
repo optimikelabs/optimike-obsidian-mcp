@@ -47,6 +47,39 @@ Directories are observed separately during traversal.
 This setting is off by default and is ignored by live, hybrid and writable
 headless modes.
 
+## Optional read provenance
+
+Set `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` in a headless mode to add
+`provenance` to `obsidian_read_note`, `obsidian_list_notes` and
+`obsidian_global_search`, including compact responses, cache availability errors
+and path normalization collisions. Live and hybrid ignore this setting.
+
+- `source: "filesystem"` describes a local disk observation. Exact note reads
+  verify the file identity and version during reading. With this setting, the
+  cache route reads the file on disk without waiting for the inventory scan.
+  The bounded reader rejects multiple hard links, files larger than 16 MiB,
+  Markdown with invalid UTF-8 or NUL bytes, and ambiguous paths. A missing note
+  still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
+  direct reads. Successful reads report `observedAt` and `mtime` in epoch
+  milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
+  Direct directory listings
+  report a local traversal and flag omitted ambiguous entries.
+- `source: "shared-cache"` describes the inventory or content served from the
+  cache. `lastRefreshAt` is the last successful scan known before the read.
+  `lastSuccessfulRefreshStartedAt` is its start or `null` for older stores.
+  `refreshSource` is `filesystem` or `rest` when known. `refreshOrigin`
+  distinguishes `startup-snapshot` from `process-refresh`. `partial: true`
+  means the current read lacks a stable checkpoint, for example if a scan
+  overlapped the request, another connection changed the shared note inventory,
+  or the scan predates a known Sync pull. Writes only to derived caches, such as
+  Tasks, leave the inventory proof intact. A successful local scan restores
+  that proof after an inventory change. `refreshing: true` reports observed
+  refresh activity. Even a complete scan describes a past observation of the
+  local cache.
+- When a Sync receipt is configured, the response ages the receipt sampled
+  **before** the read. `syncRunning: true` marks an observed running pull.
+  A recent pull is upstream evidence independent of the cache checkpoint.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

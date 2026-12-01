@@ -18,13 +18,13 @@ import {
 // Import types, schema shape, and the core processing logic from logic.ts
 import type {
   ObsidianGlobalSearchInput,
-  ObsidianGlobalSearchResponse,
 } from "./logic.js"; // Ensure '.js' extension
 import {
   HeadlessGlobalSearchInputSchemaShape,
   ObsidianGlobalSearchInputSchemaShape,
   processObsidianGlobalSearch,
 } from "./logic.js";
+import { noteReadResult } from "../noteReadResult.js";
 import { mcpSchema } from "../../mcpSchema.js";
 
 /**
@@ -91,27 +91,13 @@ export async function registerObsidianGlobalSearchTool(
 
           return await ErrorHandler.tryCatch(
             async () => {
-              const response: ObsidianGlobalSearchResponse =
-                await processObsidianGlobalSearch(
-                  params,
-                  handlerContext,
-                  obsidianService,
-                  vaultCacheService,
+              return noteReadResult(async () => {
+                const response = await processObsidianGlobalSearch(
+                  params, handlerContext, obsidianService, vaultCacheService,
                 );
-              logger.debug(
-                `'${toolName}' processed successfully`,
-                handlerContext,
-              );
-
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: JSON.stringify(response, null, 2),
-                  },
-                ],
-                isError: false,
-              };
+                logger.debug("'obsidian_global_search' processed successfully", handlerContext);
+                return response;
+              }, vaultCacheService, { operation: "processing obsidian_global_search handler", toolName, params });
             },
             {
               operation: `executing tool ${toolName}`,
