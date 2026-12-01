@@ -8,6 +8,8 @@ La version 2 ajoute une note en CRLF, une note avec BOM UTF-8, une extension Mar
 
 ## Campagne longue sous WSL ext4
 
+Retirer `OBSIDIAN_VAULT` de l’environnement avant de lancer une campagne, de rejouer des graines ou de mesurer les mutations.
+
 Préparer le paquet épinglé et Xvfb selon la [procédure de capture](native-oracle.fr.md#capture), puis compiler le runtime à comparer.
 
 ```bash

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -63,6 +63,25 @@ test("a deletion specification cannot change a path, add content or remove readi
   for (const spec of [{ seed: 0, files: {} }, { seed: -1 }, { seed: 0, omit: ["Probe.md"] }]) {
     assert.throws(() => materialize(spec));
   }
+});
+
+test("a campaign refuses a declared vault before staging or capture", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oracle-campaign-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const saved = new Map(["OBSIDIAN_NATIVE_ORACLE_ENABLED", "OBSIDIAN_VAULT"].map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = "true";
+  process.env.OBSIDIAN_VAULT = join(root, "unrelated");
+  await assert.rejects(campaign({ seed: ["1729"], deb: "unused.deb", out: join(root, "out") }, {
+    scratchRoot: join(root, "scratch"),
+    captureNative() { assert.fail("A declared vault must prevent the capture"); },
+  }), /^Error: Unset OBSIDIAN_VAULT/u);
+  assert.deepEqual(await readdir(root), []);
 });
 
 test("a campaign reduces identical CRLF cases for different seeds", async (t) => {
