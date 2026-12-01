@@ -174,7 +174,11 @@ export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
   private readonly exclusions: ReturnType<typeof createVaultExclusionMatcher>;
 
-  constructor(private readonly vault: string, excludePatterns: string[]) {
+  constructor(
+    private readonly vault: string,
+    excludePatterns: string[],
+    private readonly observationTime?: () => number | undefined,
+  ) {
     this.exclusions = createVaultExclusionMatcher(excludePatterns);
   }
 
@@ -293,7 +297,9 @@ export class HeadlessVaultReader {
         handle.stat({ bigint: true }), pathAlreadyChecked ? checkedStat(root, entry) : undefined,
       ]);
       if (current && !sameVersion(after, current)) throw changed();
-      return noteSnapshot(diskPath, opened, after, bytes, length);
+      const snapshot = noteSnapshot(diskPath, opened, after, bytes, length);
+      const observedAt = this.observationTime?.();
+      return observedAt === undefined ? snapshot : { ...snapshot, observedAt };
     } finally {
       await handle.close();
     }

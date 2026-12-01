@@ -5,7 +5,8 @@ export { directVaultFreshness, type DirectVaultFreshness } from "./headlessVault
 
 export class HeadlessVaultReader extends FilesystemReader {
   constructor(vault: string) {
-    super(vault, config.obsidianVaultExcludePatterns);
+    super(vault, config.obsidianVaultExcludePatterns,
+      () => config.obsidianHeadlessReadProvenance ? Date.now() : undefined);
   }
 }
 
