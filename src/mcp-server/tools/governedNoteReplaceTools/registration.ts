@@ -119,6 +119,7 @@ export async function registerGovernedNoteReplaceTools(
     "obsidian_note_replace_plan",
     {
       description:
+        runtime.planningOnly ? "Seal a complete Markdown replacement against the exact path and base hash. Dates are prepared in the sealed bytes. The vault is unchanged." :
         "Plan one complete atomic replacement of an existing Markdown note. Pass the sha256 from the obsidian_read_note result you used as expectedBeforeSha256. A changed base or a missing creation date then refuses the plan before any note change. Caller-supplied frontmatter must already use Obsidian's canonical form; a refusal returns expectedFrontmatter for the caller to resend. Type issues are warnings. The live Bridge validates and seals before/after proofs without applying the requested replacement. With no expected hash, the active vault date manager may first prepare missing creation dates; any preparation normalization is announced. planRef is opaque. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
       inputSchema: mcpSchema(PlanSchema.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
@@ -128,23 +129,25 @@ export async function registerGovernedNoteReplaceTools(
         runtime.planPublicDirect(params),
       ),
   );
-  server.registerTool(
-    "obsidian_note_replace_apply",
-    {
-      description:
-        "Apply only the exact sealed note-replacement plan. Pass planRef and its matching idempotencyKey; do not provide a new target, hash, or content. A lost response must be followed by status, never by a new mutation request.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>) =>
-      runTool("obsidian_note_replace_apply", params, () =>
-        runtime.applyPublicDirectPlan(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
+  if (!runtime.planningOnly) {
+    server.registerTool(
+      "obsidian_note_replace_apply",
+      {
+        description:
+          "Apply only the exact sealed note-replacement plan. Pass planRef and its matching idempotencyKey; do not provide a new target, hash, or content. A lost response must be followed by status, never by a new mutation request.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>) =>
+        runTool("obsidian_note_replace_apply", params, () =>
+          runtime.applyPublicDirectPlan(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          ),
         ),
-      ),
-  );
+    );
+  }
   server.registerTool(
     "obsidian_note_replace_status",
     {
@@ -158,21 +161,23 @@ export async function registerGovernedNoteReplaceTools(
         runtime.statusPublicDirectPlan(params.planRef),
       ),
   );
-  server.registerTool(
-    "obsidian_note_replace_recover",
-    {
-      description:
-        "Recover the exact same sealed note-replacement plan after an uncertain outcome. Recovery reconciles or safely resumes that plan; it is not undo and never accepts replacement mutation inputs.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>) =>
-      runTool("obsidian_note_replace_recover", params, () =>
-        runtime.recoverPublicDirectPlan(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
+  if (!runtime.planningOnly) {
+    server.registerTool(
+      "obsidian_note_replace_recover",
+      {
+        description:
+          "Recover the exact same sealed note-replacement plan after an uncertain outcome. Recovery reconciles or safely resumes that plan; it is not undo and never accepts replacement mutation inputs.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>) =>
+        runTool("obsidian_note_replace_recover", params, () =>
+          runtime.recoverPublicDirectPlan(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          ),
         ),
-      ),
-  );
+    );
+  }
 }
