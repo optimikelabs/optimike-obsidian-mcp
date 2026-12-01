@@ -1,3 +1,4 @@
+import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { BaseQueryRow } from "./obsidianRestAPI/types.js";
 import { requiresDesktop, type StoredSort } from "./headlessBaseSelectionCompiler.js";
 
@@ -6,11 +7,13 @@ export type OrderedRow = BaseQueryRow & { sortValues: number[]; viewValues: unkn
 export const nativeFileSort = new Set(["file.name", "file.path"]);
 const ascii = /^[A-Za-z0-9._ /-]+$/u;
 const options: Intl.CollatorOptions = { usage: "sort", sensitivity: "base", numeric: true };
-const comparePath = new Intl.Collator("en-US", options).compare;
+const referenceLocale = "en-US";
+// Obsidian 1.15.1's bundled Electron locale packs, including the reference locale.
 const desktopLocales = [
-  "af", "am", "ar", "az", "bg", "bn", "ca", "cs", "cy", "da", "de", "de-AT", "el", "en-GB",
-  "es", "es-419", "es-u-co-trad", "et", "fa", "fi", "fil", "fr", "gu", "he", "hi", "hr", "hu", "id",
-  "is", "it", "ja", "kn", "ko", "lt", "lv", "ml", "mr", "ms", "mt", "nb", "nl", "pl", "pt-BR",
+  referenceLocale,
+  "af", "am", "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "en-GB",
+  "es", "es-419", "et", "fa", "fi", "fil", "fr", "gu", "he", "hi", "hr", "hu", "id",
+  "it", "ja", "kn", "ko", "lt", "lv", "ml", "mr", "ms", "nb", "nl", "pl", "pt-BR",
   "pt-PT", "ro", "ru", "sk", "sl", "sr", "sv", "sw", "ta", "te", "th", "tr", "uk", "ur", "vi",
   "zh-CN", "zh-TW",
 ];
@@ -18,7 +21,13 @@ const desktopLocales = [
 type CompareString = (a: string, b: string) => number;
 let otherComparators: CompareString[] | undefined;
 function localeComparators(): CompareString[] {
-  return otherComparators ??= desktopLocales.map(locale => new Intl.Collator(locale, options).compare);
+  if (otherComparators) return otherComparators;
+  if (Intl.Collator.supportedLocalesOf(desktopLocales).length !== desktopLocales.length) {
+    throw new McpError(BaseErrorCode.FORBIDDEN,
+      "Node.js ICU is missing an Obsidian Desktop locale required to verify row order.",
+      { reasonCode: "base_order_locale_unavailable" });
+  }
+  return otherComparators = desktopLocales.map(locale => new Intl.Collator(locale, options).compare);
 }
 
 function viewComparison(sort: StoredSort[], compare: CompareString, left: OrderedRow, right: OrderedRow): number {
@@ -58,8 +67,9 @@ export function establishNativeTieOrder(
     if (end > start + 1) {
       const group = rows.slice(start, end);
       if (group.some(row => !ascii.test(row.file.path))) return requiresDesktop("native_order_locale");
-      group.sort((a, b) => comparePath(a.file.path, b.file.path));
       const locales = localeComparators();
+      const comparePath = locales[0]!;
+      group.sort((a, b) => comparePath(a.file.path, b.file.path));
       for (let i = 1; i < group.length; i++) {
         const a = group[i - 1]!.file.path, b = group[i]!.file.path;
         if (!comparePath(a, b)) return requiresDesktop("native_row_order");

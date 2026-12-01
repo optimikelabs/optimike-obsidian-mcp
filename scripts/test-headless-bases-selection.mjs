@@ -19,6 +19,7 @@ import { compare, loadReplaySelector } from "./native-oracle/replay.mjs";
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
 process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
 process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
+const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/errorHandler.js");
 const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
 const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
 
@@ -157,7 +158,10 @@ test("filesystem answers and refusals match the native Bases query utility corpu
   const input = buildUtilityCorpus();
   assert.equal(digest(input), capture.corpusSha256);
   const expected = new Map(capture.probes.map(probe => [probe.id, probe]));
-  for (const probe of input.probes) {
+  const mutationProbes = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
+  const probes = mutationProbes ? input.probes.filter(probe => mutationProbes.includes(probe.id)) : input.probes;
+  if (mutationProbes) assert.equal(probes.length, mutationProbes.length, "unknown mutation probe");
+  for (const probe of probes) {
     const evidence = expected.get(probe.id);
     assert.ok(evidence, probe.id);
     const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
@@ -168,10 +172,61 @@ test("filesystem answers and refusals match the native Bases query utility corpu
       await assert.rejects(query, error => requiresDesktop(error) &&
         error.details.feature === evidence.requiresDesktop, probe.id);
     } else {
-      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(await query()));
+      const result = await query().catch(error => {
+        if (!requiresDesktop(error)) throw error;
+        assert.fail(probe.id + ": unexpected refusal " + error.details.feature);
+      });
+      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
       assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
     }
   }
+});
+
+test("stored sort visibility in order is case-sensitive", async t => {
+  // Native review case f2-*-v5: note.V in order does not activate a sort on note.v.
+  const root = await vault(t, {
+    "Rows.base": [
+      'filters: \'file.inFolder("Data")\'',
+      "views:",
+      "  - type: table",
+      "    name: Rows",
+      "    order: [note.V]",
+      "    sort: [{ property: note.v, direction: ASC }]",
+    ].join("\n"),
+    "Data/a.md": "---\nv: 2\n---\n",
+    "Data/b.md": "---\nv: 1\n---\n",
+  });
+  const result = await new HeadlessBaseSelectionService(root).queryBase("Rows.base", {});
+  assert.deepEqual(result.rows.map(row => row.file.path), ["Data/a.md", "Data/b.md"]);
+});
+
+test("native tie order refuses when the ICU is missing a Desktop locale", async t => {
+  const { Collator } = Intl;
+  const supportedLocalesOf = Collator.supportedLocalesOf.bind(Collator);
+  const nativeCompare = Object.getOwnPropertyDescriptor(Collator.prototype, "compare").get;
+  const fallback = new Collator("en-US", { usage: "sort", sensitivity: "base", numeric: true });
+
+  // Simulate reduced ICU: the locale is unavailable and its collator silently
+  // falls back to English, where i precedes y. Lithuanian treats them as equal at base sensitivity.
+  t.mock.method(Collator, "supportedLocalesOf", (locales, options) =>
+    supportedLocalesOf(locales, options).filter(locale => locale !== "lt"));
+  t.mock.getter(Collator.prototype, "compare", function () {
+    return nativeCompare.call(this.resolvedOptions().locale === "lt" ? fallback : this);
+  });
+  // Load a separate instance so this test always exercises initialization.
+  const { establishNativeTieOrder } = await import("../dist/services/headlessBaseOrder.js?incomplete-icu");
+  const rows = ["i", "y"].map(name => ({
+    file: { path: "Data/" + name + ".md", name },
+    props: {}, sortValues: [], viewValues: [],
+  }));
+  assert.throws(() => establishNativeTieOrder(rows, () => 0, [], [], false),
+    error => {
+      const { error: publicError } = publicMcpToolErrorPayload(error, {
+        operation: "bases_query", toolName: "bases_query", params: {},
+      });
+      return publicError?.details?.reasonCode === "base_order_locale_unavailable" &&
+        /ICU is missing an Obsidian Desktop locale/u.test(publicError.message);
+    });
 });
 
 test("qualified request property filters distinguish missing from empty and refresh from disk", async t => {

@@ -34,7 +34,9 @@ naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
-même manière dans les langues Desktop vérifiées. La pagination suit le tri.
+même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
+Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
+`base_order_locale_unavailable`. La pagination suit le tri.
 
 Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
 sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les

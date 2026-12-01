@@ -29,7 +29,9 @@ can be established. The selector checks natural path order and then the saved
 view sort, or the default filename sort. Supported saved sorts use filenames,
 paths or numeric properties with missing values last. The local selector
 requires an unambiguous ASCII path order that agrees across the checked Desktop
-collations when it relies on this ordering. Pagination follows sorting.
+collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+If Node.js ICU lacks any of those locales, the selector returns
+`base_order_locale_unavailable`. Pagination follows sorting.
 
 Desktop parses all views, so a malformed view still causes a refusal.
 Selection checks apply to the requested view. With formula evaluation disabled,
