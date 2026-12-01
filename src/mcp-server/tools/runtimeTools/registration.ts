@@ -40,6 +40,7 @@ import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { configuredHeadlessVaultReader, directVaultFreshness } from "../../../services/headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 
 const MaintenanceInputSchema = z.object({
@@ -90,16 +91,22 @@ export async function registerRuntimeTools(
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
     },
     async (params: z.infer<typeof RuntimeStatusInputSchema>) => {
-      const [runtimeStatus, headlessRead] = await Promise.all([
+      const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
+      const [runtimeStatus, upstreamSync, directVaultReadAvailable] = await Promise.all([
         collectRuntimeStatus(vaultCacheService),
         readConfiguredHeadlessSync(),
+        directReader?.isAvailable(),
       ]);
+      const headlessRead = directReader
+        ? { ...directVaultFreshness(upstreamSync), available: directVaultReadAvailable }
+        : upstreamSync;
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
+        directVaultReadAvailable,
         probes: capabilityProbes,
         governedRuntimes: {
           note: Boolean(governedNoteReplaceRuntime),
