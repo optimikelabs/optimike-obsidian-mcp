@@ -682,6 +682,8 @@ export interface CompileToolSurfaceInput {
   groups?: readonly ToolGroupId[];
   availableStaticRequirements?: readonly ToolStaticRequirement[];
   planningOnlyFamilies?: readonly string[];
+  /** Headless planning families whose sealed plans can also be applied. */
+  publishingFamilies?: readonly string[];
 }
 
 function staticRequirementsSatisfied(
@@ -704,6 +706,7 @@ export function compileToolSurface({
   groups = TOOL_GROUP_IDS,
   availableStaticRequirements,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
@@ -711,7 +714,8 @@ export function compileToolSurface({
       selectedGroups.has(entry.group) &&
       (entry.registrationModes.includes(registrationMode) ||
         (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
-          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"))) &&
+          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
+            (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))))) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

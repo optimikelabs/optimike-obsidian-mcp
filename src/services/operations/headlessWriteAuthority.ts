@@ -45,11 +45,28 @@ export function filesystemLockDirectory(root: string, binding: string, sharedSta
 
 export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
+/** One sealed Markdown publication, rechecked under the lock before any effect. */
+export type MarkdownPublication = {
+  relativePath: string;
+  /** null for an exclusive creation. */
+  expectedBefore: string | null;
+  /** Note identity for a replacement, parent directory identity for a creation. */
+  expectedIdentity: string;
+  bytes: Uint8Array;
+  datePolicyDigest: string;
+  /** The receipt bound by the seal must still be the current, fresh receipt. */
+  sync: { file?: string; maximumAge: number; fingerprint: string };
+};
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }
   | { kind: "replace"; operationId: string } & Replacement
-  | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement };
-export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" | "conflict" | "idle"; reason?: string };
+  | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
+  | { kind: "publish"; operationId: string } & MarkdownPublication
+  | { kind: "reconcile-publication"; operationId: string; abandonUnstarted: boolean };
+export type FilesystemWriteResult = {
+  operationId: string; phase: "committed" | "abandoned" | "conflict" | "rejected" | "idle"; reason?: string;
+  publication?: "published" | "unconfirmed" | "not_published";
+};
 type SyncAdmissionCommand = { kind: "sync-admission"; file?: string; maximumAge: number };
 export type FilesystemWriteDeadlines = { waitMs?: number; holdMs?: number; forceAfterMs?: number };
 export type FilesystemWriteWorkerRequest = {

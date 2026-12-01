@@ -9,7 +9,8 @@ import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCrea
   type NoteCreateApply, type NoteCreatePreflight } from "../noteCreateContract.js";
 import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
-import { headlessMarkdownPolicy } from "./headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
+import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown } from "./headlessMarkdownApply.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -77,6 +78,7 @@ export class NoteCreateOperationAdapter {
     private readonly headlessPlanner?: HeadlessMarkdownPlanner,
   ) {}
   get planningOnly() { return Boolean(this.headlessPlanner); }
+  get publishable() { return this.planningOnly && configuredHeadlessMarkdownPublications().includes("note-create"); }
   private sealed(row: ObsidianNoteReplacePlan): NoteCreatePreflight {
     if (row.projection?.kind !== KIND || row.projection.contractVersion !== 1) bad("create_domain_mismatch");
     const plan = Preflight.parse(row.projection.proof.preflight);
@@ -142,7 +144,15 @@ export class NoteCreateOperationAdapter {
   }
   async apply(ref: string, key: string) {
     let row = this.require(ref, key);
-    if (row.headlessMarkdown || this.headlessPlanner) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    if (row.headlessMarkdown || this.headlessPlanner) {
+      if (!this.headlessPlanner || !headlessMarkdownPublishable(row.headlessMarkdown)) {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+      }
+      this.sealed(row);
+      if (row.status === "planned") this.authorize("apply", row.path, row.nextContent);
+      row = await applyHeadlessMarkdown(this.journal, this.headlessPlanner, row);
+      return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
+    }
     if (row.status !== "planned") return this.status(ref);
     const admitted = this.sealed(row);
     this.authorize("apply", row.path, row.nextContent);
@@ -177,6 +187,10 @@ export class NoteCreateOperationAdapter {
   }
   async status(ref: string) {
     let row = this.require(ref);
+    if (row.headlessMarkdown && this.headlessPlanner) {
+      row = await reconcileHeadlessMarkdown(this.journal, this.headlessPlanner, row);
+      return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
+    }
     if (!["applying", "outcome_unknown", "committed"].includes(row.status)) return this.receipt(row);
     let postflight: "pending" | "verified" | "unverified" = "unverified";
     try {
@@ -218,6 +232,7 @@ export class NoteCreateOperationAdapter {
   }
   private receipt(row: ObsidianNoteReplacePlan, postflight: "pending" | "verified" | "unverified" = "unverified") {
     const plan = this.sealed(row);
+    const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
       outcome: ["planned", "applying"].includes(row.status) ? null : row.status,
@@ -225,8 +240,9 @@ export class NoteCreateOperationAdapter {
       expectedContentSha256: row.afterSha256, effectProof: row.effectProof ?? null, postflight,
       automaticDateFields: plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],
-      applyAllowed: !row.headlessMarkdown && row.status === "planned", recoveryAllowed: false,
-      nextAction: row.headlessMarkdown ? "none" : row.status === "planned" ? "apply" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
+      applyAllowed: applyAllowed, recoveryAllowed: false,
+      ...(headlessMarkdownRefusal(row) ? { refusal: headlessMarkdownRefusal(row) } : {}),
+      nextAction: row.status === "planned" ? applyAllowed ? "apply" : "none" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
       indexing: "not_certified", authorAttribution: "not_proven", admittedAt: row.createdAt, updatedAt: row.updatedAt,
     };
   }

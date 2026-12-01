@@ -209,7 +209,8 @@ frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
 le disque.
 
 Les familles activées exposent le plan et son statut. Le plan enregistre son
-sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
+sceau dans un journal privé hors du coffre. Sans la publication en option
+ci-dessous, chaque reçu porte `applyAllowed: false`. Les
 réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
 les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
 reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
@@ -219,6 +220,33 @@ laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
 reçu Sync qu’il a enregistré.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
+
+### Publication Markdown en option
+
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` choisit, avec les mêmes noms, les
+familles de plans dont les plans scellés peuvent être appliqués. Il est vide par
+défaut. Une famille sans plan est ignorée. Un remplacement, un patch de texte
+ou de frontmatter exige aussi un échange atomique natif des noms : `renameat2`
+sous Linux ou `renamex_np` sous macOS. Windows n'en a pas : seule
+`note-create` peut y être publiée. Une famille choisie expose l'application.
+La reprise reste indisponible.
+
+L'application vérifie d'abord le sceau et nomme la première raison pour
+laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
+processus dédié prend ensuite le verrou du coffre. Il vérifie la racine du
+coffre, relit le reçu Sync enregistré par le sceau, la politique de dates,
+l'identité de la note et son SHA-256. Il inscrit une intention de publication
+numérotée dans le journal privé avant d'écrire les nouveaux octets à côté de la
+note. Il refait les contrôles de racine, de reçu et de note, puis échange les
+deux noms. Une création passe par un lien, qui n'écrase jamais rien. Le
+processus relit la note. Le reçu dit `committed` seulement si les octets et
+l'identité sont vérifiés.
+
+Le statut règle une publication interrompue à partir du journal et des
+fichiers, sans réécrire. Une publication impossible à confirmer se termine en
+`failed` avec `mutationMayHaveApplied: true`. Les intentions restent lisibles
+dans l'ordre pour un futur réconciliateur Sync. `not_published` n'est inscrit
+que si le processus s'est arrêté avant son échange ou son lien.
 
 ## Provenance des horodatages sur activation
 

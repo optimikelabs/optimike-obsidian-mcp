@@ -13,6 +13,17 @@ export type BeforeWrite = { id: string; relativePath: string; stageName: string;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
 
+/** Durable publication intent, ranked before the note can change.
+ * `not_published` is recorded only when the publishing worker itself failed
+ * before its exchange or link. Every later or recovery settlement that cannot
+ * prove publication keeps the intent as `unconfirmed`. */
+export type HeadlessPublicationState = "intent" | "published" | "unconfirmed" | "not_published";
+export type HeadlessPublicationIntent = {
+  rank: number; operationId: string; path: string; kind: "replace" | "create";
+  beforeSha256: string | null; afterSha256: string; state: HeadlessPublicationState; recordedAt: string; updatedAt: string;
+};
+export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256">;
+
 function journalFull(cause?: unknown) {
   const message = cause
     ? "SQLite could not allocate journal space. Check available disk space and the size limits (8 MiB for metadata, 5 MiB for recovery images)."
@@ -105,8 +116,8 @@ export class HeadlessOperationJournal {
   }
 
   /** Called under the vault lock, before any vault file has been staged. */
-  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
-    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image), true);
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication): HeadlessRow {
+    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image, publication), true);
     try { return prepare(); } catch (error) {
       if (!(error instanceof McpError) || !sqliteCorruption(error.cause)) throw error;
       const discarded = this.transaction(tx => {
@@ -251,6 +262,17 @@ export class HeadlessOperationJournal {
           id INTEGER PRIMARY KEY CHECK(id=1), last_discarded_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
+        CREATE TABLE IF NOT EXISTS headless_markdown_publications (
+          rank INTEGER PRIMARY KEY AUTOINCREMENT,
+          operation_id TEXT NOT NULL UNIQUE,
+          path TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('replace', 'create')),
+          before_sha256 TEXT,
+          after_sha256 TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('intent', 'published', 'unconfirmed', 'not_published')),
+          recorded_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
         `);
@@ -346,7 +368,7 @@ class HeadlessJournalTransaction {
     return this.db.prepare("SELECT * FROM recovery.before_write WHERE id=?").get(id) as BeforeWrite | undefined;
   }
 
-  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication): HeadlessRow {
     if (image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Headless recovery supports at most 2 MiB per file image.");
     }
@@ -354,7 +376,42 @@ class HeadlessJournalTransaction {
     this.db.prepare("INSERT INTO headless_file_settlement_reserve VALUES (?, zeroblob(65536))").run(row.id);
     this.db.prepare("INSERT INTO recovery.before_write VALUES (?, ?, ?, ?, ?, ?)")
       .run(row.id, image.relativePath, image.stageName, image.before, image.after, image.mode);
+    // Same transaction as the reservation and images: no effect can follow
+    // unless this ranked intent is durable.
+    if (publication) this.recordPublicationIntent(row.id, publication);
     return reserved;
+  }
+
+  private recordPublicationIntent(id: string, publication: NewHeadlessPublication): void {
+    const { path: relative, kind, beforeSha256, afterSha256 } = publication;
+    if (!DIGEST.test(afterSha256) || (beforeSha256 !== null && !DIGEST.test(beforeSha256))
+      || (kind === "create") !== (beforeSha256 === null) || typeof relative !== "string" || !relative || relative.length > 1024) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication intent.");
+    }
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO headless_markdown_publications
+      (operation_id, path, kind, before_sha256, after_sha256, state, recorded_at, updated_at) VALUES (?, ?, ?, ?, ?, 'intent', ?, ?)`)
+      .run(id, relative, kind, beforeSha256, afterSha256, now, now);
+  }
+
+  publication(id: string): HeadlessPublicationIntent | undefined {
+    const row = this.db.prepare("SELECT * FROM headless_markdown_publications WHERE operation_id = ?").get(id);
+    return row ? publicationRow(row) : undefined;
+  }
+
+  /** An intent only moves forward. A published intent is never downgraded,
+   * and an unconfirmed one can only be confirmed by later proof. */
+  setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">): void {
+    const current = this.publication(id);
+    if (!current || current.state === state || current.state === "published" || current.state === "not_published") return;
+    if (current.state === "unconfirmed" && state !== "published") return;
+    this.db.prepare("UPDATE headless_markdown_publications SET state = ?, updated_at = ? WHERE operation_id = ?")
+      .run(state, new Date().toISOString(), id);
+  }
+
+  publications(afterRank: number, limit: number): HeadlessPublicationIntent[] {
+    return this.db.prepare("SELECT * FROM headless_markdown_publications WHERE rank > ? ORDER BY rank LIMIT ?")
+      .all(afterRank, limit).map(publicationRow);
   }
 
   pending(): string | undefined {
@@ -405,4 +462,28 @@ class HeadlessJournalTransaction {
     }
     return { ...row, phase, reason, updatedAt };
   }
+}
+
+function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent {
+  return {
+    rank: Number(row.rank), operationId: String(row.operation_id), path: String(row.path),
+    kind: row.kind as HeadlessPublicationIntent["kind"],
+    beforeSha256: row.before_sha256 === null ? null : String(row.before_sha256), afterSha256: String(row.after_sha256),
+    state: row.state as HeadlessPublicationState, recordedAt: String(row.recorded_at), updatedAt: String(row.updated_at),
+  };
+}
+
+/**
+ * Read-only hook for a future Sync reconciler: Markdown publication intents in
+ * rank order. Rows are written before any note changes and are never removed by
+ * this journal's retention. `intent` with a pending reservation is in flight;
+ * `unconfirmed` must be treated as possibly published.
+ */
+export function readHeadlessPublicationIntents(
+  authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, afterRank = 0, limit = 500,
+): HeadlessPublicationIntent[] {
+  if (!Number.isSafeInteger(afterRank) || afterRank < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 5000) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid publication intent page.");
+  }
+  return new HeadlessOperationJournal(authority).transaction(tx => tx.publications(afterRank, limit));
 }

@@ -195,7 +195,8 @@ only its descendants. Combined text and frontmatter plans require both families.
 Using the exact on-disk spelling is required.
 
 The selected families expose plan and status. A plan writes its seal to a private
-journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+journal outside the vault. Without the publication opt-in below, each receipt
+has `applyAllowed: false`. The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
@@ -204,6 +205,30 @@ invalidates all pending plans, even when the pull leaves the vault unchanged.
 This is intentional. A seal is valid only for the Sync receipt it recorded.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
+
+### Optional Markdown publication
+
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` selects, with the same names, the
+planning families whose sealed plans can be applied. It is empty by default.
+A family that does not plan is ignored. A replacement, text patch or
+frontmatter patch also needs a native atomic name exchange: `renameat2` on
+Linux or `renamex_np` on macOS. Windows has none, so only `note-create` can be
+published there. A selected family exposes apply. Recover stays unavailable.
+
+Apply first checks the seal and names the first reason it no longer holds, as
+`headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.
+It checks the vault root, rereads the Sync receipt recorded by the seal, the
+date policy, the note identity and its SHA-256. It records a ranked publication
+intent in the private journal before writing the new bytes next to the note.
+It repeats the root, receipt and note checks, then exchanges the two names. A
+creation uses a link, which never overwrites. The worker reads the note back.
+The receipt says `committed` only when the bytes and identity are verified.
+
+Status settles an interrupted publication from the journal and the files,
+without writing again. A publication that cannot be confirmed ends as `failed`
+with `mutationMayHaveApplied: true`. The intents stay readable in rank order for
+a later Sync reconciler. `not_published` is recorded only when the worker
+stopped before its exchange or link.
 
 ## Opt-in note timestamp provenance
 

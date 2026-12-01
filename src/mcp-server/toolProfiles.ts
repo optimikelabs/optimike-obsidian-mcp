@@ -126,13 +126,17 @@ export interface CompileToolProfileInput {
   registrationMode: ToolRegistrationMode;
   availableStaticRequirements?: readonly ToolStaticRequirement[];
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
 }
+
+type HeadlessFamilies = { planningOnly: readonly string[]; publishing: readonly string[] };
 
 function suppressPreferredFallbacks(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): readonly ToolSurfaceEntry[] {
-  const availableFamilies = new Set(entries.filter(entry => !planningOnlyFamilies.includes(entry.family)).map(entry => entry.family));
+  const availableFamilies = new Set(entries.filter(entry => !headless.planningOnly.includes(entry.family)
+    || headless.publishing.includes(entry.family)).map(entry => entry.family));
   return entries.filter(
     (entry) =>
       !entry.preferredAlternativeFamily ||
@@ -153,19 +157,20 @@ function lifecycleRolesByFamily(
   return lifecycleByFamily;
 }
 
-function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, planningOnlyFamilies: readonly string[]): boolean {
-  const required = planningOnlyFamilies.includes(family) ? ["plan", "status"] : governedLifecycleRoles(family);
+function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, headless: HeadlessFamilies): boolean {
+  const required = !headless.planningOnly.includes(family) ? governedLifecycleRoles(family)
+    : headless.publishing.includes(family) ? ["plan", "apply", "status"] : ["plan", "status"];
   return roles.size === required.length && required.every((role) => roles.has(role));
 }
 
 function hideIncompleteGovernedFamilies(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): readonly ToolSurfaceEntry[] {
   const lifecycleByFamily = lifecycleRolesByFamily(entries);
   const completeFamilies = new Set(
     [...lifecycleByFamily]
-      .filter(([family, roles]) => lifecycleIsComplete(family, roles, planningOnlyFamilies))
+      .filter(([family, roles]) => lifecycleIsComplete(family, roles, headless))
       .map(([family]) => family),
   );
 
@@ -176,10 +181,10 @@ function hideIncompleteGovernedFamilies(
 
 function assertGovernedFamiliesAtomic(
   entries: readonly ToolSurfaceEntry[],
-  planningOnlyFamilies: readonly string[],
+  headless: HeadlessFamilies,
 ): void {
   for (const [family, roles] of lifecycleRolesByFamily(entries)) {
-    if (!lifecycleIsComplete(family, roles, planningOnlyFamilies)) {
+    if (!lifecycleIsComplete(family, roles, headless)) {
       throw new Error(
         `Tool profile exposes an incomplete governed lifecycle for ${family}: ${[...roles].sort().join(", ")}.`,
       );
@@ -210,6 +215,7 @@ function modernRuntimeAvailable(
 interface FinalizeProfileEntriesOptions {
   tolerateIncompleteRegistration?: boolean;
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
 }
 
 function finalizeProfileEntries(
@@ -218,7 +224,8 @@ function finalizeProfileEntries(
   operonLive: boolean,
   options: FinalizeProfileEntriesOptions = {},
 ): readonly ToolSurfaceEntry[] {
-  const planningOnlyFamilies = options.planningOnlyFamilies ?? [];
+  const planningOnly = options.planningOnlyFamilies ?? [];
+  const headless = { planningOnly, publishing: (options.publishingFamilies ?? []).filter(family => planningOnly.includes(family)) };
   let selected =
     definition.id === "full" || definition.id === "operational"
       ? entries
@@ -230,16 +237,16 @@ function finalizeProfileEntries(
   // reconciliation. Static profile compilation remains strict and will still
   // fail on an actually incomplete catalogue.
   if (options.tolerateIncompleteRegistration) {
-    selected = hideIncompleteGovernedFamilies(selected, planningOnlyFamilies);
+    selected = hideIncompleteGovernedFamilies(selected, headless);
   }
 
   if (definition.preferCanonicalAlternatives) {
-    selected = suppressPreferredFallbacks(selected, planningOnlyFamilies);
+    selected = suppressPreferredFallbacks(selected, headless);
   }
   if (definition.id === "operational") {
     selected = selected.filter((entry) => entry.name !== "bases_upsert_config");
   }
-  assertGovernedFamiliesAtomic(selected, planningOnlyFamilies);
+  assertGovernedFamiliesAtomic(selected, headless);
   return [...selected].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -250,6 +257,7 @@ export function compileToolProfile({
   registrationMode,
   availableStaticRequirements,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
 }: CompileToolProfileInput): readonly ToolSurfaceEntry[] {
   const definition = TOOL_PROFILES[profile];
   const entries = compileToolSurface({
@@ -257,12 +265,14 @@ export function compileToolProfile({
     groups: definition.groups,
     availableStaticRequirements,
     planningOnlyFamilies,
+    publishingFamilies,
   });
+  const headless = registrationMode === "headless-filesystem";
   return finalizeProfileEntries(
     definition,
     entries,
     operonLiveForRegistrationMode(registrationMode),
-    { planningOnlyFamilies: registrationMode === "headless-filesystem" ? planningOnlyFamilies : [] },
+    { planningOnlyFamilies: headless ? planningOnlyFamilies : [], publishingFamilies: headless ? publishingFamilies : [] },
   );
 }
 
@@ -276,6 +286,7 @@ export interface SelectAvailableToolProfileInput {
   profile: ToolProfileId;
   availableNames: readonly string[];
   planningOnlyFamilies?: readonly string[];
+  publishingFamilies?: readonly string[];
 }
 
 /**
@@ -297,6 +308,7 @@ export function selectAvailableToolProfileNames({
   profile,
   availableNames,
   planningOnlyFamilies = [],
+  publishingFamilies = [],
 }: SelectAvailableToolProfileInput): readonly string[] {
   const uniqueNames = [...new Set(availableNames)];
   if (profile === "full") {
@@ -314,5 +326,6 @@ export function selectAvailableToolProfileNames({
   return finalizeProfileEntries(definition, entries, operonLive, {
     tolerateIncompleteRegistration: true,
     planningOnlyFamilies,
+    publishingFamilies,
   }).map((entry) => entry.name);
 }

@@ -1,6 +1,8 @@
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown } from "./headlessMarkdownApply.js";
+import { headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -565,6 +567,7 @@ function receipt(
     ...(plan.frontmatterFormat ? { frontmatterFormat: plan.frontmatterFormat } : {}),
     phase: current.phase,
     outcome: current.outcome,
+    ...(headlessMarkdownRefusal(plan) ? { refusal: headlessMarkdownRefusal(plan) } : {}),
     ...(plan.status === "rejected" && plan.failure === NOTE_WRITE_BRIDGE_UPGRADE_REQUIRED
       ? {
           refusal: {
@@ -649,9 +652,9 @@ function receipt(
     admittedAt: plan.createdAt,
     updatedAt: plan.updatedAt,
     ...(terminal ? { terminalAt: plan.updatedAt } : {}),
-    ...(recoverable ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
-    recoveryAllowed: recoverable,
-    applyAllowed: !plan.headlessMarkdown && plan.status === "planned",
+    ...(recoverable && !plan.headlessMarkdown ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
+    recoveryAllowed: recoverable && !plan.headlessMarkdown,
+    applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown || headlessMarkdownPublishable(plan.headlessMarkdown)),
   };
 }
 
@@ -881,7 +884,13 @@ export class ObsidianNoteReplaceOperationAdapter
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference, idempotencyKey);
-    if (plan.headlessMarkdown || this.options.headlessPlanner) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    if (plan.headlessMarkdown || this.options.headlessPlanner) {
+      const planner = this.options.headlessPlanner;
+      if (!planner || !headlessMarkdownPublishable(plan.headlessMarkdown)) {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+      }
+      return receipt(this.profile, await applyHeadlessMarkdown(this.journal, planner, plan));
+    }
     if (plan.status === "committed") return receipt(this.profile, plan);
     if (plan.status !== "planned") {
       if (plan.status === "applying") {
@@ -915,6 +924,9 @@ export class ObsidianNoteReplaceOperationAdapter
 
   async status(reference: string): Promise<OperationReceipt> {
     const plan = this.required(reference);
+    if (plan.headlessMarkdown && this.options.headlessPlanner) {
+      return receipt(this.profile, await reconcileHeadlessMarkdown(this.journal, this.options.headlessPlanner, plan));
+    }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {
         return receipt(this.profile, await this.reconcile(plan));

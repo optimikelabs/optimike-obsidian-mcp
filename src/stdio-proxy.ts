@@ -67,7 +67,7 @@ import {
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
 import { resolveToolProfile } from "./mcp-server/toolProfileRuntime.js";
-import { configuredHeadlessMarkdownPlans } from "./services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
 import {
@@ -1251,6 +1251,7 @@ async function filteredBackendTools(
       profile: toolProfile,
       availableNames: result.tools.map((tool) => tool.name),
       planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
+      publishingFamilies: configuredHeadlessMarkdownPublications(),
     }),
   );
   allowedToolNames = selected;

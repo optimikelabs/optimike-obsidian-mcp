@@ -157,7 +157,7 @@ export async function registerGovernedFrontmatterTools(
         runtime.plan(params),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (!noteRuntime.planningOnly || noteRuntime.publishes("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_apply",
       {

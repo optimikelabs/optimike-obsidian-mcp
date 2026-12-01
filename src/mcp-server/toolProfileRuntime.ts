@@ -32,6 +32,7 @@ export function installToolProfileRegistrationGate(
   server: McpServer,
   profile: ToolProfileId = resolveToolProfile(),
   planningOnlyFamilies: readonly string[] = [],
+  publishingFamilies: readonly string[] = [],
 ): void {
   if (profile === "full") return;
 
@@ -47,6 +48,7 @@ export function installToolProfileRegistrationGate(
         profile,
         availableNames: [...handles.keys()],
         planningOnlyFamilies,
+        publishingFamilies,
       }),
     );
 
