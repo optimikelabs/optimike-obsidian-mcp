@@ -44,7 +44,7 @@ export async function registerBasesQueryTool(
         TOOL_NAME,
         {
           description: headlessBaseSelection
-            ? "Read a supported Base view from disk with warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
+            ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
             : TOOL_DESCRIPTION,
           inputSchema: {
             "~standard": { ...advertisedSchema, validate: dispatchSchema.validate },

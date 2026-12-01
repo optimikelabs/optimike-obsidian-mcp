@@ -13,7 +13,11 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
 `OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
 partagé activé pour que `bases_query` sélectionne directement sur disque.
-Le Base et son inventaire sont relus dans le coffre. Donner le chemin relatif exact du
+Le fichier Base et son inventaire sont relus dans le coffre. La sélection suit
+le gestionnaire natif `base:query` utilisé par le Bridge Bases en mode live.
+Seuls les fichiers Markdown, y compris les extensions `.MD` en majuscules,
+peuvent figurer dans les résultats. L’interface Bases peut aussi afficher des
+pièces jointes. Donner le chemin relatif exact du
 fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
@@ -31,7 +35,8 @@ vue et les identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de
-chemin et les expressions simples entre barres obliques. Un réglage illisible,
+chemin et les expressions simples entre barres obliques. Un réglage illisible
+(y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
 peut encore entrer dans la sélection. Un changement détecté pendant la lecture

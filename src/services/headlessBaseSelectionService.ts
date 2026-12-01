@@ -48,6 +48,7 @@ function propertyKey(reference: string): string | undefined {
 }
 
 function readProvenNoteProperties(content: string): Record<string, unknown> {
+  if (content.startsWith("\uFEFF\uFEFF")) return requiresDesktop("note_frontmatter");
   const { frontmatter, body } = readMarkdownFrontmatter(content);
   if (!/^\uFEFF?---(?:\s|$)/u.test(content)) return {};
   // The typed parser intentionally returns an empty object on invalid YAML.
@@ -58,6 +59,8 @@ function readProvenNoteProperties(content: string): Record<string, unknown> {
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     properties++;
+    // YAML null keys become an empty key in Obsidian, but "null" in js-yaml.
+    if (/^(?:null|Null|NULL):/u.test(line)) return requiresDesktop("note_frontmatter");
     if (safePropertyLine.test(line)) continue;
     if (!listKey.test(line) || !listItem.test(lines[index + 1] ?? "")) return requiresDesktop("note_frontmatter");
     while (listItem.test(lines[index + 1] ?? "")) index++;
@@ -168,7 +171,10 @@ export class HeadlessBaseSelectionService {
       return requiresDesktop("request_sort_or_formula");
     }
 
-    const matched = [...entries.values()].filter(entry => selection.matches(entry.diskPath) && !isIgnored(entry.identity));
+    // The live Bridge calls base:query, whose row universe is getMarkdownFiles().
+    const matched = [...entries.values()].filter(entry =>
+      path.posix.extname(entry.identity).toLowerCase() === ".md" &&
+      selection.matches(entry.diskPath) && !isIgnored(entry.identity));
     if (matched.some(entry => entry.colliding)) return collision();
     const needsFrontmatter = [...keys.values()].some(key => key !== undefined);
     const fileOnlyFilter = [...filterRefs].every(ref => fileProperties.has(ref));
@@ -183,13 +189,11 @@ export class HeadlessBaseSelectionService {
         ["file.path", file.path], ["file.name", file.name],
         ["file.ext", extension.slice(1).toLowerCase()], ["file.folder", entry.identity.slice(0, Math.max(0, lastSlash))],
       ]);
-      // An attachment has no note properties. A file-only request can
-      // disqualify it before enforcing the MCP path policy.
+      // A file-only request can disqualify a note before checking the MCP path policy.
       if (fileOnlyFilter && !filter.matches({ read: ref => fileValues.get(ref) })) continue;
       if (entry.excluded) return requiresDesktop("excluded_entries");
       let frontmatter: Record<string, unknown> = {};
       if (needsFrontmatter) {
-        if (extension.toLowerCase() !== ".md") return requiresDesktop("note_property_on_attachment");
         if (observed.size >= MAX_PROPERTY_NOTES) return requiresDesktop("property_scan_limit");
         const note = await reader.readNote(entry.diskPath);
         if (note.path !== "/" + entry.diskPath) return requiresDesktop("note_identity");

@@ -11,7 +11,9 @@ This profile is for a dedicated server or copied Sync vault. It keeps the stable
 Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
 and a configured vault with the shared cache enabled to use strict disk
 selection for `bases_query`. It reads the Base and inventory directly from
-the vault.
+the vault. The row set follows the native `base:query` handler used by the live
+Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
+The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
@@ -29,7 +31,8 @@ formula evaluation, stored view limits and ambiguous identities require Desktop.
 
 The selector checks Obsidian's Excluded files setting in
 `.obsidian/app.json` before and after the query. It applies path prefixes and
-simple slash-delimited expressions. Unreadable settings, unsupported
+simple slash-delimited expressions. Unreadable settings (including an `app.json`
+with a UTF-8 BOM), unsupported
 expressions and detected alternate config directories require Desktop.
 MCP path exclusions cause a refusal if a candidate can still be selected.
 A change detected during the read is transient. Retry the query after the

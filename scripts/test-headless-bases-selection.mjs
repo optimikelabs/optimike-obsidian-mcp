@@ -1,4 +1,4 @@
-import "./test-support/isolated-state.mjs";
+import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, mkdir, mkdtemp, writeFile, rename, rm, realpath, symlink } from "node:fs/promises";
@@ -7,13 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
-import { runReplay } from "./native-oracle/replay.mjs";
+import { compare, loadReplaySelector } from "./native-oracle/replay.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
 process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
@@ -38,19 +38,16 @@ async function vault(t, files) {
   return root;
 }
 
-test("the historical oracle replay remains usable with the strict compiler installed", async t => {
-  const scratch = await vault(t, {});
-  const previous = process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
-  process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = "true";
-  try {
-    const { report } = await runReplay({
-      dist: "dist", capture: "scripts/native-oracle/fixtures/obsidian-1.15.1.json", scratch,
-    });
-    assert.ok(report.unavailable.some(item => item.surface === "base-row-selector" && !item.scope));
-  } finally {
-    if (previous === undefined) delete process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
-    else process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = previous;
-  }
+test("historical oracle replay reports an absent legacy selector with the strict compiler installed", async () => {
+  const native = await fixture("obsidian-1.15.1");
+  const select = await loadReplaySelector("dist");
+  // Exercise the real discovery and reporting without starting a link-index worker.
+  const report = compare(native, {
+    inventory: Object.keys(native.notes), notes: {}, queries: native.bases.map(() => ({})),
+    hasSelector: Boolean(select),
+  });
+  assert.ok(report.unavailable.some(item =>
+    item.surface === "base-row-selector" && item.reason === "row-selector-absent" && !item.scope));
 });
 
 function projection(row, properties, observation) {
@@ -71,7 +68,7 @@ function projection(row, properties, observation) {
   };
 }
 
-test("native Bases captures agree with every accepted disk selection", async t => {
+test("accepted disk selections agree with the Markdown rows in historical Bases view captures", async t => {
   const captures = [
     [defaultCorpus, await fixture("obsidian-1.15.1")],
     [pathSpacesProbe, await fixture("path-spaces-1.15.1")],
@@ -112,9 +109,10 @@ test("native Bases captures agree with every accepted disk selection", async t =
         sort: [{ prop: "note.score", dir: "desc" }], limit: 1, page: 2,
       }) };
       const eligibleSort = sortable && entry.path.endsWith("/sort-numeric.base");
-      const expectedOrder = eligibleSort ? ["Data/Target.md", "Data/Alpha.md", "Data/Beta.md"] : entry.paths;
+      const markdownRows = entry.paths.filter(row => Object.hasOwn(observation.notes, row));
+      const expectedOrder = eligibleSort ? ["Data/Target.md", "Data/Alpha.md", "Data/Beta.md"] : markdownRows;
       if (eligibleSort) {
-        assert.deepEqual([...expectedOrder].sort(), entry.paths, name);
+        assert.deepEqual([...expectedOrder].sort(), markdownRows, name);
         assert.deepEqual(expectedOrder.map(row => observation.notes[row].frontmatter.score), [30, 10, 2]);
       }
       let result;
@@ -130,7 +128,7 @@ test("native Bases captures agree with every accepted disk selection", async t =
       assert.ok(compiled, "an unsupported Base was accepted: " + name);
       assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
       if (sortable) assert.ok(eligibleSort, "an unresolved sort tie was accepted: " + name);
-      if (!sortable) assert.ok(entry.paths.length <= 1, "an unproven native order was accepted: " + name);
+      if (!sortable) assert.ok(markdownRows.length <= 1, "an unproven native order was accepted: " + name);
       const expectedRows = eligibleSort ? expectedOrder.slice(1, 2) : expectedOrder;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
       assert.deepEqual(warnings, [], name);
@@ -141,7 +139,7 @@ test("native Bases captures agree with every accepted disk selection", async t =
       }, name);
       assert.deepEqual(resultCore, {
         source: "filesystem-selection", freshness: "local-disk", upstreamSync: "unknown",
-        evaluate: true, total: entry.paths.length, page: eligibleSort ? 2 : 1,
+        evaluate: true, total: markdownRows.length, page: eligibleSort ? 2 : 1,
         rows: expectedRows.map(row => projection(row, compiled.properties, observation)),
       }, name);
       identical++;
@@ -251,6 +249,82 @@ test("native exclusions and supported selection options match the captured rows"
   }
 });
 
+test("filesystem row scope matches the native base:query handler", async t => {
+  const capture = await fixture("bases-query-markdown-1.15.1");
+  const root = await vault(t, capture.files);
+  const service = new HeadlessBaseSelectionService(root);
+  for (const { path: base, view, request, expected } of capture.probes) {
+    const { evaluate, total, page, rows, warnings } =
+      await service.queryBase(base, { view, ...request });
+    assert.deepEqual({ evaluate, total, page, rows, warnings }, expected, base);
+  }
+});
+
+test("settings exclusions match normalized paths and ambiguous configuration is refused", async t => {
+  const root = await vault(t, {
+    "Rows.base": 'filters: \'file.inFolder("Data")\'\nproperties:\n  note.score: {}\nviews:\n  - type: table\n    name: Rows\n',
+    "Data/Prefix/a.md": "---\nscore: 1\n---\n",
+    "Data/Regex.md": "---\nscore: 2\n---\n",
+    "Data/trimmed.md": "---\nscore: 3\n---\n",
+    "Data/cafe\u0301.md": "---\nscore: 4\n---\n",
+    "Data/with\u00a0space.md": "---\nscore: 5\n---\n",
+    "Data/keep.md": "---\nscore: 6\n---\n",
+    ".obsidian/app.json": JSON.stringify({ userIgnoreFilters: [
+      "data/prefix/", "/^data/regex\\.md$/", "  Data/trimmed.md  ", "Data/caf\u00e9.md", "Data/with space.md",
+    ] }),
+  });
+  const service = new HeadlessBaseSelectionService(root);
+  const request = { sort: [{ prop: "note.score", dir: "asc" }] };
+  const expected = [{ file: { path: "Data/keep.md", name: "keep" }, props: { "note.score": 6 } }];
+  assert.deepEqual((await service.queryBase("Rows.base", request)).rows, expected);
+
+  const alternate = path.join(root, ".alternate");
+  await mkdir(alternate);
+  await writeFile(path.join(alternate, "app.json"), "{}");
+  await assert.rejects(service.queryBase("Rows.base", request), error =>
+    requiresDesktop(error) && error.details.feature === "obsidian_config_directory");
+  await rm(path.join(alternate, "app.json"));
+
+  const settings = path.join(root, ".obsidian", "app.json");
+  await writeFile(settings, "\uFEFF" + await readFile(settings, "utf8"));
+  await assert.rejects(service.queryBase("Rows.base", request), error =>
+    requiresDesktop(error) && error.details.feature === "obsidian_excluded_files");
+});
+
+test("frontmatter key coercion and double BOMs cannot silently change selection", async t => {
+  const root = await vault(t, {
+    "Rows.base": 'filters: \'file.path == "A.md"\'\nproperties:\n  note.null: {}\n  note.true: {}\n  note.v: {}\nviews:\n  - type: table\n    name: Rows\n',
+    "A.md": "\uFEFF---\nTrue: yes\nv: 1\n---\n",
+  });
+  const service = new HeadlessBaseSelectionService(root);
+  const read = request => service.queryBase("Rows.base", request);
+  assert.deepEqual(JSON.parse(JSON.stringify((await read({})).rows)), [
+    { file: { path: "A.md", name: "A" }, props: { "note.true": "yes", "note.v": 1 } },
+  ]);
+  assert.equal((await read({ filter: { "note.true": "yes" } })).total, 1);
+
+  const note = path.join(root, "A.md");
+  for (const [header, request] of [
+    ["null: abc", { filter: { "note.null": "abc" } }],
+    ["Null: abc", {}],
+    ["NULL:\n  - abc", { sort: [{ prop: "note.null", dir: "desc" }] }],
+    ["~: abc", {}],
+    ["007: abc", {}],
+    ["0x10: abc", {}],
+    ["other: 0b101", {}],
+    ["true: abc\nTrue: xyz", {}],
+    [": abc", {}],
+    ['"": abc', {}],
+  ]) {
+    await writeFile(note, "---\n" + header + "\nv: 1\n---\n");
+    await assert.rejects(read(request), error =>
+      requiresDesktop(error) && error.details.feature === "note_frontmatter", header);
+  }
+  await writeFile(note, "\uFEFF\uFEFF---\nv: 1\n---\n");
+  await assert.rejects(read({ filter: { "note.v": 1 } }), error =>
+    requiresDesktop(error) && error.details.feature === "note_frontmatter");
+});
+
 for (const [feature, target, content] of [
   ["note_changed", "A.md", "---\nscore: 3\n---\n"],
   ["inventory_changed", "New.md", "# added"],
@@ -309,9 +383,11 @@ test("the five runtime modes and every tool profile preserve the default Bases d
   });
   await new Promise(resolve => fakeDesktop.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => fakeDesktop.close(resolve)));
-  const { OBSIDIAN_HEADLESS_BASES_SELECTION: _flag, ...env } = process.env;
+  const env = { ...getDefaultEnvironment(), ...isolatedStateEnv() };
   const args = { base_id: "Rows.base", evaluate: false };
   async function run(mode, profile, enabled, verify) {
+    // The next process can start before the preceding child fully exits on Windows.
+    const database = path.join(root, ".scratch", [mode, profile, enabled].join("-") + ".sqlite");
     const client = new Client({ name: "bases-dispatch-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -321,8 +397,9 @@ test("the five runtime modes and every tool profile preserve the default Bases d
           OBSIDIAN_RUNTIME_MODE: mode,
           OBSIDIAN_VAULT: root,
           OBSIDIAN_CACHE_SOURCE: "filesystem",
-          OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(root, ".scratch", "cache.sqlite"),
+          OBSIDIAN_SHARED_CACHE_DB_PATH: database,
           OBSIDIAN_ENABLE_CACHE: "true",
+          OBSIDIAN_CACHE_EVENTS_ENABLED: "false",
           OBSIDIAN_API_KEY: "synthetic-loopback-key",
           OBSIDIAN_BASE_URL: "http://127.0.0.1:" + fakeDesktop.address().port,
           MCP_TRANSPORT_TYPE: "stdio",
@@ -335,6 +412,8 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         },
       }));
       await verify(client, (await client.listTools()).tools.some(tool => tool.name === "bases_query"));
+    } catch (error) {
+      throw new Error([mode, profile, enabled].join(" / "), { cause: error });
     } finally {
       await client.close();
     }

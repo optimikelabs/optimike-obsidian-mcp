@@ -65,7 +65,8 @@ export async function readBaseExclusionSettings(root: string): Promise<string | 
 
 export function compileBaseExclusions(settings: string | undefined): (file: string) => boolean {
   try {
-    const parsed: unknown = settings === undefined ? {} : JSON.parse(settings.replace(/^\uFEFF/u, ""));
+    // Desktop does not load app.json with a BOM. Refuse invalid JSON instead of repairing it.
+    const parsed: unknown = settings === undefined ? {} : JSON.parse(settings);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return requiresDesktop("obsidian_excluded_files");
     }
