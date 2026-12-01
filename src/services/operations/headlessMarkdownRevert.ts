@@ -7,6 +7,9 @@ import type { ObsidianNoteReplaceJournal, ObsidianNoteReplacePlan } from "./obsi
 
 export const HEADLESS_REVERT_PREFIX = "obsidian-operation-revert:v1:";
 const KIND = "obsidian.operation.revert";
+const OPERATIONS = {
+  plan: "obsidian_operation_revert_plan", apply: "obsidian_operation_revert_apply", recover: "obsidian_operation_revert_recover",
+} as const;
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u;
 
 function refuse(reasonCode: string, message: string): never {
@@ -40,7 +43,7 @@ export class HeadlessMarkdownRevert {
   private authorize(action: "plan" | "apply" | "recover", row: Pick<ObsidianNoteReplacePlan, "path" | "nextContent">, removal: boolean) {
     // Like a guarded delete with an expected hash: a removal is admitted only
     // for this server's own verified creation, still holding its exact bytes.
-    assertWriteAllowed({ operation: `obsidian_operation_revert_${action}`, action, target: row.path, targetType: "filePath",
+    assertWriteAllowed({ operation: OPERATIONS[action], action, target: row.path, targetType: "filePath",
       destructive: removal, allowInGuarded: removal, contentLength: row.nextContent.length });
   }
 
