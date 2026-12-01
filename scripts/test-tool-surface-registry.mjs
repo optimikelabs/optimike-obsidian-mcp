@@ -50,8 +50,10 @@ for (const entry of TOOL_SURFACE_REGISTRY) {
     TOOL_GROUP_IDS.includes(entry.group),
     `unknown group for ${entry.name}`,
   );
+  // The headless revert family has no mode of its own: only its explicit
+  // opt-in adds it, through the headless planning and publishing lists.
   assert.ok(
-    entry.registrationModes.length > 0,
+    entry.registrationModes.length > 0 || entry.family === "operation-revert",
     `${entry.name} must be registered in at least one mode`,
   );
   if (entry.aliasOf) {
@@ -104,8 +106,8 @@ for (const entry of TOOL_SURFACE_REGISTRY) {
 }
 assert.equal(
   governedFamilies.size,
-  13,
-  "exactly thirteen governed lifecycle families are expected",
+  14,
+  "exactly fourteen governed lifecycle families are expected",
 );
 
 for (const [family, entries] of governedFamilies) {
