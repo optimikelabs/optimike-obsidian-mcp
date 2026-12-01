@@ -1,5 +1,5 @@
 import path from "node:path/posix";
-import { parentPort, Worker } from "node:worker_threads";
+import { parentPort, Worker, type MessagePort } from "node:worker_threads";
 import type {
   GlobalSearchResult, ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
@@ -27,7 +27,13 @@ const CACHE_MAX_AGE_MS = 60_000;
 const CACHE_RACY_WINDOW_NS = 2_000_000_000n;
 const REGEX_BATCH_CHARS = 4 * 1024 * 1024;
 
+type HybridModule = typeof import("./headlessHybridSearch.js");
+type HybridAttempt = { module: HybridModule; preparation: ReturnType<HybridModule["beginHybridSearch"]> };
+
 export type SearchJob = {
+  hybrid?: boolean;
+  semanticPort?: MessagePort;
+  semanticFallback?: import("./headlessHybridSearch.js").Fallback;
   vault: string;
   scope: string;
   params: ObsidianGlobalSearchInput;
@@ -304,7 +310,7 @@ async function regexMatches(work: ExactSearchWork, checkStop: CheckStop): Promis
 }
 
 async function search(
-  job: SearchJob, useCachedVersions = true, readInRequest = new WeakSet<CachedNote>(),
+  job: SearchJob, hybrid?: HybridAttempt, useCachedVersions = true, readInRequest = new WeakSet<CachedNote>(),
 ): Promise<SearchSuccess> {
   const { vault, scope, params, dates, excludePatterns, plan, scanStartedAt } = job;
   const checkStop = () => {
@@ -339,45 +345,53 @@ async function search(
     matches = params.useRegex ? await regexMatches(work, checkStop) : exactMatches(work, checkStop);
   }
   const exactDetails = new Map(matches.map((hit, id) => [documents[id]!.document.path, hit.spans]));
-  const hits = terms
+  const lexicalHits = terms
     ? rankLexical(documents.map(note => note.document), indexes, terms, checkStop)
     : documents.map(({ document }, id) => ({ document, matchCount: matches[id]!.matchCount, score: undefined }))
       .filter(hit => hit.matchCount)
       .sort((a, b) => b.document.mtime - a.document.mtime || comparePaths(a.document.path, b.document.path));
   const start = (params.page - 1) * params.pageSize;
-  let snippetChars = 0;
-  const results = hits.map(({ document, matchCount, score }, id): GlobalSearchResult => {
-    checkStop();
-    const inPage = id >= start && id - start < params.pageSize;
-    const snippets = !detailed || !inPage ? [] : terms
-      ? lexicalSnippets(document.content, terms, params.maxMatchesPerFile, params.contextLength)
-      : exactDetails.get(document.path)!.map(({ index, length }) => {
-        const left = Math.max(0, index - params.contextLength);
-        const right = Math.min(document.content.length, index + length + params.contextLength);
-        if (length + right - left > MAX_SNIPPET_CHARS) throw budgetExceeded();
-        return {
-          context: document.content.slice(left, right),
-          matchText: document.content.slice(index, index + length),
-          position: index - left,
-        };
-      });
-    for (const snippet of snippets) {
-      snippetChars += snippet.context.length + snippet.matchText.length;
-      if (snippetChars > MAX_SNIPPET_CHARS) throw budgetExceeded();
-    }
-    return {
-      path: document.path,
-      ...(document.path !== document.diskPath && { diskPath: document.diskPath }),
-      filename: path.basename(document.path),
-      matches: snippets,
-      matchCount,
-      returnedMatchCount: snippets.length,
-      modifiedTime: inPage ? formatVaultTimestamp(document.mtime) : "",
-      createdTime: inPage ? formatVaultTimestamp(document.ctime) : "",
-      numericMtime: document.mtime,
-      ...(score !== undefined && { score }),
-    };
-  });
+  const prepared = await hybrid?.preparation.finish();
+  const attempt = prepared && "generation" in prepared ? {
+    generation: prepared.generation,
+    fusion: hybrid!.module.fuseHybrid(documents.map(note => note.document), lexicalHits, prepared, checkStop),
+  } : undefined;
+  function renderHits(hits: readonly { document: Document; matchCount: number; score: number | undefined }[]) {
+    let snippetChars = 0;
+    return hits.map(({ document, matchCount, score }, id): GlobalSearchResult => {
+      checkStop();
+      const inPage = id >= start && id - start < params.pageSize;
+      const snippets = !detailed || !inPage ? [] : terms
+        ? lexicalSnippets(document.content, terms, params.maxMatchesPerFile, params.contextLength)
+        : exactDetails.get(document.path)!.map(({ index, length }) => {
+          const left = Math.max(0, index - params.contextLength);
+          const right = Math.min(document.content.length, index + length + params.contextLength);
+          if (length + right - left > MAX_SNIPPET_CHARS) throw budgetExceeded();
+          return {
+            context: document.content.slice(left, right),
+            matchText: document.content.slice(index, index + length),
+            position: index - left,
+          };
+        });
+      for (const snippet of snippets) {
+        snippetChars += snippet.context.length + snippet.matchText.length;
+        if (snippetChars > MAX_SNIPPET_CHARS) throw budgetExceeded();
+      }
+      return {
+        path: document.path,
+        ...(document.path !== document.diskPath && { diskPath: document.diskPath }),
+        filename: path.basename(document.path),
+        matches: snippets,
+        matchCount,
+        returnedMatchCount: snippets.length,
+        modifiedTime: inPage ? formatVaultTimestamp(document.mtime) : "",
+        createdTime: inPage ? formatVaultTimestamp(document.ctime) : "",
+        numericMtime: document.mtime,
+        ...(score !== undefined && { score }),
+      };
+    });
+  }
+  let results = renderHits(attempt?.fusion.hits ?? lexicalHits);
   // Check all candidates, including date-filtered files, and check directories
   // last so that additions, removals and ambiguous renames invalidate the result.
   try {
@@ -405,13 +419,21 @@ async function search(
     if (currentScope.entry !== directories[0]!.entry || currentScope.root !== directories[0]!.root) throw snapshotChanged();
   } catch {
     checkStop();
-    if (usedCachedVersions) return search(job, false, readInRequest);
+    if (usedCachedVersions) return search(job, hybrid, false, readInRequest);
     throw snapshotChanged();
   }
+  let hybridSearch = prepared && "mode" in prepared ? prepared : attempt?.fusion.provenance;
+  if (attempt && !await hybrid!.module.hybridGenerationStillCurrent(attempt.generation)) {
+    hybridSearch = { mode: "lexical", semanticStatus: "stale",
+      reason: "The external semantic generation changed during this search." };
+    results = renderHits(lexicalHits);
+  }
+  checkStop();
   const totalMatches = results.reduce((sum, result) => sum + result.matchCount, 0);
   return {
     response: projectSearchResponse(params, results, totalMatches, "Searched the local filesystem. ", {
       scanStartedAt, ...(terms && { mode: "ranked" }),
+      ...(hybridSearch && { hybridSearch }),
     }),
     cachedRead,
   };
@@ -419,11 +441,18 @@ async function search(
 
 parentPort!.on("message", async (job: SearchJob) => {
   let reply: SearchReply;
+  let hybrid: HybridAttempt | undefined;
   try {
-    reply = await search(job);
+    if (job.hybrid) {
+      const module = await import("./headlessHybridSearch.js");
+      hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort, job.semanticFallback) };
+    }
+    reply = await search(job, hybrid);
   } catch (error) {
     const failure = error instanceof McpError ? error : snapshotError(error);
     reply = { error: { code: failure.code, message: failure.message, details: failure.details } };
+  } finally {
+    hybrid?.preparation.close();
   }
   parentPort!.postMessage(reply);
 });

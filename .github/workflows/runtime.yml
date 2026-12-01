@@ -97,7 +97,7 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
-        run: node --test scripts/test-headless-lexical-search.mjs
+        run: node --test scripts/test-headless-lexical-search.mjs scripts/test-headless-hybrid-search.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-admission.mjs
       - if: env.RUN_SUITE == 'true'

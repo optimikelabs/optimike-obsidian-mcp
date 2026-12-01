@@ -39,9 +39,15 @@ export type ExternalSemanticGeneration = {
   id: string;
   directory: string;
   cacheKey: string;
-  sourceFileCount: number;
+  sourceFiles: string[];
+  metadataBytes: bigint;
+  manifestDigest: string;
+  manifestVersion: string;
   manifest: z.infer<typeof manifestSchema>;
 };
+
+export type SemanticGenerationObservation = Pick<ExternalSemanticGeneration,
+  "id" | "directory" | "cacheKey" | "manifest" | "manifestDigest" | "manifestVersion">;
 
 const admissionPolicy = z.object({
   maxAgeSeconds: z.coerce.number().int().positive().safe(),
@@ -78,7 +84,9 @@ function canonicalProvider(provider: string): string {
   return provider === "xenova" ? "transformers" : provider;
 }
 
-export async function resolveExternalSemanticGeneration(): Promise<ExternalSemanticGeneration | undefined> {
+export async function resolveExternalSemanticGeneration(
+  previous?: SemanticGenerationObservation,
+): Promise<ExternalSemanticGeneration | undefined> {
   const pointerPath = process.env.SMART_ENV_GENERATION_POINTER;
   if (pointerPath === undefined) return undefined;
   if (!path.isAbsolute(pointerPath)) throw new Error("Expected an absolute semantic generation pointer path");
@@ -106,9 +114,19 @@ export async function resolveExternalSemanticGeneration(): Promise<ExternalSeman
       throw new Error("Semantic generation files must be regular files on the pointer volume");
     return stat;
   };
-  await requiredFile("generation.json");
-  const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
-  const manifest = manifestSchema.parse(JSON.parse(manifestText));
+  const manifestStat = await requiredFile("generation.json");
+  if (manifestStat.size > 48n * 1024n * 1024n) throw new Error("Semantic generation manifest is too large");
+  const manifestVersion = [manifestStat.dev, manifestStat.ino, manifestStat.size,
+    manifestStat.mtimeNs, manifestStat.ctimeNs].join(":");
+  let manifest: ExternalSemanticGeneration["manifest"];
+  let manifestDigest: string;
+  if (previous?.directory === directory && previous.manifestVersion === manifestVersion) {
+    ({ manifest, manifestDigest } = previous);
+  } else {
+    const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
+    manifest = manifestSchema.parse(JSON.parse(manifestText));
+    manifestDigest = createHash("sha256").update(manifestText).digest("hex");
+  }
   await validateAdmission(manifest);
   const { model, fingerprint, vectors } = manifest;
   if (manifest.generation !== id ||
@@ -126,11 +144,12 @@ export async function resolveExternalSemanticGeneration(): Promise<ExternalSeman
   const shards = (await fs.readdir(path.join(directory, "smart_sources")))
     .filter((name) => /^smart_sources(?:_\d+)?\.ajson$/iu.test(name))
     .sort();
-  if (!shards.length) throw new Error("Semantic generation has no source records");
+  if (!shards.length || shards.length > 256) throw new Error("Unsupported number of semantic generation source files");
+  const sourceFiles = shards.map(name => `smart_sources/${name}`);
   const files = [
     "smart_env.json",
     "embedding_models/embedding_models.ajson",
-    ...shards.map((name) => `smart_sources/${name}`),
+    ...sourceFiles,
     `smart_sources/${fingerprint}`,
     `smart_blocks/${fingerprint}`,
   ];
@@ -144,20 +163,35 @@ export async function resolveExternalSemanticGeneration(): Promise<ExternalSeman
       "external-smart-env-v3-v1",
       directory,
       id,
-      manifestText,
+      manifestDigest,
+      manifestVersion,
       files,
       stats.map(({ dev, ino, size, mtimeNs, ctimeNs }) => [dev, ino, size, mtimeNs, ctimeNs].map(String)),
     ]))
     .digest("hex");
-  return { id, directory, cacheKey, sourceFileCount: files.length, manifest };
+  const metadataBytes = stats.slice(0, -2).reduce((sum, file) => sum + file.size, manifestStat.size);
+  return { id, directory, cacheKey, sourceFiles, metadataBytes, manifestDigest, manifestVersion, manifest };
 }
 
 export async function readExternalSemanticGeneration(generation: ExternalSemanticGeneration) {
   const { directory, manifest: { model, fingerprint, vectors } } = generation;
-  const checkChecksum = async (file: string, expected: string) => {
+  const manifestText = await fs.readFile(path.join(directory, "generation.json"), "utf8");
+  if (createHash("sha256").update(manifestText).digest("hex") !== generation.manifestDigest)
+    throw new Error("Semantic generation manifest changed");
+  const metadataSchema = z.object({
+    sources: z.record(z.object({
+      sha256: vectorFile.shape.sha256,
+      note: z.object({ provenance: z.string().optional() }),
+      blocks: z.record(z.object({ provenance: z.string().optional() })),
+    })).optional(),
+    artifacts: z.record(z.object({ sha256: vectorFile.shape.sha256 })).optional(),
+  });
+  const { sources, artifacts } = metadataSchema.parse(JSON.parse(manifestText));
+  const sourceProofs = sources ? new Map(Object.entries(sources)) : undefined;
+  const checkChecksum = async (file: string, expected: string, kind: "vector" | "source" = "vector") => {
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(file)) hash.update(chunk);
-    if (hash.digest("hex") !== expected) throw new Error("Invalid semantic generation vector checksum");
+    if (hash.digest("hex") !== expected) throw new Error(`Invalid semantic generation ${kind} checksum`);
   };
   await Promise.all([
     checkChecksum(path.join(directory, "smart_sources", fingerprint), vectors.notes.sha256),
@@ -165,6 +199,7 @@ export async function readExternalSemanticGeneration(generation: ExternalSemanti
   ]);
   const index = await readSmartEnvV3(directory, {
     blocks: true,
+    compactNotes: true,
     expected: {
       fingerprint,
       model,
@@ -174,5 +209,15 @@ export async function readExternalSemanticGeneration(generation: ExternalSemanti
   });
   if (index?.blocks?.model !== model.model_key || index.blocks.dimensions !== model.dimensions)
     throw new Error("Semantic generation registry does not match its manifest");
-  return index;
+  // Preserve structural refusals before checking the producer source seal.
+  const verifySources = sourceProofs ? generation.sourceFiles.map(file => {
+    const expected = artifacts?.[file]?.sha256;
+    if (!expected) throw new Error("Missing semantic generation source verification");
+    return { file, expected };
+  }) : [];
+  await Promise.all(verifySources.map(({ file, expected }) => checkChecksum(path.join(directory, file), expected, "source")));
+  if (sourceProofs && (index.notes.length !== sourceProofs.size ||
+      index.notes.some(note => !sourceProofs.has(note.notePath))))
+    throw new Error("Semantic generation source proofs do not match note vectors");
+  return { ...index, blocks: index.blocks, sourceProofs };
 }
