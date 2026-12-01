@@ -216,9 +216,19 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   return { fields, unsupportedScheduleFields };
 }
 
+const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const validId = /^[a-z0-9]{7}$/u;
 const tagToken = /#([\p{L}\p{N}\p{M}_/-]+)/gu;
-const protectedMarkdown = /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\[\[(?:\\[\s\S]|[^\]\\]|\](?!\]))*\]\]|!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^()\\]|\([^()]*\))*\)|<[a-z][a-z0-9+.-]{1,31}:[^<>\s\u0000-\u001f\u007f]*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/giu;
+const wikiBody = /(?:\\[\s\S]|[^\[\]\\]|\[(?!\[)|\](?!\]))*/u.source;
+const simpleLinkLabel = /\[(?:\\[\s\S]|[^\[\]\\])*\]/u.source;
+const simpleLinkTarget = /(?:<[^\s<>\x00-\x1f\x7f]*>|(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+)/u.source;
+const linkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))/u.source;
+const protectedMarkdown = new RegExp([
+  /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)/u.source,
+  "\\[\\[" + wikiBody + "\\]\\]",
+  "!?" + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + linkTitle + ")?\\s*)?\\)",
+  /<[a-z][a-z0-9+.-]{1,31}:[^<>\s\x00-\x1f\x7f]*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
+].join("|"), "giu");
 
 function stripTimePrefix(text: string): string {
   if (/^\d{1,2}:\d{2}\s+-\s+\d{1,2}:\d{2}(?:\s|$)/u.test(text)) return text;
@@ -254,6 +264,12 @@ function transformProse(text: string, transform: (part: string) => string) {
   return output + transform(text.slice(offset));
 }
 
+function hasAmbiguousLinks(text: string): boolean {
+  // A nested label or an unexpected destination may change which tags are visible.
+  // Leave these links to Desktop when the bounded Markdown decoder cannot classify them.
+  return /\[\[|\]\(/u.test(text.replace(protectedMarkdown, " "));
+}
+
 function taskDescription(parts: string[], tags: string[]) {
   // Extract tags from the original spans. After fields and tags are removed,
   // code spans or links may become contiguous again and retain their whitespace.
@@ -273,7 +289,7 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const tasks: StoredTask[] = [];
   let invalidFrontmatter = false;
   let unsupportedTaskSyntax = false;
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
+  const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
     try {
       const raw = object(parse(frontmatter[1], { maxAliasCount: 0 }));
@@ -286,9 +302,10 @@ export function parseOperonMarkdown(content: string, path: string, configuration
         const known = new Set([...managed, "tags", "cssclasses", "position",
           ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
+        const tagValues = typeof raw.tags === "string" ? raw.tags.split(/[;,]/u) : array(raw.tags);
+        const tags = tagValues.map(tag => String(tag).trim()).filter(Boolean);
         tasks.push({
-          id, line: null, fields, unsupportedScheduleFields,
-          tags: typeof raw.tags === "string" ? raw.tags.split(/[;,]/u).map(tag => tag.trim()).filter(Boolean) : Array.isArray(raw.tags) ? raw.tags.map(tag => String(tag).trim()).filter(Boolean) : [],
+          id, line: null, fields, unsupportedScheduleFields, tags,
           description: posix.basename(path).replace(/\.md$/iu, ""),
           properties: Object.keys(properties).length ? properties : undefined,
         });
@@ -319,6 +336,10 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     const { fields, unsupportedScheduleFields } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
+    if (hasAmbiguousLinks(parts.join(""))) {
+      unsupportedTaskSyntax = true;
+      continue;
+    }
     const tags: string[] = [];
     const description = taskDescription(parts, tags);
     for (const [key, value] of entries) {

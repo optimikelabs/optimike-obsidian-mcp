@@ -276,8 +276,8 @@ try {
           operon_get_configuration: { equal: 0, different: 0, unavailable: 0, known: 1 },
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_get_relationships: { equal: 2, different: 0, unavailable: 0 },
-          operon_query_saved_filter: { equal: 2, different: 0, unavailable: 4 },
-          operon_query_saved_filter_determinism: { equal: 2, different: 0, unavailable: 4 },
+          operon_query_saved_filter: { equal: 3, different: 0, unavailable: 3 },
+          operon_query_saved_filter_determinism: { equal: 3, different: 0, unavailable: 3 },
         });
         for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
           for (const [selector, ids] of [
@@ -424,6 +424,16 @@ try {
         }
         assert.equal(await readFile(appointmentFile, "utf8"), invalidAppointment);
         await rm(appointmentFile);
+        const ambiguousMarkdown = path.join(vault, "Ambiguous Markdown.md");
+        await writeFile(ambiguousMarkdown, "- [ ] [outer [inner #tag] label](target) {{operonId:: link001}}", "utf8");
+        try {
+          const inventory = await read("list_tasks", { forceRefresh: true });
+          assert.equal(inventory.partial, true);
+          const partialFilter = await read("query_saved_filter", { filterSetId: dueFilter.id }, true);
+          assert.equal(partialFilter.error?.details?.reasonCode, "operon_filesystem_cache_partial");
+        } finally {
+          await rm(ambiguousMarkdown);
+        }
         await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
         await writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8");
       });

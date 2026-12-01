@@ -15,6 +15,30 @@ const code = text => backtick + text + backtick;
 const id = "{{operonId:: task001}}";
 const task = text => "- [ ] " + text + " " + id;
 
+const linkAndFieldEdges = [
+  "[text  #tag](two words)",
+  "[[nested [[inside #tag]] after  #tag]]",
+  "[outer [inner #tag] after](test)",
+  "[link " + backtick + "] #code" + backtick + " tag #tag](target)",
+  "[ignored #tag](target((deep)))",
+  "[img #tag](target (some title))",
+  "[img #tag](<target> \"some #title\")",
+  "[img #tag](<target with spaces>)",
+  "<#hash@example.org>",
+  "ab://part#keep xx",
+  "abcd\\  #tag",
+  "[[wiki {{priority:: A}} #tag]]",
+  "[inline {{priority:: A}} #tag](target #tail)",
+  "{{note:: [[have }} here]]}}",
+  "{{note:: [[nested [[wiki }} text]] title]]}}",
+  "{{note:: a]]}}",
+  "{{priority::}} {{priority::B}}",
+  "{{operonId:: first}} {{operonId:: second}}",
+  backtick + "one #before " + backtick + backtick + "two #inner " + backtick + backtick + " end",
+  "{{invalid}} #outside",
+  "  {{status:: \tCN.Planned}} {{dateDue:: }}",
+];
+
 function* cases() {
   yield* [
     task("Voir https://example.org/page#fragment"),
@@ -26,6 +50,7 @@ function* cases() {
     "\ufeff---\noperonId: task001\n---\n",
     task("{{tags:: alpha, beta}}"),
   ];
+  yield* linkAndFieldEdges.map(task);
   const prose = ["Un  texte #projet/été #42", code("a  #code"), "https://example.org/a#frag", "<https://example.org/a#frag>",
     "[[Note#titre|un  alias]]", "[libellé  #tag](https://example.org/a#frag)", "%% #truc %%", "<!-- #truc -->", "\\#escape #tag",
     code("before {{priority:: A}} after #tag"), "https://example.org/a{{status:: CN.Planifié}}#frag", "a#b@example.org",
@@ -125,8 +150,8 @@ function localFilterIds(filter, instant) {
 
 export async function assertOracleReadFixtures() {
   const fixture = JSON.parse(await readFile(fixtureUrl, "utf8"));
-  for (const [i, { content, tasks }] of fixture.entries()) {
-    assert.deepEqual(project(content), { refused: false, tasks }, "Markdown oracle fixture " + (i + 1));
+  for (const [i, { content, tasks, refused = false }] of fixture.entries()) {
+    assert.deepEqual(project(content), { refused, tasks: refused ? [] : tasks }, "Markdown oracle fixture " + (i + 1));
   }
   const filters = JSON.parse(await readFile(filtersUrl, "utf8"));
   for (const { filter, instant, ids } of filters) {
@@ -151,7 +176,9 @@ async function compareOracle(oraclePath, option) {
       divergences++;
       if (divergences <= Number(process.env.OPERON_DIFF_SAMPLES ?? 12)) console.log(JSON.stringify({ content, expected, actual: actual.tasks }));
     }
-    if (!actual.refused && (total <= 8 || total % 113 === 0)) samples.push({ content, tasks: expected });
+    if (total <= 8 + linkAndFieldEdges.length || total % 113 === 0) {
+      samples.push({ content, tasks: expected, ...(actual.refused ? { refused: true } : {}) });
+    }
   }
   console.log(JSON.stringify({ total, exact: total - refused - divergences, refused, divergences }));
   assert.ok(total >= 5000);

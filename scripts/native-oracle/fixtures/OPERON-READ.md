@@ -20,7 +20,8 @@ calendar corpus uses frozen instants and tests the flat filter API response,
 including filters whose UI settings specify grouping. Markdown comparisons
 cover task presence, one-based line or file location, description, checkbox,
 tags, and the managed fields present in the generated inputs. Machine-specific
-file times are excluded.
+file times are excluded. Entries marked refused exercise Markdown that the
+reader flags as partial, including links with nested labels or destinations.
 
 The earlier operon-read-filters.json records the first independent review.
 The review harness generated task and filter results with the following
