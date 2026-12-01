@@ -59,8 +59,6 @@ export type MarkdownPublication = {
   sync: { file?: string; maximumAge: number; sealed: SealedSyncReceipt };
   /** Recovery opt-in: record the dispatch point and retained witnesses. */
   recovery?: boolean;
-  /** A retained witness whose bytes this publication restores. */
-  restoresWitness?: { operationId: string; name: string; sha256: string; identity: string };
 };
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }

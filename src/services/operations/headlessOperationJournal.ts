@@ -451,11 +451,6 @@ class HeadlessJournalTransaction {
       .run(id, witness.name, witness.sha256, witness.identity, witness.reason, now, now);
   }
 
-  clearWitness(id: string, name: string): void {
-    this.db.prepare("UPDATE headless_publication_witnesses SET state = 'cleared', updated_at = ? WHERE operation_id = ? AND name = ?")
-      .run(new Date().toISOString(), id, name);
-  }
-
   witnesses(id?: string): HeadlessPublicationWitness[] {
     return (id === undefined
       ? this.db.prepare("SELECT * FROM headless_publication_witnesses ORDER BY recorded_at, operation_id, name").all()

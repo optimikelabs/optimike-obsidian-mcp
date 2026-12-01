@@ -397,27 +397,9 @@ async function effect(
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
   await pauseAt("after_check");
-  const result = settle(journal, applying, "committed", "published", undefined, await releaseWitness(context, command));
+  const result = settle(journal, applying, "committed", "published");
   await pauseAt("after_receipt");
   return result;
-}
-
-/** A restoration of a retained witness removes it only if it is still the
- * exact entry that was recorded. Otherwise the record stays retained. */
-async function releaseWitness(context: FilesystemWriteWorkerContext, command: Publish): Promise<Journaled | undefined> {
-  const witness = command.restoresWitness;
-  if (!witness || !STAGE.test(witness.name)) return undefined;
-  const parent = path.posix.dirname(command.relativePath);
-  const directory = parent === "." ? context.root : await resolveUniqueVaultDiskPath(context.root, parent);
-  assertVaultBinding(context.root, context.binding);
-  const filename = path.join(directory, witness.name);
-  const observed = await inspect(filename, command.relativePath).catch(() => undefined);
-  if (observed) {
-    if (observed.identity !== witness.identity || observed.digest !== witness.sha256) return undefined;
-    await rm(filename);
-    await syncDirectory(directory);
-  }
-  return tx => tx.clearWitness(witness.operationId, witness.name);
 }
 
 /** The exclusive move took whatever entry held the name. Keep it only if it is
