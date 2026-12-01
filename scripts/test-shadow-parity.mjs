@@ -2,7 +2,8 @@ import { isolatedStateEnv } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -15,8 +16,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { envelope, fixture as httpRuntime, raw, token } from "./fixtures/mcp-2026/runtime.mjs";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
-import { compareShadow, responseShape } from "../dist/services/shadowParity/compare.js";
-import { appendShadowRecord, shadowReport } from "../dist/services/shadowParity/journal.js";
+import { compareShadow, parseToolResult, responseShape } from "../dist/services/shadowParity/compare.js";
+import { appendShadowRecord, setShadowPaused, shadowDirectory, shadowReport } from "../dist/services/shadowParity/journal.js";
 
 const native = typeof DatabaseSync.prototype.setAuthorizer === "function";
 const executable = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -64,6 +65,8 @@ async function bench(t) {
   await writeFile(path.join(vault, base), `filters: 'file.ext == "md"'\nproperties:\n  note.label: {}\nviews:\n  - type: table\n    name: Select\n    order: [note.label]\n`);
   const calls = [];
   let content = different;
+  let files = [note, base];
+  let linksAvailable = true;
   const rest = createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
     calls.push([req.method, url]);
@@ -73,7 +76,7 @@ async function bench(t) {
     };
     if (url === "/") return send({ service: "Obsidian Local REST API", authenticated: true,
       versions: { obsidian: "fixture", self: "fixture" } });
-    if (url === "/vault/") return send({ files: [note, base] });
+    if (url === "/vault/") return send({ files });
     if (url === "/vault/" + note || url === "/vault/Missing On Disk.md") {
       const stat = { size: Buffer.byteLength(content), mtime: 1, ctime: 1 };
       if (req.headers.accept === "text/markdown") {
@@ -84,7 +87,7 @@ async function bench(t) {
     }
     if (url === "/extensions/obsidian-atomic-write-bridge/notes/links") return send({
       ok: true, contractVersion: 1, path: note,
-      backend: { kind: "obsidian-metadata-cache" }, cache: { available: true },
+      backend: { kind: "obsidian-metadata-cache" }, cache: { available: linksAvailable },
       outgoing: [], unresolved: [], backlinks: [], coverage: { outgoing: covered, unresolved: covered, backlinks: covered },
     });
     if (url === `/bases/${base}/query`) return send({
@@ -137,6 +140,8 @@ async function bench(t) {
   let run = 0;
   return {
     root, vault, calls, cleanup, setContent(value) { content = value; },
+    setFiles(value) { files = value; },
+    setLinksAvailable(value) { linksAvailable = value; },
     environment(overrides = {}) {
       const state = path.join(root, "report-" + run);
       const observed = path.join(root, "trace-" + run++);
@@ -159,9 +164,11 @@ async function bench(t) {
 
 async function stdio(t, fixture, overrides = {}) {
   const scope = fixture.environment(overrides);
-  const child = spawn(process.execPath, [executable], { cwd: fixture.root, env: scope.env,
-    stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  const stdio = ["pipe", "pipe", "pipe"];
+  if (overrides.SHADOW_TEST_FAULT === "block") stdio.push("ipc");
+  const child = spawn(process.execPath, [executable], { cwd: fixture.root, env: scope.env, stdio, windowsHide: true });
   const exit = once(child, "exit");
+  const blocked = overrides.SHADOW_TEST_FAULT === "block" ? once(child, "message") : undefined;
   let error = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", chunk => { error = (error + chunk).slice(-2000); });
@@ -187,7 +194,7 @@ async function stdio(t, fixture, overrides = {}) {
   } });
   assert.ok(initialized.message.result, initialized.text);
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-  return { ...scope, close, exchange,
+  return { ...scope, blocked, close, exchange, stderr: () => error, expireReplay: () => child.send("expire shadow replay"),
     call: (params, id = 1) => exchange({ jsonrpc: "2.0", id, method: "tools/call", params }),
   };
 }
@@ -231,6 +238,64 @@ test("inert across the five profiles and five modes without both opt-ins", async
   }
 });
 
+test("activation without the SQLite authorizer leaves the public response unchanged", async t => {
+  const rest = await bench(t);
+  const off = await stdio(t, rest);
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", SHADOW_TEST_NO_AUTHORIZER: "1" });
+  assert.equal((await on.call(read)).text, (await off.call(read)).text);
+  assert.match(on.stderr(), /Shadow parity requires Node 24\.10 or later/u);
+  await noWork(on);
+});
+
+test("list inventories with unproven scope are inconclusive even when visible files match", { skip: !native }, async t => {
+  const rest = await bench(t);
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true" });
+  const result = await on.call(list);
+  assert.ok(result.text.includes(base));
+  rest.setFiles([note]);
+  const filtered = await on.call({ ...list, arguments: { ...list.arguments, fileExtensions: [".md"] } }, 2);
+  assert.ok(filtered.text.includes(note) && !filtered.text.includes(base));
+  const { records } = await journal(on.state, 2);
+  for (const record of records) {
+    assert.equal(record.reason, "scope");
+    assert.equal(record.comparable, false);
+    assert.deepEqual(record.categories, ["refusal"]);
+  }
+  await assert.rejects(stat(on.observed), { code: "ENOENT" });
+  const { tools, inconclusive } = await shadowReport(on.state);
+  assert.deepEqual(tools[list.name], { samples: 2, comparable: 0, agreements: 0,
+    inconclusive: 2, status: "never-comparable", agreementRate: null });
+  assert.equal(inconclusive.scope, 2);
+});
+
+test("an incomplete public read stays inconclusive through the real worker and report", { skip: !native }, async t => {
+  const rest = await bench(t);
+  rest.setLinksAvailable(false);
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true",
+    OBSIDIAN_CACHE_SOURCE: "filesystem" });
+  const { message } = await on.call(links);
+  assert.equal(message.result.isError, false);
+  assert.equal(JSON.parse(message.result.content[0].text).cache.available, false);
+  const { records: [record] } = await journal(on.state);
+  assert.equal(record.reason, "incomplete");
+  assert.equal(record.comparable, false);
+  assert.deepEqual(record.categories, ["refusal"]);
+  const report = await shadowReport(on.state);
+  assert.equal(report.tools[links.name].status, "never-comparable");
+  assert.equal(report.tools[links.name].agreements, 0);
+});
+
+test("the launched worker cannot read the root dotenv file or inherit REST settings", { skip: !native }, async t => {
+  const rest = await bench(t);
+  const dotenv = fileURLToPath(new URL("../.env", import.meta.url));
+  await writeFile(dotenv, "OBSIDIAN_API_KEY=synthetic-fixture-only\n", { flag: "wx" });
+  t.after(() => rm(dotenv));
+  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", SHADOW_TEST_FAULT: "permissions" });
+  await on.call(read);
+  const { records: [record] } = await journal(on.state);
+  assert.deepEqual(record.categories, ["agreement"], JSON.stringify(record));
+});
+
 test("same stdio wire bytes, real differences, missing reads and redaction", { skip: !native }, async t => {
   const rest = await bench(t);
   const original = await tree(rest.vault);
@@ -272,13 +337,13 @@ test("public parity covers properties, refreshes the link inventory and runs sea
   }));
   const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem" });
   let id = 0;
-  for (const params of [read, readKey, links, search, query, tasks, list]) {
+  for (const params of [read, readKey, links, search, query, tasks]) {
     const { message } = await on.call(params, ++id);
     assert.equal(message.result?.isError, false, JSON.stringify({ message, requests: rest.calls }));
     const { records } = await journal(on.state, id);
     assert.equal(records.at(-1).tool, params.name);
     assert.ok(records.at(-1).shapes, JSON.stringify(records.at(-1)));
-    if (params !== list) assert.ok(records.at(-1).categories.includes("agreement"), JSON.stringify(records.at(-1)));
+    assert.ok(records.at(-1).categories.includes("agreement"), JSON.stringify(records.at(-1)));
   }
   await on.call({ ...query, arguments: { ...query.arguments, sort: [{ prop: "file.name" }] } }, ++id);
   const refused = (await journal(on.state, id)).records.at(-1);
@@ -300,9 +365,15 @@ for (const [fault, reason] of [["block", "budget"], ["crash", "worker"]]) {
       MCP_SHADOW_COLD_BUDGET_MS: "1200" });
     const plain = await off.call(read);
     assert.equal((await on.call(read)).text, plain.text);
-    if (fault === "block") await assert.rejects(stat(path.join(on.state, "shadow.jsonl")), { code: "ENOENT" });
+    if (fault === "block") {
+      const [outcome] = await Promise.race([on.blocked, once(AbortSignal.timeout(30_000), "abort").then(() => [])]);
+      assert.equal(outcome, "worker blocked");
+      await assert.rejects(stat(path.join(on.state, "shadow.jsonl")), { code: "ENOENT" });
+      on.expireReplay();
+    }
     const { records } = await journal(on.state);
     assert.equal(records[0].reason, reason);
+    if (fault === "crash") assert.equal(await readFile(path.join(on.observed, "worker-exit"), "utf8"), "70");
     assert.equal((await shadowReport(on.state)).inconclusive[reason], 1);
     assert.equal(records[0].comparable, false);
     assert.deepEqual(records[0].categories, ["error"]);
@@ -328,6 +399,7 @@ test("a replica requires an available and current Sync receipt bound to that cop
     OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem" });
   await on.call(read);
   assert.equal((await journal(on.state)).records[0].reason, "sync");
+  await assert.rejects(stat(on.observed), { code: "ENOENT" });
   await writeReceipt("ok", "b".repeat(64));
   await on.call(read, 2);
   assert.equal((await journal(on.state, 2)).records[1].reason, "sync");
@@ -371,6 +443,7 @@ test("only complete public shapes are compared and the served order matters", ()
   assert.equal(responseShape(readKey.name, { success: true }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0 }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0, totalMatchesFound: 0, results: [] }), "lexical-search");
+  assert.equal(parseToolResult({ isError: true, content: [{ text: '{"content":"looks complete"}' }] }).error, true);
   const page = { total: 0, tasks: [], source: "operon-live", stale: false };
   assert.equal(responseShape(tasks.name, page), "operon-page");
   assert.equal(responseShape(tasks.name, { ...page, stale: true }), undefined);
@@ -378,6 +451,9 @@ test("only complete public shapes are compared and the served order matters", ()
   const results = [{ path: "A.md" }, { path: "B.md" }];
   const a = { totalFilesFound: 2, totalMatchesFound: 2, results };
   const b = { ...a, results: [...results].reverse() };
+  const rows = results.map(file => ({ file }));
+  assert.deepEqual(compareShadow(query.name, { total: 2, rows },
+    { total: 2, rows: [...rows].reverse() }, {}).categories, ["order"]);
   assert.deepEqual(compareShadow(search.name, a, b, {}).categories, ["order"]);
   assert.deepEqual(compareShadow(read.name, { content: "line\r\n" }, { content: "line\n" }, {}).categories, ["value"]);
   assert.deepEqual(compareShadow(search.name, a, { ...b, results: [{ path: "A.md" }, { path: "C.md" }] }, {}).categories,
@@ -399,6 +475,188 @@ test("the journal report never counts an incomplete sample as agreement", async 
     inconclusive: 2, status: "compared", agreementRate: 0.5 });
   assert.deepEqual(report.inconclusive, { budget: 1, "headless-error": 1 });
   assert.deepEqual(report.differences, { value: 1 });
+
+  // Old journals may already have counted a mixed inventory as an agreement.
+  await appendShadowRecord(state, { ...base, tool: list.name, categories: ["agreement"] });
+  const oldInventory = await shadowReport(state);
+  assert.equal(oldInventory.tools[list.name].agreementRate, null);
+  assert.equal(oldInventory.inconclusive.scope, 1);
+});
+
+test("shadow state is refused inside the vault before writing anything", async t => {
+  const vault = await temporary(t, "optimike-shadow-forbidden-");
+  t.after(replaceEnv("MCP_SHADOW_STATE_DIR", path.join(vault, "child", "state")));
+  await assert.rejects(shadowDirectory([vault], true), /outside the vault/u);
+  assert.deepEqual(await readdir(vault), []);
+});
+
+function replaceEnv(key, value) {
+  const previous = process.env[key];
+  process.env[key] = value;
+  return () => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  };
+}
+
+async function runnerFixture(t) {
+  const vault = await temporary(t, "optimike-shadow-clock-vault-");
+  const state = await temporary(t, "optimike-shadow-clock-state-");
+  t.after(replaceEnv("OBSIDIAN_RUNTIME_MODE", "headless-readonly"));
+  t.after(replaceEnv("OBSIDIAN_VAULT", vault));
+  t.after(replaceEnv("OBSIDIAN_SHARED_CACHE_DB_PATH", ":memory:"));
+  const { config } = await import("../dist/config/index.js");
+  const previous = { obsidianVaultPath: config.obsidianVaultPath, obsidianRuntimeMode: config.obsidianRuntimeMode,
+    upstreamSyncHeartbeatFile: config.upstreamSyncHeartbeatFile };
+  Object.assign(config, { obsidianVaultPath: vault, obsidianRuntimeMode: "live", upstreamSyncHeartbeatFile: undefined });
+  t.after(() => Object.assign(config, previous));
+  t.after(replaceEnv("MCP_SHADOW_STATE_DIR", state));
+  const { ShadowRunner } = await import("../dist/services/shadowParity/runner.js");
+  const job = { tool: read.name, args: read.arguments,
+    live: { content: [{ type: "text", text: JSON.stringify({ content: markdown }) }] } };
+  return { ShadowRunner, config, vault, state, job };
+}
+
+test("sampling, minimum gap and pause are enforced before a replay", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const runner = new ShadowRunner({ sample: 0.1, queue: 4, intervalMs: 15_000, budgetMs: 100, coldBudgetMs: 200 });
+  t.after(() => runner.close());
+  let random = 0.1;
+  let now = Date.now();
+  t.mock.method(Math, "random", () => random);
+  t.mock.method(Date, "now", () => now);
+  assert.equal(runner.reserve(), false);
+  random = 0.09;
+  await setShadowPaused(state, true);
+  assert.equal(runner.reserve(), true);
+  runner.delivered({ ...job, tool: list.name });
+  await runner.waitForIdle();
+  assert.deepEqual(await readdir(state), ["paused"]);
+  await setShadowPaused(state, false);
+  assert.equal(runner.reserve(), true);
+  runner.delivered({ ...job, tool: list.name });
+  await runner.waitForIdle();
+  assert.equal((await journal(state)).records[0].reason, "scope");
+  now += 14_999;
+  assert.equal(runner.reserve(), false);
+  now++;
+  assert.equal(runner.reserve(), true);
+  runner.release();
+});
+
+function controlledWorkers(t) {
+  const childProcess = createRequire(import.meta.url)("node:child_process");
+  const dispatched = new EventEmitter();
+  class Worker extends EventEmitter {
+    connected = true;
+    exitCode = null;
+    signalCode = null;
+    unref() {}
+    ref() {}
+    send({ id }) { dispatched.emit("request", this, id); }
+    kill(signal) {
+      this.signalCode = signal;
+      this.connected = false;
+      this.emit("close");
+    }
+    reply(id) {
+      this.emit("message", { id, measurement: { categories: ["agreement"], paths: [], replica: { lastRefreshAt: null } },
+        resources: { cpuMs: 0, maxRssKiB: 0 } });
+    }
+  }
+  t.mock.method(childProcess, "spawn", () => new Worker());
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return async (runner, job) => {
+    const request = once(dispatched, "request");
+    assert.equal(runner.reserve(), true);
+    runner.delivered(job);
+    const settled = runner.waitForIdle();
+    const [worker, id] = await request;
+    return { worker, id, settled };
+  };
+}
+
+test("an idle worker stays warm across gaps, uses its warm deadline and is reaped", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const dispatch = controlledWorkers(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 200 });
+  t.after(() => runner.close());
+  const first = await dispatch(runner, job);
+  first.worker.reply(first.id);
+  await first.settled;
+  t.mock.timers.tick(60_000);
+  const warm = await dispatch(runner, job);
+  assert.equal(warm.worker, first.worker);
+  warm.worker.reply(warm.id);
+  await warm.settled;
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(warm.worker.connected, false);
+  const cold = await dispatch(runner, job);
+  assert.notEqual(cold.worker, warm.worker);
+  t.mock.timers.tick(100);
+  assert.equal(cold.worker.connected, true);
+  cold.worker.reply(cold.id);
+  await cold.settled;
+  const stuck = await dispatch(runner, job);
+  assert.equal(stuck.worker, cold.worker);
+  t.mock.timers.tick(100);
+  assert.equal(stuck.worker.connected, false);
+  await stuck.settled;
+  assert.equal((await journal(state, 4)).records.at(-1).reason, "budget");
+});
+
+test("a changed Sync receipt makes an otherwise successful replay inconclusive", async t => {
+  const { ShadowRunner, config, vault, state, job } = await runnerFixture(t);
+  const dispatch = controlledWorkers(t);
+  const heartbeat = path.join(state, "heartbeat.json");
+  config.upstreamSyncHeartbeatFile = heartbeat;
+  const pull = new Date(Date.now() - 3_000).toISOString();
+  const receipt = { version: 3, vaultBinding: await syncVaultBinding(vault), clientBinding: "a".repeat(64),
+    state: "ok", lastSuccessfulPull: { startedAt: pull, completedAt: pull } };
+  const publish = elapsed => writeFile(heartbeat, JSON.stringify({
+    ...receipt, heartbeatAt: new Date(Date.now() - elapsed).toISOString(),
+  }));
+  await publish(1_000);
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5_000, coldBudgetMs: 30_000 });
+  t.after(() => runner.close());
+  const pending = await dispatch(runner, job);
+  await publish(0);
+  pending.worker.reply(pending.id);
+  await pending.settled;
+  const { records: [record] } = await journal(state);
+  assert.equal(record.reason, "sync");
+  assert.equal(record.comparable, false);
+  assert.equal(record.replica.upstreamSync, "current");
+});
+
+test("modern HTTP samples a completed body and releases a cancelled one", { skip: !native }, async t => {
+  const { state, job } = await runnerFixture(t);
+  t.after(replaceEnv("MCP_SHADOW_PARITY", "true"));
+  t.after(replaceEnv("MCP_SHADOW_SAMPLE_RATE", "1"));
+  t.after(replaceEnv("MCP_SHADOW_MIN_INTERVAL_MS", "0"));
+  t.after(replaceEnv("MCP_SHADOW_QUEUE_SIZE", "1"));
+  const { initializeShadow, closeShadow, modernShadowCapture, modernShadowObserver } =
+    await import("../dist/mcp-server/transports/shadowTransport.js");
+  await initializeShadow();
+  t.after(closeShadow);
+  const observe = modernShadowObserver();
+  const capture = modernShadowCapture();
+  const signal = new AbortController().signal;
+  const cancelled = envelope("tools/call", readKey);
+  const stream = await observe(cancelled, signal, async () => {
+    capture(cancelled, job.live);
+    return new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([42])); } }));
+  });
+  await stream.body.cancel();
+  const completed = envelope("tools/call", read);
+  const reply = await observe(completed, signal, async () => {
+    capture(completed, job.live);
+    return new Response("completed");
+  });
+  assert.equal(await reply.text(), "completed");
+  assert.deepEqual((await journal(state)).records.map(record => record.tool), [read.name]);
 });
 
 test("SQLite guard isolates native storage and does not expose database methods", async t => {

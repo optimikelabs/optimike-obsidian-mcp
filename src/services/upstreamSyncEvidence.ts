@@ -16,9 +16,14 @@ const unknownSample: UpstreamSyncSample = () => unknownEvidence;
 let inFlight: Promise<UpstreamSyncSample> | undefined;
 
 export async function captureConfiguredHeadlessSync(): Promise<UpstreamSyncSample | undefined> {
-  const file = config.upstreamSyncHeartbeatFile;
-  if (!config.obsidianRuntimeMode.startsWith("headless-") || !file) return undefined;
-  const vault = config.obsidianVaultPath;
+  if (!config.obsidianRuntimeMode.startsWith("headless-")) return;
+  return captureBoundedUpstreamSync(config.obsidianVaultPath, config.upstreamSyncHeartbeatFile);
+}
+
+// Shadow parity observes the receipt in its coordinator so its worker can
+// replay without filesystem permission for the external heartbeat file.
+export async function captureBoundedUpstreamSync(vault?: string, file?: string): Promise<UpstreamSyncSample | undefined> {
+  if (!file) return;
   if (!vault || !path.isAbsolute(file)) return unknownSample;
   if (inFlight) return inFlight;
 

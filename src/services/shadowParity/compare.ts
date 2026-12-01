@@ -44,23 +44,6 @@ function fileRows(rows: unknown[], fileOf: (row: Data) => unknown): Row[] {
   });
 }
 
-function treeRows(tree: string, directory: unknown) {
-  const ancestry: string[] = [];
-  const parent = relativePath(directory);
-  const result: Row[] = [];
-  for (const line of tree.split(/\r?\n/u)) {
-    const node = /^((?:│   |    )*)[├└]── (.+)$/u.exec(line);
-    if (!node) continue;
-    const depth = node[1].length / 4;
-    ancestry.length = depth;
-    const name = node[2].replace(/\/$/u, "");
-    const file = [parent, ...ancestry, name].filter(Boolean).join("/");
-    ancestry.push(name);
-    result.push(row(file, node[2].endsWith("/") ? "directory" : "file", file));
-  }
-  return result;
-}
-
 export function taskIdentity(entry: unknown) {
   const task = object(entry);
   const locator = object(task.locator);
@@ -88,18 +71,6 @@ function projection(tool: string, data: Data): Projection {
         unresolved: array(data.unresolved).map(link => omit(object(link), ["confidence"])),
         backlinks: array(data.backlinks).map(link => omit(object(link), ["confidence"])),
       }};
-    case "obsidian_list_notes":
-      return {
-        value: data.totalCount ?? data.totalEntries ?? data.count,
-        rows: Array.isArray(data.entries)
-          ? data.entries.map(entry => {
-            const item = object(entry);
-            const path = relativePath(item.vaultPath ?? item.path ?? item.name);
-            return row(path, item.type, path);
-          })
-          : typeof data.tree === "string" ? treeRows(data.tree, data.directoryPath) : [],
-        ordered: true,
-      };
     case "obsidian_global_search":
       return {
         value: [data.totalFilesFound, data.totalMatchesFound],
@@ -219,10 +190,6 @@ export function responseShape(tool: string, data: Data): string | undefined {
       return;
     case "obsidian_get_frontmatter":
       if (data.success === true && Object.hasOwn(data, "value")) return "property";
-      return;
-    case "obsidian_list_notes":
-      if (Array.isArray(data.entries) && rows(data.entries, data.totalEntries)) return "inventory-entries";
-      if (typeof data.tree === "string" && typeof data.totalEntries === "number") return "inventory-tree";
       return;
     case "obsidian_note_links": {
       const coverage = object(data.indexCoverage);

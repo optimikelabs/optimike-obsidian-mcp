@@ -21,7 +21,7 @@ export type ShadowRecord = {
   paths: string[];
   categories: ShadowCategory[];
   comparable?: false;
-  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid";
+  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope";
   replica: {
     lastRefreshAt: number | null;
     upstreamSync: "current" | "lagging" | "stalled" | "error" | "unknown";

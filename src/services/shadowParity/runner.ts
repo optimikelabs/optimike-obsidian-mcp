@@ -5,6 +5,7 @@ import { constants, setPriority } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
+import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
@@ -20,6 +21,14 @@ type WorkerReply = {
   measurement: Omit<ShadowRecord, "argumentsHash" | "at" | "tool">;
   resources: { cpuMs: number; maxRssKiB: number };
 };
+
+const workerIdleMs = 5 * 60_000;
+
+function inconclusive(
+  reason: ShadowRecord["reason"], category: "error" | "refusal" = "error",
+): WorkerReply["measurement"] {
+  return { categories: [category], comparable: false, paths: [], reason, replica: unknownReplica };
+}
 
 // A single in-flight process. Reserve before retaining a public response and
 // leave all recursive work (serialization included) to a later event-loop turn.
@@ -80,34 +89,57 @@ export class ShadowRunner {
     const args = boundedJson(job.args);
     const argumentsHash = args === undefined ? null : authenticate("arguments", args);
     const base = { at: new Date().toISOString(), tool: job.tool, argumentsHash };
-    const failure = (reason: ShadowRecord["reason"]): WorkerReply["measurement"] => ({
-      categories: ["error"], comparable: false, paths: [], reason, replica: unknownReplica,
-    });
     this.nextStart = Date.now() + this.settings.intervalMs;
-    let measurement = failure(replica ? "payload" : "unavailable");
-    if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
+    let measurement = inconclusive(replica ? "payload" : "unavailable");
+    if (job.tool === "obsidian_list_notes") {
+      // The public live inventory includes non-Markdown files and may keep
+      // directories the headless reader omits, even with an extension filter.
+      measurement = inconclusive("scope", "refusal");
+    } else if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
       try {
-        if (!this.stopped) {
-          const reply = await this.replay(job, root, replica);
-          measurement = typeof reply === "string" ? failure(reply) : reply.measurement;
-          if (typeof reply !== "string") this.resources = reply.resources;
-        }
-      } catch { measurement = failure("worker"); }
+        if (!this.stopped) measurement = await this.measure(job, root, replica);
+      } catch { measurement = inconclusive("worker"); }
     }
     if (this.stopped) return;
     const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
     await appendShadowRecord(directory, { ...measurement, ...base, paths });
   }
 
-  private async startWorker(root: string, replica: string) {
+  private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
+    const separate = path.relative(root, replica) !== "";
+    const heartbeat = config.upstreamSyncHeartbeatFile;
+    const before = await captureBoundedUpstreamSync(replica, heartbeat);
+    const refused = inconclusive("sync", "refusal");
+    if (before?.running || (separate && before?.().upstreamSync !== "current")) return refused;
+    if (this.stopped) return inconclusive("worker");
+
+    const reply = await this.replay(job, replica);
+    if (typeof reply === "string") return inconclusive(reply);
+    this.resources = reply.resources;
+    const after = await captureBoundedUpstreamSync(replica, heartbeat);
+    const sync = after?.();
+    const evidence = {
+      lastRefreshAt: reply.measurement.replica.lastRefreshAt,
+      upstreamSync: sync?.upstreamSync ?? "unknown",
+      lagMsUpperBound: sync?.lagSecondsUpperBound == null ? null : sync.lagSecondsUpperBound * 1000,
+    };
+    if (after?.running || before?.receiptFingerprint !== after?.receiptFingerprint ||
+        (separate && sync?.upstreamSync !== "current")) return { ...refused, replica: evidence };
+    return { ...reply.measurement, replica: evidence };
+  }
+
+  private async startWorker(replica: string) {
     if (!(await stat(replica)).isDirectory()) throw new Error("Unavailable shadow replica.");
-    const receipt = await optionalReadPath(config.upstreamSyncHeartbeatFile);
-    const pointer = await optionalReadPath(process.env.SMART_ENV_GENERATION_POINTER);
-    const model = await optionalReadPath(process.env.MCP_SHADOW_MODEL_ROOT);
+    const project = await realpath(config.projectRoot);
+    if (inside(replica, project)) throw new Error("Shadow replica overlaps the application.");
     const hybrid = process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true";
-    const offlineModel = Boolean(hybrid && model && pointer);
-    const readRoots = [await realpath(config.projectRoot), replica, receipt, hybrid && pointer && path.dirname(pointer),
-      hybrid && model].filter((value): value is string => Boolean(value));
+    const [pointer, model] = hybrid ? await Promise.all([
+      optionalReadPath(process.env.SMART_ENV_GENERATION_POINTER),
+      optionalReadPath(process.env.MCP_SHADOW_MODEL_ROOT),
+    ]) : [];
+    const offlineModel = Boolean(model && pointer && inside(replica, model) && inside(replica, pointer));
+    const readRoots = [path.join(project, "dist"), path.join(project, "node_modules"),
+      path.join(project, "package.json"), replica];
     if (this.stopped) throw new Error("Shadow parity stopped.");
     const child = spawn(process.execPath, [
       "--permission", "--allow-worker", "--max-old-space-size=384",
@@ -122,7 +154,6 @@ export class ShadowRunner {
         OBSIDIAN_RUNTIME_MODE: "headless-readonly",
         OBSIDIAN_VAULT: replica,
         OBSIDIAN_VAULT_EXCLUDE_PATTERNS: process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
-        OBSIDIAN_SYNC_HEARTBEAT_FILE: receipt,
         OBSIDIAN_CACHE_SOURCE: "filesystem",
         OBSIDIAN_CACHE_CONCURRENCY: "1",
         OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",
@@ -133,12 +164,11 @@ export class ShadowRunner {
         OBSIDIAN_HEADLESS_HYBRID_SEARCH: hybrid ? "true" : undefined,
         OBSIDIAN_HEADLESS_BASES_SELECTION: "true",
         ENABLE_QUERY_EMBEDDING: offlineModel ? "true" : "false",
-        SMART_ENV_GENERATION_POINTER: hybrid ? pointer : undefined,
-        SMART_ENV_QUERY_FINGERPRINT: process.env.SMART_ENV_QUERY_FINGERPRINT,
-        MCP_SHADOW_MODEL_ROOT: hybrid ? model : undefined,
+        SMART_ENV_GENERATION_POINTER: offlineModel ? pointer : undefined,
+        SMART_ENV_QUERY_FINGERPRINT: offlineModel ? process.env.SMART_ENV_QUERY_FINGERPRINT : undefined,
+        MCP_SHADOW_MODEL_ROOT: offlineModel ? model : undefined,
         OPERON_TIMEZONE: config.operonTimeZone,
         MCP_SHADOW_INTERNAL_WORKER: "1",
-        MCP_SHADOW_SEPARATE_REPLICA: path.relative(root, replica) === "" ? undefined : "1",
         MCP_WRITE_MODE: "readonly",
       },
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -156,11 +186,11 @@ export class ShadowRunner {
     return this.worker = child;
   }
 
-  private async replay(job: ShadowJob, root: string, replica: string): Promise<WorkerReply | "budget" | "worker"> {
+  private async replay(job: ShadowJob, replica: string): Promise<WorkerReply | "budget" | "worker"> {
     clearTimeout(this.idle);
     if (this.mount !== replica) await this.stopWorker();
     const warm = this.worker?.connected ? this.worker : undefined;
-    const child = warm ?? await this.startWorker(root, replica);
+    const child = warm ?? await this.startWorker(replica);
     const id = randomUUID();
     return new Promise(resolve => {
       let failed: "budget" | "worker" = "worker";
@@ -173,7 +203,7 @@ export class ShadowRunner {
       const closed = () => finish(failed);
       const receive = (reply: WorkerReply) => {
         if (reply?.id !== id || failed === "budget") return;
-        this.idle = setTimeout(() => { void this.stopWorker(); }, 30_000).unref();
+        this.idle = setTimeout(() => { void this.stopWorker(); }, workerIdleMs).unref();
         finish(reply);
       };
       const deadline = setTimeout(() => {
@@ -211,6 +241,11 @@ export class ShadowRunner {
     await this.stopWorker();
     // Closing a live server does not wait on lab state or mount I/O.
   }
+}
+
+function inside(root: string, candidate: string) {
+  const relative = path.relative(root, candidate);
+  return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
 }
 
 async function optionalReadPath(value: string | undefined) {

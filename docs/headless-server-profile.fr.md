@@ -573,28 +573,42 @@ La garde SQLite de ce diagnostic exige Node 24.10 ou plus récent. Sur un
 positif et inférieur ou égal à 1. Un taux nul, absent ou invalide laisse le
 diagnostic désactivé. Le serveur échantillonne les résultats MCP transmis
 puis rejoue les requêtes admissibles dans un processus en lecture seule. Le
-client reçoit la réponse habituelle. Le processus isolé ne reçoit ni la
-connexion SQLite live, ni les identifiants REST, ni la clé du journal. Son
-cache et son index de liens utilisent la même connexion SQLite en mémoire,
-avec une garde chargée au démarrage.
+client reçoit la réponse habituelle. Le lanceur donne au processus un accès
+en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
+`package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
+dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
+SQLite live reste dans le serveur. Le cache et l’index de liens du processus
+utilisent la même connexion SQLite en mémoire, avec une garde chargée au
+démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
+liens symboliques accessibles depuis ces emplacements. Le
+[modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
+ne restreint pas le réseau et ne transmet pas les permissions du processus
+aux threads de recherche. Le processus de rejeu et ses threads exécutent du
+code et des dépendances de confiance.
 
-Les notes et listes sont lues directement. Le processus isolé extrait les
-propriétés typées du Markdown. Pour les liens et les requêtes Operon list,
+Les notes sont lues directement et le processus extrait les propriétés typées
+du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
+(`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
+du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
+que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
 query et filtres enregistrés pris en charge, il rafraîchit son cache avant
 chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
 lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
 `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
 `SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers
-un modèle Transformers déjà installé et compatible avec l’index. Installer le
-paquet Transformers facultatif et sa dépendance native depuis une source de
-confiance. Le chargement désactive les modèles distants et le cache disque.
+un modèle Transformers déjà installé et compatible avec l’index. Le modèle,
+l’index sémantique et son pointeur de génération doivent se trouver dans le
+coffre ou la copie choisie. Installer le paquet Transformers facultatif et sa
+dépendance native depuis une source de confiance. Le chargement désactive les modèles distants et le cache disque.
 Un repli lexical d’une recherche hybride reste non concluant, comme le finder
 Operon et les curseurs opaques.
 
 Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
 `MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
 reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
-le rejeu. Un pull en cours ou un reçu modifié rend l’échantillon non concluant.
+le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
+cours ou un reçu modifié rend l’échantillon non concluant.
 La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
 les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
 horodatages et autres champs de provenance propres au moteur sont exclus de
@@ -606,7 +620,18 @@ vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
 de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
 `MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
 place est disponible. La fraction effectivement comparée peut baisser sous
-charge.
+charge. Le processus est réutilisé entre les échantillons et s’arrête après
+cinq minutes d’inactivité.
+
+Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
+synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite
+d’inactivité de 30 secondes a entraîné 33 démarrages pour 139 échantillons.
+Les processus de rejeu ont consommé au moins 74 secondes de CPU, avec une
+médiane de 2,0 secondes par processus et un pic de mémoire résidente de
+155 Mio. Le serveur live a consommé environ 1,1 seconde de CPU supplémentaire
+sur l’heure. La limite de cinq minutes garde la mémoire allouée plus longtemps
+entre les échantillons et réduit les démarrages à froid. Le coût CPU dépend de
+l’espacement des échantillons, des outils sollicités et de la taille du coffre.
 
 Après compilation, `node dist/shadow-parity.js report` affiche les accords,
 les écarts et les cas non concluants. L’état reste dans le répertoire local

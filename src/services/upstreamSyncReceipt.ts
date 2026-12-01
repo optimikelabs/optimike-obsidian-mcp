@@ -108,9 +108,7 @@ export async function captureUpstreamSync(
   };
   return Object.assign(evaluate, {
     running: state === "running",
-    ...(requireClientBinding ? {
-      receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
-    } : {}),
+    receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
   });
 }
 

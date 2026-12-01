@@ -97,6 +97,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
+        run: node --test --test-name-pattern "activation without the SQLite authorizer" scripts/test-shadow-parity.mjs
+      - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
         run: node --test scripts/test-headless-lexical-search.mjs scripts/test-headless-hybrid-search.mjs

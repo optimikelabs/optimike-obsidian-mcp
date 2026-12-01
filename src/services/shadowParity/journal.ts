@@ -201,7 +201,7 @@ export async function shadowReport(directory: string) {
   const categories = new Map<string, number>();
   const inconclusive = new Map<string, number>();
   const reasons = new Set(["budget", "worker", "payload", "live-error", "headless-error",
-    "cursor", "unavailable", "incomplete", "sync", "hybrid"]);
+    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope"]);
   const lag: number[] = [];
   for (const name of [archive, active]) {
     const file = path.join(directory, name);
@@ -218,7 +218,10 @@ export async function shadowReport(directory: string) {
           !record.categories.length || !record.categories.every(category => outcomes.has(category))) continue;
       const counts = tools.get(record.tool) ?? { samples: 0, comparable: 0, agreements: 0 };
       counts.samples++;
-      if (record.comparable !== false && !record.categories.includes("error") && !record.categories.includes("refusal")) {
+      if (record.tool === "obsidian_list_notes" && record.comparable !== false) {
+        // Old journals may contain list comparisons made across different inventories.
+        inconclusive.set("scope", (inconclusive.get("scope") ?? 0) + 1);
+      } else if (record.comparable !== false && !record.categories.includes("error") && !record.categories.includes("refusal")) {
         counts.comparable++;
         if (record.categories.includes("agreement")) counts.agreements++;
         for (const category of record.categories) {

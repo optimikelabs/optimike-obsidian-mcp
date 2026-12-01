@@ -3,7 +3,6 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { config } from "../../config/index.js";
 import { installMcpToolPublicErrorBoundary } from "../../mcp-server/toolErrorBoundary.js";
 import type { ShadowVaultCache } from "./cache.js";
-import { captureConfiguredHeadlessSync } from "../upstreamSyncEvidence.js";
 import { compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
 import { shadowStartupOrderExitCode, shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
@@ -43,9 +42,6 @@ async function registerTool(server: McpServer, tool: string) {
     case "obsidian_get_frontmatter":
       return (await import("../../mcp-server/tools/obsidianGetFrontmatterTool/registration.js"))
         .registerObsidianGetFrontmatterTool(server);
-    case "obsidian_list_notes":
-      return (await import("../../mcp-server/tools/obsidianListNotesTool/index.js"))
-        .registerObsidianListNotesTool(server, undefined, undefined);
     case "obsidian_global_search":
       return (await import("../../mcp-server/tools/obsidianGlobalSearchTool/index.js"))
         .registerObsidianGlobalSearchTool(server, undefined, undefined);
@@ -71,10 +67,6 @@ async function measure(job: ShadowJob): Promise<Measurement> {
   if (live.error) return inconclusive("live-error", "error");
   if (job.tool === "operon_find_tasks") return inconclusive("unavailable");
   if (job.tool.startsWith("operon_") && job.args.cursor) return inconclusive("cursor");
-  const before = await captureConfiguredHeadlessSync();
-  if (before?.running || (process.env.MCP_SHADOW_SEPARATE_REPLICA === "1" && before?.().upstreamSync !== "current"))
-    return inconclusive("sync");
-
   try {
     const links = job.tool === "obsidian_note_links";
     const operon = job.tool.startsWith("operon_");
@@ -90,15 +82,7 @@ async function measure(job: ShadowJob): Promise<Measurement> {
       ...(operon && { forceRefresh: true }),
     };
     const disk = parseToolResult(await client.callTool({ name: job.tool, arguments: args }));
-    const after = await captureConfiguredHeadlessSync();
-    const sync = after?.();
-    replica = {
-      lastRefreshAt: usesCache ? cache!.getRefreshEvidence().lastRefreshAt : null,
-      upstreamSync: sync?.upstreamSync ?? "unknown",
-      lagMsUpperBound: sync?.lagSecondsUpperBound == null ? null : sync.lagSecondsUpperBound * 1000,
-    };
-    if (after?.running || before?.receiptFingerprint !== after?.receiptFingerprint ||
-        (process.env.MCP_SHADOW_SEPARATE_REPLICA === "1" && sync?.upstreamSync !== "current")) return inconclusive("sync");
+    replica = { ...unknownReplica, lastRefreshAt: usesCache ? cache!.getRefreshEvidence().lastRefreshAt : null };
     if (disk.error) {
       if (isExplicitRefusal(disk.data)) return inconclusive("unavailable");
       return inconclusive("headless-error", object(disk.data.error).code === "NOT_FOUND" ? "missing" : "error");
