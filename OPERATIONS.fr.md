@@ -630,8 +630,8 @@ après coup. Il n'applique jamais de réparation.
 
 - **Journal.** Chaque publication gouvernée vérifiée note les octets remplacés
   (base) et les octets publiés dans `<journal gouverné>.sync-reconciler.sqlite`,
-  hors du coffre, dans l'ordre de publication (des écritures de la même
-  milliseconde gardent leur ordre d'inscription). Les corps sont gardés jusqu'à
+  hors du coffre, dans l'ordre de publication : l'ordre d'inscription décide,
+  jamais l'horloge (une horloge reculée ne peut pas inverser deux écritures). Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
   les empreintes sont gardées et chaque contrôle de la note le signale
   `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné
@@ -701,8 +701,15 @@ après coup. Il n'applique jamais de réparation.
     `check_unverified` avec `reason: "place_not_found"`, jamais comme
     présente ; seule une écriture gouvernée qui retire la ligne y met fin sans
     constat.
-  - Le frontmatter est lu comme du YAML et vérifié par chemin de clé complet et
-    par valeur, dans n'importe quel ordre et n'importe quelle présentation : un
+  - Le frontmatter est lu comme du YAML et vérifié par chemin de clé complet,
+    par valeur et par type (le nombre `12` n'est pas la chaîne `"12"`), dans
+    n'importe quel ordre et n'importe quelle présentation. Un alias compte pour
+    ce qu'il désigne, un bloc par sa valeur décodée (`|` et `>` diffèrent) et
+    par ses lignes, un objet de liste par son premier champ (`id: froid`), et
+    une clé entre guillemets est retrouvée pour la réparation. Une construction
+    que le modèle ne couvre pas (étiquette personnalisée, clé complexe ou de
+    fusion) est signalée `check_unverified` avec `reason: "yaml_unmodeled"` et
+    sa ligne : un
     plugin qui trie les clés, ou qui réécrit `tags: [a, b]` en liste à puces, ne
     perd rien, alors qu'une valeur passée sous une autre clé est perdue
     (`workflow.qa` n'est pas `workflow.prod` ; une liste sans indentation est lue
@@ -761,7 +768,9 @@ après coup. Il n'applique jamais de réparation.
   jamais neutralisé par les règles ci-dessus. Pour chaque note, entre le
   résultat de l'écriture serveur N et la base de l'écriture N+1, puis de la
   dernière écriture à l'état final, chaque occurrence d'un jeton écrit par le
-  serveur et disparu doit être couverte par un constat. Les jetons sont
+  serveur et disparu doit être couverte par un constat. Pour une note
+  renommée, les liens de renommage sont suivis (jusqu'à 8), en lisant la tête
+  Sync de chaque destination avant son fichier. Les jetons sont
   exacts : lignes du corps avec leurs répétitions, valeurs du frontmatter par
   chemin YAML complet. Seul le retrait fait par une écriture gouvernée arrête
   le compte d'une occurrence. L'état final est la tête Sync ; pour une note
@@ -777,14 +786,26 @@ après coup. Il n'applique jamais de réparation.
   écriture et par occurrence : un constat d'une autre écriture, ou un constat
   `check_unverified` (comme `place_not_found`), ne couvre jamais une perte. Une
   perte qu'aucun autre constat ne couvre est signalée `server_content_missing`
-  avec `reason: "ledger_invariant"` (une alerte ; `ledger_invariant_ambiguous`,
-  toujours une alerte mais à notification regroupée, quand une autre occurrence
-  identique était là et que celle qui manque n'est peut-être pas celle du
-  serveur). Une occurrence qu'une
+  avec `reason: "ledger_invariant"`. Parmi des occurrences identiques,
+  `max(0, occurrences écrites par le serveur − occurrences restantes)` sont
+  forcément celles du serveur : c'est une perte prouvée, notifiée comme telle,
+  et seul un constat qui n'est pas incertain la couvre. Seul le reste est
+  `ledger_invariant_ambiguous` (toujours une alerte, notification regroupée).
+  Une occurrence qu'une
   personne a remise ensuite, vérifiée contre le manque enregistré, est un
   `digest` avec `ledger_invariant_restored`. Les heuristiques peuvent ajouter
   du contexte ou baisser la gravité ; elles ne suppriment jamais ces
   constats.
+- **Plancher texte brut.** Après tout le reste, chaque ligne brute ajoutée par
+  une écriture gouvernée se compte par occurrence, quel que soit son rôle :
+  YAML, commentaire YAML, bloc de code, tableau, ligne d'indentation. Une
+  occurrence absente de l'état final et qu'aucun autre constat ne cite est
+  signalée `server_content_missing` avec `reason: "raw_floor"` (une alerte ;
+  `raw_floor_ambiguous`, `raw_floor_restored`, `raw_floor_deleted` comme pour
+  l'invariant). Seules les clés de dates gérées du vrai frontmatter sont
+  exclues. Rien ne le fait taire : réécrire `tags: [a, b]` en liste à puces
+  garde toutes les valeurs mais est signalé, car la ligne écrite par le serveur
+  a disparu. Ses lignes vont dans un bloc de conflit de la proposition.
 - **Notifications.** Les constats incertains d'une note (occurrence ambiguë,
   réception non prouvée, place introuvable, gardé en copie de conflit, copie
   du serveur différente de la tête, absente ou illisible) sont regroupés : au
@@ -794,15 +815,18 @@ après coup. Il n'applique jamais de réparation.
   notifie pas. La raison, la gravité et la certitude d'un constat, et le texte
   proposé, font partie de son identité : quand une perte gardée en copie de
   conflit devient une perte prouvée (la copie a été supprimée), la proposition
-  est remplacée et notifie.
+  est remplacée et notifie. Un contrôle qui trouve la note intacte clôt
+  l'épisode de perte : une perte suivante notifie de nouveau, même le jour
+  même.
 - **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
   n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
   d'octets, quand le lecteur renvoie un historique incomplet ou quand un
   contrôle échoue, le réconciliateur ouvre une proposition `unverified` avec
   un constat `check_unverified` (une alerte) et sa raison (`reason`) :
   `history_too_large`, `history_truncated`, `ledger_body_missing`,
-  `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown` ou
-  l'erreur. Un contrôle dont les constats n'ont pas de texte de réparation
+  `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown`,
+  `rename_chain_too_long`, `rename_chain_loop`, `related_bytes_unreadable`,
+  `yaml_unmodeled` ou l'erreur. Un contrôle dont les constats n'ont pas de texte de réparation
   ouvre quand même une proposition `unverified`.
 - **Copie du serveur.** Quand la copie du serveur reste différente de la tête
   Sync, elle est comparée aussi et signalée `local_copy_diverged`, avec les

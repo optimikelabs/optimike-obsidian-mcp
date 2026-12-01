@@ -297,7 +297,8 @@ export class SyncReconciler {
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
       const ledger = this.options.ledger.writesFor(row.path);
-      const since = (ledger[0]?.committedAtMs ?? now) - this.marginMs;
+      // The ledger is in publication order, not clock order: the earliest commit time bounds the history read.
+      const since = (ledger.length ? Math.min(...ledger.map(w => w.committedAtMs)) : now) - this.marginMs;
       const listed = await this.options.history.list(row.path, since);
       const versions = this.bound(listed.versions);
       const truncated = !listed.complete || versions.length < listed.versions.length;
@@ -314,7 +315,7 @@ export class SyncReconciler {
             ? { siblingTexts: await this.siblingTexts(row.path, last.ts) } : {}),
         ...await this.localCopy(row.path),
         repairShas: this.options.ledger.proposals({ path: row.path }).filter(p => p.text).map(p => sha256(p.text)),
-        ...(last?.deleted && last.relatedpath ? { relatedText: await this.relatedText(last.relatedpath) } : {}),
+        ...(last?.deleted && last.relatedpath ? await this.renamedTo(last.relatedpath, since) : {}),
       };
       const detection = await this.runner.run(input);
       if (truncated) {
@@ -330,6 +331,8 @@ export class SyncReconciler {
         { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined;
       if (!detection.findings.length) {
         if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
+        // A check that finds the note whole closes the loss episode: a later loss notifies again.
+        this.options.ledger.clearProven(row.path);
       } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings) &&
         open.status === prepared!.status && open.text === prepared!.text) {
         proposal = open;
@@ -387,6 +390,34 @@ export class SyncReconciler {
     return Buffer.from(text, "utf8").equals(bytes) ? { localText: text } : { localText: text, localUnreadable: true };
   }
 
+  /**
+   * The end of a note's rename links: each related path's Sync head is read first (a deleted head with a related
+   * path is followed, up to RENAME_HOPS links), then its file when Sync has no history for it. A loop, a chain too
+   * long or an unreadable end gives a reason instead of a text (the check reports it as not verified).
+   */
+  private async renamedTo(first: string, since: number): Promise<Pick<DetectionInput, "relatedText" | "relatedDeleted" | "relatedReason">> {
+    const seen = new Set<string>();
+    let current = first;
+    for (let hop = 0; hop < RENAME_HOPS; hop++) {
+      if (seen.has(current)) return { relatedReason: "rename_chain_loop" };
+      seen.add(current);
+      const { versions } = await this.options.history.list(current, since);
+      const head = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
+      if (head?.deleted) {
+        if (!head.relatedpath) return { relatedDeleted: true };
+        current = head.relatedpath;
+        continue;
+      }
+      if (head && head.text !== null) {
+        const exact = !head.sha256 || !/^[0-9a-f]{64}$/u.test(head.sha256) || sha256(head.text) === head.sha256;
+        return exact ? { relatedText: head.text } : { relatedReason: "related_bytes_unreadable" };
+      }
+      const text = await this.relatedText(current);
+      return text === null ? { relatedReason: "renamed_target_unknown" } : { relatedText: text };
+    }
+    return { relatedReason: "rename_chain_too_long" };
+  }
+
   /** The note at the path a rename gave it (inside the vault, at most 8 MiB), when it can be read. */
   private async relatedText(related: string): Promise<string | null> {
     const file = path.resolve(this.options.vaultRoot, related);
@@ -437,7 +468,11 @@ export class SyncReconciler {
 }
 
 /** Reasons that leave a finding uncertain: it may not be a loss of the server's content. */
+/** Rename links followed before a check reports the chain as not verifiable. */
+const RENAME_HOPS = 8;
+
 const UNCERTAIN_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven", "place_not_found", "kept_in_conflict_copy",
+  "raw_floor_ambiguous", "raw_floor_restored", "raw_floor_deleted",
   "ledger_invariant_restored", "ledger_invariant_deleted", "ledger_invariant_ambiguous", "server_copy_differs_from_sync_head", "local_copy_missing", "local_copy_unreadable",
   "local_copy_order_differs"]);
 

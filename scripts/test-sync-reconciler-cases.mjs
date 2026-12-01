@@ -1,5 +1,5 @@
 // Non-regression cases of the Sync reconciler from the independent counter-checks: W1-W13 and X (v4, v5),
-// N01-N29 (v6). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
+// N01-N29 (v6), R01-R21 (v7). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
 // when the invariant is disabled, emitted before the heuristics, reduced to one occurrence or blind to the frontmatter.
 import assert from "node:assert/strict";
 
@@ -44,7 +44,9 @@ assert.deepEqual(alerts(get("N05")), ["    - urgent"], "N05: value lost under wo
 assert.deepEqual(get("N05").repair.yaml, { workflow: { qa: ["base-qa", "urgent"], prod: ["base-prod", "urgent"] } });
 assert.deepEqual(alerts(get("N06")), ["- urgent"], "N06: list without indentation");
 assert.deepEqual(get("N06").repair.yaml, { tags: ["projet", "urgent"], aliases: ["nom", "urgent"] });
-assert.deepEqual(get("N07").findings, [], "N07: inline list rewritten as a block loses nothing");
+// The structure is whole, but the raw line the server wrote is gone: the raw floor reports it (nothing silences it).
+assert.deepEqual(get("N07").findings.map(f => [f[1], f[2], f[4]]), [["raw_floor", "alert", ["tags: [projet, urgent]"]]],
+  "N07: inline list rewritten as a block: structure whole, raw line reported");
 assert.deepEqual(alerts(get("N08")), ["Ligne serveur."], "N08: deleted, then recreated");
 assert.deepEqual(alerts(get("N09")), ["  - urgent", "  - urgent"], "N09: body and frontmatter");
 assert.deepEqual(get("N09").repair.yaml, { tags: ["projet", "urgent"] });
@@ -94,9 +96,11 @@ for (const [id, line] of [["N26", "Occurrence serveur."], ["N27", "  - urgent"]]
   assert.deepEqual(reason(get(id), "ledger_invariant_restored").map(f => [f[2], f[4]]), [["digest", [line, line]]], `${id}: restored, both occurrences`);
   assert.deepEqual(alerts(get(id)), [], id);
 }
-// Another identical occurrence existed: the loss is still an alert, marked ambiguous (grouped notifications).
-assert.deepEqual(reason(get("N28"), "ledger_invariant_ambiguous").map(f => [f[2], f[4]]), [["alert", ["Répète.", "Répète."]]],
-  "N28: a place not found never covers a loss");
+// Two server occurrences and a person's before, one after: at least one server loss is certain (proven, it
+// notifies as such); only the other may be the person's (ambiguous). The conflict presents each line once.
+assert.deepEqual(reason(get("N28"), "ledger_invariant").map(f => [f[2], f[4]]), [["alert", ["Répète."]]], "N28: certain minimum");
+assert.deepEqual(reason(get("N28"), "ledger_invariant_ambiguous").map(f => [f[2], f[4]]), [["alert", ["Répète."]]], "N28: the rest");
+assert.ok(count(get("N28").repair.text, "Répète.") <= 3, `N28: no line copied twice into the conflict ${JSON.stringify(get("N28").repair.text)}`);
 assert.equal(get("N29").repair.status, "proposed");
 assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "serve-b" } }, "N29: empty head, valid YAML under both parents");
 
@@ -132,4 +136,108 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.equal(deleted.repair.status, "unverified", `no invalid YAML proposed for a deleted note: ${JSON.stringify(deleted.repair)}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N)`);
+// R cases (counter-check v7): every server loss has a finding citing it; renames are followed to the final head.
+{
+  const { results: rResults } = await import("./test-support/sync-reconciler-r-cases.mjs");
+  const r = new Map(rResults.map(x => [x.id, x]));
+  const rget = id => { const x = r.get(id); assert.ok(x, id); return x; };
+  // Findings of a unit case, or of a service case's checks.
+  const flat = x => x.findings ?? (x.checks ?? []).flatMap(c => c.findings);
+  const cited = (x, reasons) => flat(x).filter(f => !reasons || reasons.includes(f.reason ?? "")).flatMap(f => f.missing);
+  const alertsOf = x => flat(x).filter(f => f.severity === "alert" && f.kind !== "check_unverified").flatMap(f => f.missing);
+  const line = "Bon de livraison serveur";
+  assert.deepEqual(alertsOf(rget("R01")), [line], "R01: A → B → C followed to C's Sync head");
+  assert.deepEqual(alertsOf(rget("R02")), [line], "R02: occupied destination");
+  assert.equal(rget("R02").targetAfter, "# Registre de destination\nNe pas perdre cette ligne humaine.\n", "R02: the target is never written");
+  assert.deepEqual(alertsOf(rget("R03")), [line], "R03: renamed folder");
+  assert.deepEqual(cited(rget("R04"), ["ledger_invariant_deleted"]), [line], "R04: deletion without a link, in the digest");
+  assert.deepEqual(rget("R05").kept, [true, true], "R05: 8 MiB - 1 byte kept");
+  assert.deepEqual(alertsOf(rget("R05")), ["Surplus serveur"]);
+  assert.deepEqual(rget("R06").kept, [true, false], "R06: 8 MiB + 1 byte");
+  assert.ok(flat(rget("R06")).some(f => f.reason === "ledger_body_missing"), "R06: reported as not verified");
+  assert.ok(cited(rget("R07"), ["ledger_invariant"]).includes("reutilise: *lib"), "R07: an alias decodes to its value (structural)");
+  assert.ok(flat(rget("R07")).every(f => f.reason !== "yaml_unmodeled"), "R07: aliases are modelled, not reported as unknown");
+  assert.deepEqual(alertsOf(rget("R08")), ["  action: consigne serveur"], "R08: value under a quoted key");
+  assert.equal(rget("R08").repair.status, "proposed", "R08: the quoted key is found for the repair");
+  assert.ok(rget("R08").repair.text.includes("  action: consigne serveur\n"));
+  assert.deepEqual(cited(rget("R09"), ["ledger_invariant"]), ["resume: |-"], "R09: a block value compares decoded (structural)");
+  assert.deepEqual(cited(rget("R10"), ["raw_floor"]), ["prix: 5 # prix validé pour le devis"], "R10: a YAML comment, by the raw floor");
+  assert.deepEqual(alertsOf(rget("R11")), ["| 2 | Cahier |", "---"], "R11: table row and --- in a code block");
+  assert.deepEqual(rget("R12").checks.map(c => [c.path, c.findings.flatMap(f => f.missing)]), [["A.md", ["Message commun"]], ["B.md", []]], "R12");
+  {
+    const r13 = rget("R13");
+    assert.deepEqual(r13.one[0].findings.map(f => f.reason), ["ledger_invariant_ambiguous"], "R13: 2 → 1, the human copy may remain");
+    assert.deepEqual(r13.two[0].findings.map(f => [f.reason, f.missing]), [["ledger_invariant", ["Unité à compter"]]], "R13: 2 → 0, proven");
+    assert.notEqual(r13.second.proposalId, r13.first.proposalId, "R13: the proven loss notifies again the same day");
+    // Without a head there is no repair text: the proposal stays unverified, never "proposed" with nothing to apply.
+    assert.deepEqual(r13.publishedOne.map(p => [p.status, p.text]), [["unverified", ""]], "R13: first proposal");
+  }
+  assert.deepEqual(flat(rget("R14a")), [], "R14a: same count, text elsewhere, no history (a move)");
+  assert.deepEqual(alertsOf(rget("R14b")), ["Lot à rebouter"], "R14b");
+  {
+    const r15 = rget("R15");
+    assert.deepEqual([r15.first.rows, r15.second.rows, r15.second.pending], [1, 1, 0], "R15: one row, queue emptied");
+    assert.equal(r15.second.notice.proposalId, r15.first.notice.proposalId, "R15: one notice");
+  }
+  assert.deepEqual(rget("R16").order.map(o => o[0]), ["real-first", "real-second"], "R16: publication order, not the clock");
+  assert.deepEqual(alertsOf(rget("R16")), ["Consigne remise par le serveur"], "R16: clock moved back");
+  assert.deepEqual(cited(rget("R17"), ["ledger_invariant"]), ["    commande: serveur"], "R17: list objects by identity (structural)");
+  assert.deepEqual(cited(rget("R18"), ["ledger_invariant"]), ["lot: 12"], "R18: a number is not the string of its digits (structural)");
+  assert.deepEqual(cited(rget("R19"), ["raw_floor"]), ["  "], "R19: an indentation line, by the raw floor");
+  assert.deepEqual(alertsOf(rget("R20")), [line], "R20: the destination's Sync head before its late local copy");
+  {
+    const r21 = rget("R21");
+    assert.deepEqual(r21.two[0].findings, [], "R21: restoration checked");
+    assert.notEqual(r21.third.proposalId, r21.first.proposalId, "R21: a new loss after a verified restoration notifies");
+  }
+}
+
+// Loud failure: a YAML construct the model does not cover, written by the server, is reported with its line.
+{
+  const { createHash } = await import("node:crypto");
+  const { detectOverwrites } = await import("../dist/services/syncReconciler/detect.js");
+  const sha = t => createHash("sha256").update(t).digest("hex");
+  const base = "---\nstatut: actif\n---\n# N\n";
+  const after = "---\nstatut: actif\nforme: !point [1, 2]\n---\n# N\n";
+  const d = detectOverwrites({ path: "n.md", versions: [], ledger: [{ operationId: "w", path: "n.md", beforeText: base, afterText: after,
+    beforeSha256: sha(base), afterSha256: sha(after), committedAtMs: 1 }], serverDevices: new Set(["srv"]), deltaMs: 12_000,
+    unpublishedBeforeMs: 10, localText: base });
+  assert.deepEqual(d.findings.filter(f => f.reason === "yaml_unmodeled").map(f => [f.kind, f.missingLines]), [["check_unverified", ["forme: !point [1, 2]"]]]);
+  assert.ok(d.findings.some(f => f.kind === "server_content_missing" && f.severity === "alert" && f.missingLines.includes("forme: !point [1, 2]")),
+    "its loss is an alert citing the line");
+}
+
+// Loud failure: rename links that loop are reported as not verifiable, never followed forever.
+{
+  const { mkdtempSync, rmSync, realpathSync } = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { createHash } = await import("node:crypto");
+  const { SyncReconcilerLedger } = await import("../dist/services/syncReconciler/ledger.js");
+  const { SyncReconciler } = await import("../dist/services/syncReconciler/reconciler.js");
+  const sha = t => (t === null ? null : createHash("sha256").update(t).digest("hex"));
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-rename-loop-")));
+  try {
+    const base = "# N\nalpha\n";
+    const added = "# N\nalpha\nLigne serveur.\n";
+    const v = (uid, text, extra = {}) => ({ uid, device: "phone", ts: 1_000_000 + uid * 30_000, deleted: false, sha256: sha(text), text, ...extra });
+    const histories = {
+      "n.md": [v(1, base), { ...v(2, added), device: "srv" }, v(3, null, { deleted: true, relatedpath: "a.md" })],
+      "a.md": [v(4, null, { deleted: true, relatedpath: "b.md" })],
+      "b.md": [v(5, null, { deleted: true, relatedpath: "a.md" })],
+    };
+    const ledger = new SyncReconcilerLedger(path.join(root, "state.sqlite"));
+    const history = { list: async p => ({ versions: histories[p] ?? [], complete: true }), state: () => ({ state: "ready" }), close() {} };
+    const svc = new SyncReconciler({ vaultRoot: root, ledger, history, serverDevices: ["srv"], now: () => 2_000_000 });
+    svc.recordWrite({ operationId: "w", path: "n.md", beforeText: base, afterText: added, beforeSha256: sha(base), afterSha256: sha(added),
+      committedAtMs: 1_030_000 });
+    const [out] = await svc.checkAll();
+    assert.ok(out.findings.some(f => f.kind === "check_unverified" && f.reason === "rename_chain_loop"), JSON.stringify(out.findings));
+    svc.stop();
+    ledger.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R)`);

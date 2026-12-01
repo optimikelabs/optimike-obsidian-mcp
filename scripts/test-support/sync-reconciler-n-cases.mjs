@@ -204,7 +204,7 @@ for (const [id, size] of [["N23", 2 * 1024 * 1024], ["N23b", LEDGER_TEXT_LIMIT]]
     const receipt=await adapter.apply(plan.planRef,"v6-fault");
     const onDisk=readFileSync(fixture+"/n.md","utf8");
     writeFileSync(fixture+"/n.md",b);
-  
+
     const history={list:async()=>({versions:[v(1,H,b,T),v(2,H,b,T+90_000)],complete:true}),state:()=>({state:"ready"}),close(){}};
     const svc=new SyncReconciler({vaultRoot:fixture,ledger,history,serverDevices:[S],now:()=>T+1_000_000,
       pending:{list:()=>journal.pendingPublications(),done:id=>journal.clearPendingPublication(id)}});

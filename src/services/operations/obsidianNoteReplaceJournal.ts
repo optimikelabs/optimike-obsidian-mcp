@@ -544,7 +544,7 @@ export class ObsidianNoteReplaceJournal {
   }
 
   pendingPublications(): PendingPublication[] {
-    return this.db.prepare("SELECT * FROM sync_reconciler_pending_publications ORDER BY committed_at_ms, rowid").all().map(row => ({
+    return this.db.prepare("SELECT * FROM sync_reconciler_pending_publications ORDER BY rowid").all().map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms),

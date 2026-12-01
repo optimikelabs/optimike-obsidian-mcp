@@ -4,10 +4,11 @@
  * Body: every non-blank line outside the leading frontmatter, exactly (Unicode NFC), including lines
  * that look like a delimiter (`---`) or a managed date (`updated: …`): only the real frontmatter
  * delimiters and the real managed keys are excluded. Frontmatter: parsed as YAML; each scalar is keyed
- * by its full path (`workflow.qa[]=urgent`, `statut=clos`), so a value under another key or list is
- * another token, and a list written inline or as a block gives the same tokens.
+ * by its full path and its type (`workflow.qa[]=urgent`, `lot=number:12`), so a value under another key,
+ * list or list object is another token, and a list written inline or as a block gives the same tokens.
+ * Aliases count as what they decode to, block values by their decoded value and their lines.
  */
-import { isMap, isScalar, isSeq, parseDocument, Scalar, type Node } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar, type Node } from "yaml";
 
 export type NoteToken = {
   /** Identity used for counting. */
@@ -20,8 +21,11 @@ export type NoteToken = {
   item?: boolean;
   value?: string;
   src?: string;
-  /** `key`: the key exists (its value is a list, a map or a block); `block`: one line of a multi-line block value. */
-  shape?: "key" | "block";
+  /**
+   * `key`: the key exists (its value is a list, a map or a block); `block`: a block value (decoded, and each of
+   * its lines); `unmodeled`: a construct this model does not cover (custom tag, complex or merge key), by its line.
+   */
+  shape?: "key" | "block" | "unmodeled";
 };
 
 export type Frontmatter = { lines: string[]; start: number; end: number };
@@ -78,23 +82,42 @@ function frontmatterTokens(lines: string[], managedKeys: readonly string[]): Not
       .map(l => ({ key: `fmline\u0001${nfc(l)}`, raw: l, zone: "frontmatter" as const }));
   }
   const out: NoteToken[] = [];
-  const scalar = (n: unknown) => (n === null || n === undefined ? "" : nfc(String(n)));
+  // A value keeps its YAML type: the number 12 and the string "12" are different values.
+  const scalar = (n: unknown) => (n === null || n === undefined ? "" : typeof n === "string" ? nfc(n) : `${typeof n}:${nfc(String(n))}`);
   const srcOf = (node: Node | null) => (node?.range ? source.slice(node.range[0], node.range[1]) : "");
-  const walk = (node: Node | null | undefined, path: string[]) => {
-    if (!node) return;
+  // Constructs this model does not cover are counted by their line and reported, never skipped.
+  const unmodeled = (node: Node | null | undefined, why: string, at?: string) => {
+    const raw = at ?? lineAt(node?.range?.[0]);
+    out.push({ key: `unmodeled\u0001${why}\u0001${nfc(raw)}`, raw, zone: "frontmatter", shape: "unmodeled" });
+  };
+  const customTag = (node: Node | null | undefined) => Boolean(node && (node as { tag?: string }).tag && !(node as { tag?: string }).tag!.startsWith("tag:yaml.org,2002:"));
+  const walk = (input: Node | null | undefined, path: string[], depth = 0, at?: string) => {
+    const lineOf = (pos: number | undefined) => at ?? lineAt(pos);
+    if (!input) return;
+    if (depth > 32) { unmodeled(input, "depth"); return; }
+    // An alias stands for the node it names: compare what it decodes to.
+    const node = isAlias(input) ? (input.resolve(doc) as Node | undefined) : input;
+    if (!node) { unmodeled(input, "alias"); return; }
+    if (customTag(node)) { unmodeled(node, "tag"); return; }
     if (isMap(node)) {
       for (const pair of node.items) {
-        const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+        if (!isScalar(pair.key)) { unmodeled(pair.key as Node, "complex_key"); continue; }
+        const key = String(pair.key.value);
+        if (key === "<<") { unmodeled(pair.key as Node, "merge_key"); continue; }
         if (!path.length && managed.has(key)) continue;
-        const value = pair.value as Node | null;
-        const keyLine = lineAt((pair.key as Node | null)?.range?.[0]);
+        const keyLine = lineOf((pair.key as Node | null)?.range?.[0]);
         const here = [...path, key];
+        const raw = pair.value as Node | null;
+        const value = isAlias(raw) ? (raw.resolve(doc) as Node | undefined) ?? null : raw;
+        if (raw && isAlias(raw) && !value) { unmodeled(raw, "alias"); continue; }
+        if (customTag(value)) { unmodeled(value, "tag"); continue; }
         const block = isScalar(value) && (value.type === Scalar.BLOCK_LITERAL || value.type === Scalar.BLOCK_FOLDED) && value.range;
         if (block || isMap(value) || isSeq(value)) {
-          // The key itself, then its content: a list or map value by path, a block value line by line.
+          // The key itself, then its content: a list or map value by path, a block value by decoded value and line by line.
           out.push({ key: `key\u0001${here.join("\u0002")}`, raw: keyLine, zone: "frontmatter", path: here, shape: "key" });
         }
-        if (block) {
+        if (block && !isAlias(raw)) {
+          out.push({ key: `blkval\u0001${here.join("\u0002")}=${scalar(value.value)}`, raw: keyLine, zone: "frontmatter", path: here, shape: "block" });
           const first = lineIndex(value.range![0]);
           const last = lineIndex(Math.max(value.range![0], value.range![1] - 1));
           for (let i = first + 1; i <= last; i++) {
@@ -105,23 +128,31 @@ function frontmatterTokens(lines: string[], managedKeys: readonly string[]): Not
         }
         if (value === null || isScalar(value)) {
           const v = value === null ? "" : scalar(value.value);
-          out.push({ key: tokenKey(false, [...path, key], v), raw: keyLine, zone: "frontmatter", path: [...path, key], value: v,
-            src: value === null ? "" : srcOf(value) });
-        } else walk(value, [...path, key]);
+          out.push({ key: tokenKey(false, here, v), raw: keyLine, zone: "frontmatter", path: here, value: v,
+            src: raw === null ? "" : srcOf(raw) });
+        } else walk(value, here, depth + 1, raw && isAlias(raw) ? keyLine : at);
       }
       return;
     }
     if (isSeq(node)) {
-      for (const item of node.items as Array<Node | null>) {
+      (node.items as Array<Node | null>).forEach((input, index) => {
+        const item = isAlias(input) ? (input.resolve(doc) as Node | undefined) ?? null : input;
+        if (input && isAlias(input) && !item) { unmodeled(input, "alias"); return; }
         if (item === null || isScalar(item)) {
           const v = item === null ? "" : scalar(item.value);
-          out.push({ key: tokenKey(true, path, v), raw: lineAt(item?.range?.[0] ?? node.range?.[0]), zone: "frontmatter",
-            path, item: true, value: v, src: srcOf(item) });
-        } else walk(item, [...path, "[]"]);
-      }
+          out.push({ key: tokenKey(true, path, v), raw: lineOf(input?.range?.[0] ?? node.range?.[0]), zone: "frontmatter",
+            path, item: true, value: v, src: srcOf(input) });
+          return;
+        }
+        // An object of a list is identified by its first scalar field (`id: froid`), else by its position.
+        const first = isMap(item) ? item.items[0] : undefined;
+        const identity = first && isScalar(first.key) && isScalar(first.value) ? `[${String(first.key.value)}=${scalar(first.value.value)}]` : `[#${index}]`;
+        walk(item, [...path, identity], depth + 1, input && isAlias(input) ? lineAt(input.range?.[0]) : at);
+      });
       return;
     }
-    if (isScalar(node)) out.push({ key: `root\u0001${scalar(node.value)}`, raw: lineAt(node.range?.[0]), zone: "frontmatter", value: scalar(node.value) });
+    if (isScalar(node)) out.push({ key: `root\u0001${scalar(node.value)}`, raw: lineOf(node.range?.[0]), zone: "frontmatter", value: scalar(node.value) });
+    else unmodeled(node, "node");
   };
   walk(doc.contents as Node | null, []);
   return out;
@@ -162,8 +193,9 @@ export function findKeyLine(lines: readonly string[], start: number, end: number
   let minIndent = 0;
   let found: { index: number; indent: number } | undefined;
   for (const key of path) {
-    if (key === "[]") return undefined;
-    const pattern = new RegExp(`^(\\s*)${key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\s*:(?:\\s|$)`, "u");
+    if (key.startsWith("[")) return undefined;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const pattern = new RegExp(`^(\\s*)(?:${escaped}|"${escaped}"|'${escaped}')\\s*:(?:\\s|$)`, "u");
     found = undefined;
     const keyIndent = firstIndent(lines, from, to, minIndent);
     for (let i = from; i < to; i++) {
@@ -212,7 +244,7 @@ export type FrontmatterLoss = {
   src: string;
   /** Values the key had in the bytes the server's write started from (a scalar is replaced only over one of them). */
   baseValues: string[];
-  shape?: "key" | "block";
+  shape?: "key" | "block" | "unmodeled";
 };
 
 /**
@@ -224,8 +256,8 @@ export type FrontmatterLoss = {
 export function restoreFrontmatter(text: string, loss: FrontmatterLoss, managedKeys: readonly string[] = []): string | undefined {
   // A key whose content came back with it is restored; a line of a block value has no safe place.
   if (loss.shape === "key") return findKeyLine(text.split("\n"), 1, frontmatterOf(text)?.end ?? 1, loss.path) ? text : undefined;
-  if (loss.shape === "block") return undefined;
-  if (!loss.path.length || loss.path.includes("[]") || loss.src.includes("\n") || (!loss.item && loss.count > 1)) return undefined;
+  if (loss.shape === "block" || loss.shape === "unmodeled") return undefined;
+  if (!loss.path.length || loss.path.some(k => k.startsWith("[")) || loss.src.includes("\n") || (!loss.item && loss.count > 1)) return undefined;
   let lines = text.split("\n");
   if (!frontmatterOf(text)) lines = ["---", "---", ...lines];
   let end = frontmatterOf(lines.join("\n"))!.end;

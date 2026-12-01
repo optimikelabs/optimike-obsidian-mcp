@@ -90,8 +90,8 @@ export class SyncReconcilerLedger {
   }
 
   writesFor(notePath: string): LedgerWrite[] {
-    // The rowid is the durable order of the inscriptions: it breaks ties between writes of the same millisecond.
-    return this.db.prepare(`SELECT rowid AS sequence, * FROM sync_reconciler_writes WHERE path = ? ORDER BY committed_at_ms, rowid`).all(notePath).map(row => ({
+    // The rowid is the durable order of the inscriptions (publication order); a clock moved back cannot change it.
+    return this.db.prepare(`SELECT rowid AS sequence, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath).map(row => ({
       operationId: String(row.operation_id), path: String(row.path),
       beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
       beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
@@ -169,6 +169,11 @@ export class SyncReconcilerLedger {
   }
 
   /** Proven losses of a note already notified, by signature. */
+  /** Close a note's loss episode: its proven losses may notify again. */
+  clearProven(notePath: string): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);
+  }
+
   provenNotified(notePath: string): Set<string> {
     return new Set(this.db.prepare(`SELECT signature FROM sync_reconciler_proven_notices WHERE path = ?`).all(notePath)
       .map(row => String(row.signature)));

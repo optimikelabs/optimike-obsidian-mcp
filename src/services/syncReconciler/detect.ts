@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import { counts, lineDistance, replayMerge, splitLines, merge3, type ReplayConflict } from "./merge3.js";
-import { invalidFrontmatter, restoreFrontmatter, tokenIndex, type FrontmatterLoss, type TokenIndex } from "./noteTokens.js";
+import { frontmatterOf, invalidFrontmatter, restoreFrontmatter, tokenIndex, type FrontmatterLoss, type TokenIndex } from "./noteTokens.js";
 import { anchoredCount, insertedPlaces, insertionIndex, linesOf, mapAnchored, normalizeText, placeCount, placeIntact, placeOfAnchored,
   totalCount, type Anchored, type MissingOccurrence, type Place } from "./serverContent.js";
 
@@ -95,8 +95,12 @@ export type DetectionInput = {
   localText?: string | null;
   /** The server's copy is not valid UTF-8: its text is not its bytes. */
   localUnreadable?: boolean;
-  /** Current text of the note at the head's related path (a rename), when it could be read. */
+  /** Current text of the note at the end of the head's rename links (its Sync head, else its file), when it could be read. */
   relatedText?: string | null;
+  /** The rename links end on a deletion. */
+  relatedDeleted?: boolean;
+  /** Why the end of the rename links could not be read (`rename_chain_too_long`, `rename_chain_loop`, …). */
+  relatedReason?: string;
   /** Current text of the other notes in the same folder: a renamed note keeps the server write there. */
   siblingTexts?: readonly string[];
   /** Hashes of the repair texts this reconciler proposed for the note: a write with one of them applies a repair. */
@@ -117,6 +121,8 @@ export type Detection = {
   serverMissingFrontmatter?: FrontmatterLoss[];
   /** Body lines only the ledger invariant saw missing (no known place). */
   invariantBody?: string[];
+  /** Raw lines only the raw floor saw missing (no structural reading of them). */
+  floorLines?: string[];
   /** Conflict copies set aside by Sync, to merge into the proposal. */
   copyMerges?: Array<{ base: string; theirs: string }>;
   /** Lines that may legitimately occur several times (see detectOverwrites). */
@@ -281,6 +287,7 @@ export function detectOverwrites(original: DetectionInput): Detection {
   detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || f.kind === "check_unverified" ||
     f.kind === "deleted_note_restored" || (f.kind === "local_copy_diverged" && f.reason));
   detection.findings.push(...ledgerInvariant(original, input, detection));
+  detection.findings.push(...rawFloor(original, input, detection));
   return detection;
 }
 
@@ -1050,15 +1057,17 @@ const compareOptional = (x: number | undefined, y: number | undefined) =>
 /**
  * Server writes the checks judge, in publication order: those with both bodies, old enough to have reached
  * Sync or already visible in its history (a write still in its grace period but uploaded is judged too).
- * Writes of the same millisecond follow the ledger's durable sequence, else the history's order.
+ * The ledger's durable sequence decides the order, never the clock; without it (a replay of older data), the
+ * commit time, then the history's order.
  */
 function judgedWrites(input: DetectionInput): LedgerWrite[] {
   const firstSeen = new Map<string, number>();
   for (const v of [...input.versions].sort((a, b) => a.uid - b.uid)) if (v.sha256 && !firstSeen.has(v.sha256)) firstSeen.set(v.sha256, v.uid);
   return input.ledger.map((w, index) => ({ w, index }))
     .filter(({ w }) => w.beforeText !== null && w.afterText !== null && (w.committedAtMs <= input.unpublishedBeforeMs || firstSeen.has(w.afterSha256)))
-    .sort((a, b) => a.w.committedAtMs - b.w.committedAtMs || compareOptional(a.w.sequence, b.w.sequence) ||
-      compareOptional(firstSeen.get(a.w.afterSha256), firstSeen.get(b.w.afterSha256)) || a.index - b.index)
+    .sort((a, b) => (a.w.sequence !== undefined && b.w.sequence !== undefined ? a.w.sequence - b.w.sequence : 0) ||
+      a.w.committedAtMs - b.w.committedAtMs || compareOptional(firstSeen.get(a.w.afterSha256), firstSeen.get(b.w.afterSha256)) ||
+      a.index - b.index)
     .map(({ w }) => w);
 }
 
@@ -1082,73 +1091,53 @@ function outOfOrder(a: readonly string[], b: readonly string[]): string[] {
   return out;
 }
 
-/** Findings whose cited lines may stand for an occurrence the ledger invariant counts (same note, same head). */
+/** Findings whose cited lines may stand for an occurrence the journal checks count (same note, same head). */
 const COVERING = new Set<FindingKind>(["server_overwrote_other", "other_overwrote_server", "other_overwrote_other", "server_overwrote_server",
   "server_write_never_published", "overlapping_edit", "deleted_after_server_write", "server_content_missing"]);
 
-/**
- * The ledger invariant: exact, from the server's journal alone, and never cancelled by the heuristics.
- * Every occurrence of a token a governed write added is followed from the write's result to the bytes the
- * next write started from, and from the last write's result to the final state of the note: the Sync
- * head, the note at the path a rename gave it, nothing for a deleted note, or the server's copy when Sync
- * has no history. Tokens are exact: body lines with their repetitions (only the real frontmatter
- * delimiters are excluded), frontmatter values by full YAML path (managed dates excluded). A governed write's
- * own removal is intended. An occurrence gone that no finding cites (same write first, occurrence by
- * occurrence, a "could not judge" finding never counts) is reported here; one a person put back later is
- * reported as restored (digest), checked against the recorded shortfall. When the final state cannot be
- * read, or a write's bytes were not kept, the note is reported as not verified instead.
- */
-function ledgerInvariant(original: DetectionInput, input: DetectionInput, detection: Detection): Finding[] {
-  const out: Finding[] = [];
-  const server = [...input.serverDevices][0];
-  const unverified = (reason: string, operationId?: string): Finding => ({ kind: "check_unverified", path: input.path,
-    ...(operationId ? { operationId } : {}), missingLines: [], revivedLines: [], certainty: "unknown", severity: "alert", reason });
-  const seen = new Set(input.versions.map(v => v.sha256).filter(Boolean));
-  for (const w of input.ledger) {
-    if ((w.beforeText === null || w.afterText === null) && (w.committedAtMs <= input.unpublishedBeforeMs || seen.has(w.afterSha256))) {
-      out.push(unverified("ledger_body_missing", w.operationId));
-    }
-  }
-  const writes = judgedWrites(input);
-  if (!writes.length) return out;
+/** Reasons that leave a finding uncertain: such a finding never stands for a loss the journal proves. */
+const UNCERTAIN_COVER = new Set(["ambiguous_occurrence", "reception_not_proven", "ledger_invariant_ambiguous", "raw_floor_ambiguous"]);
 
-  // The final state of the note.
+type FinalState = { text?: string; reason?: string; deleted: boolean };
+
+/**
+ * The final state of a note for the journal checks: the Sync head; the note at the end of the rename links
+ * (its Sync head, else its file), read by the service; nothing for a deletion; the server's copy when Sync
+ * has no history. A state that cannot be read has a reason instead of a text.
+ */
+function finalState(original: DetectionInput, input: DetectionInput, detection: Detection): FinalState {
   const head = detection.head;
-  let final: string | undefined;
-  let finalReason: string | undefined;
-  let deleted = false;
   if (head && usable(head)) {
     const raw = original.versions.find(v => v.uid === head.uid)?.text;
     // The history reader decodes bytes as UTF-8: a text that does not give back the version's hash is not its content.
-    if (head.sha256 && /^[0-9a-f]{64}$/u.test(head.sha256) && raw != null && sha256Of(raw) !== head.sha256) finalReason = "head_bytes_unreadable";
-    else final = head.text!;
-  } else if (head) {
-    if (head.relatedpath) {
-      if (input.relatedText != null) final = input.relatedText;
-      else finalReason = "renamed_target_unknown";
-    } else {
-      deleted = true;
-      final = "";
+    if (head.sha256 && /^[0-9a-f]{64}$/u.test(head.sha256) && raw != null && sha256Of(raw) !== head.sha256) {
+      return { reason: "head_bytes_unreadable", deleted: false };
     }
-  } else if (input.localText != null && !input.localUnreadable) final = input.localText;
-  else finalReason = "final_state_unknown";
+    return { text: head.text!, deleted: false };
+  }
+  if (head) {
+    if (!head.relatedpath || input.relatedDeleted) return { text: "", deleted: true };
+    if (input.relatedText != null) return { text: input.relatedText, deleted: false };
+    return { reason: input.relatedReason ?? "renamed_target_unknown", deleted: false };
+  }
+  if (input.localText != null && !input.localUnreadable) return { text: input.localText, deleted: false };
+  return { reason: "final_state_unknown", deleted: false };
+}
 
-  const managed = input.managedKeys ?? [];
-  const indexCache = new Map<string, TokenIndex>();
-  const index = (text: string) => {
-    let i = indexCache.get(text);
-    if (!i) { i = tokenIndex(text, managed); indexCache.set(text, i); }
-    return i;
-  };
-  const info = new Map<string, NonNullable<ReturnType<TokenIndex["info"]["get"]>>>();
-  const remember = (i: TokenIndex) => { for (const [k, t] of i.info) if (!info.has(k)) info.set(k, t); };
+type JournalIndex = { counts: Map<string, number>; raw: (token: string) => string | undefined };
+type JournalLoss = { writer: string; token: string; raw: string; n: number; restored: number; final: boolean; certain: boolean };
 
+/**
+ * Follow every occurrence of a token the server's writes added: from each write's result to the bytes the next
+ * write started from, then to the final state. A governed write's own removal is intended (the server owns at
+ * most what its result holds). Of the occurrences gone, `max(0, owned − remaining)` are certainly the server's;
+ * only the rest may be another writer's identical occurrence. A later rise puts lost occurrences back (restored).
+ */
+function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => JournalIndex, final: string | undefined): JournalLoss[] {
   type Own = { writer: string; n: number };
-  // `shared`: other identical occurrences were there, so the one gone may not be the server's (still an alert).
-  type Loss = { writer: string; token: string; n: number; restored: number; final: boolean; shared: boolean };
   const owned = new Map<string, Own[]>();
   const rawOf = new Map<string, string>();
-  const losses: Loss[] = [];
+  const losses: JournalLoss[] = [];
   const take = (token: string, n: number): Own[] => {
     const list = owned.get(token) ?? [];
     const got: Own[] = [];
@@ -1160,7 +1149,6 @@ function ledgerInvariant(original: DetectionInput, input: DetectionInput, detect
   };
   const ownedCount = (token: string) => (owned.get(token) ?? []).reduce((s, o) => s + o.n, 0);
   const interval = (from: Map<string, number>, to: Map<string, number>, last: boolean) => {
-    // A later rise of a token whose occurrences were lost puts them back (and the server owns them again).
     for (const [token, n] of to) {
       let rise = n - (from.get(token) ?? 0);
       for (let i = losses.length - 1; i >= 0 && rise > 0; i--) {
@@ -1174,18 +1162,23 @@ function ledgerInvariant(original: DetectionInput, input: DetectionInput, detect
     }
     for (const token of owned.keys()) {
       const drop = (from.get(token) ?? 0) - (to.get(token) ?? 0);
-      if (drop <= 0 || !ownedCount(token)) continue;
-      const shared = (from.get(token) ?? 0) > ownedCount(token);
-      for (const g of take(token, drop)) losses.push({ writer: g.writer, token, n: g.n, restored: 0, final: last, shared });
+      const held = ownedCount(token);
+      if (drop <= 0 || !held) continue;
+      let certain = Math.max(0, held - (to.get(token) ?? 0));
+      for (const g of take(token, drop)) {
+        const raw = rawOf.get(`${g.writer}\u0000${token}`) ?? token;
+        const c = Math.min(g.n, certain);
+        certain -= c;
+        if (c) losses.push({ writer: g.writer, token, raw, n: c, restored: 0, final: last, certain: true });
+        if (g.n > c) losses.push({ writer: g.writer, token, raw, n: g.n - c, restored: 0, final: last, certain: false });
+      }
     }
   };
   let previous: Map<string, number> | undefined;
   for (const w of writes) {
     const before = index(w.beforeText!);
     const after = index(w.afterText!);
-    remember(after);
     if (previous) interval(previous, before.counts, false);
-    // A governed write's own removal is intended: the server owns at most what its result holds.
     for (const token of owned.keys()) {
       const excess = ownedCount(token) - (after.counts.get(token) ?? 0);
       if (excess > 0) take(token, excess);
@@ -1195,34 +1188,51 @@ function ledgerInvariant(original: DetectionInput, input: DetectionInput, detect
       if (added <= 0) continue;
       owned.set(token, [...(owned.get(token) ?? []), { writer: w.operationId, n: added }]);
       // The line as this write wrote it (a YAML value can be written several ways), for findings and coverage.
-      rawOf.set(`${w.operationId}\u0000${token}`, after.info.get(token)!.raw);
+      rawOf.set(`${w.operationId}\u0000${token}`, after.raw(token) ?? token);
     }
     previous = after.counts;
   }
-  if (final !== undefined) interval(previous!, index(final).counts, true);
-  else out.push(unverified(finalReason!, writes.at(-1)!.operationId));
+  if (final !== undefined && previous) interval(previous, index(final).counts, true);
+  return losses;
+}
 
-  // Occurrences the other findings cite, by write and line.
-  const nfc = (s: string) => s.normalize("NFC");
-  const pool = detection.findings.filter(f => COVERING.has(f.kind)).map(f => ({ op: f.operationId, lines: counts(f.missingLines.map(nfc)) }));
-  const cover = (writer: string, line: string, n: number) => {
-    let left = n;
-    for (const accept of [(op?: string) => op === writer, (op?: string) => op === undefined]) {
-      for (const p of pool) {
-        if (!accept(p.op) || left <= 0) continue;
-        const have = p.lines.get(line) ?? 0;
-        const k = Math.min(have, left);
-        if (k) { p.lines.set(line, have - k); left -= k; }
-      }
+type CoverPool = Array<{ op?: string; lines: Map<string, number>; uncertain: boolean }>;
+
+const nfcOf = (s: string) => s.normalize("NFC");
+
+function coverPool(findings: readonly Finding[]): CoverPool {
+  return findings.filter(f => COVERING.has(f.kind))
+    .map(f => ({ op: f.operationId, lines: counts(f.missingLines.map(nfcOf)), uncertain: UNCERTAIN_COVER.has(f.reason ?? "") }));
+}
+
+/** Consume `n` cited occurrences of `line`: the same write first, then findings without a write. */
+function cover(pool: CoverPool, writer: string, line: string, n: number, uncertainToo: boolean): number {
+  let left = n;
+  for (const accept of [(op?: string) => op === writer, (op?: string) => op === undefined]) {
+    for (const p of pool) {
+      if (!accept(p.op) || left <= 0 || (p.uncertain && !uncertainToo)) continue;
+      const have = p.lines.get(line) ?? 0;
+      const k = Math.min(have, left);
+      if (k) { p.lines.set(line, have - k); left -= k; }
     }
-    return n - left;
-  };
+  }
+  return n - left;
+}
+
+/**
+ * Report the journal's losses no other finding covers, under `prefix`: a certain loss is covered only by a
+ * finding that is not uncertain (it is proven, so it notifies as such); a certain loss an uncertain finding
+ * already places is still reported, without a second repair. `repair` receives the occurrences to put back.
+ */
+function reportJournal(prefix: string, losses: readonly JournalLoss[], pool: CoverPool, input: DetectionInput, head: HistoryVersion | undefined,
+  deleted: boolean, repair: (loss: JournalLoss, n: number) => void): Finding[] {
+  const out: Finding[] = [];
   const grouped = new Map<string, Finding>();
   const finding = (writer: string, reason: string, severity: "alert" | "digest") => {
     const id = `${writer}|${reason}`;
     let f = grouped.get(id);
     if (!f) {
-      f = { kind: "server_content_missing", path: input.path, operationId: writer, lostDevice: server,
+      f = { kind: "server_content_missing", path: input.path, operationId: writer, lostDevice: [...input.serverDevices][0],
         ...(head ? { overwriterUid: head.uid, overwriterDevice: head.device } : {}), missingLines: [], revivedLines: [],
         certainty: "intent_unknown", severity, reason };
       grouped.set(id, f);
@@ -1230,33 +1240,117 @@ function ledgerInvariant(original: DetectionInput, input: DetectionInput, detect
     }
     return f;
   };
-  const frontmatterLosses: FrontmatterLoss[] = [];
-  const bodyLosses: string[] = [];
+  const add = (f: Finding, line: string, n: number) => { for (let i = 0; i < n; i++) f.missingLines.push(line); };
   for (const loss of losses) {
-    const t = info.get(loss.token)!;
-    const line = rawOf.get(`${loss.writer}\u0000${loss.token}`) ?? t.raw;
-    // Cited occurrences stand for the unrestored ones first.
-    const covered = cover(loss.writer, nfc(line), loss.n);
-    const open = Math.max(0, loss.n - loss.restored - covered);
-    const restored = loss.n - covered - open;
-    if (open) {
-      const f = deleted && loss.final ? finding(loss.writer, "ledger_invariant_deleted", "digest")
-        : finding(loss.writer, loss.shared ? "ledger_invariant_ambiguous" : "ledger_invariant", "alert");
-      for (let i = 0; i < open; i++) f.missingLines.push(line);
-      if (!(deleted && loss.final)) {
-        if (t.zone === "frontmatter") {
-          frontmatterLosses.push({ line, count: open, path: t.path ?? [], item: !!t.item, value: t.value ?? "", src: t.src ?? "", baseValues: [],
-            ...(t.shape ? { shape: t.shape } : {}) });
-        } else for (let i = 0; i < open; i++) bodyLosses.push(line);
-      }
+    const line = nfcOf(loss.raw);
+    const unrestored = loss.n - loss.restored;
+    let open = unrestored - cover(pool, loss.writer, line, unrestored, !loss.certain);
+    if (open > 0 && deleted && loss.final) {
+      add(finding(loss.writer, `${prefix}_deleted`, "digest"), loss.raw, open);
+      open = 0;
     }
-    if (restored > 0) {
-      const f = finding(loss.writer, "ledger_invariant_restored", "digest");
-      for (let i = 0; i < restored; i++) f.missingLines.push(line);
+    if (open > 0) {
+      add(finding(loss.writer, loss.certain ? prefix : `${prefix}_ambiguous`, "alert"), loss.raw, open);
+      // An uncertain finding that already places these occurrences keeps the repair.
+      const placed = loss.certain ? cover(pool, loss.writer, line, open, true) : 0;
+      if (open > placed) repair(loss, open - placed);
+    }
+    if (loss.restored > 0) {
+      const restored = loss.restored - cover(pool, loss.writer, line, loss.restored, true);
+      if (restored > 0) add(finding(loss.writer, `${prefix}_restored`, "digest"), loss.raw, restored);
     }
   }
+  return out;
+}
+
+/**
+ * The ledger invariant: exact, from the server's journal alone, never cancelled by the heuristics. Tokens are
+ * structural: body lines with their repetitions, frontmatter values by full YAML path and type (aliases decoded,
+ * block values decoded, list objects by identity). It reports the losses no other finding covers
+ * (`ledger_invariant`, `_ambiguous`, `_restored`, `_deleted`), a final state it cannot read, a body the ledger
+ * could not keep, and YAML constructs it does not model, as not verified (with their lines).
+ */
+function ledgerInvariant(original: DetectionInput, input: DetectionInput, detection: Detection): Finding[] {
+  const out: Finding[] = [];
+  const unverified = (reason: string, operationId?: string, lines: string[] = []): Finding => ({ kind: "check_unverified", path: input.path,
+    ...(operationId ? { operationId } : {}), missingLines: lines, revivedLines: [], certainty: "unknown", severity: "alert", reason });
+  const seen = new Set(input.versions.map(v => v.sha256).filter(Boolean));
+  for (const w of input.ledger) {
+    if ((w.beforeText === null || w.afterText === null) && (w.committedAtMs <= input.unpublishedBeforeMs || seen.has(w.afterSha256))) {
+      out.push(unverified("ledger_body_missing", w.operationId));
+    }
+  }
+  const writes = judgedWrites(input);
+  if (!writes.length) return out;
+  const state = finalState(original, input, detection);
+  if (state.text === undefined) out.push(unverified(state.reason!, writes.at(-1)!.operationId));
+
+  const managed = input.managedKeys ?? [];
+  const cache = new Map<string, TokenIndex>();
+  const tokensOf = (text: string) => {
+    let i = cache.get(text);
+    if (!i) { i = tokenIndex(text, managed); cache.set(text, i); }
+    return i;
+  };
+  const info = new Map<string, NonNullable<ReturnType<TokenIndex["info"]["get"]>>>();
+  for (const w of writes) {
+    const before = tokensOf(w.beforeText!);
+    const after = tokensOf(w.afterText!);
+    for (const [k, t] of after.info) if (!info.has(k)) info.set(k, t);
+    // A construct the model does not cover, written by the server: not verifiable by structure (the raw floor still counts it).
+    const added = [...after.info.values()].filter(t => t.shape === "unmodeled" && (after.counts.get(t.key) ?? 0) > (before.counts.get(t.key) ?? 0));
+    if (added.length) out.push(unverified("yaml_unmodeled", w.operationId, added.map(t => t.raw)));
+  }
+  const losses = journalLosses(writes, text => { const i = tokensOf(text); return { counts: i.counts, raw: k => i.info.get(k)?.raw }; }, state.text);
+  const frontmatterLosses: FrontmatterLoss[] = [];
+  const bodyLosses: string[] = [];
+  out.push(...reportJournal("ledger_invariant", losses, coverPool(detection.findings), input, detection.head, state.deleted, (loss, n) => {
+    const t = info.get(loss.token);
+    if (t?.zone === "frontmatter") {
+      frontmatterLosses.push({ line: loss.raw, count: n, path: t.path ?? [], item: !!t.item, value: t.value ?? "", src: t.src ?? "", baseValues: [],
+        ...(t.shape ? { shape: t.shape } : {}) });
+    } else for (let i = 0; i < n; i++) bodyLosses.push(loss.raw);
+  }));
   detection.serverMissingFrontmatter = [...(detection.serverMissingFrontmatter ?? []), ...frontmatterLosses];
   detection.invariantBody = bodyLosses;
+  return out;
+}
+
+/** Raw lines of a note, exactly: every line with at least one character, except the managed date keys of the real frontmatter. */
+function rawLines(text: string, managedKeys: readonly string[]): JournalIndex {
+  const lines = text.split("\n");
+  const fm = frontmatterOf(text);
+  const managed = new Set(managedKeys.map(k => k.trim()).filter(Boolean));
+  const out = new Map<string, number>();
+  lines.forEach((line, i) => {
+    if (!line.length) return;
+    if (fm && i > 0 && i < fm.end && /^[^\s#]/u.test(line) && managed.has(line.slice(0, Math.max(0, line.indexOf(":"))).trim())) return;
+    out.set(line, (out.get(line) ?? 0) + 1);
+  });
+  return { counts: out, raw: k => k };
+}
+
+/**
+ * The raw floor, after everything else: every raw line a governed write added counts by occurrence, whatever
+ * its role (YAML, YAML comment, code block, table, indentation). An occurrence missing from the final state
+ * always has a finding: one no other finding cites is reported here (`raw_floor`, `_ambiguous`, `_restored`,
+ * `_deleted`). Nothing silences it; the structural reading only explains and repairs.
+ */
+function rawFloor(original: DetectionInput, input: DetectionInput, detection: Detection): Finding[] {
+  const writes = judgedWrites(input);
+  const state = finalState(original, input, detection);
+  if (!writes.length || state.text === undefined) return [];
+  const managed = input.managedKeys ?? [];
+  const cache = new Map<string, JournalIndex>();
+  const index = (text: string) => {
+    let i = cache.get(text);
+    if (!i) { i = rawLines(text, managed); cache.set(text, i); }
+    return i;
+  };
+  const floor: string[] = [];
+  const out = reportJournal("raw_floor", journalLosses(writes, index, state.text), coverPool(detection.findings), input, detection.head,
+    state.deleted, (loss, n) => { for (let i = 0; i < n; i++) floor.push(loss.raw); });
+  detection.floorLines = floor;
   return out;
 }
 
@@ -1434,7 +1528,9 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
   const isManaged = managedMatcher(input.managedKeys);
   if (expected === undefined || findings.some(f => f.certainty === "unknown")) {
     // Nothing to rebuild from (deleted note): present what was written.
-    const blocks = findings.flatMap(f => ["<<<<<<< current", "=======", ...f.missingLines, ">>>>>>> overwritten"]);
+    const most = new Map<string, number>();
+    for (const f of findings) for (const [line, n] of counts(f.missingLines)) most.set(line, Math.max(most.get(line) ?? 0, n));
+    const blocks = most.size ? ["<<<<<<< current", "=======", ...[...most].flatMap(([line, n]) => Array<string>(n).fill(line)), ">>>>>>> overwritten"] : [];
     return { path: input.path, headUid: head.uid, headSha256: head.sha256, status: "conflict", text: [head.text, ...blocks].join("\n"),
       insertionRuleUsed: false, unresolved: findings.length };
   }
@@ -1508,10 +1604,14 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
     text = lines.join("\n");
     extraUnresolved++;
   }
+  // Raw lines only the floor saw (a YAML comment, an indentation line) have no structural place: a person places them.
+  const floorConflicts = detection.floorLines ?? [];
+  if (floorConflicts.length) extraUnresolved++;
   const unresolved = detection.conflicts.length + extraUnresolved;
   if (unresolved) {
     text = [text, ...detection.conflicts.flatMap(c => ["<<<<<<< current", ...c.ours, "||||||| base", ...c.base, "=======", ...c.theirs, ">>>>>>> overwritten"]),
-      ...(frontmatterConflicts.length ? ["<<<<<<< current", "=======", ...frontmatterConflicts, ">>>>>>> overwritten (frontmatter)"] : [])].join("\n");
+      ...(frontmatterConflicts.length ? ["<<<<<<< current", "=======", ...frontmatterConflicts, ">>>>>>> overwritten (frontmatter)"] : []),
+      ...(floorConflicts.length ? ["<<<<<<< current", "=======", ...floorConflicts, ">>>>>>> overwritten (raw lines)"] : [])].join("\n");
   }
   return { path: input.path, headUid: head.uid, headSha256: head.sha256, status: unresolved ? "conflict" : "proposed",
     text, insertionRuleUsed: false, unresolved };
