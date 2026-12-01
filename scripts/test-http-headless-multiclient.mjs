@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -102,10 +103,12 @@ async function protocolRequest({
   body,
   sessionId,
   requestBody,
+  signal,
 }) {
   // This broad multiclient runtime test exercises the complete headless surface.
   // The unqualified /mcp standard default is covered by profile-route tests.
   const response = await fetch(new URL("/mcp/full", baseUrl), {
+    signal,
     method: "POST",
     headers: {
       Accept: "application/json, text/event-stream",
@@ -287,7 +290,7 @@ async function waitForEndpoint(url, expectedStatus, child, timeoutMs = 30_000) {
   );
 }
 
-async function startBackend(sandbox, vaultPath) {
+async function startBackend(sandbox, vaultPath, { preload, searchEnv } = {}) {
   const port = await unusedPort();
   const logDir = path.join(
     process.cwd(),
@@ -298,7 +301,7 @@ async function startBackend(sandbox, vaultPath) {
   await mkdir(logDir, { recursive: true });
   await mkdir(path.dirname(cachePath), { recursive: true });
 
-  const child = spawn(process.execPath, ["dist/index.js"], {
+  const child = spawn(process.execPath, [...(preload ? ["--import", pathToFileURL(preload).href] : []), "dist/index.js"], {
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -333,6 +336,7 @@ async function startBackend(sandbox, vaultPath) {
       MCP_HTTP_MAX_QUEUED: "8",
       MCP_HTTP_MAX_QUEUED_PER_IDENTITY: "4",
       MCP_OBSERVABILITY_STALE_AFTER_MS: "60000",
+      ...searchEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -380,6 +384,83 @@ async function status(baseUrl, token) {
     );
   }
   return response.json();
+}
+
+async function proveSearchDisconnect(sandbox, vaultPath, tokenA, tokenB) {
+  await mkdir(path.join(vaultPath, "Slow"));
+  await writeFile(path.join(vaultPath, "Slow", "Hold.md"), "held needle");
+  const preload = path.join(sandbox, "preload.mjs");
+  const enteredFile = path.join(sandbox, "entered.log");
+  await writeFile(preload, [
+    'import fs from "node:fs";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'import { isMainThread } from "node:worker_threads";',
+    'import path from "node:path";',
+    'if (!isMainThread) {',
+    '  const original = fs.lstatSync;',
+    '  fs.lstatSync = (entry, options) => {',
+    '    if (path.basename(entry) === "Hold.md" && path.dirname(entry) === process.env.SEARCH_HOLD_FOLDER) {',
+    '      fs.appendFileSync(process.env.SEARCH_ENTERED_FILE, "1");',
+    '      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);',
+    '    }',
+    '    return original(entry, options);',
+    '  };',
+    '  syncBuiltinESMExports();',
+    '}',
+  ].join("\n"));
+  const instance = await startBackend(sandbox, vaultPath, {
+    preload,
+    searchEnv: {
+      OBSIDIAN_HEADLESS_SEARCH: "true",
+      MCP_PROTOCOL_MODE: "legacy",
+      SEARCH_HOLD_FOLDER: path.join(vaultPath, "Slow"),
+      SEARCH_ENTERED_FILE: enteredFile,
+    },
+  });
+  const aAbort = new AbortController();
+  const bAbort = new AbortController();
+  let outcomes;
+  try {
+    const { baseUrl } = instance;
+    const [a, b] = await Promise.all([
+      initializeClient(baseUrl, tokenA, "search-disconnect-a", 1),
+      initializeClient(baseUrl, tokenB, "search-disconnect-b", 2),
+    ]);
+    const tool = "obsidian_global_search";
+    const fast = { query: "multiclient-headless-proof", searchInPath: "Projects" };
+    await Promise.all([callTool(a, baseUrl, tool, fast), callTool(b, baseUrl, tool, fast)]);
+    const heldSearch = (client, signal) => protocolRequest({
+      baseUrl, token: client.token, sessionId: client.sessionId, signal,
+      body: {
+        jsonrpc: "2.0", id: client.nextId++, method: "tools/call",
+        params: { name: tool, arguments: { query: "needle", searchInPath: "Slow" } },
+      },
+    });
+    outcomes = Promise.allSettled([heldSearch(a, aAbort.signal), heldSearch(b, bAbort.signal)]);
+    const started = Date.now();
+    while ((await readFile(enteredFile, "utf8").catch(() => "")).length < 2) {
+      assert.ok(Date.now() - started < 6500, "both sessions must enter search");
+      await sleep(20);
+    }
+    const excess = await callTool(b, baseUrl, tool, fast);
+    assertToolIncludes(excess, "headless_search_busy", "third search admission");
+
+    // Abort the HTTP connection without a JSON-RPC cancellation notification.
+    aAbort.abort();
+    const disconnected = Date.now();
+    let next;
+    do {
+      next = await callTool(a, baseUrl, tool, fast);
+      if (next.result?.isError) await sleep(20);
+    } while (next.result?.isError && Date.now() - disconnected < 5000);
+    assertToolIncludes(next, "Projects/Pilot.md", "search after a client disconnects");
+    console.log("PASS: raw HTTP disconnect releases one of two active headless searches in distinct sessions");
+  } finally {
+    aAbort.abort();
+    bAbort.abort();
+    await outcomes;
+    await stopBackend(instance);
+  }
 }
 
 async function proveConcurrentClients(baseUrl, clientA, clientB, monitorToken) {
@@ -658,6 +739,9 @@ try {
   console.log(
     "PASS: a disposable headless-readonly filesystem vault served two distinct authenticated HTTP clients concurrently; the canonical routing resource was listable/readable across sessions; readiness and status reported filesystem provenance without live Obsidian or mutations; notes, search, tasks and Bases reads succeeded; the vault hash stayed unchanged, structured logs disclosed no secrets or content, vault/Bases write tools were absent, and the stable Operon registry denied mutation without its live Desktop Bridge",
   );
+  await stopBackend(backend);
+  backend = undefined;
+  await proveSearchDisconnect(sandbox, vaultPath, tokenA, tokenB);
 } finally {
   if (backend) await stopBackend(backend);
   await rm(sandbox, { recursive: true, force: true });

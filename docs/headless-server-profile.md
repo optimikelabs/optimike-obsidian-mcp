@@ -169,7 +169,8 @@ setting.
   snippets are capped at 256 Ki characters. A search has a 30-second deadline
   and regex evaluation has a separate one-second budget. Two searches can run
   concurrently, each with a worker and an in-memory cache. Excess requests
-  receive `headless_search_busy`. Cancellation stops the affected worker.
+  receive `headless_search_busy`. MCP cancellation or an HTTP disconnect stops
+  the affected worker.
 
 ## Validation
 

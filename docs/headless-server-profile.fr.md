@@ -185,7 +185,7 @@ option.
   l’évaluation des regex a son propre délai d’une seconde. Deux recherches
   peuvent tourner en parallèle, chacune avec son worker et son cache en
   mémoire. Les demandes excédentaires reçoivent `headless_search_busy`.
-  L’annulation arrête le worker concerné.
+  Une annulation MCP ou une déconnexion HTTP arrête le worker concerné.
 
 ## Validation
 

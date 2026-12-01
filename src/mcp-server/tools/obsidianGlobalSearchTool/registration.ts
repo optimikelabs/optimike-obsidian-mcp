@@ -26,6 +26,7 @@ import {
 } from "./logic.js";
 import { noteReadResult } from "../noteReadResult.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { activeHttpRequestSignal } from "../../transports/httpRequestState.js";
 
 /**
  * Registers the 'obsidian_global_search' tool with the MCP server instance.
@@ -92,9 +93,11 @@ export async function registerObsidianGlobalSearchTool(
           return await ErrorHandler.tryCatch(
             async () => {
               return noteReadResult(async () => {
+                const mcpSignal: AbortSignal | undefined = handlerInvocationContext?.mcpReq?.signal;
+                const httpSignal = local ? activeHttpRequestSignal() : undefined;
+                const signal = mcpSignal && httpSignal ? AbortSignal.any([mcpSignal, httpSignal]) : mcpSignal ?? httpSignal;
                 const response = await processObsidianGlobalSearch(
-                  params, handlerContext, obsidianService, vaultCacheService,
-                  handlerInvocationContext?.mcpReq?.signal,
+                  params, handlerContext, obsidianService, vaultCacheService, signal,
                 );
                 logger.debug("'obsidian_global_search' processed successfully", handlerContext);
                 return response;
