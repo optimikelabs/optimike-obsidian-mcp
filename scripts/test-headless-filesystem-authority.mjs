@@ -172,7 +172,7 @@ try {
   assert.equal(image.relativePath, "Original.md");
   assert.deepEqual(Buffer.from(image.before), originalBytes);
   await writeFile(note, replacement);
-  const backupPath = path.join(state, "recovery", authority.binding, "images.sqlite");
+  const backupPath = path.join(path.dirname(authority.journal), "recovery", authority.binding, "images.sqlite");
   const staleStage = path.join(root, image.stageName);
   await writeFile(staleStage, "partial temporary replacement");
   // Simulate process loss after atomic publication but before settlement.
