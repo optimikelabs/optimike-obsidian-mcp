@@ -236,7 +236,7 @@ try {
   await mkdir(fdm, { recursive: true });
   await writeFile(path.join(obsidian, "community-plugins.json"), '["frontmatter-date-manager"]');
   await writeFile(path.join(fdm, "data.json"), JSON.stringify({
-    headerCreated: "created", enableCreateTime: true, timezone: "Europe/Paris",
+    headerCreated: "created", enableCreateTime: true, timezone: "Europe/Paris", filterRules: "",
   }));
   const cases = [
     {
