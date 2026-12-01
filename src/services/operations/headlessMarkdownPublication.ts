@@ -53,8 +53,8 @@ async function pauseAt(point: string) {
   }
 }
 
-/** Test seam: append the order of durability steps to a trace file. Inert
- * unless NODE_ENV=test sets the variable. */
+/** Test seam: mark the effect in a trace file, so a test spy can check that the
+ * stage was synced before it. Inert unless NODE_ENV=test sets the variable. */
 function trace(step: string) {
   const file = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE : undefined;
   if (file) appendFileSync(file, step + "\n");
@@ -280,7 +280,6 @@ export async function publishMarkdown(
       await pauseAt("stage_written");
       await file.chmod(image.mode);
       await file.sync();
-      trace("stage_fsync");
       if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
     } finally { await file.close(); }
     await syncDirectory(admitted.directory);

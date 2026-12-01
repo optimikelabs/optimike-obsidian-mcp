@@ -92,8 +92,7 @@ const cases = [
   ["supervisor-close-applying-committed", "review", authority, ['if (row?.phase === "committed" ||', "resolve({ operationId: row.id, phase: row.phase,"],
     ['if (row?.phase === "applying" || row?.phase === "committed" ||', 'resolve({ operationId: row.id, phase: "committed",'], "workerkill"],
   ["stage-chmod-removed", "review", publication, "await file.chmod(image.mode);", "", "functional", { posix: true }],
-  ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional",
-    { equivalent: "durability after a power loss is not observable without cutting power; a killed process keeps the page cache" }],
+  ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional"],
   ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore) {", "if (false) {", "lastminute", { posix: true }],
   ["readback-identity-ignored", "review", publication, "published.identity !== stagedIdentity || ", "", "lastminute"],
   ["recovery-deletes-foreign-stage", "review", publication,
@@ -119,7 +118,22 @@ const cases = [
   ["matching-bytes-attributed", "fix", publication, "return ownStage !== null && current.identity === ownStage", "return true", "attribution"],
   ["own-stage-left-in-vault", "fix", publication,
     "                // Our stage, never left under the note's name: remove it, even partial.\n                await clearStage(stage, image.relativePath);", "", "crashes"],
-  ["prefix-stage-treated-as-foreign", "fix", publication, "prefixOf(witness.bytes, image.after)", "false", "crashes"],
+
+  ["unrecorded-nonempty-stage-removed", "review-2", publication, "(publication.stageIdentity === null && witness.bytes?.byteLength === 0)",
+    "(publication.stageIdentity === null)", "attribution"],
+  ["empty-rule-despite-recorded-identity", "review-2", publication, "(publication.stageIdentity === null && witness.bytes?.byteLength === 0)",
+    "(witness.bytes?.byteLength === 0)", "attribution"],
+  ["base-copy-without-base-identity", "review-2", publication, "\n                && witness.identity === publication.baseIdentity && witness.digest", "\n                && witness.digest",
+    "attribution", { posix: true }],
+  ["identity-recorded-after-bytes", "review-2", publication,
+    ["            journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));\n", '            await pauseAt("stage_written");\n'],
+    ["", '            await pauseAt("stage_written");\n            journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));\n'], "crashes"],
+  ["final-read-accepts-another-admitted-receipt", "review-2", publication,
+    "if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {", "if (!(await admitSync(context, command))) {", "lastminute"],
+  ["renewal-strictly-newer-pull", "review-2", receipt, "now >= then ? \"renewed\"", "now > then ? \"renewed\"", "renewal"],
+  ["running-final-under-lock", "review-2", publication, '&& error.details.syncWriteRefusal === "running") {', '&& false) {', "refusals"],
+  ["running-final-before-lock", "review-2", planner, '"running" ? "sync_running" : "sync_receipt"', '"running" ? "sync_receipt" : "sync_receipt"', "refusals"],
+  ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 
 const only = process.argv.slice(2);

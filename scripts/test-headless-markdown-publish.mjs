@@ -374,15 +374,21 @@ try {
       assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), "intents are ranked");
       // The stage is synced to disk before the exchange or link.
       {
+        // A preload spies on FileHandle.sync of regular files in the server and its worker.
         const file = path.join(scratch, `trace-${++sequence}.log`);
-        const traced = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE: file });
+        const spy = pathToFileURL(path.join(repository, "scripts/test-support/fsync-spy.mjs")).href;
+        const traced = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE: file,
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${spy}`].filter(Boolean).join(" ") });
         try {
           const relative = `Allowed/Traced-${++sequence}.md`;
           const idempotencyKey = key("traced");
           const planned = await plan(traced, "create", relative, idempotencyKey);
+          await writeFile(file, "");
           const result = await apply(traced, "create", planned.body, idempotencyKey);
           assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
-          assert.deepEqual((await readFile(file, "utf8")).trim().split("\n"), ["stage_fsync", "effect"], "stage fsync before the effect");
+          const steps = (await readFile(file, "utf8")).trim().split("\n");
+          assert.ok(steps.includes("effect"), steps.join(","));
+          assert.ok(steps.slice(0, steps.indexOf("effect")).includes("fsync"), "the stage is synced before the effect: " + steps.join(","));
         } finally { await traced.close(); }
       }
       if (process.platform !== "win32") {
