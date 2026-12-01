@@ -287,6 +287,42 @@ setting.
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
 
+### Optional hybrid ranking
+
+Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
+opt-in in `headless-readonly`. It applies to ranked requests. Configure
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
+query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
+using reciprocal rank fusion, then paginates at most 100 results. On hybrid
+responses, `totalFilesFound` counts the fused results and `hybridSearch.lexicalTotal`
+counts all lexical matches in scope. `hybridSearch.lexicalTruncated` indicates that
+at least one lexical match is outside the fused results. A semantic-only
+hit has zero lexical matches. `hybridSearch` reports the generation used, or
+reports lexical fallback and its reason. A still-loading generation or encoder
+ordinarily reports `slow`. Semantic evidence is checked against the observed Markdown,
+which may be cached as described by `headlessRead`. A generation change during
+the request discards its semantic results. A separate worker keeps one validated
+generation for up to 60 seconds of hybrid inactivity. Index loading runs
+alongside the lexical scan. If the index is still loading when the scan
+finishes, search returns lexical results with `slow` or the last known failure.
+The readiness check and query encoder have up to 150 ms of additional grace.
+The loader accepts at most 160 MiB of vectors, 48 MiB of generation metadata,
+and 60,000 vector rows (up to 4,096 dimensions).
+A generation that fails validation is refused until its identity changes. A
+failed or stalled worker or encoder reports `unavailable` with its reason and
+backs off for 30 seconds before another hybrid request can retry. The worker
+has 30 seconds for index preparation and 10 seconds for encoding and scoring.
+A timed-out worker is terminated even while requests continue.
+
+`hybridSearch.freshness` reports `sha256` for producer byte digests matched to
+the search observation. Older generations and vectors imported using the 32-bit
+Smart Connections hash report `approximate`, with `partial` status and a reason.
+SHA-256 mismatches exclude those vectors. `partial` also reports incomplete
+coverage or missing verified sections. `headlessRead` describes how recently
+the Markdown observation was made.
+
 ## Validation
 
 ```bash
