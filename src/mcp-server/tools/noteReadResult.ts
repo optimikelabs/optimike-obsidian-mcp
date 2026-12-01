@@ -55,8 +55,13 @@ export async function noteReadResult<T extends object>(
   // includes that pull, even if the scan finished later.
   const scanPredatesPull = pullAt != null &&
     (before?.lastSuccessfulRefreshStartedAt ?? -Infinity) < Date.parse(pullAt);
+  const cachedRead = headlessRead?.freshness === "cached" ? headlessRead : undefined;
   const freshness = direct
-    ? { partial: Boolean(omittedAmbiguousEntries), ...(observedAt !== undefined && { observedAt, mtime }) }
+    ? {
+        partial: Boolean(cachedRead || omittedAmbiguousEntries),
+        ...(observedAt !== undefined && { observedAt, mtime }),
+        ...(cachedRead && { observedAt: cachedRead.observedAt }),
+      }
     : {
         // Keep the checkpoint sampled before the action, even if a scan
         // completed while producing this response.
@@ -69,7 +74,7 @@ export async function noteReadResult<T extends object>(
       };
   const response = {
     ...result,
-    ...(headlessRead && { headlessRead: directVaultFreshness(evidence) }),
+    ...(headlessRead && { headlessRead: directVaultFreshness(evidence, cachedRead) }),
     ...(omittedAmbiguousEntries !== undefined && { omittedAmbiguousEntries }),
     provenance: {
       source: isError ? "unknown" : direct ? "filesystem" : "shared-cache",

@@ -4,16 +4,10 @@
  * @module src/utils/obsidian/obsidianStatUtils
  */
 
-import { format } from "date-fns";
+import { DEFAULT_TIMESTAMP_FORMAT, formatVaultTimestamp } from "./timestampFormat.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { logger, RequestContext } from "../internal/index.js";
 import { countTokens } from "../metrics/index.js";
-
-/**
- * Default format string for timestamps, providing a human-readable date and time.
- * Example output: "08:40:00 PM | 05-02-2025"
- */
-const DEFAULT_TIMESTAMP_FORMAT = "hh:mm:ss a | MM-dd-yyyy";
 
 /**
  * Formats a Unix timestamp (in milliseconds since the epoch) into a human-readable string.
@@ -54,7 +48,7 @@ export function formatTimestamp(
         operation,
       });
     }
-    return format(date, formatString);
+    return formatVaultTimestamp(date, formatString);
   } catch (error) {
     const errorMessage = `Failed to format timestamp ${timestampMs}: ${error instanceof Error ? error.message : String(error)}`;
     logger.error(errorMessage, error instanceof Error ? error : undefined, {
