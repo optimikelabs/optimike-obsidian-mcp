@@ -1,6 +1,6 @@
 {
   "name": "optimike-obsidian-mcp",
-  "version": "3.23.3",
+  "version": "3.23.4",
   "description": "Unified Obsidian MCP server with shared local cache, Operon and Tasks tools, Bases support, semantic search, runtime observability, and degraded read mode for durable agent workflows.",
   "main": "dist/index.js",
   "files": [
@@ -168,6 +168,8 @@
     "docs/releases/3.23.2.fr.md",
     "docs/releases/3.23.3.md",
     "docs/releases/3.23.3.fr.md",
+    "docs/releases/3.23.4.md",
+    "docs/releases/3.23.4.fr.md",
     "docs/semantic-vector-cache-encoding.md"
   ],
   "bin": {
@@ -258,7 +260,7 @@
     "test:backend-supervisor": "node scripts/test-backend-supervisor.mjs",
     "test:log-privacy": "npm run build && node scripts/test-log-privacy.mjs && node scripts/test-format-validation-privacy.mjs && node scripts/test-mcp-sdk-tool-error-boundary.mjs && node scripts/test-batch-item-error-privacy.mjs && node scripts/test-bases-upsert-row-binding.mjs && node scripts/test-bases-legacy-failure-contract.mjs && node scripts/test-runtime-status-public.mjs && node scripts/test-http-configuration-privacy.mjs && node scripts/test-log-observability.mjs",
     "test:local-rest-api-compat": "node scripts/test-local-rest-api-compat.mjs",
-    "test:capability-doctor": "npm run build && node scripts/test-capability-manifest.mjs && node scripts/test-smart-env-v3.mjs && node scripts/test-semantic-section-search.mjs && node scripts/test-semantic-cache-readiness.mjs && node scripts/test-semantic-vector-encoding.mjs && node scripts/test-semantic-source-coalescing.mjs && node scripts/test-semantic-probe-timeout.mjs && node scripts/test-semantic-probe-loading.mjs && node scripts/test-capability-probe-timeout.mjs && node scripts/test-capability-doctor-mcp.mjs && node scripts/test-http-tool-profiles.mjs",
+    "test:capability-doctor": "npm run build && node scripts/test-capability-manifest.mjs && node scripts/test-smart-env-v3.mjs && node scripts/test-semantic-section-search.mjs && node scripts/test-semantic-cache-readiness.mjs && node scripts/test-semantic-readiness-event-loop.mjs && node scripts/test-semantic-vector-encoding.mjs && node scripts/test-semantic-source-coalescing.mjs && node scripts/test-semantic-probe-timeout.mjs && node scripts/test-semantic-probe-loading.mjs && node scripts/test-capability-probe-timeout.mjs && node scripts/test-capability-doctor-mcp.mjs && node scripts/test-http-tool-profiles.mjs",
     "test:external-roots": "npm run build && node scripts/test-external-reference-parser.mjs && node scripts/test-external-move-integrity.mjs && node scripts/test-external-move-status-security.mjs && node scripts/test-external-move-adapter-projections.mjs && node scripts/test-external-move-journal-concurrency.mjs && node scripts/test-backend-vault-adapter-cas.mjs && node scripts/test-obsidian-cas.mjs && node scripts/test-obsidian-search-replace-cas.mjs && node scripts/test-external-roots.mjs && node scripts/test-stdio-proxy-external-roots.mjs && node scripts/test-http-external-handoff.mjs",
     "test:external-roots:proxy": "npm run build && node scripts/test-stdio-proxy-external-roots.mjs",
     "test:http-external-handoff": "npm run build && node scripts/test-http-external-handoff.mjs",
@@ -297,7 +299,7 @@
     "test:mcp-2026:all": "npm run build && node scripts/run-mcp-2026-tests.mjs all",
     "benchmark:vnext:modern": "node scripts/run-mcp-2026-tests.mjs benchmark-modern",
     "test:local-rest-531": "node --test scripts/test-local-rest-531-spec.mjs scripts/test-local-rest-http-contract.mjs scripts/test-local-rest-http-proxy.mjs && node scripts/test-local-rest-api-compat.mjs",
-    "test:cache-events": "npm run build && node --test scripts/test-cache-freshness.mjs scripts/test-cache-event-http.mjs scripts/test-cache-event-supervisor.mjs scripts/test-cache-event-integration.mjs scripts/test-cache-consumers.mjs",
+    "test:cache-events": "npm run build && node --test scripts/test-headless-read-note-stats.mjs scripts/test-cache-freshness.mjs scripts/test-cache-event-http.mjs scripts/test-cache-event-supervisor.mjs scripts/test-cache-event-integration.mjs scripts/test-cache-consumers.mjs",
     "test:bridge-openapi": "npm --prefix plugins/obsidian-atomic-write-bridge run typecheck && npm --prefix plugins/obsidian-operon-bridge run typecheck && node --test scripts/test-bridge-openapi.mjs",
     "test:assets": "npm run build && node scripts/test-asset-config.mjs && node scripts/test-asset-capability.mjs && node scripts/test-asset-policy.mjs && node --test scripts/test-asset-file-ingress.mjs scripts/test-asset-native.mjs scripts/test-asset-processing.mjs scripts/test-asset-operation.mjs scripts/test-asset-surface.mjs && node scripts/test-asset-doc-contract.mjs",
     "test:governed-deferred-settlement": "npm run build && node scripts/test-governed-deferred-settlement.mjs",
@@ -357,7 +359,7 @@
   "author": "Optimike (Mickael Ahouansou)",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/inspector": "^0.21.2",

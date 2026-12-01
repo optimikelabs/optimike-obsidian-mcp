@@ -1,4 +1,6 @@
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -57,7 +59,73 @@ async function semantic(opts) {
   };
 }
 
+async function verifyLegacyTimeoutRecovery() {
+  const legacyDbPath = path.join(root, "legacy.sqlite");
+  const legacy = new DatabaseSync(legacyDbPath);
+  legacy.exec("PRAGMA journal_mode = WAL;");
+  const recovery = new SemanticCacheService(source, legacyDbPath, 60_000, 120);
+  const vectors = path.join(source, "vectors.json");
+  const writeVector = (notePath) =>
+    writeFile(vectors, JSON.stringify([{ path: notePath, embedding: [0.2, 0.4] }]));
+  try {
+    await writeVector("Recovery.md");
+    const status = options(
+      async () => ({ ...await recovery.probeReadiness(), embedderReady: true }),
+      () => recovery.loadInProgress(),
+    );
+    assert.equal((await semantic(status)).capability.state, "ready");
+    assert.equal(recovery.getStats().manifest, null);
+
+    const fallbackStarted = Promise.withResolvers();
+    const allowFallback = Promise.withResolvers();
+    const readSource = recovery.loadSource.bind(recovery);
+    recovery.loadSource = async (...args) => {
+      fallbackStarted.resolve();
+      await allowFallback.promise;
+      return readSource(...args);
+    };
+
+    // SQLite keeps the migrant busy until its reduced worker deadline.
+    recovery.db.exec("BEGIN IMMEDIATE");
+    const rebuilding = recovery.getSnapshot();
+    const outcome = rebuilding.catch(() => null);
+    try {
+      const migrating = (await semantic(status)).capability;
+      assert.equal(migrating.state, "degraded");
+      assert.equal(migrating.reasonCode, "semantic_index_loading");
+      assert.equal(migrating.available, false);
+      await Promise.race([
+        fallbackStarted.promise,
+        rebuilding.then(() => { throw new Error("migration unexpectedly completed"); }),
+      ]);
+      const fallback = (await semantic(status)).capability;
+      assert.equal(fallback.state, "degraded");
+      assert.equal(fallback.reasonCode, "semantic_index_loading");
+      assert.equal(fallback.available, false);
+    } finally {
+      recovery.db.exec("ROLLBACK");
+      allowFallback.resolve();
+      await outcome;
+    }
+
+    assert.equal((await rebuilding).items[0].notePath, "Recovery.md");
+    assert.equal((await semantic(status)).capability.state, "ready");
+    // Make a second query rebuild as well. The legacy file must no longer gate it.
+    await writeVector("ReindexedAfterRecovery.md");
+    recovery.forceRefresh();
+    assert.equal((await recovery.getSnapshot()).items[0].notePath, "ReindexedAfterRecovery.md");
+    assert.equal(recovery.db.prepare("PRAGMA user_version").get().user_version, 0,
+      "the second search did not retry the abandoned import");
+    assert.equal(legacy.prepare("PRAGMA user_version").get().user_version, 0);
+    console.log("PASS migration deadline falls back to the source and reports loading until recovery");
+  } finally {
+    recovery.db.close();
+    legacy.close();
+  }
+}
+
 try {
+  await verifyLegacyTimeoutRecovery();
   // A query can join the load of a validated index with a usable provider.
   const loading = await semantic(
     options(slowProbe, () => ({

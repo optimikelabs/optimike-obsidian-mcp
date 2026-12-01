@@ -17,6 +17,9 @@ try{
   service.db.prepare('UPDATE semantic_vectors SET vec_json=? WHERE note_path=?').run(JSON.stringify(bad),row.note_path);service.forceRefresh();const rebuilt=await service.getSnapshot();assert.deepEqual(rebuilt.items[0].vec,vec,'an unreadable cache row is rebuilt from the source');assert.equal(JSON.parse(service.db.prepare('SELECT vec_json FROM semantic_vectors').get().vec_json).encoding,'float64le-base64-v1','the rebuilt row is persisted in the current encoding');
  }
  service.db.prepare('UPDATE semantic_vectors SET vec_json=? WHERE note_path=?').run('{"encoding":"unknown"}',row.note_path);service.forceRefresh();assert.equal((await service.probeReadiness()).vectorCount,1,'readiness reads the source when the cache is unreadable');assert.equal(service.db.prepare('SELECT vec_json FROM semantic_vectors').get().vec_json,'{"encoding":"unknown"}','readiness never rewrites the cache');
+ service.db.prepare('UPDATE semantic_vectors SET vec_json=? WHERE note_path=?').run('[null]',row.note_path);service.forceRefresh();
+ await assert.rejects(() => service.probeReadiness(), /no valid vectors/u,
+  'a matching cache without any finite vectors cannot be certified from its manifest or a different source read');
  const legacy=vec.map(x=>Object.is(x,-0)?0:x);service.db.prepare('UPDATE semantic_vectors SET vec_json=? WHERE note_path=?').run(JSON.stringify(legacy),row.note_path);service.forceRefresh();assert.deepEqual((await service.getSnapshot()).items[0].vec,legacy,'legacy numeric-array rows are still readable');
  console.log('PASS semantic vector encoding: exact Float64/negative zero, legacy arrays, corrupt/unknown payload rebuilt from source and read-only readiness');
 }finally{service.db.close();await rm(root,{recursive:true,force:true});}

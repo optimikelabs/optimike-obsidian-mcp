@@ -44,6 +44,30 @@ Leaving the variable unset omits the observation. Live and hybrid modes ignore
 it. This setting only adds diagnostic fields to runtime status. Existing write
 policy, tool availability and HTTP readiness keep their current contracts.
 
+## Opt-in note timestamp provenance
+
+Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
+verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
+The default is `false`. A JSON read or a Markdown read with `includeStat: true`
+then verifies the cache-matched note against disk. If that observation fails,
+the read returns a service-unavailable error.
+
+`stats.modifiedTime` comes from the observed filesystem mtime. Numeric
+`content.stat.ctime` reports the local birthtime, falling back to filesystem
+change time. `statProvenance` identifies it as local-only because Sync replicas
+can have different birthtimes.
+
+`stats.createdTime` uses an eligible Frontmatter Date Manager creation property
+with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+timezone to the same zone. Missing settings, disabled tracking, excluded
+notes and invalid or ambiguous dates produce `N/A` with a reason. The read
+policy refreshes after two seconds.
+
+The option applies to complete note reads with stats. The same cache path
+matching and the same frontmatter and tag representation are used with or without
+the option. Frontmatter key reads, search, Bases and writes retain their
+existing contracts.
+
 ## Validation
 
 ```bash

@@ -28,6 +28,7 @@ test("lab commands refuse before creating scratch state or output without opt-in
 
   for (const [command, commandArgs] of [
     ["capture.mjs", args],
+    ["capture.mjs", ["--snapshot-input", join(work, "snapshot.json"), ...args]],
     ["capture.mjs", ["--child"]],
     ["replay.mjs", args],
     ["replay.mjs", ["--collect", join(work, "dist"), work]],

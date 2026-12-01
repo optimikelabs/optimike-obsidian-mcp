@@ -50,14 +50,15 @@ function nativeCapture({ input, capture, deb, display, signal }) {
   });
 }
 
-async function campaign(options) {
-  if (process.platform !== "linux") throw new Error("Native campaigns run on unprivileged Linux under Xvfb");
+export async function campaign(options, {
+  captureNative = nativeCapture, replay = runReplay, scratchRoot = join(homedir(), "tmp"),
+} = {}) {
+  requireOracleLab();
   if (!options.deb || !options.out) throw new Error("Give --deb and a new --out directory");
   const selected = seeds(options);
   if (options["seed-captures"] && !options["seed-catalog"]) {
     throw new Error("--seed-captures requires --seed-catalog");
   }
-  const scratchRoot = join(homedir(), "tmp");
   await mkdir(scratchRoot, { recursive: true });
   const scratch = await mkdtemp(join(scratchRoot, "oracle-fuzz-campaign-"));
   const abort = new AbortController();
@@ -78,16 +79,17 @@ async function campaign(options) {
       const evaluate = async (spec) => {
         const { corpusDigest } = materialize(spec);
         if (memo.has(corpusDigest)) return memo.get(corpusDigest);
-        const input = join(scratch, corpusDigest + ".input.json");
-        const capture = join(scratch, corpusDigest + ".native.json");
+        const prefix = join(scratch, seed + "-" + corpusDigest);
+        const input = prefix + ".input.json";
+        const capture = prefix + ".native.json";
         await json(input, spec);
         if (options["seed-captures"] && !spec.omit?.length) {
           await writeFile(capture, await readFile(join(options["seed-catalog"], "seed-" + seed + ".native.json")), { flag: "wx" });
         } else {
-          await nativeCapture({ input, capture, deb: options.deb, display: options["xvfb-root"], signal: abort.signal });
+          await captureNative({ input, capture, deb: options.deb, display: options["xvfb-root"], signal: abort.signal });
           counters.nativeCaptures++;
         }
-        const { report, digest } = await runReplay({ ...options, input, capture, scratch });
+        const { report, digest } = await replay({ ...options, input, capture, scratch });
         counters.replayed++;
         const observation = { report, digest, capture };
         memo.set(corpusDigest, observation);
@@ -118,7 +120,7 @@ async function campaign(options) {
         const path = join(seedPath, name);
         let observed;
         if (existing && await exists(path)) {
-          const { report } = await runReplay({
+          const { report } = await replay({
             ...options, input: join(path, "input.json"), capture: join(path, "native.json"), scratch,
           });
           counters.replayed++;
@@ -166,18 +168,23 @@ async function replaySeeds(options) {
   }
 }
 
-try {
-  requireOracleLab();
-  const { values } = parseArgs({ options: {
-    seed: { type: "string", multiple: true }, dist: { type: "string" }, selector: { type: "string" },
-    "selector-dist": { type: "string" }, out: { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
-    "seed-catalog": { type: "string" }, "seed-captures": { type: "boolean" }, "capture-only": { type: "boolean" },
-    replay: { type: "boolean" }, check: { type: "boolean" }, resume: { type: "boolean" },
-  } });
-  if (!values.dist) throw new Error("Give --dist for the built runtime");
-  if (values.replay) await replaySeeds({ ...values, scratch: join(homedir(), "tmp") });
-  else await campaign(values);
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    requireOracleLab();
+    const { values } = parseArgs({ options: {
+      seed: { type: "string", multiple: true }, dist: { type: "string" }, selector: { type: "string" },
+      "selector-dist": { type: "string" }, out: { type: "string" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+      "seed-catalog": { type: "string" }, "seed-captures": { type: "boolean" }, "capture-only": { type: "boolean" },
+      replay: { type: "boolean" }, check: { type: "boolean" }, resume: { type: "boolean" },
+    } });
+    if (!values.dist) throw new Error("Give --dist for the built runtime");
+    if (values.replay) await replaySeeds({ ...values, scratch: join(homedir(), "tmp") });
+    else {
+      if (process.platform !== "linux") throw new Error("Native campaigns run on unprivileged Linux under Xvfb");
+      await campaign(values);
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
