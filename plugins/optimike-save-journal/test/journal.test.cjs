@@ -269,10 +269,14 @@ test("plugin persists real bytes outside the vault without launching any executa
   const code = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
   new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
   const plugin = new pluginModule.exports();
+  // The host unrefs its thread. Keep this standalone fixture alive while
+  // awaiting the receipt and fail explicitly if no worker acknowledges it.
+  const timeout = new AbortController();
+  const watchdog = setTimeout(() => timeout.abort(new Error("No durable test receipt")), 3_000);
   plugin.onload();
   try {
     assert.ok(plugin.modeNotice, "missing native functions visibly degrade to events");
-    const receipt = once(plugin.receipts, "durable", { signal: AbortSignal.timeout(3_000) });
+    const receipt = once(plugin.receipts, "durable", { signal: timeout.signal });
     plugin.submit({
       path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
     }, Buffer.from([0xef, 0x0d, 0xff]));
@@ -281,8 +285,10 @@ test("plugin persists real bytes outside the vault without launching any executa
     try { assert.deepEqual(reader.restore(detail.entry.sha256), Buffer.from([0xef, 0x0d, 0xff])); }
     finally { reader.close(); }
   } finally {
-    plugin.onunload();
-    await plugin.stopped;
+    try {
+      plugin.onunload();
+      await plugin.stopped;
+    } finally { clearTimeout(watchdog); }
   }
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
 
