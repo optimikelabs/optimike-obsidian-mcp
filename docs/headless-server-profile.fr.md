@@ -182,6 +182,21 @@ l'ignorent. Ce réglage ajoute uniquement un diagnostic au statut du serveur.
 La politique d'écriture, la disponibilité des outils et les réponses HTTP
 de santé gardent leur fonctionnement actuel.
 
+### Seuil d'admission des écritures Sync
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` fixe l'âge maximal pour le contrôle
+interne d'admission des écritures Sync, mesuré depuis le début du dernier pull
+réussi. Il n'a pas de valeur par défaut et n'est lu qu'avec
+`OBSIDIAN_RUNTIME_MODE=headless-filesystem` et une politique d'écriture
+différente de `MCP_WRITE_MODE=readonly`. Indiquer un nombre entier de secondes
+de 1 à 600 (par exemple 60). Toute autre valeur, y compris une valeur vide,
+empêche le démarrage du serveur dans ce mode. Dans les autres modes, la
+variable est ignorée, même invalide. L'admission exige aussi un reçu v3 avec
+les deux liaisons, stocké comme fichier ordinaire hors du coffre. Un lien
+symbolique, une jonction Windows, un lien dans un dossier parent et un fichier à
+plusieurs liens physiques sont refusés. Ce contrôle prépare les futures
+écritures gouvernées et ne change aucun outil, route ni permission.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
