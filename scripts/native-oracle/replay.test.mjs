@@ -205,7 +205,11 @@ test("capture starts bubblewrap with a private environment, scoped mounts and a 
         install: async () => {},
         spawnProcess(command, args, { env }) {
           assert.equal(command, "/usr/bin/bwrap");
-          assert.deepEqual(env, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC", OBSIDIAN_NATIVE_ORACLE_ENABLED: "true" });
+          const expected = Object.entries({
+            PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC", OBSIDIAN_NATIVE_ORACLE_ENABLED: "true",
+          });
+          assert.ok(Object.keys(env).length === expected.length && expected.every(([key, value]) => env[key] === value),
+            "bubblewrap should receive only the isolated environment and the lab opt-in");
           const options = [];
           let index = 0;
           while (args[index]?.startsWith("--")) {
