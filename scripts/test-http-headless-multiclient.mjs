@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 
+import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync, watch } from "node:fs";
 import { createServer } from "node:net";
 import {
   mkdir,
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { SignJWT } from "jose";
 
@@ -386,20 +390,42 @@ async function status(baseUrl, token) {
   return response.json();
 }
 
+function waitForMarker(file, count, message) {
+  const watchdog = new AbortController();
+  const marked = new Promise((resolve, reject) => {
+    watch(file, { signal: watchdog.signal }, () => {
+      if (readFileSync(file).length >= count) resolve();
+    }).on("error", reject);
+  });
+  const result = Promise.race([
+    marked,
+    delay(6500, undefined, { signal: watchdog.signal }).then(() => assert.fail(message)),
+  ]).finally(() => watchdog.abort());
+  return result;
+}
+
 async function proveSearchDisconnect(sandbox, vaultPath, tokenA, tokenB) {
   await mkdir(path.join(vaultPath, "Slow"));
   await writeFile(path.join(vaultPath, "Slow", "Hold.md"), "held needle");
   const preload = path.join(sandbox, "preload.mjs");
   const enteredFile = path.join(sandbox, "entered.log");
+  const exitedFile = path.join(sandbox, "exited.log");
+  await Promise.all([writeFile(enteredFile, ""), writeFile(exitedFile, "")]);
   await writeFile(preload, [
     'import fs from "node:fs";',
     'import { syncBuiltinESMExports } from "node:module";',
-    'import { isMainThread } from "node:worker_threads";',
+    'import { isMainThread, Worker } from "node:worker_threads";',
     'import path from "node:path";',
-    'if (!isMainThread) {',
+    'if (isMainThread) {',
+    '  const post = Worker.prototype.postMessage;',
+    '  Worker.prototype.postMessage = function(job, ...args) {',
+    '    if (job?.scope === "Slow") this.once("exit", () => fs.appendFileSync(process.env.SEARCH_EXITED_FILE, "1"));',
+    '    return post.call(this, job, ...args);',
+    '  };',
+    '} else {',
     '  const original = fs.lstatSync;',
     '  fs.lstatSync = (entry, options) => {',
-    '    if (path.basename(entry) === "Hold.md" && path.dirname(entry) === process.env.SEARCH_HOLD_FOLDER) {',
+    '    if (path.relative(process.env.SEARCH_HOLD_FILE, entry) === "") {',
     '      fs.appendFileSync(process.env.SEARCH_ENTERED_FILE, "1");',
     '      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);',
     '    }',
@@ -413,8 +439,9 @@ async function proveSearchDisconnect(sandbox, vaultPath, tokenA, tokenB) {
     searchEnv: {
       OBSIDIAN_HEADLESS_SEARCH: "true",
       MCP_PROTOCOL_MODE: "legacy",
-      SEARCH_HOLD_FOLDER: path.join(vaultPath, "Slow"),
+      SEARCH_HOLD_FILE: await realpath(path.join(vaultPath, "Slow", "Hold.md")),
       SEARCH_ENTERED_FILE: enteredFile,
+      SEARCH_EXITED_FILE: exitedFile,
     },
   });
   const aAbort = new AbortController();
@@ -436,23 +463,17 @@ async function proveSearchDisconnect(sandbox, vaultPath, tokenA, tokenB) {
         params: { name: tool, arguments: { query: "needle", searchInPath: "Slow" } },
       },
     });
+    const entered = waitForMarker(enteredFile, 2, "both sessions must enter search");
     outcomes = Promise.allSettled([heldSearch(a, aAbort.signal), heldSearch(b, bAbort.signal)]);
-    const started = Date.now();
-    while ((await readFile(enteredFile, "utf8").catch(() => "")).length < 2) {
-      assert.ok(Date.now() - started < 6500, "both sessions must enter search");
-      await sleep(20);
-    }
+    await entered;
     const excess = await callTool(b, baseUrl, tool, fast);
     assertToolIncludes(excess, "headless_search_busy", "third search admission");
 
     // Abort the HTTP connection without a JSON-RPC cancellation notification.
+    const exited = waitForMarker(exitedFile, 1, "the disconnected session must stop its blocked worker");
     aAbort.abort();
-    const disconnected = Date.now();
-    let next;
-    do {
-      next = await callTool(a, baseUrl, tool, fast);
-      if (next.result?.isError) await sleep(20);
-    } while (next.result?.isError && Date.now() - disconnected < 5000);
+    await exited;
+    const next = await callTool(a, baseUrl, tool, fast);
     assertToolIncludes(next, "Projects/Pilot.md", "search after a client disconnects");
     console.log("PASS: raw HTTP disconnect releases one of two active headless searches in distinct sessions");
   } finally {
