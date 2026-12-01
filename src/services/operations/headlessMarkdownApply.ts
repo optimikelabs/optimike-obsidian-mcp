@@ -16,6 +16,10 @@ function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplace
 function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, outcome: HeadlessPublicationOutcome) {
   if (outcome.status === "pending") return plan;
   if (outcome.status === "committed") {
+    // A late confirmation replaces an unconfirmed outcome.
+    if (plan.status === "failed") {
+      return orReload(journal, plan, () => journal.transition(plan.operationId, ["failed"], "committed"));
+    }
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
@@ -27,10 +31,20 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
 /** Status of an applying or interrupted publication: settle it from the
  * authority journal and the observed note, never by writing again. */
 export async function reconcileHeadlessMarkdown(
+  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan, recovery = false,
+): Promise<ObsidianNoteReplacePlan> {
+  // With recovery, a failed publication can have been confirmed later.
+  if (plan.status !== "applying" && plan.status !== "outcome_unknown" && !(recovery && plan.status === "failed")) return plan;
+  return settle(journal, plan, await planner.reconcile(plan, plan.status === "outcome_unknown", recovery));
+}
+
+/** Explicit recovery of an interrupted or unconfirmed publication. A live
+ * attempt (applying) is only reconciled. */
+export async function recoverHeadlessMarkdown(
   journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan,
 ): Promise<ObsidianNoteReplacePlan> {
-  if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
-  return settle(journal, plan, await planner.reconcile(plan, plan.status === "outcome_unknown"));
+  if (plan.status !== "outcome_unknown" && plan.status !== "failed") return reconcileHeadlessMarkdown(journal, planner, plan, true);
+  return settle(journal, plan, await planner.recover(plan));
 }
 
 /** Apply one sealed headless Markdown plan. A refused seal names its reason

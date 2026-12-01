@@ -310,7 +310,7 @@ défaut. Une famille sans plan est ignorée. Un remplacement, un patch de texte
 ou de frontmatter exige aussi un échange atomique natif des noms : `renameat2`
 sous Linux ou `renamex_np` sous macOS. Windows n'en a pas : seule
 `note-create` peut y être publiée. Une famille choisie expose l'application.
-La reprise reste indisponible.
+La reprise reste indisponible sans le réglage de reprise ci-dessous.
 
 L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
@@ -342,6 +342,40 @@ publication impossible à confirmer se termine en `failed` avec
 pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
 reçu admis et le motif du règlement. `not_published` n'est inscrit que si le
 processus s'est arrêté avant son échange ou son lien.
+
+### Reprise et retour arrière en option
+
+Deux réglages de plus, à `false` par défaut, n'agissent que si une famille
+publie.
+
+`OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true` inscrit dans le journal privé le
+moment qui précède chaque échange, lien ou déplacement. Il expose la reprise
+pour les familles de remplacement, de texte et de frontmatter. La création n'a
+pas d'outil de reprise. Le statut n'écrit jamais et ne reprend jamais rien.
+Quand le journal prouve qu'une publication interrompue n'a pas atteint son
+échange, le statut la laisse en `outcome_unknown` avec `recoveryAllowed: true`.
+La reprise republie alors les mêmes octets scellés, sous la même intention.
+Elle refait d'abord sous le verrou tous les contrôles d'une première
+application, y compris le même reçu Sync frais. Sinon la publication finit en
+`rejected` avec `mutationMayHaveApplied: false`. Pour une publication non
+confirmée, la reprise n'écrit rien. Elle la confirme seulement si la note
+contient de nouveau exactement les octets scellés. Un réconciliateur Sync peut
+la confirmer de la même façon, avec seulement le SHA-256 exact écrit. Quand
+deux écritures agissent entre l'échange et sa vérification, les octets
+déplacés restent à côté de la note comme témoin. Le journal inscrit ce témoin
+pour la maintenance.
+
+`OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` expose la famille
+`obsidian_operation_revert_*`. Son plan part d'une opération headless validée
+et scelle son inverse exact au même chemin. Un remplacement retrouve ses
+octets d'avant, BOM et fins de ligne compris. Une création est retirée par un
+déplacement exclusif, et un retour arrière peut lui-même être annulé. Le plan
+lit d'abord la note. Si elle ne contient plus les octets publiés, le plan est
+refusé avec `headless_revert_target_changed`. L'application passe par les
+mêmes contrôles de sceau, de verrou, de reçu et d'identité qu'une
+publication. Une note modifiée entre-temps n'est jamais écrasée. Les octets
+d'avant ne sont gardés dans le sceau que pour les plans faits avec ce réglage.
+Les plans plus anciens ne peuvent pas être annulés.
 
 ## Provenance des horodatages sur activation
 

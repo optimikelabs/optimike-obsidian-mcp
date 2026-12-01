@@ -11,6 +11,7 @@ import {
 } from "../../toolAnnotations.js";
 import { publicMcpToolErrorPayload } from "../../../utils/internal/errorHandler.js";
 import type { GovernedNoteReplaceRuntime } from "./runtime.js";
+import { registerHeadlessRevertTools } from "./revertRegistration.js";
 import { mcpSchema } from "../../mcpSchema.js";
 import { canonicalRejection, preparationPlanRejection } from "../../../services/obsidianFrontmatterFormat.js";
 
@@ -161,7 +162,7 @@ export async function registerGovernedNoteReplaceTools(
         runtime.statusPublicDirectPlan(params.planRef),
       ),
   );
-  if (!runtime.planningOnly) {
+  if (!runtime.planningOnly || runtime.recovers("note-replace")) {
     server.registerTool(
       "obsidian_note_replace_recover",
       {
@@ -180,4 +181,6 @@ export async function registerGovernedNoteReplaceTools(
         ),
     );
   }
+  const revert = runtime.headlessRevert();
+  if (revert) registerHeadlessRevertTools(server, revert, runtime.recovers("operation-revert"));
 }

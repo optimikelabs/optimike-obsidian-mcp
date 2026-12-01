@@ -83,6 +83,15 @@ journal and the note, without writing again. A \`refusal\` names the reason.
 With \`mutationMayHaveApplied: true\`, read the note before planning again.
 `;
 
+const HEADLESS_RECOVERY_GUIDANCE = `
+## Headless Markdown recovery
+
+Here step 5 exists. Status never resumes a publication. With
+\`recoveryAllowed: true\`, \`*_recover\` resumes the same sealed plan only when
+the journal proves it never reached its exchange and the seal is still
+valid. Otherwise it confirms or settles the plan from the note.
+`;
+
 const HEADLESS_PLANNING_GUIDANCE = `
 ## Headless Markdown plans
 
@@ -92,10 +101,10 @@ and use the matching status tool to inspect it. A receipt with
 `;
 
 export function registerToolRoutingResource(server: McpServer, planningOnlyFamilies?: readonly string[],
-  publishingFamilies: readonly string[] = []): void {
+  publishingFamilies: readonly string[] = [], recoveringFamilies: readonly string[] = []): void {
   // server.ts calls this bootstrap point before registering any MCP tools.
   // Install the selected profile first so hidden tools never reach tools/list.
-  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies, publishingFamilies);
+  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies, publishingFamilies, recoveringFamilies);
 
   server.registerResource(
     "optimike-tool-routing",
@@ -112,7 +121,8 @@ export function registerToolRoutingResource(server: McpServer, planningOnlyFamil
           uri: TOOL_ROUTING_RESOURCE_URI,
           mimeType: "text/markdown",
           text: TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : "")
-            + (publishingFamilies.length ? HEADLESS_PUBLICATION_GUIDANCE : ""),
+            + (publishingFamilies.length ? HEADLESS_PUBLICATION_GUIDANCE : "")
+            + (recoveringFamilies.length ? HEADLESS_RECOVERY_GUIDANCE : ""),
         },
       ],
     }),

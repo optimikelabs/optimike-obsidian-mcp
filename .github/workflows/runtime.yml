@@ -107,6 +107,10 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-markdown-publish.mjs --trials=1
       - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-markdown-recovery.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-vault-image-transaction.mjs
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:semantic-index-producer
       - if: env.RUN_SUITE == 'true'
         run: npm run test:external-roots

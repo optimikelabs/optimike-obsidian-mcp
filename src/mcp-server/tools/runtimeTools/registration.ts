@@ -4,7 +4,9 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import {
+  configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, configuredHeadlessMarkdownRecoveries,
+} from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -116,6 +118,7 @@ export async function registerRuntimeTools(
         registrationMode,
         headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
         headlessMarkdownPublicationFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : undefined,
+        headlessMarkdownRecoveryFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownRecoveries() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
@@ -147,7 +150,8 @@ export async function registerRuntimeTools(
                 ...(governedNoteReplaceRuntime?.planningOnly && {
                   headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(),
                     publicationAvailable: configuredHeadlessMarkdownPublications().length > 0,
-                    ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications() } : {}) },
+                    ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications() } : {}),
+                    ...(configuredHeadlessMarkdownRecoveries().length ? { recoveryFamilies: configuredHeadlessMarkdownRecoveries() } : {}) },
                 }),
                 capabilityManifest,
               },

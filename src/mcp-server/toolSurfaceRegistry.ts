@@ -190,6 +190,10 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
   "obsidian_canvas_patch_apply",
   "obsidian_canvas_patch_status",
   "obsidian_canvas_patch_recover",
+  "obsidian_operation_revert_plan",
+  "obsidian_operation_revert_apply",
+  "obsidian_operation_revert_status",
+  "obsidian_operation_revert_recover",
 ] as const;
 
 const DIAGNOSTIC_TOOL_NAMES = [
@@ -331,9 +335,10 @@ function governedFamily(
   prefix: string,
   group: ToolGroupId,
   family: string,
+  modes: readonly ToolRegistrationMode[] = LIVE_MODES,
 ): readonly ToolSurfaceEntry[] {
   return governedLifecycleRoles(family).map((role) =>
-    defineTool(`${prefix}_${role}`, group, family, LIVE_MODES, {
+    defineTool(`${prefix}_${role}`, group, family, modes, {
       annotationClass: role === "plan" ? "governed-plan"
         : role === "status" ? "read-only" : "governed-mutation",
       lifecycleRole: role,
@@ -441,6 +446,8 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
   // and `full` profiles, never by `standard` or `authoring`.
   ...governedFamily("obsidian_note_delete", "notes.direct.admin", "note-delete"),
   ...governedFamily("obsidian_note_create", "notes.governed", "note-create"),
+  // No registration mode: only the headless revert opt-in exposes this family.
+  ...governedFamily("obsidian_operation_revert", "notes.governed", "operation-revert", []),
 
   defineTool(
     "obsidian_manage_frontmatter",
@@ -684,6 +691,8 @@ export interface CompileToolSurfaceInput {
   planningOnlyFamilies?: readonly string[];
   /** Headless planning families whose sealed plans can also be applied. */
   publishingFamilies?: readonly string[];
+  /** Publishing headless families whose explicit recovery is also exposed. */
+  recoveringFamilies?: readonly string[];
 }
 
 function staticRequirementsSatisfied(
@@ -707,6 +716,7 @@ export function compileToolSurface({
   availableStaticRequirements,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  recoveringFamilies = [],
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
@@ -715,7 +725,9 @@ export function compileToolSurface({
       (entry.registrationModes.includes(registrationMode) ||
         (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
           (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||
-            (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family))))) &&
+            (entry.lifecycleRole === "apply" && publishingFamilies.includes(entry.family)) ||
+            (entry.lifecycleRole === "recover" && publishingFamilies.includes(entry.family)
+              && recoveringFamilies.includes(entry.family))))) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

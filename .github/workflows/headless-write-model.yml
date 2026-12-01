@@ -1,0 +1,36 @@
+name: Headless write model
+on:
+  pull_request:
+    paths:
+      - 'models/headless-write/**'
+      - 'src/services/operations/vaultImageTransaction.ts'
+      - 'src/services/operations/headlessMarkdownPublication.ts'
+      - '.github/workflows/headless-write-model.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - working-directory: models/headless-write
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl --fail --silent --show-error --location \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $jar" | sha256sum -c -
+          java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock VaultWrite.tla
+          sed 's/RequireFlush = TRUE/RequireFlush = FALSE/' VaultWrite.cfg > MissingFlush.cfg
+          if java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -deadlock -config MissingFlush.cfg VaultWrite.tla > mutant.log 2>&1; then
+            echo 'Expected a counterexample when durability is not required'
+            exit 1
+          fi
+          grep -F 'Invariant NoUnexplainedLoss is violated' mutant.log

@@ -20,7 +20,9 @@ import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentit
 import { publicationPlanDigest } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
-import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import {
+  headlessMarkdownPolicy, headlessMarkdownPublishable, headlessMarkdownRecoveryEnabled, type HeadlessMarkdownFamily,
+} from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
@@ -52,6 +54,10 @@ export type HeadlessMarkdownSeal = {
    * admits the plan. Absent in seals made before this field existed. */
   syncReceipt?: { vaultBinding: string; clientBinding: string; pullStartedAt: string | null };
   projectedSha256: string;
+  /** Revert opt-in: the exact basis bytes, covered by the seal digest. */
+  revertBefore?: string;
+  /** A governed reversion restores exact earlier bytes or the earlier absence. */
+  revert?: "bytes" | "absence";
   digest: string;
 };
 
@@ -147,7 +153,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           !current.entry || !sameSnapshot(stat, current.entry) || await realpath(filename) !== filename) changed();
       this.assertVault();
       const bytes = buffer.subarray(0, bytesRead);
-      return { stat, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+      return { stat, bytes, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
         size: bytesRead, sha256: hash(bytes) };
     } finally { await handle.close(); }
   }
@@ -246,8 +252,60 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       syncReceiptFingerprint: receipt!.fingerprint,
       syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
       projectedSha256: hash(proposed),
+      ...(config.headlessMarkdownRevert && source && source.size <= 2 * 1024 * 1024 ? { revertBefore: Buffer.from(source.bytes).toString("base64") } : {}),
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
+  }
+
+  private absence(relative: string) {
+    return operationDigest({ kind: "observed-absence", path: relative, bindingFingerprint: this.authority.binding });
+  }
+
+  /** Seal the exact inverse of a verified publication: its basis bytes, or the
+   * absence it created, against the note as it holds the published state now.
+   * Any other current state is an external change and is never overwritten. */
+  async sealRevert(source: ObsidianNoteReplacePlan, intentDigest: string) {
+    const origin = source.headlessMarkdown;
+    if (!origin || source.bindingFingerprint !== this.authority.binding) changed();
+    const restoreAbsence = origin.basis.sha256 === null;
+    const restored = origin.revertBefore === undefined ? undefined : Buffer.from(origin.revertBefore, "base64");
+    if (!restoreAbsence && (!restored || hash(restored) !== origin.basis.sha256)) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The operation has no retained before image to restore.",
+        { reasonCode: "headless_revert_image_unavailable", mutationMayHaveApplied: false });
+    }
+    const permissions = this.permissions(origin.family, source.path, false);
+    const datePolicy = await this.datePolicy();
+    const published = origin.revert === "absence" ? null : source.afterSha256;
+    let basis: PlanBasis;
+    let current: Awaited<ReturnType<HeadlessMarkdownPlanner["snapshot"]>> | undefined;
+    try {
+      current = await this.snapshot(source.path);
+      basis = { path: source.path, identity: filesystemIdentity(current.stat), sha256: current.sha256 };
+    } catch (error) {
+      if (!(error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) throw error;
+      basis = await this.absentBasis(source.path);
+    }
+    if (basis.sha256 !== published) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The note changed after this operation. A revert would overwrite that change.",
+        { reasonCode: "headless_revert_target_changed", mutationMayHaveApplied: false });
+    }
+    const afterSha256 = restored && !restoreAbsence ? hash(restored) : this.absence(source.path);
+    const { receipt } = await this.requireFreshSync();
+    const seal = {
+      family: origin.family, composedFrontmatter: false, intentDigest, basis,
+      policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
+      syncReceiptFingerprint: receipt!.fingerprint,
+      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      projectedSha256: afterSha256,
+      ...(current ? { revertBefore: Buffer.from(current.bytes).toString("base64") } : {}),
+      revert: restoreAbsence ? "absence" as const : "bytes" as const,
+    };
+    if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) || datePolicy.digest !== (await this.datePolicy()).digest) changed();
+    return {
+      content: restored && !restoreAbsence ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(restored) : "",
+      beforeSha256: basis.sha256 ?? this.absence(source.path), afterSha256,
+      proof: { ...seal, digest: this.sealDigest(seal, afterSha256) },
+    };
   }
 
   private async observeBasis(basis: PlanBasis): Promise<PlanBasis> {
@@ -278,7 +336,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.basis.path !== plan.path || beforeSha256 !== plan.beforeSha256
         || seal.intentDigest !== (plan.idempotencyIdentity ?? seal.projectedSha256)
         || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
-        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
+        || (seal.revert === "absence" ? plan.nextContent !== "" || plan.afterSha256 !== this.absence(plan.path)
+          : hash(plan.nextContent) !== plan.afterSha256)
+        || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
     let permissions;
     try { permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
     catch { return { refusal: "permission" }; }
@@ -307,7 +367,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const seal = plan.headlessMarkdown!;
     const managed = new Set(checked.datePolicy.keys.map(normalizeDateKey));
     const protectedKeys = [...new Set(config.mcpProtectedFrontmatterKeys.map(normalizeDateKey))].filter(key => !managed.has(key));
-    try {
+    const removal = seal.revert === "absence";
+    if (!removal) try {
       const before = seal.basis.sha256 === null ? {} : frontmatter((await this.snapshot(plan.path)).content);
       const after = frontmatter(plan.nextContent);
       for (const key of protectedKeys) {
@@ -319,8 +380,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (maximumAge === undefined) return { refusal: "sync_receipt" };
     return { command: {
       relativePath: plan.path, expectedBefore: seal.basis.sha256, expectedIdentity: seal.basis.identity,
-      bytes: Buffer.from(plan.nextContent, "utf8"), datePolicyDigest: checked.datePolicy.digest,
+      bytes: removal ? null : Buffer.from(plan.nextContent, "utf8"), datePolicyDigest: checked.datePolicy.digest,
       sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
+      ...(headlessMarkdownRecoveryEnabled() ? { recovery: true } : {}),
     } };
   }
 
@@ -332,10 +394,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
   private publicationRow(plan: ObsidianNoteReplacePlan, command: MarkdownPublication) {
     const id = this.publicationId(plan);
     const now = new Date().toISOString();
-    const planDigest = publicationPlanDigest(command.relativePath, command.expectedBefore, plan.afterSha256);
+    const after = command.bytes === null ? null : plan.afterSha256;
+    const planDigest = publicationPlanDigest(command.relativePath, command.expectedBefore, after);
     return new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id) ?? tx.insert({
       id, key: id, phase: "planned", createdAt: now, updatedAt: now,
-      payload: { planDigest, ...(command.expectedBefore ? { beforeHash: command.expectedBefore } : {}), afterHash: plan.afterSha256 },
+      payload: { planDigest, ...(command.expectedBefore ? { beforeHash: command.expectedBefore } : {}), ...(after ? { afterHash: after } : {}) },
     }));
   }
 
@@ -345,7 +408,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       // The application receipt names the Sync receipt admitted before the effect.
       const intent = new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId));
       return { status: "committed", ...(intent?.state === "published" ? { proof: {
-        kind: HEADLESS_PUBLICATION_PROOF, digest: intent.afterSha256,
+        kind: HEADLESS_PUBLICATION_PROOF, digest: intent.afterSha256 ?? operationDigest({ kind: "observed-absence", path: intent.path,
+          bindingFingerprint: this.authority.binding }),
         details: { publicationRank: intent.rank, syncReceiptFingerprint: intent.syncReceiptFingerprint,
           syncReceiptRenewed: intent.syncReceiptRenewed },
       } } : {}) };
@@ -390,13 +454,34 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     } catch (error) { return this.afterFailure(row.id, error); }
   }
 
-  /** Status reconciliation, under the lock, without any new write. */
-  async reconcile(plan: ObsidianNoteReplacePlan, abandonUnstarted: boolean): Promise<HeadlessPublicationOutcome> {
+  /** Status reconciliation, under the lock, without any new write. With
+   * `hold`, a publication proven unsent stays reserved for explicit recovery. */
+  async reconcile(plan: ObsidianNoteReplacePlan, abandonUnstarted: boolean, hold = false): Promise<HeadlessPublicationOutcome> {
     try {
       return this.outcome(await this.authority.lock.run({
-        kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted,
+        kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted: abandonUnstarted && !hold,
+        ...(hold ? { hold } : {}),
       }));
     } catch { return { status: "pending" }; }
+  }
+
+  /** Explicit recovery: resume only with a fresh admission of the same seal,
+   * otherwise settle from the journal and the observed note. */
+  async recover(plan: ObsidianNoteReplacePlan): Promise<HeadlessPublicationOutcome> {
+    let resume: MarkdownPublication | undefined;
+    let refusal: string | undefined;
+    if (plan.status === "outcome_unknown") {
+      const admitted = await this.publicationRefusal(plan);
+      if ("command" in admitted) resume = admitted.command;
+      else refusal = "headless_markdown_seal_" + admitted.refusal;
+    }
+    const id = this.publicationId(plan);
+    try {
+      if (resume) this.publicationRow(plan, resume);
+      return this.outcome(await this.authority.lock.run({
+        kind: "recover-publication", operationId: id, ...(resume ? { resume } : {}), ...(refusal ? { refusal } : {}),
+      }));
+    } catch (error) { return this.afterFailure(id, error); }
   }
 
   async inspect(relative: string) {

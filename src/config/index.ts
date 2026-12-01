@@ -129,6 +129,8 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+    OBSIDIAN_HEADLESS_MARKDOWN_REVERT: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -578,6 +580,8 @@ export const config = {
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessMarkdownRecovery: env.OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY,
+  headlessMarkdownRevert: env.OBSIDIAN_HEADLESS_MARKDOWN_REVERT,
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
       part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import type { ImageTransactionCommand } from "./vaultImageTransaction.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
@@ -50,19 +51,26 @@ export type MarkdownPublication = {
   relativePath: string;
   /** null for an exclusive creation. */
   expectedBefore: string | null;
-  /** Note identity for a replacement, parent directory identity for a creation. */
+  /** Note identity for a replacement or removal, parent directory identity for a creation. */
   expectedIdentity: string;
-  bytes: Uint8Array;
+  /** null removes the note through an exclusive move (a reverted creation). */
+  bytes: Uint8Array | null;
   datePolicyDigest: string;
   /** The receipt recorded by the seal, or a newer one that `syncReceiptAdmitsSeal` accepts. */
   sync: { file?: string; maximumAge: number; sealed: SealedSyncReceipt };
+  /** Recovery opt-in: record the dispatch point and retained witnesses. */
+  recovery?: boolean;
+  /** A retained witness whose bytes this publication restores. */
+  restoresWitness?: { operationId: string; name: string; sha256: string; identity: string };
 };
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }
   | { kind: "replace"; operationId: string } & Replacement
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
   | { kind: "publish"; operationId: string } & MarkdownPublication
-  | { kind: "reconcile-publication"; operationId: string; abandonUnstarted: boolean };
+  | { kind: "reconcile-publication"; operationId: string; abandonUnstarted: boolean; hold?: boolean }
+  | { kind: "recover-publication"; operationId: string; resume?: MarkdownPublication; refusal?: string }
+  | ImageTransactionCommand;
 export type FilesystemWriteResult = {
   operationId: string; phase: "committed" | "abandoned" | "conflict" | "rejected" | "idle"; reason?: string;
   publication?: "published" | "unconfirmed" | "not_published";

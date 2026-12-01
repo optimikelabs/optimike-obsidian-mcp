@@ -19,10 +19,11 @@ type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: stri
  * prove publication keeps the intent as `unconfirmed`. */
 export type HeadlessPublicationState = "intent" | "published" | "unconfirmed" | "not_published";
 export type HeadlessPublicationIntent = {
-  rank: number; operationId: string; path: string; kind: "replace" | "create";
-  beforeSha256: string | null; afterSha256: string; state: HeadlessPublicationState; recordedAt: string; updatedAt: string;
+  rank: number; operationId: string; path: string; kind: "replace" | "create" | "remove";
+  beforeSha256: string | null; afterSha256: string | null; state: HeadlessPublicationState; recordedAt: string; updatedAt: string;
   /** Identity of the stage file created by the worker, recorded before any byte
-   * is written to it. Only a note with this identity is attributed to the MCP. */
+   * is written to it. Only a note with this identity is attributed to the MCP.
+   * For a removal, the identity of the note moved under the stage name. */
   stageIdentity: string | null;
   /** The Sync receipt admitted at the last check before the exchange or link. */
   syncReceiptFingerprint: string | null;
@@ -31,6 +32,12 @@ export type HeadlessPublicationIntent = {
   /** Why the intent settled as it did. `matching_bytes_unattributed`: the note
    * holds the sealed bytes, but not as the file this worker published. */
   reason: string | null;
+};
+/** A vault entry left by a publication that holds bytes this journal did not
+ * write, kept as evidence until a governed restoration or the sweep accounts for it. */
+export type HeadlessPublicationWitness = {
+  operationId: string; name: string; sha256: string; identity: string; reason: string;
+  state: "retained" | "cleared"; recordedAt: string; updatedAt: string;
 };
 export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256">;
 
@@ -126,8 +133,8 @@ export class HeadlessOperationJournal {
   }
 
   /** Called under the vault lock, before any vault file has been staged. */
-  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication): HeadlessRow {
-    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image, publication), true);
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication, trackDispatch = false): HeadlessRow {
+    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image, publication, trackDispatch), true);
     try { return prepare(); } catch (error) {
       if (!(error instanceof McpError) || !sqliteCorruption(error.cause)) throw error;
       const discarded = this.transaction(tx => {
@@ -276,9 +283,9 @@ export class HeadlessOperationJournal {
           rank INTEGER PRIMARY KEY AUTOINCREMENT,
           operation_id TEXT NOT NULL UNIQUE,
           path TEXT NOT NULL,
-          kind TEXT NOT NULL CHECK(kind IN ('replace', 'create')),
+          kind TEXT NOT NULL CHECK(kind IN ('replace', 'create', 'remove')),
           before_sha256 TEXT,
-          after_sha256 TEXT NOT NULL,
+          after_sha256 TEXT CHECK((kind = 'remove') = (after_sha256 IS NULL)),
           state TEXT NOT NULL CHECK(state IN ('intent', 'published', 'unconfirmed', 'not_published')),
           recorded_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
@@ -286,6 +293,14 @@ export class HeadlessOperationJournal {
           sync_receipt_fingerprint TEXT,
           sync_receipt_renewed INTEGER NOT NULL DEFAULT 0,
           reason TEXT
+        );
+        CREATE TABLE IF NOT EXISTS headless_publication_dispatch (
+          operation_id TEXT PRIMARY KEY, dispatched INTEGER NOT NULL CHECK(dispatched IN (0, 1)), updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS headless_publication_witnesses (
+          operation_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, identity TEXT NOT NULL, reason TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('retained', 'cleared')), recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(operation_id, name)
         );
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
@@ -390,7 +405,7 @@ class HeadlessJournalTransaction {
     return this.db.prepare("SELECT * FROM recovery.before_write WHERE id=?").get(id) as BeforeWrite | undefined;
   }
 
-  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication): HeadlessRow {
+  prepareWrite(row: HeadlessRow, image: BeforeWrite, publication?: NewHeadlessPublication, trackDispatch = false): HeadlessRow {
     if (image.before.byteLength > MAX_RECOVERY_NOTE_BYTES || image.after.byteLength > MAX_RECOVERY_NOTE_BYTES) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Headless recovery supports at most 2 MiB per file image.");
     }
@@ -401,12 +416,85 @@ class HeadlessJournalTransaction {
     // Same transaction as the reservation and images: no effect can follow
     // unless this ranked intent is durable.
     if (publication) this.recordPublicationIntent(row.id, publication);
+    // A tracked intent proves later that its exchange or link was never called.
+    if (publication && trackDispatch) {
+      this.db.prepare("INSERT INTO headless_publication_dispatch VALUES (?, 0, ?)").run(row.id, new Date().toISOString());
+    }
     return reserved;
+  }
+
+  /** Durable before the exchange or link. Without this row, nothing is proven. */
+  markDispatched(id: string): void {
+    this.db.prepare("UPDATE headless_publication_dispatch SET dispatched = 1, updated_at = ? WHERE operation_id = ?")
+      .run(new Date().toISOString(), id);
+  }
+
+  dispatchState(id: string): "unsent" | "sent" | undefined {
+    const row = this.db.prepare("SELECT dispatched FROM headless_publication_dispatch WHERE operation_id = ?").get(id);
+    return row === undefined ? undefined : row.dispatched === 1 ? "sent" : "unsent";
+  }
+
+  retainWitness(id: string, witness: Pick<HeadlessPublicationWitness, "name" | "sha256" | "identity" | "reason">): void {
+    if (!/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(witness.name) || !DIGEST.test(witness.sha256)
+      || !/^[a-z][a-z0-9_]{0,95}$/u.test(witness.reason) || typeof witness.identity !== "string" || witness.identity.length > 256) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication witness.");
+    }
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO headless_publication_witnesses VALUES (?, ?, ?, ?, ?, 'retained', ?, ?)
+      ON CONFLICT(operation_id, name) DO UPDATE SET sha256 = excluded.sha256, identity = excluded.identity,
+        reason = excluded.reason, state = 'retained', updated_at = excluded.updated_at`)
+      .run(id, witness.name, witness.sha256, witness.identity, witness.reason, now, now);
+  }
+
+  clearWitness(id: string, name: string): void {
+    this.db.prepare("UPDATE headless_publication_witnesses SET state = 'cleared', updated_at = ? WHERE operation_id = ? AND name = ?")
+      .run(new Date().toISOString(), id, name);
+  }
+
+  witnesses(id?: string): HeadlessPublicationWitness[] {
+    return (id === undefined
+      ? this.db.prepare("SELECT * FROM headless_publication_witnesses ORDER BY recorded_at, operation_id, name").all()
+      : this.db.prepare("SELECT * FROM headless_publication_witnesses WHERE operation_id = ? ORDER BY name").all(id)).map(row => ({
+      operationId: String(row.operation_id), name: String(row.name), sha256: String(row.sha256), identity: String(row.identity),
+      reason: String(row.reason), state: row.state as HeadlessPublicationWitness["state"],
+      recordedAt: String(row.recorded_at), updatedAt: String(row.updated_at),
+    }));
+  }
+
+  /** Resume of a publication proven unsent: its next stage is a new file. */
+  reopenPublicationStage(id: string): void {
+    this.db.prepare(`UPDATE headless_markdown_publications SET stage_identity = NULL, sync_receipt_fingerprint = NULL,
+      sync_receipt_renewed = 0, updated_at = ? WHERE operation_id = ? AND state = 'intent'`).run(new Date().toISOString(), id);
+  }
+
+  /** Durable before the moved note is deleted: the removal was verified as this one. */
+  recordRemovalVerified(id: string): void {
+    const changes = this.db.prepare(`UPDATE headless_markdown_publications SET reason = 'removal_verified', updated_at = ?
+      WHERE operation_id = ? AND state = 'intent' AND kind = 'remove' AND stage_identity IS NOT NULL`).run(new Date().toISOString(), id).changes;
+    if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The verified removal could not be recorded.");
+  }
+
+  /** Late proof of the exact published bytes: the intent and its row are confirmed. */
+  confirmPublication(id: string, observedSha256: string | null): boolean {
+    const current = this.publication(id);
+    if (!current || current.afterSha256 !== observedSha256 || !["unconfirmed", "published"].includes(current.state)) return false;
+    if (current.state !== "published") {
+      this.db.prepare("UPDATE headless_markdown_publications SET state = 'published', reason = 'late_confirmation', updated_at = ? WHERE operation_id = ?")
+        .run(new Date().toISOString(), id);
+    }
+    const { changes } = this.db.prepare(`UPDATE headless_file_operations SET phase = 'committed', updated_at = ?
+      WHERE binding = ? AND id = ? AND phase IN ('conflict', 'abandoned')`).run(new Date().toISOString(), this.binding, id);
+    if (changes === 1) {
+      this.db.exec("UPDATE headless_file_revision SET revision=revision+1 WHERE id=1");
+      this.db.prepare("INSERT OR REPLACE INTO headless_file_reasons VALUES (?, 'late_confirmation')").run(id);
+    }
+    return true;
   }
 
   private recordPublicationIntent(id: string, publication: NewHeadlessPublication): void {
     const { path: relative, kind, beforeSha256, afterSha256 } = publication;
-    if (!DIGEST.test(afterSha256) || (beforeSha256 !== null && !DIGEST.test(beforeSha256))
+    if ((afterSha256 === null ? kind !== "remove" : !DIGEST.test(afterSha256) || kind === "remove")
+      || (beforeSha256 !== null && !DIGEST.test(beforeSha256))
       || (kind === "create") !== (beforeSha256 === null) || typeof relative !== "string" || !relative || relative.length > 1024) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication intent.");
     }
@@ -507,7 +595,8 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
   return {
     rank: Number(row.rank), operationId: String(row.operation_id), path: String(row.path),
     kind: row.kind as HeadlessPublicationIntent["kind"],
-    beforeSha256: row.before_sha256 === null ? null : String(row.before_sha256), afterSha256: String(row.after_sha256),
+    beforeSha256: row.before_sha256 === null ? null : String(row.before_sha256),
+    afterSha256: row.after_sha256 === null ? null : String(row.after_sha256),
     state: row.state as HeadlessPublicationState, recordedAt: String(row.recorded_at), updatedAt: String(row.updated_at),
     stageIdentity: row.stage_identity == null ? null : String(row.stage_identity),
     syncReceiptFingerprint: row.sync_receipt_fingerprint == null ? null : String(row.sync_receipt_fingerprint),
@@ -532,4 +621,25 @@ export function readHeadlessPublicationIntents(
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid publication intent page.");
   }
   return new HeadlessOperationJournal(authority).transaction(tx => tx.publications(afterRank, limit));
+}
+
+/** Read-only hook for the journal sweep: witnesses retained by publications. */
+export function readHeadlessPublicationWitnesses(
+  authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, operationId?: string,
+): HeadlessPublicationWitness[] {
+  return new HeadlessOperationJournal(authority).transaction(tx => tx.witnesses(operationId));
+}
+
+/**
+ * Hook for the Sync reconciler: a version whose fingerprint is exactly the
+ * written one proves the publication. Only that exact digest confirms an
+ * intent; anything else leaves it unchanged. Returns whether it is confirmed.
+ */
+export function confirmHeadlessPublication(
+  authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, operationId: string, observedSha256: string,
+): boolean {
+  if (!DIGEST.test(operationId) || !DIGEST.test(observedSha256)) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid publication confirmation.");
+  }
+  return new HeadlessOperationJournal(authority).transaction(tx => tx.confirmPublication(operationId, observedSha256));
 }

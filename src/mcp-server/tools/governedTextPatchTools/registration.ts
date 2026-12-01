@@ -216,7 +216,7 @@ export async function registerGovernedTextPatchTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (!noteRuntime.planningOnly || noteRuntime.recovers("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_recover",
       {

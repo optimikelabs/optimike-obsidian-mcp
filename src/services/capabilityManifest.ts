@@ -319,6 +319,10 @@ const TOOL_FAMILIES: Readonly<Record<CapabilityId, readonly string[]>> = {
     "obsidian_text_patch_apply",
     "obsidian_text_patch_status",
     "obsidian_text_patch_recover",
+    "obsidian_operation_revert_plan",
+    "obsidian_operation_revert_apply",
+    "obsidian_operation_revert_status",
+    "obsidian_operation_revert_recover",
   ],
   "governed-frontmatter-write": [
     "obsidian_frontmatter_patch_plan",
@@ -1492,6 +1496,7 @@ async function queryProviderHealth(
 export async function collectCapabilityManifest(options: {
   headlessMarkdownPlanFamilies?: readonly string[];
   headlessMarkdownPublicationFamilies?: readonly string[];
+  headlessMarkdownRecoveryFamilies?: readonly string[];
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1522,6 +1527,7 @@ export async function collectCapabilityManifest(options: {
     availableStaticRequirements: staticRequirements,
     planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
     publishingFamilies: options.headlessMarkdownPublicationFamilies,
+    recoveringFamilies: options.headlessMarkdownRecoveryFamilies,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
@@ -1658,7 +1664,9 @@ export async function collectCapabilityManifest(options: {
     (name) => !unavailableGovernedNames.has(name) ||
       (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
         (/_(?:plan|status)$/u.test(name) || (/_apply$/u.test(name) &&
-          options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
+          options.headlessMarkdownPublicationFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true)
+          || (/_recover$/u.test(name) &&
+            options.headlessMarkdownRecoveryFamilies?.includes(getToolSurfaceEntry(name)?.family ?? "") === true))),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({
