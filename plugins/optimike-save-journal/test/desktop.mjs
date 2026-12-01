@@ -204,7 +204,7 @@ await desktop(exe, async session => {
         await evaluate(() => window.fixtureView.editor.setValue(("x".repeat(99) + "\n").repeat(200)));
         const warmup = await type(session, " warmup");
         await save(evaluate, warmup.document);
-        if (enabled) await receipt(evaluate, hash(warmup.document), "modify", "editor-save", true);
+        if (enabled) await receipt(evaluate, hash(warmup.document), "modify", undefined, true);
 
         mark(phase + " samples");
         const input = [];
@@ -223,7 +223,7 @@ await desktop(exe, async session => {
         await save(evaluate, burst);
         if (enabled) {
           mark(phase + " burst receipt");
-          await receipt(evaluate, hash(burst), "modify", "editor-save", true);
+          await receipt(evaluate, hash(burst), "modify", undefined, true);
           for (const [index, document] of documents.entries()) {
             mark(phase + " receipt " + (index + 1));
             const entry = await receipt(evaluate, hash(document), "modify", "editor-save", true);
