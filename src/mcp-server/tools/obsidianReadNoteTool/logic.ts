@@ -11,7 +11,8 @@ import {
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
 import {
-  configuredHeadlessVaultReader, directVaultFreshness, HeadlessVaultReader, type DirectVaultFreshness,
+  configuredHeadlessVaultReader, directVaultFreshness, provenanceVaultReader,
+  type DirectVaultFreshness, type HeadlessVaultReader,
 } from "../../../services/headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import {
@@ -239,12 +240,6 @@ export const processObsidianReadNote = async (
       return null;
     }
 
-    if (readObservation && !obsidianService && config.obsidianVaultPath) {
-      // Verify the exact disk identity and version before returning any
-      // note bytes. The cache's rounded mtime/size cannot prove identity.
-      return readFromDisk(new HeadlessVaultReader(config.obsidianVaultPath), requestedPath);
-    }
-
     const matchedPath = vaultCacheService.findMatchingPath(requestedPath);
     if (!matchedPath) {
       return null;
@@ -283,6 +278,15 @@ export const processObsidianReadNote = async (
     };
   };
 
+  const sharedCacheUnavailable = (readContext: RequestContext) => {
+    const cacheStats = vaultCacheService?.getStats();
+    return new McpError(
+      BaseErrorCode.SERVICE_UNAVAILABLE,
+      `Obsidian REST API is unavailable and shared cache is ${String(cacheStats?.status ?? "not ready")} or does not contain the requested file.`,
+      { ...readContext, cacheStats },
+    );
+  };
+
   try {
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
@@ -294,17 +298,23 @@ export const processObsidianReadNote = async (
 
     // --- Step 1: Read File Content (always fetch JSON internally) ---
     const readContext = { ...context, operation: "readFileAsJson" };
+    if (readObservation && !obsidianService && vaultCacheService && config.obsidianVaultPath) {
+      // Verify the disk version without waiting for the inventory scan.
+      try {
+        return await readFromDisk(provenanceVaultReader(config.obsidianVaultPath), originalFilePath);
+      } catch (error) {
+        if (shouldRetryNotFound(error)) throw sharedCacheUnavailable(readContext);
+        throw error;
+      }
+    }
+
     try {
       if (!obsidianService) {
         const cached = await readFromSharedCache(originalFilePath);
         if (cached) {
           return cached;
         }
-        throw new McpError(
-          BaseErrorCode.SERVICE_UNAVAILABLE,
-          `Obsidian REST API is unavailable and shared cache is ${String(vaultCacheService?.getStats().status ?? "not ready")} or does not contain the requested file.`,
-          { ...readContext, cacheStats: vaultCacheService?.getStats() },
-        );
+        throw sharedCacheUnavailable(readContext);
       }
 
       // Attempt 1: Read using the provided path (case-sensitive)

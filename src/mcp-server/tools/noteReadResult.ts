@@ -4,6 +4,7 @@ import type { VaultCacheService } from "../../services/obsidianRestAPI/vaultCach
 import {
   captureConfiguredHeadlessSync, type UpstreamSyncSample,
 } from "../../services/upstreamSyncEvidence.js";
+import { PATH_NORMALIZATION_COLLISION } from "../../services/vaultPathIdentity.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { publicMcpToolErrorPayload } from "../../utils/internal/errorHandler.js";
 
@@ -35,7 +36,8 @@ export async function noteReadResult<T extends object>(
   try {
     payload = await read({ sync });
   } catch (error) {
-    if (!(error instanceof McpError) || error.code !== BaseErrorCode.SERVICE_UNAVAILABLE) {
+    if (!(error instanceof McpError) || (error.code !== BaseErrorCode.SERVICE_UNAVAILABLE &&
+        error.details?.reasonCode !== PATH_NORMALIZATION_COLLISION)) {
       throw error;
     }
     payload = publicMcpToolErrorPayload(error, errorContext);

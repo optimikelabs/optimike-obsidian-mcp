@@ -110,8 +110,8 @@ async function fixture(t, runtimeMode, enabled, run) {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     return {
-      async call(name, args) {
-        const { isError, content } = await client.callTool({ name, arguments: args });
+      async call(name, args, options) {
+        const { isError, content } = await client.callTool({ name, arguments: args }, options);
         return { isError: Boolean(isError), payload: JSON.parse(content[0].text) };
       },
       tools: () => client.listTools(),
@@ -129,6 +129,10 @@ if (modes.includes(mode)) {
       const note = await client.call("obsidian_read_note", { filePath: "Note.md" });
       const list = await client.call("obsidian_list_notes", listArguments);
       const search = await client.call("obsidian_global_search", searchArguments);
+      if (mode.startsWith("headless")) {
+        const missing = await client.call("obsidian_read_note", { filePath: "Absent.md" });
+        assert.equal(missing.payload.error.code, "SERVICE_UNAVAILABLE");
+      }
       for (const result of [note, list, search]) {
         assert.equal(result.isError, false);
         assert.equal("provenance" in result.payload, false, "inert projection");
@@ -166,6 +170,7 @@ if (modes.includes(mode)) {
     await fixture(t, "headless-readonly", true, async ({ vault, dbPath, note, receiptPath, config, newCache, connect }) => {
       const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
       const { noteReadResult } = await import("../dist/mcp-server/tools/noteReadResult.js");
+      const { warmSharedTaskCache } = await import("../dist/mcp-server/tools/tasksShared/logic.js");
       const vaultBinding = await syncVaultBinding(vault);
       const originalNow = Date.now();
       let now = originalNow;
@@ -191,6 +196,11 @@ if (modes.includes(mode)) {
       const loaded = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
       assert.deepEqual(loaded, { ...first, refreshOrigin: "startup-snapshot" });
 
+      const warm = await warmSharedTaskCache(cache);
+      assert.equal(warm.taskFileCount, 1, "the task cache actually wrote rows");
+      const afterTasks = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.deepEqual(afterTasks, first, "task-only writes leave the inventory proof intact");
+
       // The replacement has the same length and the same mtime. The old
       // inventory and a recent Sync receipt cannot prove the old bytes.
       const staged = path.join(vault, "swap.tmp");
@@ -213,7 +223,14 @@ if (modes.includes(mode)) {
       assert.equal(directRead.payload.headlessRead.lastSuccessfulPullAt, successfulPull);
       const directList = await direct.call("obsidian_list_notes", listArguments);
       assert.equal(directList.payload.provenance.source, "filesystem");
+      const directMissing = await direct.call("obsidian_read_note", { filePath: "Absent.md" });
+      assert.equal(directMissing.payload.error.code, "NOT_FOUND");
       config.obsidianHeadlessDirectReads = false;
+      const missing = await client.call("obsidian_read_note", { filePath: "Absent.md" });
+      assert.equal(missing.isError, true);
+      assert.equal(missing.payload.error.code, "SERVICE_UNAVAILABLE", "preserve the cache route's miss");
+      assert.equal(missing.payload.provenance.source, "unknown");
+      assert.equal(missing.payload.provenance.partial, true, "an error is partial even with a ready cache");
       const unavailable = await direct.call("obsidian_read_note", { filePath: "Note.md" });
       assert.equal(unavailable.isError, true);
       assert.equal(unavailable.payload.error.code, "SERVICE_UNAVAILABLE");
@@ -260,9 +277,7 @@ if (modes.includes(mode)) {
             entered.promise,
             scan.then(() => assert.fail("the scan did not reach the inventory boundary")),
           ]);
-          config.obsidianHeadlessDirectReads = true;
-          const duringScan = await client.call("obsidian_read_note", { filePath: "Note.md" });
-          config.obsidianHeadlessDirectReads = false;
+          const duringScan = await client.call("obsidian_read_note", { filePath: "Note.md" }, { timeout: 5_000 });
           assert.equal(duringScan.isError, false);
           assert.equal(duringScan.payload.provenance.refreshing, true);
           assert.equal(duringScan.payload.provenance.source, "filesystem");
@@ -277,6 +292,7 @@ if (modes.includes(mode)) {
         assert.equal(observed.lastRefreshAt, first.lastRefreshAt);
         assert.equal(observed.lastSuccessfulPullAt, successfulPull);
         assert.equal(observed.upstreamSync, "lagging");
+        assert.equal(observed.lagSecondsUpperBound, 183, "age the sampled receipt at response time");
         assert.equal(observed.syncRunning, true);
       } finally {
         release.resolve();
@@ -298,6 +314,89 @@ if (modes.includes(mode)) {
       const refreshed = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
       assert.equal(refreshed.lastRefreshAt, now);
       assert.equal(refreshed.partial, false);
+
+      now += 1_000;
+      await restarted.refreshCache();
+      const recovered = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(recovered.partial, false, "a clean local scan restores the inventory proof");
+      assert.equal(recovered.refreshOrigin, "process-refresh");
+      assert.equal(recovered.lastRefreshAt, now);
+      assert.equal((await reloadedClient.call("obsidian_global_search", searchArguments)).payload.results[0].filename, "Note.md",
+        "the new scan re-proves file bytes even if disk mtime and size are unchanged");
+
+      const foreign = new DatabaseSync(dbPath);
+      try {
+        const commit = () => foreign.exec(`
+          INSERT INTO file_cache SELECT '/Ghost.md', ctime, mtime, size, hash, content, updated_at
+          FROM file_cache WHERE path = '/Note.md';
+        `);
+        const result = await noteReadResult(async () => {
+          assert.equal(restarted.getRefreshEvidence().ready, true);
+          commit();
+          return {};
+        }, restarted, { operation: "provenance race", toolName: "obsidian_list_notes", params: {} });
+        const observed = JSON.parse(result.content[0].text).provenance;
+        assert.equal(observed.partial, true, "an inventory commit during a read invalidates its proof");
+        assert.equal(observed.lastRefreshAt, recovered.lastRefreshAt);
+
+        now += 1_000;
+        const overlap = t.mock.method(fs, "readdir", async (dir, ...args) => {
+          if (dir === vault) {
+            foreign.exec("DELETE FROM file_cache WHERE path = '/Ghost.md'");
+            overlap.mock.restore();
+          }
+          return readdir(dir, ...args);
+        });
+        try {
+          await restarted.refreshCache();
+        } finally {
+          overlap.mock.restore();
+        }
+        assert.equal(restarted.getRefreshEvidence().ready, false);
+        assert.equal(restarted.getRefreshEvidence().lastRefreshAt, recovered.lastRefreshAt,
+          "a foreign write during a scan cannot advance its checkpoint");
+
+        commit();
+        now += 1_000;
+        await restarted.refreshCache();
+        const final = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
+        assert.equal(final.partial, false);
+        assert.equal(final.lastRefreshAt, now);
+        assert.equal(foreign.prepare("SELECT path FROM file_cache WHERE path = '/Ghost.md'").get(), undefined,
+          "rebuild reconciles rows introduced by the other connection");
+      } finally {
+        foreign.close();
+      }
+
+      const updating = Promise.withResolvers();
+      const releaseUpdate = Promise.withResolvers();
+      const open = fs.open;
+      const updateHook = t.mock.method(fs, "open", async (file, ...args) => {
+        if (file === note) {
+          updating.resolve();
+          await releaseUpdate.promise;
+        }
+        return open(file, ...args);
+      });
+      const update = restarted.updateFileVerified("/Note.md", { operation: "provenance race" });
+      try {
+        await Promise.race([
+          updating.promise,
+          update.then(() => assert.fail("the update did not reach the file boundary")),
+        ]);
+        const result = await noteReadResult(async () => {
+          releaseUpdate.resolve();
+          assert.equal((await update).ok, true);
+          return {};
+        }, restarted, { operation: "provenance race", toolName: "obsidian_list_notes", params: {} });
+        const observed = JSON.parse(result.content[0].text).provenance;
+        assert.equal(observed.refreshing, undefined, "an isolated write is not a scan");
+        assert.equal(observed.partial, true, "an inventory write already queued at read start is partial");
+      } finally {
+        releaseUpdate.resolve();
+        await update;
+        updateHook.mock.restore();
+      }
 
       // Simulate an older process that advances the completion and leaves a
       // window from the previous generation behind.
@@ -321,6 +420,20 @@ if (modes.includes(mode)) {
       assert.equal(denied.payload.sha256, undefined);
       assert.equal(await fs.readFile(protectedFile, "utf8"), "protected fixture");
       assert.equal(await fs.readFile(note, "utf8"), replacement);
+      const hardLink = path.join(vault, "Linked.md");
+      await fs.link(note, hardLink);
+      const linked = await client.call("obsidian_read_note", { filePath: "Note.md" });
+      assert.equal(linked.payload.error.code, "FORBIDDEN");
+      assert.equal(linked.payload.error.details.reasonCode, "headless_note_hard_link");
+      await fs.unlink(hardLink);
+      await fs.writeFile(path.join(vault, "Two Names.md"), initial);
+      await fs.writeFile(path.join(vault, "Two\u00a0Names.md"), replacement);
+      const collision = await client.call("obsidian_read_note", { filePath: "Two Names.md" });
+      assert.equal(collision.isError, true);
+      assert.equal(collision.payload.error.code, "CONFLICT");
+      assert.equal(collision.payload.error.details.reasonCode, "path_normalization_collision");
+      assert.equal(collision.payload.provenance.source, "unknown");
+      assert.equal(collision.payload.provenance.partial, true);
       assert.equal((await client.tools()).tools.find(tool => tool.name === "obsidian_read_note").annotations.readOnlyHint, true);
     });
   });
