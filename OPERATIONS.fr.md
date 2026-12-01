@@ -185,7 +185,7 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 
 - Optimike Operon Bridge (inclus)
 
-  - requis pour les outils Operon ; voir le [contrat MCP Operon](docs/operon-mcp-contract.fr.md)
+  - requis pour les opérations Operon live. Le [contrat MCP Operon](docs/operon-mcp-contract.fr.md) et la [lecture locale sur activation explicite](docs/headless-server-profile.fr.md#lecture-operon-depuis-le-coffre-local) détaillent les deux parcours.
 
 - Fallback local Bases
 

@@ -152,6 +152,42 @@ Les modes live et hybrid ignorent ce réglage.
   **avant** la lecture. `syncRunning: true` indique un pull observé en cours.
   Un pull récent renseigne sur Sync indépendamment du dernier scan du cache.
 
+### Lecture Operon depuis le coffre local
+
+Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
+le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
+`tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
+tâches, la validation, les filtres enregistrés pris en charge et les relations
+stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
+sur Desktop. Les réglages et correspondances de champs proviennent des données
+du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
+comme partielle et les requêtes qui en dépendent sont refusées.
+
+L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
+et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
+d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
+complet du coffre. Si la requête précise un chemin, cette condition exige le
+Bridge Desktop. Les ex æquo
+sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
+différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
+réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous
+stockés utilisent l’heure locale.
+Les filtres relatifs exigent un `OPERON_TIMEZONE` explicite. La réponse indique le
+fuseau de repli pour les autres lectures. Un rendez-vous mal formé reste
+visible tel qu’il est stocké. Les filtres qui en dépendent sont refusés,
+ainsi que les requêtes qui dépendent des dates de tâches-fichiers issues
+de la copie synchronisée.
+La recherche texte peut être refusée si son périmètre contient une tâche-fichier
+dont une date vient du système de fichiers. Les filtres de chemin ou de source
+limitent ce périmètre. Les listes et les filtres enregistrés passent par le
+Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
+changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
+y compris pour un filtre enregistré.
+Le classement natif, les relations inférées, les minuteurs et les écritures
+Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.
