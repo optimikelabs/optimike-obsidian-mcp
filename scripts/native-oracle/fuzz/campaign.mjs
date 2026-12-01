@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { requireOracleLab } from "../opt-in.mjs";
-import { runReplay } from "../replay.mjs";
+import { isOracleEntryPoint, requireOracleLab } from "../opt-in.mjs";
+import { refuseDeclaredVault, runReplay } from "../replay.mjs";
 import { materialize } from "./corpus.mjs";
 import { difference, minimize, targetMismatches } from "./reduce.mjs";
 
@@ -54,6 +54,7 @@ export async function campaign(options, {
   captureNative = nativeCapture, replay = runReplay, scratchRoot = join(homedir(), "tmp"),
 } = {}) {
   requireOracleLab();
+  refuseDeclaredVault();
   if (!options.deb || !options.out) throw new Error("Give --deb and a new --out directory");
   const selected = seeds(options);
   if (options["seed-captures"] && !options["seed-catalog"]) {
@@ -154,6 +155,7 @@ export async function campaign(options, {
 }
 
 async function replaySeeds(options) {
+  refuseDeclaredVault();
   const catalog = resolve(options["seed-catalog"] ?? fixtures);
   for (const seed of seeds(options)) {
     const prefix = join(catalog, "seed-" + seed);
@@ -168,7 +170,7 @@ async function replaySeeds(options) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isOracleEntryPoint(import.meta.url)) {
   try {
     requireOracleLab();
     const { values } = parseArgs({ options: {

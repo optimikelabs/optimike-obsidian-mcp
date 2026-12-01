@@ -8,6 +8,8 @@ Version 2 adds a CRLF note, a UTF-8 BOM note, an uppercase Markdown extension, a
 
 ## Long campaign on WSL ext4
 
+Unset `OBSIDIAN_VAULT` before running a campaign, replaying seeds, or measuring mutations.
+
 Prepare the pinned package and Xvfb as described in [Capture](native-oracle.md#capture). Build the headless runtime you want to compare. Pass a separate built selector with --selector-dist or an adapter with --selector if the runtime does not include the governed selector. The runner uses `selectHeadlessBaseRows` when the build exposes it and falls back to the older predicate API.
 
 ```bash

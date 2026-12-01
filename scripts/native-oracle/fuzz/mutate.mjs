@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { requireOracleLab } from "../opt-in.mjs";
-import { runReplay } from "../replay.mjs";
+import { refuseDeclaredVault, runReplay } from "../replay.mjs";
 import { targetMismatches } from "./reduce.mjs";
 
 const linkFile = "services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
@@ -77,6 +77,7 @@ async function stage(dist, path) {
 }
 
 async function mutations(options) {
+  refuseDeclaredVault();
   if (!options.dist || !options["selector-dist"] || !options.out || !options.seed?.length) {
     throw new Error("Give --dist, --selector-dist, --out and at least one --seed");
   }
