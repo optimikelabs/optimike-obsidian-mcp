@@ -41,6 +41,7 @@ const cases = [
   ["review-n4-ignore-extraction-reason", index, 'const reason = !parsed.complete ? parsed.limitReason : parsed.references.length > maxReferences ? "cap" : null;', "const reason = null;", /a parser limit names the actual source/u, "--snapshot-only"],
   ["review-n5-skip-schema-rebuild", index, "if (schemaVersion(db) !== INDEX_VERSION) {", "if (schemaVersion(db) === undefined) {", /reopening after a schema change must recreate the tables/u, "--snapshot-only"],
   ["review-n6-unbounded-worker-heap", queue, "resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8 },", "", /workers run with a bounded old generation/u, "--snapshot-only"],
+  ["review-v6-idle-workers-stay-alive", queue, "this.idle = setTimeout(() => { void this.close(); }, this.idleMs).unref();", "", /idle index and query workers must exit/u, "--snapshot-only"],
   ["review-n7-hide-reference-ceiling", index, 'parsed.references.length > maxReferences ? "cap" : null', "null", /exceeding the reference ceiling must name the source/u, "--snapshot-only"],
 ];
 const selected = cases.filter(([name]) => process.argv.length <= 2 || process.argv.slice(2).includes(name));

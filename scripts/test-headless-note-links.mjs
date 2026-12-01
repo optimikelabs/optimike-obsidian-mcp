@@ -400,6 +400,27 @@ try {
         }
       } finally { Worker.prototype.postMessage = originalPost; }
 
+      // Shorten only the idle delays (15 s index, 30 s query) to prove both workers exit when unused.
+      const idleWorkers = new Map();
+      const idleTimeout = globalThis.setTimeout;
+      Worker.prototype.postMessage = function(message) {
+        idleWorkers.set(message.path ? "query" : "index", this);
+        return originalPost.call(this, message);
+      };
+      try {
+        globalThis.setTimeout = (handler, ms, ...args) => idleTimeout(handler, ms === 15_000 || ms === 30_000 ? 1 : ms, ...args);
+        await index.refresh(false);
+        await query("Target.md");
+        for (let wait = 0; wait < 50 && [...idleWorkers.values()].some(worker => worker.threadId !== -1); wait++) {
+          await new Promise(resolve => idleTimeout(resolve, 100));
+        }
+      } finally {
+        globalThis.setTimeout = idleTimeout;
+        Worker.prototype.postMessage = originalPost;
+      }
+      assert.deepEqual([...idleWorkers.keys()].sort(), ["index", "query"]);
+      assert.ok([...idleWorkers.values()].every(worker => worker.threadId === -1), "idle index and query workers must exit");
+
       await closeHeadlessLinkQueries(databasePath);
       const originalTimeout = globalThis.setTimeout;
       try {
