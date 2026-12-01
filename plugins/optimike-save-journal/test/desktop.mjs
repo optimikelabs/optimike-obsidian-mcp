@@ -40,6 +40,10 @@ async function startEditor(evaluate) {
     const view = leaf.view;
     if (!view.editor) throw new Error("Markdown editor unavailable");
     window.fixtureView = view;
+    // This fixture times explicit saves. Obsidian's debounced callback binds
+    // save() when the view is created, before the benchmark toggles the plugin.
+    // Keep an old callback from writing a measured sample before its test save.
+    view.requestSave = () => { view.dirty = true; };
     window.fixtureReceipts = [];
     app.plugins.plugins[id]?.receipts.addEventListener("durable", event => window.fixtureReceipts.push(event.detail));
   }, { note, id });
@@ -84,7 +88,7 @@ async function receipt(evaluate, sha256, event = "modify", origin, benchmark = f
       if (!plugin.indicator.textContent.endsWith("capture gap")) return;
       // A following benchmark save may race an older event snapshot. The
       // exact native receipt is still required, even if the snapshot failed.
-      if (benchmark && plugin.lastGap === "Markdown changed during snapshot") return;
+      if (benchmark && plugin.lastGap.includes("Markdown changed during snapshot: Example.md")) return;
       return new Error(plugin.indicator.title);
     }
     return new Promise((resolve, reject) => {
@@ -251,6 +255,8 @@ await desktop(exe, async session => {
     const renamed = await receipt(evaluate, hash(direct), "rename");
     assert.equal(renamed.entry.fromPath, "Création.md");
     assert.equal(renamed.entry.path, "Renommée.md");
+    const creates = [...reader.entries({ path: "Création.md" })].filter(entry => entry.event === "create");
+    assert.equal(creates.length, 1, "the native write and the Vault event describe the same creation");
     await evaluate(async () => app.vault.delete(app.vault.getFileByPath("Renommée.md")));
     assert.equal((await receipt(evaluate, hash(direct), "delete")).entry.previousSha256, hash(direct));
     assert.deepEqual(reader.restore(hash(direct)), direct);
@@ -310,9 +316,48 @@ await desktop(exe, async session => {
     assert.equal((await receipt(evaluate, hash(resumed), "modify", "editor-save")).entry.origin, "editor-save");
     assert.deepEqual(reader.restore(hash(resumed)), Buffer.from(resumed));
 
+    mark("fallback after a different adapter write");
+    const fallback = await evaluate(async ({ id, note }) => {
+      const plugin = app.plugins.plugins[id];
+      const nativeCapture = plugin.nativeCapture;
+      const vault = app.vault;
+      const adapter = vault.adapter;
+      const write = adapter.write;
+      const modify = vault.modify;
+      const ownModify = Object.getOwnPropertyDescriptor(vault, "modify");
+      const data = "Saved through a different adapter write path\n";
+      let finish;
+      let fail;
+      const saved = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+      adapter.write = async function (name, value, ...args) {
+        if (name !== note || value !== data) return write.call(this, name, value, ...args);
+        await window.require("node:fs/promises").writeFile(adapter.getFullPath(name), value, "utf8");
+      };
+      vault.modify = function (file, value, ...args) {
+        const result = modify.call(this, file, value, ...args);
+        if (file.path === note && value === data) result.then(finish, fail);
+        return result;
+      };
+      try {
+        window.fixtureView.editor.setValue(data);
+        await window.fixtureView.save();
+        await saved;
+        return {
+          status: plugin.indicator.textContent,
+          notices: [...document.querySelectorAll(".notice")].map(notice => notice.textContent),
+        };
+      } finally {
+        if (ownModify) Object.defineProperty(vault, "modify", ownModify);
+        else delete vault.modify;
+        adapter.write = write;
+        nativeCapture.uninstall();
+      }
+    }, { id, note });
+    assert.match(fallback.status, /: events only$/);
+    assert.ok(fallback.notices.some(text => /after-the-fact events.*Fast overwrites can escape/.test(text)),
+      "Desktop displays the fallback warning");
+
     mark("event-only overwrite");
-    // Disarm only the write interception. The same Vault observer stays installed.
-    await evaluate(id => app.plugins.plugins[id].nativeCapture.uninstall(), id);
     const control = "Sync overwrite for event-only control\n";
     const missed = await save(evaluate, "Trop tôt pour la relecture", control);
     assert.equal((await receipt(evaluate, hash(control))).entry.origin, "external");

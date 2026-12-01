@@ -225,19 +225,7 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { journal.close(); }
 });
 
-test("plugin persists real bytes outside the vault without launching any executable", async t => {
-  const config = fixture(t);
-  const sentinel = path.join(config.vault, "Note.md");
-  fs.writeFileSync(sentinel, "Sentinel");
-  const tree = () => fs.readdirSync(config.vault, { recursive: true }).sort()
-    .map(name => [name, fs.statSync(path.join(config.vault, name)).isFile()
-      ? fs.readFileSync(path.join(config.vault, name)) : null]);
-  const before = tree();
-  t.mock.method(ChildProcess.prototype, "spawn", () => {
-    assert.fail("Journal must never launch a process, including Obsidian or Node");
-  });
-
-  // Exercise the plugin and real thread/SQLite behind the Electron API boundary.
+function pluginFixture(config, wrapWorker = startWorker => startWorker) {
   class FileSystemAdapter {
     getBasePath() { return config.vault; }
     getFullPath() { return path.resolve(__dirname, ".."); }
@@ -246,14 +234,25 @@ test("plugin persists real bytes outside the vault without launching any executa
     app = { vault: { adapter: new FileSystemAdapter(), on() {} } };
     manifest = {};
     addStatusBarItem() {
-      return { setText() {}, setAttribute() {} };
+      return {
+        setText(value) { this.text = value; },
+        setAttribute(name, value) { this[name] = value; },
+      };
     }
     registerEvent() {}
     registerInterval(timer) { clearInterval(timer); }
   }
-  class Notice { hide() {} }
+  class Notice {
+    noticeEl = { isConnected: true };
+    constructor(message) { this.setMessage(message); }
+    setMessage(message) { this.noticeEl.textContent = message; }
+    hide() { this.noticeEl.isConnected = false; }
+  }
   const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
-  const electron = { remote: { require, getCurrentWebContents: () => owner } };
+  const electron = { remote: {
+    require: name => name.endsWith("worker.cjs") ? wrapWorker(require(name)) : require(name),
+    getCurrentWebContents: () => owner,
+  } };
   const pluginRequire = name => name === "obsidian"
     ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
     : require(name);
@@ -268,14 +267,31 @@ test("plugin persists real bytes outside the vault without launching any executa
   const pluginModule = {};
   const code = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
   new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
-  const plugin = new pluginModule.exports();
+  return { create: () => new pluginModule.exports(), window };
+}
+
+test("plugin persists real bytes outside the vault without launching any executable", async t => {
+  const config = fixture(t);
+  const sentinel = path.join(config.vault, "Note.md");
+  fs.writeFileSync(sentinel, "Sentinel");
+  const tree = () => fs.readdirSync(config.vault, { recursive: true }).sort()
+    .map(name => [name, fs.statSync(path.join(config.vault, name)).isFile()
+      ? fs.readFileSync(path.join(config.vault, name)) : null]);
+  const before = tree();
+  t.mock.method(ChildProcess.prototype, "spawn", () => {
+    assert.fail("Journal must never launch a process, including Obsidian or Node");
+  });
+
+  const { create } = pluginFixture(config);
+  const plugin = create();
   // The host unrefs its thread. Keep this standalone fixture alive while
   // awaiting the receipt and fail explicitly if no worker acknowledges it.
   const timeout = new AbortController();
   const watchdog = setTimeout(() => timeout.abort(new Error("No durable test receipt")), 3_000);
   plugin.onload();
   try {
-    assert.ok(plugin.modeNotice, "missing native functions visibly degrade to events");
+    assert.match(plugin.modeNotice?.noticeEl?.textContent ?? "", /after-the-fact events.*Fast overwrites can escape/);
+    assert.ok(plugin.modeNotice.noticeEl.isConnected);
     const receipt = once(plugin.receipts, "durable", { signal: timeout.signal });
     plugin.submit({
       path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
@@ -292,27 +308,110 @@ test("plugin persists real bytes outside the vault without launching any executa
   }
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
 
-  const retry = new pluginModule.exports();
-  retry.indicator = retry.addStatusBarItem();
-  retry.pending = new Map();
-  retry.gaps = 0;
-  retry.restartAttempts = 0;
-  retry.launch = () => { throw new Error("Cannot start worker"); };
-  const delays = [];
-  let scheduled;
+});
+
+function fakeWorkerTimers(window) {
+  const timers = new Map();
+  let nextId = 0;
   window.setTimeout = (callback, delay) => {
-    delays.push(delay);
-    scheduled = callback;
+    timers.set(++nextId, { callback, delay });
+    return nextId;
   };
-  retry.startWorker();
-  const notice = retry.notice;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const run = scheduled;
-    scheduled = undefined;
-    run();
+  window.clearTimeout = id => timers.delete(id);
+  return {
+    delays: () => [...timers.values()].map(timer => timer.delay),
+    fire: () => {
+      const [id, timer] = timers.entries().next().value;
+      timers.delete(id);
+      timer.callback();
+      return timer.delay;
+    },
+  };
+}
+
+test("a missing durable receipt restarts the worker and replays its exact bytes and captures during backoff", async t => {
+  const config = fixture(t);
+  const committed = new EventEmitter();
+  let generation = 0;
+  const { create, window } = pluginFixture(config, startWorker => (owner, config, notify, exit) => {
+    const first = ++generation === 1;
+    return startWorker(owner, config, message => {
+      if (first && message.type === "receipt") committed.emit("receipt", message);
+      else notify(message);
+    }, exit);
+  });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const timeout = AbortSignal.timeout(10_000);
+  const keepAlive = setTimeout(() => {}, 10_000);
+  const submit = (path, bytes) =>
+    plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
+  const original = Buffer.from([0xef, 0x0d, 0xff]);
+  const duringOutage = Buffer.from("captured during backoff");
+  plugin.onload();
+  try {
+    const missing = once(committed, "receipt", { signal: timeout });
+    submit("Original.md", original);
+    const [before] = await missing;
+    const directory = plugin.directory;
+    const [deadline] = timers.delays();
+    assert.ok(deadline >= 5_000 && deadline <= 30_000, "a missing receipt must have a bounded deadline");
+    timers.fire();
+    assert.equal(plugin.indicator.text, "Save journal: capture gap");
+    assert.match(plugin.notice?.noticeEl?.textContent ?? "", /did not confirm Original.md/);
+    assert.match(plugin.indicator.title, /outage began at \d{4}-\d{2}-\d{2}/);
+
+    submit("Backoff.md", plugin.stageSnapshot(async reserve => {
+      reserve(duringOutage.length);
+      return duringOutage;
+    }));
+    const replayed = [];
+    const received = new Promise((resolve, reject) => {
+      timeout.addEventListener("abort", () => reject(timeout.reason), { once: true });
+      plugin.receipts.addEventListener("durable", ({ detail }) => {
+        replayed.push(detail.entry);
+        if (replayed.length === 2) resolve();
+      });
+    });
+    timers.fire();
+    await received;
+    assert.deepEqual(replayed.map(entry => entry.path), ["Original.md", "Backoff.md"]);
+    assert.equal(replayed[0].seq, before.entry.seq, "replay must acknowledge the original COMMIT");
+    const reader = openReader(directory);
+    try {
+      assert.deepEqual([...reader.entries()].map(entry => entry.seq), replayed.map(entry => entry.seq));
+      assert.deepEqual(reader.restore(replayed[0].sha256), original);
+      assert.deepEqual(reader.restore(replayed[1].sha256), duringOutage);
+    } finally { reader.close(); }
+    assert.equal(plugin.unconfirmedLosses, 0);
+    assert.match(plugin.indicator.title, /Worker outage: .+ to /);
+  } finally {
+    try {
+      // The unit clock only advances when we choose it to.
+      plugin.onunload();
+      if (plugin.worker && !plugin.directory) plugin.worker.terminate();
+      await plugin.stopped;
+    } finally { clearTimeout(keepAlive); }
   }
-  assert.deepEqual(delays, [500, 1000, 2000, 4000, 8000]);
-  assert.equal(scheduled, undefined);
-  assert.equal(retry.notice, notice, "failed retries update one failure episode");
-  assert.match(retry.lastGap, /Restart limit reached/);
+});
+
+test("bounded restart failure counts discarded captures and names their paths in the visible notice", async t => {
+  const { create, window } = pluginFixture(fixture(t), () => () => { throw new Error("Cannot start worker"); });
+  const timers = fakeWorkerTimers(window);
+  const plugin = create();
+  const submit = path => plugin.submit({ path, event: "modify", origin: "external", observedMs: Date.now() }, "bytes");
+  plugin.onload();
+  try {
+    const notice = plugin.notice;
+    submit("Queued.md");
+    for (const delay of [500, 1000, 2000, 4000, 8000]) assert.equal(timers.fire(), delay);
+    assert.deepEqual(timers.delays(), []);
+    assert.equal(plugin.notice, notice, "failed retries update one failure episode");
+    assert.match(notice.noticeEl.textContent, /discarded: 1.*restart limit reached.*Queued.md/i);
+    assert.equal(plugin.pending.size, 0);
+    notice.hide();
+    submit("Offline.md");
+    assert.ok(plugin.notice.noticeEl.isConnected);
+    assert.match(plugin.notice.noticeEl.textContent, /discarded: 2.*Offline.md/i);
+  } finally { plugin.onunload(); }
 });

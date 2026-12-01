@@ -80,9 +80,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
     `);
     transaction(db, () => {
-      if (!db.prepare("PRAGMA table_info(entries)").all().some(column => column.name === "actorId")) {
+      const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
+      if (!columns.includes("actorId")) {
         db.exec("ALTER TABLE entries ADD COLUMN actorId TEXT NOT NULL DEFAULT 'unknown'");
       }
+      if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
     });
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
@@ -90,8 +93,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const blobSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
+      previousSha256, origin, event, fromPath FROM entries WHERE captureId = ?`);
+    const latestAtPath = db.prepare("SELECT event, sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1");
     const expire = db.prepare("DELETE FROM entries WHERE capturedMs <= ?");
     const collect = db.prepare(`DELETE FROM blobs WHERE
       NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
@@ -110,7 +116,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     function append(input) {
-      const { event, origin, observedMs, bytes, skipIfSame } = input;
+      const { event, origin, observedMs, bytes, skipIfSame, captureId = null } = input;
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
       if ((!isNote(name) && !isNote(fromPath)) ||
@@ -120,10 +126,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       const digest = bytes == null ? null : sha256(bytes);
       try {
         return transaction(db, () => {
+          // A worker can die after COMMIT but before sending its receipt.
+          const prior = captureId && captured.get(captureId);
+          if (prior) {
+            const { fromPath, ...entry } = prior;
+            return fromPath === null ? entry : { ...entry, fromPath };
+          }
           const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? null;
-          if (skipIfSame && digest && previousSha256 === digest &&
-              db.prepare("SELECT 1 FROM entries WHERE path = ? AND sha256 = ? ORDER BY seq DESC LIMIT 1").get(name, digest)) {
-            return null;
+          if (skipIfSame && digest && previousSha256 === digest) {
+            const latest = latestAtPath.get(name);
+            if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
           }
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages) {
             throw new Error("Journal capacity is below the retained data size");
@@ -136,7 +148,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, actorId);
+            hash, size, previousSha256, origin, event, actorId, captureId);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);

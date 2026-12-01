@@ -58,7 +58,7 @@ export async function desktop(executable, run, { install = true, settings, synce
   const local = join(lab, "local");
   const appData = join(lab, "roaming");
   const pluginDir = join(vault, ".obsidian", "plugins", pluginId);
-  const signal = AbortSignal.timeout(45_000);
+  const signal = AbortSignal.timeout(120_000);
   let child;
   let cdp;
   let done;

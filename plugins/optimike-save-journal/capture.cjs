@@ -175,7 +175,7 @@ function observeVault(vault, TFile, capture, native) {
         origin: "external",
         event,
         observedMs,
-        skipIfSame: event === "modify",
+        skipIfSame: event === "modify" || event === "create",
         ...(oldName !== undefined ? { fromPath: notePath(oldName) } : {}),
       }, bytes, scope?.event === event ? scope.written : undefined);
     } catch (error) {

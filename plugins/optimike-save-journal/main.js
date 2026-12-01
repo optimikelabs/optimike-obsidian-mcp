@@ -1,8 +1,10 @@
 const { Notice, Plugin, MarkdownView, FileSystemAdapter, TFile } = require("obsidian");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 
 const RESTART_LIMIT = 5;
 const HEALTHY_MS = 60_000;
+const WORKER_DEADLINE_MS = 15_000;
 
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
@@ -13,7 +15,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.queuedBytes = 0;
     this.snapshotBytes = 0;
     this.serial = Promise.resolve();
+    this.sessionId = randomUUID();
     this.seq = 0;
+    this.unconfirmedLosses = 0;
     this.restartAttempts = 0;
     this.gaps = 0;
 
@@ -32,7 +36,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
-        submit: (entry, bytes) => this.submit(entry, bytes),
+        submit: (entry, bytes, nativeBytes) => this.submit(entry, bytes, nativeBytes),
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
@@ -55,6 +59,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
     } catch (error) {
+      this.unavailable = true;
       this.failed("Journal worker unavailable. " + error.message);
     }
   }
@@ -71,43 +76,66 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   startWorker() {
     const generation = {};
     this.generation = generation;
-    this.startupError = undefined;
     this.stopped = new Promise(resolve => { generation.resolve = resolve; });
     try {
       this.worker = this.launch(
         message => {
           if (this.generation === generation) this.onWorkerMessage(message);
         },
-        error => this.workerStopped(generation, error ?? this.startupError),
+        error => {
+          generation.resolve();
+          this.workerStopped(generation, error ?? generation.startupError);
+        },
       );
+      this.watchWorker(generation, "Journal worker did not become ready");
     } catch (error) {
+      generation.resolve();
       this.workerStopped(generation, error.message);
     }
   }
 
-  workerStopped(generation, error) {
-    generation.resolve();
+  watchWorker(generation, reason, since = new Date().toISOString()) {
+    const timer = window.setTimeout(() => {
+      if (this.generation === generation && generation.watchdog === timer) this.restartWorker(reason, since);
+    }, WORKER_DEADLINE_MS);
+    generation.watchdog = timer;
+  }
+
+  restartWorker(reason, since) {
+    const { generation, worker } = this;
+    if (!generation) return;
+    this.workerStopped(generation, reason, since);
+    // A native I/O call can delay termination. Fence off its callbacks and
+    // let the next worker recover through SQLite rather than waiting on it.
+    worker.terminate();
+  }
+
+  workerStopped(generation, error, since = new Date().toISOString()) {
     if (this.generation !== generation) return;
+    window.clearTimeout(generation.watchdog);
     this.generation = null;
     this.worker = null;
     this.directory = undefined;
-    const unconfirmed = this.pending.size;
-    this.pending.clear();
-    this.queuedBytes = 0;
-    if (this.closing) return;
+    if (this.closing) {
+      this.abandonPending(error ?? "Journal stopped before shutdown could drain");
+      return;
+    }
 
     if (this.healthySince !== undefined && performance.now() - this.healthySince >= HEALTHY_MS) {
       this.restartAttempts = 0;
     }
     this.healthySince = undefined;
-    this.outageStarted ??= new Date().toISOString();
-    const detail = (error || "Journal worker stopped") +
-      (unconfirmed ? ". " + unconfirmed + " captures did not receive confirmation" : "");
+    this.outageStarted ??= since;
     const retry = this.restartAttempts < RESTART_LIMIT;
+    const detail = (error || "Journal worker stopped") + ". " + this.pending.size +
+      " captures awaiting confirmation since the outage began at " + this.outageStarted;
     this.failed(detail + (retry ? ". Restart scheduled." : ". Restart limit reached. Reload the plugin to retry."));
     if (retry) {
       const delay = 500 * 2 ** this.restartAttempts++;
       this.restartTimer = window.setTimeout(() => this.startWorker(), delay);
+    } else {
+      this.unavailable = true;
+      this.abandonPending("Journal worker restart limit reached. Reload the plugin to retry");
     }
   }
 
@@ -119,16 +147,32 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.indicator.setAttribute("title", detail ?? value);
   }
 
-  failed(message) {
-    if (this.closing) return;
-    if (!this.gapActive) {
-      this.gapActive = true;
-      this.gaps++;
+  failed(message, lost = false) {
+    if (!this.gapActive) this.gaps++;
+    if (!this.gapActive || (lost && this.notice?.noticeEl?.isConnected === false)) {
       this.notice?.hide();
       this.notice = new Notice("Save journal could not confirm a capture. " + message, 0);
+    } else if (lost) {
+      this.notice?.setMessage("Save journal could not confirm a capture. " + message);
     }
+    this.gapActive = true;
     this.lastGap = message;
     this.status("capture gap", message + " Episodes: " + this.gaps + ".");
+  }
+
+  lost(paths, reason) {
+    this.unconfirmedLosses += paths.length;
+    this.lastLoss = "Unconfirmed captures discarded: " + this.unconfirmedLosses + ". " + reason +
+      ": " + [...new Set(paths)].join(", ") + ".";
+    this.failed(this.lastLoss, true);
+  }
+
+  abandonPending(reason) {
+    if (!this.pending.size) return;
+    const paths = [...this.pending.values()].map(item => item.entry.path);
+    this.pending.clear();
+    this.queuedBytes = 0;
+    this.lost(paths, reason);
   }
 
   recovered() {
@@ -136,14 +180,34 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     const mode = this.nativeCapture ? "Desktop write capture is active."
       : "Fast overwrites can escape after-the-fact events.";
     this.status(this.nativeCapture ? "active" : "events only", mode +
-      (this.gaps ? " Capture gap episodes: " + this.gaps + ". Last: " + this.lastGap : ""));
+      (this.gaps ? " Capture gap episodes: " + this.gaps + ". Last: " + this.lastGap : "") +
+      (this.lastOutage ? " " + this.lastOutage : "") +
+      (this.lastLoss && this.lastLoss !== this.lastGap ? " " + this.lastLoss : ""));
+  }
+
+  finishOutage() {
+    this.lastOutage = "Worker outage: " + this.outageStarted + " to " + new Date().toISOString() + ".";
+    this.outageStarted = undefined;
+  }
+
+  captureSettled(confirmed) {
+    if (this.closing) return;
+    if (this.outageStarted) {
+      if (this.pending.size) return;
+      this.finishOutage();
+      if (!confirmed) {
+        this.status("capture gap", this.lastGap + " " + this.lastOutage);
+        return;
+      }
+    }
+    if (confirmed && this.gapActive) this.recovered();
   }
 
   stageSnapshot(read) {
     let size = 0;
     let released = false;
     const result = read(length => {
-      if (released || !this.worker ||
+      if (released || this.unavailable ||
           this.queuedBytes + this.snapshotBytes + length > this.queueLimit) {
         throw new Error("Cannot reserve memory for Markdown snapshot");
       }
@@ -166,20 +230,22 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       if (staged.consumed) return;
       staged.consumed = true;
     }
-    if (this.closing || !this.worker || this.pending.size >= 256) {
+    if (this.closing || this.unavailable || this.pending.size >= 256) {
       staged?.release();
-      if (this.pending.size >= 256) this.failed("Capture queue is full");
+      const reason = this.unavailable ? "Journal worker unavailable" : "Capture queue is full";
+      this.lost([entry.path], this.closing ? "Journal is shutting down" : reason);
       return;
     }
     const id = ++this.seq;
     const reserved = staged ? 0 : typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes?.byteLength ?? 0;
     if (reserved + this.queuedBytes + this.snapshotBytes > this.queueLimit) {
       staged?.release();
-      this.failed("Capture queue byte limit reached");
+      this.lost([entry.path], "Capture queue byte limit reached");
       return;
     }
+    const item = { entry, size: reserved };
     this.queuedBytes += reserved;
-    this.pending.set(id, reserved);
+    this.pending.set(id, item);
     this.serial = this.serial.then(async () => {
       try {
         const { value, error } = staged ? await staged.result : { value: bytes };
@@ -191,6 +257,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
         )) {
           this.release(id);
+          this.captureSettled(true);
           return;
         }
         const size = typeof value === "string" ? Buffer.byteLength(value) : value?.byteLength ?? 0;
@@ -198,50 +265,85 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           throw new Error("Capture queue byte limit reached");
         }
         this.queuedBytes += size - reserved;
-        this.pending.set(id, size);
-        this.send({ type: "append", id, input: { ...entry, bytes: value ?? null } });
+        item.size = size;
+        item.request = {
+          type: "append", id,
+          input: { ...entry, bytes: value ?? null, captureId: this.sessionId + ":" + id },
+        };
       } catch (error) {
         this.release(id);
-        this.failed(error.message);
+        this.lost([entry.path], error.message);
+        this.captureSettled(false);
+      } finally {
+        this.flush();
       }
     });
+  }
+
+  flush() {
+    const generation = this.generation;
+    if (!this.directory || generation.inFlight) return;
+    const [item] = this.pending.values();
+    if (!item) {
+      if (this.closing && !generation.closeSent) {
+        generation.closeSent = true;
+        this.watchWorker(generation, "Journal worker did not close");
+        this.send({ type: "close" });
+      }
+      return;
+    }
+    if (!item.request) return;
+    generation.inFlight = item.request.id;
+    this.watchWorker(generation, "Journal worker did not confirm " + item.entry.path);
+    this.send(item.request);
   }
 
   send(message) {
     try {
       this.worker.post(message);
     } catch (error) {
-      // A transport failure can leave this request unconfirmed.
-      this.worker?.terminate();
-      this.failed(error.message);
+      this.restartWorker(error.message);
     }
   }
 
   release(id) {
-    this.queuedBytes -= this.pending.get(id) ?? 0;
+    this.queuedBytes -= this.pending.get(id).size;
     this.pending.delete(id);
   }
 
   onWorkerMessage(message) {
-    if (this.closing) return;
-    if (message.type === "ready") {
-      this.directory = message.directory;
-      this.healthySince = performance.now();
-      if (this.outageStarted) {
-        this.lastGap += " Worker outage: " + this.outageStarted + " to " + new Date().toISOString() + ".";
-        this.outageStarted = undefined;
-      }
-      this.recovered();
+    const generation = this.generation;
+    if (message.type === "startup-error") {
+      generation.startupError = message.message;
       return;
     }
+    if (message.type === "ready") {
+      window.clearTimeout(generation.watchdog);
+      this.directory = message.directory;
+      this.healthySince = performance.now();
+      if (!this.closing) {
+        if (this.outageStarted) this.captureSettled(true);
+        else this.recovered();
+      }
+      this.flush();
+      return;
+    }
+    if ((message.type !== "receipt" && message.type !== "error") ||
+        message.id === undefined || message.id !== generation.inFlight) {
+      if (message.type === "error" && message.id === undefined) this.failed(message.message);
+      return;
+    }
+    const { entry } = this.pending.get(message.id);
+    window.clearTimeout(generation.watchdog);
+    generation.inFlight = undefined;
     this.release(message.id);
-    if (message.type === "startup-error") this.startupError = message.message;
-    if (message.type === "error") this.failed(message.message);
+    if (message.type === "error") this.lost([entry.path], message.message);
     if (message.type === "receipt" && message.entry) {
-      if (message.entry.sha256 === null) this.failed("Deleted Markdown bytes were unavailable");
-      else if (this.gapActive) this.recovered();
+      if (message.entry.sha256 === null) this.lost([entry.path], "Deleted Markdown bytes were unavailable");
       this.receipts.dispatchEvent(new CustomEvent("durable", { detail: message }));
     }
+    this.captureSettled(message.type === "receipt" && message.entry?.sha256 !== null);
+    this.flush();
   }
 
   onunload() {
@@ -250,9 +352,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeCapture?.uninstall();
     this.notice?.hide();
     this.modeNotice?.hide();
-    // Drain already admitted captures before closing the database.
-    void this.serial.then(() => {
-      if (this.worker) this.send({ type: "close" });
-    });
+    // A live worker drains accepted captures. During backoff there is no
+    // worker to drain them once Obsidian disables the plugin.
+    if (this.worker) this.flush();
+    else this.abandonPending("Journal shut down during worker outage");
   }
 };
