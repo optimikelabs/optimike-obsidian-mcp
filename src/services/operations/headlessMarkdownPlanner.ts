@@ -215,6 +215,15 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return verdict;
   }
 
+  /** The receipt facts every seal records, so the #311 renewal rule applies to it. */
+  private async sealedReceipt() {
+    const { receipt } = await this.requireFreshSync();
+    return {
+      syncReceiptFingerprint: receipt!.fingerprint,
+      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+    };
+  }
+
   private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
     return {
       family: headlessMarkdownPolicy(family, relative),
@@ -246,11 +255,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
-    const { receipt } = await this.requireFreshSync();
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
-      syncReceiptFingerprint: receipt!.fingerprint,
-      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      ...await this.sealedReceipt(),
       projectedSha256: hash(proposed),
       ...(config.headlessMarkdownRevert && source && source.size <= 2 * 1024 * 1024 ? { revertBefore: Buffer.from(source.bytes).toString("base64") } : {}),
     };
@@ -290,12 +297,10 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         { reasonCode: "headless_revert_target_changed", mutationMayHaveApplied: false });
     }
     const afterSha256 = restored && !restoreAbsence ? hash(restored) : this.absence(source.path);
-    const { receipt } = await this.requireFreshSync();
     const seal = {
       family: origin.family, composedFrontmatter: false, intentDigest, basis,
       policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
-      syncReceiptFingerprint: receipt!.fingerprint,
-      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      ...await this.sealedReceipt(),
       projectedSha256: afterSha256,
       ...(current ? { revertBefore: Buffer.from(current.bytes).toString("base64") } : {}),
       revert: restoreAbsence ? "absence" as const : "bytes" as const,
