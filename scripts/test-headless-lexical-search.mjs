@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync, watch } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -483,8 +483,6 @@ test("recent and expired cache entries re-read text when the fingerprint is unch
   withScope("Frozen", async directory => {
     const file = path.join(directory, "Note.md");
     const clock = path.join(scratch, "cache-clock.txt");
-    await writeFile(file, "alpha");
-    await writeFile(clock, "0");
     const preload = await preloadScript("freeze-fingerprint", `
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";
@@ -516,20 +514,55 @@ test("recent and expired cache entries re-read text when the fingerprint is unch
         syncBuiltinESMExports();
       }
     `);
-    await withClient(async client => {
-      const hits = async (query, expected) => assert.equal((await good(client, {
-        query, searchInPath: "Frozen", mode: "ranked", responseMode: "compact",
-      })).totalFilesFound, expected);
-      await hits("alpha", 1);
-      await writeFile(file, "omega");
-      await hits("omega", 1);
-      await hits("alpha", 0);
-      await writeFile(clock, "10000");
-      await hits("omega", 1);
-      await writeFile(file, "sigma");
-      await writeFile(clock, "71000");
-      await hits("sigma", 1);
-    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_CLOCK_FIXTURE: clock } });
+    for (const provenance of [false, true]) {
+      await writeFile(file, "alpha");
+      await writeFile(clock, "0");
+      const readTime = Number((await lstat(file, { bigint: true })).ctimeNs / 1_000_000n);
+      await withClient(async client => {
+        const hits = async (query, expected, options = {}) => {
+          const result = await good(client, {
+            query, searchInPath: "Frozen", mode: "ranked", responseMode: "compact", ...options,
+          });
+          assert.equal(result.totalFilesFound, expected);
+          return result;
+        };
+        const assertReread = result => {
+          assert.equal(result.headlessRead.freshness, "local-disk");
+          assert.equal(result.headlessRead.maxCacheAgeSeconds, undefined);
+          if (provenance) {
+            assert.equal(result.provenance.source, "filesystem");
+            assert.equal(result.provenance.partial, false);
+            assert.equal(result.provenance.observedAt, undefined);
+          }
+        };
+        assertReread(await hits("alpha", 1));
+        await writeFile(file, "omega");
+        assertReread(await hits("omega", 1));
+        await hits("alpha", 0);
+        await writeFile(clock, "10000");
+        assertReread(await hits("omega", 1));
+        await writeFile(clock, "13000");
+        await writeFile(file, "sigma");
+        const cached = await hits("omega", 1);
+        assert.equal(cached.headlessRead.freshness, "cached");
+        assert.equal(cached.headlessRead.maxCacheAgeSeconds, 3);
+        if (provenance) {
+          assert.equal(cached.provenance.source, "filesystem");
+          assert.equal(cached.provenance.partial, true);
+          assert.equal(cached.provenance.observedAt, readTime + 10_000);
+        } else {
+          assert.equal(cached.provenance, undefined);
+        }
+        assert.equal((await hits("sigma", 0)).headlessRead.freshness, "cached");
+        assertReread(await hits("sigma", 1, { mode: "exact", freshRead: true }));
+        await writeFile(file, "delta");
+        await writeFile(clock, "74000");
+        assertReread(await hits("delta", 1));
+      }, { preload, env: {
+        SEARCH_CHANGE_FIXTURE: file, SEARCH_CLOCK_FIXTURE: clock,
+        OBSIDIAN_HEADLESS_READ_PROVENANCE: String(provenance),
+      } });
+    }
   }));
 
 test("a timed-out build retains completed reads for an immediate retry", () =>

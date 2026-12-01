@@ -9,7 +9,7 @@ import { formatVaultTimestamp } from "../utils/obsidian/timestampFormat.js";
 import { exactMatches, type ExactMatches, type ExactSearchWork } from "./headlessExactSearch.js";
 import { budgetExceeded, headlessSearchError, searchStopError, type queryPlan } from "./headlessSearchQuery.js";
 import {
-  HeadlessVaultReader, MAX_NOTE_BYTES, sameVersion, type VaultFileObservation,
+  HeadlessVaultReader, MAX_NOTE_BYTES, sameVersion, type CachedVaultObservation, type VaultFileObservation,
 } from "./headlessVaultFilesystem.js";
 import {
   comparePaths, indexLexicalNote, lexicalSnippets, rankLexical, type LexicalIndex,
@@ -38,7 +38,8 @@ export type SearchJob = {
   stop: Int32Array;
 };
 
-export type SearchReply = { response: ObsidianGlobalSearchResponse } | { error: ErrorResponse };
+type SearchSuccess = { response: ObsidianGlobalSearchResponse; cachedRead?: CachedVaultObservation };
+export type SearchReply = SearchSuccess | { error: ErrorResponse };
 
 type Document = Awaited<ReturnType<HeadlessVaultReader["readObservedNote"]>> & { diskPath: string };
 type CachedNote = {
@@ -147,14 +148,18 @@ async function inventory(
   return { directories, notes, usedCachedVersions: false };
 }
 
-async function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation): Promise<CachedNote> {
+async function loadNote(
+  reader: HeadlessVaultReader, file: VaultFileObservation, freshRead: boolean, readInRequest: WeakSet<CachedNote>,
+) {
   const stored = cache.get(file.entry);
   if (stored) forget(file.entry, stored);
   const readAt = Date.now();
   const versionMatches = stored && sameVersion(stored.version, file.version);
   let note: CachedNote;
-  if (versionMatches && reusable(stored, readAt)) {
+  let reusedAt: number | undefined;
+  if (!freshRead && versionMatches && reusable(stored, readAt)) {
     note = stored;
+    if (!readInRequest.has(stored)) reusedAt = readAt;
   } else {
     let snapshot;
     try {
@@ -175,6 +180,7 @@ async function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation)
       // Give a previously indexed, byte-equivalent UTF-8 note its index back.
       ...(versionMatches && stored.document.content === snapshot.content && { index: stored.index }),
     };
+    readInRequest.add(note);
   }
   cache.set(file.entry, note);
   cachedBytes += note.document.size;
@@ -187,7 +193,7 @@ async function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation)
     const oldest = cache.keys().next().value!;
     forget(oldest, cache.get(oldest)!);
   }
-  return note;
+  return { note, reusedAt };
 }
 
 function indexDocument(entry: string, note: CachedNote): LexicalIndex {
@@ -208,10 +214,13 @@ function indexDocument(entry: string, note: CachedNote): LexicalIndex {
 }
 
 async function loadDocuments(
-  reader: HeadlessVaultReader, files: VaultFileObservation[], ranked: boolean, checkStop: CheckStop,
+  reader: HeadlessVaultReader, files: VaultFileObservation[], ranked: boolean, freshRead: boolean,
+  readInRequest: WeakSet<CachedNote>, checkStop: CheckStop,
 ) {
   const documents = new Array<CachedNote>(files.length);
   const indexes: LexicalIndex[] = [];
+  let oldestCachedRead = Infinity;
+  let maxCacheAgeMs = 0;
   let failed = false;
   const count = Math.min(FILE_READ_CONCURRENCY, files.length);
   const reads = Array.from({ length: count }, async (_, lane) => {
@@ -219,8 +228,12 @@ async function loadDocuments(
       try {
         checkStop();
         const file = files[index]!;
-        const note = await loadNote(reader, file);
+        const { note, reusedAt } = await loadNote(reader, file, freshRead, readInRequest);
         checkStop();
+        if (reusedAt !== undefined) {
+          oldestCachedRead = Math.min(oldestCachedRead, note.readAt);
+          maxCacheAgeMs = Math.max(maxCacheAgeMs, reusedAt - note.readAt);
+        }
         // Index this note while the other reads are still in flight.
         if (ranked) indexes[index] = indexDocument(file.entry, note);
         documents[index] = note;
@@ -234,7 +247,12 @@ async function loadDocuments(
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === "rejected") throw result.reason;
   }
-  return { documents, indexes };
+  // Cached non-matches also affect totals and the corpus used for ranking.
+  const cachedRead = oldestCachedRead === Infinity ? undefined : {
+    observedAt: oldestCachedRead,
+    maxCacheAgeSeconds: Math.ceil(maxCacheAgeMs / 1000),
+  };
+  return { documents, indexes, cachedRead };
 }
 
 async function regexMatches(work: ExactSearchWork, checkStop: CheckStop): Promise<ExactMatches[]> {
@@ -285,7 +303,9 @@ async function regexMatches(work: ExactSearchWork, checkStop: CheckStop): Promis
   }
 }
 
-async function search(job: SearchJob, useCachedVersions = true): Promise<ObsidianGlobalSearchResponse> {
+async function search(
+  job: SearchJob, useCachedVersions = true, readInRequest = new WeakSet<CachedNote>(),
+): Promise<SearchSuccess> {
   const { vault, scope, params, dates, excludePatterns, plan, scanStartedAt } = job;
   const checkStop = () => {
     const reason = Atomics.load(job.stop, 0);
@@ -296,14 +316,16 @@ async function search(job: SearchJob, useCachedVersions = true): Promise<Obsidia
   // symlink cannot equate the old root with the new one on a warm search.
   const reader = new HeadlessVaultReader(vault, excludePatterns);
   const { directories, notes, usedCachedVersions } = await inventory(reader, scope,
-    useCachedVersions && !params.useRegex && params.responseMode === "compact", checkStop);
+    useCachedVersions && !params.freshRead && !params.useRegex && params.responseMode === "compact", checkStop);
   const selected = notes.filter(({ version }) => {
     const mtime = Math.round(Number(version.mtimeNs) / 1e6);
     return !(dates.sinceDate && mtime < dates.sinceDate.getTime()) &&
       !(dates.untilDate && mtime > dates.untilDate.getTime());
   });
   const terms = plan.terms;
-  const { documents, indexes } = await loadDocuments(reader, selected, terms !== undefined, checkStop);
+  const { documents, indexes, cachedRead } = await loadDocuments(
+    reader, selected, terms !== undefined, params.freshRead === true, readInRequest, checkStop,
+  );
   checkStop();
   const detailed = params.responseMode === "detailed";
   let matches: ExactMatches[] = [];
@@ -383,19 +405,22 @@ async function search(job: SearchJob, useCachedVersions = true): Promise<Obsidia
     if (currentScope.entry !== directories[0]!.entry || currentScope.root !== directories[0]!.root) throw snapshotChanged();
   } catch {
     checkStop();
-    if (usedCachedVersions) return search(job, false);
+    if (usedCachedVersions) return search(job, false, readInRequest);
     throw snapshotChanged();
   }
   const totalMatches = results.reduce((sum, result) => sum + result.matchCount, 0);
-  return projectSearchResponse(params, results, totalMatches, "Searched the local filesystem. ", {
-    scanStartedAt, ...(terms && { mode: "ranked" }),
-  });
+  return {
+    response: projectSearchResponse(params, results, totalMatches, "Searched the local filesystem. ", {
+      scanStartedAt, ...(terms && { mode: "ranked" }),
+    }),
+    cachedRead,
+  };
 }
 
 parentPort!.on("message", async (job: SearchJob) => {
   let reply: SearchReply;
   try {
-    reply = { response: await search(job) };
+    reply = await search(job);
   } catch (error) {
     const failure = error instanceof McpError ? error : snapshotError(error);
     reply = { error: { code: failure.code, message: failure.message, details: failure.details } };

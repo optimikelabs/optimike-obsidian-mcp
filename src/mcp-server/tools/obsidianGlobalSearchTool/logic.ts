@@ -105,10 +105,12 @@ export const HeadlessGlobalSearchInputSchemaShape = {
   mode: z.enum(["exact", "ranked"]).optional().describe(
     "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode cannot combine with useRegex or caseSensitive.",
   ),
+  freshRead: z.boolean().optional().describe("Read all selected note contents from disk for this search instead of reusing cached text."),
 };
 
 export type ObsidianGlobalSearchInput = z.infer<typeof ObsidianGlobalSearchInputSchema> & {
   mode?: "exact" | "ranked";
+  freshRead?: boolean;
 };
 
 // ====================================================================================

@@ -258,12 +258,22 @@ setting.
   versions against disk. A matching version can reuse text for at most 60
   seconds from the read. Files whose modification or change time was within two
   seconds of the read are re-read and compared by content. A writer that
-  preserves an older version's size and both timestamps can still leave cached
-  text visible until the next re-read. A detected change during the search
+  preserves an older version's size and both timestamps (possible on Windows)
+  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  A detected change during the search
   returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
+- When a request uses cached text, including for counts and empty results,
+  `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
+  greatest age at reuse, rounded up to seconds. With
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` reports
+  the oldest reused observation in epoch milliseconds and
+  `provenance.partial` is `true`. Searches that read all selected notes in
+  the current request retain `headlessRead.freshness: "local-disk"`. Pass
+  `freshRead: true` to reread the selected notes from local disk in either
+  exact or ranked mode.
 - The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
   per scope and 16 MiB per note. The page limit is 500 results and detailed
   snippets are capped at 256 Ki characters. A search has a 30-second deadline

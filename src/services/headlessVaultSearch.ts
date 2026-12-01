@@ -72,7 +72,7 @@ export async function searchHeadless(
       worker.unref();
     }
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
-    return { ...reply.response, headlessRead: directVaultFreshness(await sync) };
+    return { ...reply.response, headlessRead: directVaultFreshness(await sync, reply.cachedRead) };
   } finally {
     // A cooperative stop can keep the validated prefix for an immediate retry.
     // After an idle interval even a fully populated cache gives its heap back.

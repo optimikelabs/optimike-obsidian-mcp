@@ -278,12 +278,23 @@ option.
   réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
   modification ou de changement était à moins de deux secondes de la lecture,
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
-  taille et les deux dates d’une version plus ancienne peut laisser son ancien
-  texte en cache jusqu’à la prochaine relecture. Si une nouvelle vérification
+  taille et les deux dates d’une version plus ancienne (c’est possible sous
+  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
+  sa lecture. Si une nouvelle vérification
   échoue après un changement, la recherche renvoie
   `headless_search_snapshot_changed`. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
+- Quand la recherche réutilise du texte en cache, même pour les totaux ou
+  un résultat vide, `headlessRead.freshness` vaut `"cached"`.
+  `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
+  arrondi à la seconde supérieure. Avec
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` indique
+  la plus ancienne lecture réutilisée en millisecondes depuis l’époque Unix
+  et `provenance.partial` vaut `true`. Une recherche qui lit toutes les
+  notes sélectionnées pendant la requête garde
+  `headlessRead.freshness: "local-disk"`. Passer `freshRead: true` pour
+  relire les notes sélectionnées sur le disque local en mode exact ou classé.
 - Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
   visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
   contient jusqu’à 500 résultats et les extraits détaillés sont limités à

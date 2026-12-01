@@ -59,10 +59,20 @@ function changed(): McpError {
   });
 }
 
-export function directVaultFreshness(sync: Awaited<ReturnType<typeof readConfiguredHeadlessSync>>) {
+export type CachedVaultObservation = {
+  observedAt: number;
+  maxCacheAgeSeconds: number;
+};
+
+export function directVaultFreshness(
+  sync: Awaited<ReturnType<typeof readConfiguredHeadlessSync>>,
+  cachedRead?: CachedVaultObservation,
+) {
   return {
     source: "filesystem-direct" as const,
-    freshness: "local-disk" as const,
+    ...(cachedRead
+      ? { freshness: "cached" as const, observedAt: cachedRead.observedAt, maxCacheAgeSeconds: cachedRead.maxCacheAgeSeconds }
+      : { freshness: "local-disk" as const }),
     ...sync,
     upstreamSync: sync?.upstreamSync ?? "unknown",
     syncWarning: "The local disk can be behind Obsidian Sync.",
