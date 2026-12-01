@@ -89,16 +89,20 @@ const normalizedTerms = new Map<string, string | undefined>();
 export function indexLexicalNote(text: string, notePath: string): LexicalIndex {
   return indexNote(text, notePath).map(content => {
     const frequencies = new Map<string, number>();
-    let length = 0;
+    const rawCounts = new Map<string, number>();
     for (const raw of content.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []) {
+      rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
+    }
+    let length = 0;
+    for (const [raw, count] of rawCounts) {
       let term = normalizedTerms.get(raw);
       if (term === undefined && !normalizedTerms.has(raw)) {
         term = termOf(raw);
         if (normalizedTerms.size < 32768 && raw.length < 128) normalizedTerms.set(raw, term);
       }
       if (term === undefined) continue;
-      length++;
-      frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+      length += count;
+      frequencies.set(term, (frequencies.get(term) ?? 0) + count);
     }
     return { length, frequencies };
   });

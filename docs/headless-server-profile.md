@@ -166,7 +166,7 @@ setting.
   paths and date filters between calls.
 - The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
   per scope and 16 MiB per note. The page limit is 500 results and detailed
-  snippets are capped at 256 Ki characters. A search has a 15-second deadline
+  snippets are capped at 256 Ki characters. A search has a 30-second deadline
   and regex evaluation has a separate one-second budget. Two searches can run
   concurrently, each with a worker and an in-memory cache. Excess requests
   receive `headless_search_busy`. Cancellation stops the affected worker.

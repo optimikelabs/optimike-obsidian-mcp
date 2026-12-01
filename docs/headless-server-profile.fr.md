@@ -181,7 +181,7 @@ option.
 - Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
   visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
   contient jusqu’à 500 résultats et les extraits détaillés sont limités à
-  262 144 caractères. La recherche expire au bout de 15 secondes et
+  262 144 caractères. La recherche expire au bout de 30 secondes et
   l’évaluation des regex a son propre délai d’une seconde. Deux recherches
   peuvent tourner en parallèle, chacune avec son worker et son cache en
   mémoire. Les demandes excédentaires reçoivent `headless_search_busy`.

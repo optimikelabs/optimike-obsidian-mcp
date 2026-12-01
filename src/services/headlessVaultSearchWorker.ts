@@ -5,37 +5,36 @@ import type {
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
 import { projectSearchResponse } from "../mcp-server/tools/obsidianGlobalSearchTool/projection.js";
 import { BaseErrorCode, McpError, type ErrorResponse } from "../types-global/errors.js";
-import type { RequestContext } from "../utils/index.js";
-import { formatTimestamp } from "../utils/obsidian/obsidianStatUtils.js";
+import { formatVaultTimestamp } from "../utils/obsidian/timestampFormat.js";
 import { exactMatches, type ExactMatches, type ExactSearchWork } from "./headlessExactSearch.js";
 import { budgetExceeded, headlessSearchError, type queryPlan } from "./headlessSearchQuery.js";
 import {
-  directVaultFreshness, HeadlessVaultReader, MAX_NOTE_BYTES, sameVersion, type VaultFileObservation,
-} from "./headlessVaultReader.js";
+  HeadlessVaultReader, MAX_NOTE_BYTES, sameVersion, type VaultFileObservation,
+} from "./headlessVaultFilesystem.js";
 import {
   comparePaths, indexLexicalNote, lexicalSnippets, rankLexical, type LexicalIndex,
 } from "./rankedVaultSearch.js";
-import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { normalizeVaultPathIdentity, PATH_NORMALIZATION_COLLISION } from "./vaultPathIdentity.js";
 
 const MAX_ENTRIES = 12_000;
 const MAX_CORPUS_BYTES = 128 * 1024 * 1024;
 const MAX_SNIPPET_CHARS = 256 * 1024;
 const REGEX_TIMEOUT_MS = 1000;
+const FILE_READ_CONCURRENCY = 16;
 
 export type SearchJob = {
   vault: string;
   scope: string;
   params: ObsidianGlobalSearchInput;
   dates: { sinceDate: Date | null; untilDate: Date | null };
-  context: RequestContext;
+  excludePatterns: string[];
   plan: ReturnType<typeof queryPlan>;
   scanStartedAt: number;
 };
 
 export type SearchReply = { response: ObsidianGlobalSearchResponse } | { error: ErrorResponse };
 
-type Document = ReturnType<HeadlessVaultReader["readObservedNote"]> & { diskPath: string };
+type Document = Awaited<ReturnType<HeadlessVaultReader["readObservedNote"]>> & { diskPath: string };
 type CachedNote = { version: VaultFileObservation["version"]; document: Document; index?: LexicalIndex };
 const cache = new Map<string, CachedNote>();
 let cachedBytes = 0;
@@ -56,7 +55,7 @@ function snapshotError(error: unknown) {
   return headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "snapshot_unavailable");
 }
 
-async function inventory(reader: HeadlessVaultReader, scope: string) {
+async function inventory(reader: HeadlessVaultReader, scope: string, useCachedVersions: boolean) {
   const root = await reader.searchScope(scope).catch((error: unknown) => {
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       throw headlessSearchError(BaseErrorCode.NOT_FOUND, "scope_unavailable");
@@ -88,6 +87,14 @@ async function inventory(reader: HeadlessVaultReader, scope: string) {
     }
   }
 
+  // With every file already in memory, compute an optimistic result without
+  // a preliminary metadata pass. It can only be returned after the postflight
+  // confirms every cached version. Any mismatch forces a fresh preflight.
+  if (useCachedVersions && files.every(file => cache.has(file.entry))) {
+    const notes = files.map(file => ({ ...file, version: cache.get(file.entry)!.version }));
+    return { directories, notes, usedCachedVersions: true };
+  }
+
   const notes = files.map(file => {
     let note;
     try {
@@ -99,10 +106,10 @@ async function inventory(reader: HeadlessVaultReader, scope: string) {
     if (bytes > MAX_CORPUS_BYTES || note.version.size > MAX_NOTE_BYTES) throw budgetExceeded();
     return note;
   });
-  return { directories, notes };
+  return { directories, notes, usedCachedVersions: false };
 }
 
-function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation): CachedNote {
+async function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation): Promise<CachedNote> {
   const stored = cache.get(file.entry);
   if (stored) {
     cache.delete(file.entry);
@@ -114,7 +121,7 @@ function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation): Cach
   } else {
     let snapshot;
     try {
-      snapshot = reader.readObservedNote(file);
+      snapshot = await reader.readObservedNote(file);
     } catch (error) {
       if (error instanceof McpError) {
         if (error.details?.reasonCode === "headless_note_too_large") throw budgetExceeded();
@@ -137,6 +144,19 @@ function loadNote(reader: HeadlessVaultReader, file: VaultFileObservation): Cach
     cache.delete(oldest);
   }
   return note;
+}
+
+async function loadDocuments(reader: HeadlessVaultReader, files: VaultFileObservation[]): Promise<CachedNote[]> {
+  const documents: CachedNote[] = [];
+  for (let offset = 0; offset < files.length; offset += FILE_READ_CONCURRENCY) {
+    const reads = files.slice(offset, offset + FILE_READ_CONCURRENCY).map(file => loadNote(reader, file));
+    // Drain in-flight reads before reusing this worker after an error.
+    for (const result of await Promise.allSettled(reads)) {
+      if (result.status === "rejected") throw result.reason;
+      documents.push(result.value);
+    }
+  }
+  return documents;
 }
 
 async function regexMatches(work: ExactSearchWork): Promise<ExactMatches[]> {
@@ -166,18 +186,19 @@ async function regexMatches(work: ExactSearchWork): Promise<ExactMatches[]> {
   }
 }
 
-async function search({ vault, scope, params, dates, context, plan, scanStartedAt }: SearchJob) {
+async function search(job: SearchJob, useCachedVersions = true): Promise<ObsidianGlobalSearchResponse> {
+  const { vault, scope, params, dates, excludePatterns, plan, scanStartedAt } = job;
   // Create the reader per search so replacing the configured root or its
   // symlink cannot equate the old root with the new one on a warm search.
-  const reader = new HeadlessVaultReader(vault);
-  const syncPromise = readConfiguredHeadlessSync();
-  const { directories, notes } = await inventory(reader, scope);
+  const reader = new HeadlessVaultReader(vault, excludePatterns);
+  const { directories, notes, usedCachedVersions } = await inventory(reader, scope,
+    useCachedVersions && !params.useRegex && params.responseMode === "compact");
   const selected = notes.filter(({ version }) => {
     const mtime = Math.round(Number(version.mtimeNs) / 1e6);
     return !(dates.sinceDate && mtime < dates.sinceDate.getTime()) &&
       !(dates.untilDate && mtime > dates.untilDate.getTime());
   });
-  const documents = selected.map(file => loadNote(reader, file));
+  const documents = await loadDocuments(reader, selected);
   const terms = plan.terms;
   const detailed = params.responseMode === "detailed";
   let matches: ExactMatches[] = [];
@@ -224,27 +245,26 @@ async function search({ vault, scope, params, dates, context, plan, scanStartedA
       matches: snippets,
       matchCount,
       returnedMatchCount: snippets.length,
-      modifiedTime: inPage ? formatTimestamp(document.mtime, context) : "",
-      createdTime: inPage ? formatTimestamp(document.ctime, context) : "",
+      modifiedTime: inPage ? formatVaultTimestamp(document.mtime) : "",
+      createdTime: inPage ? formatVaultTimestamp(document.ctime) : "",
       numericMtime: document.mtime,
       ...(score !== undefined && { score }),
     };
   });
-  const sync = await syncPromise;
   // Check all candidates, including date-filtered files, and check directories
   // last so that additions, removals and ambiguous renames invalidate the result.
   try {
     for (const note of notes) reader.confirmInventoryEntry(note);
     for (const directory of directories) reader.confirmInventoryEntry(directory);
+    const currentScope = await new HeadlessVaultReader(vault, excludePatterns).searchScope(scope);
+    if (currentScope.entry !== directories[0]!.entry || currentScope.root !== directories[0]!.root) throw snapshotChanged();
   } catch {
+    if (usedCachedVersions) return search(job, false);
     throw snapshotChanged();
   }
-  const currentScope = await new HeadlessVaultReader(vault).searchScope(scope)
-    .catch(() => { throw snapshotChanged(); });
-  if (currentScope.entry !== directories[0]!.entry || currentScope.root !== directories[0]!.root) throw snapshotChanged();
   const totalMatches = results.reduce((sum, result) => sum + result.matchCount, 0);
   return projectSearchResponse(params, results, totalMatches, "Searched the local filesystem. ", {
-    headlessRead: directVaultFreshness(sync), scanStartedAt, ...(terms && { mode: "ranked" }),
+    scanStartedAt, ...(terms && { mode: "ranked" }),
   });
 }
 

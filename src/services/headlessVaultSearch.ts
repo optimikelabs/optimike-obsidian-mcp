@@ -4,13 +4,14 @@ import type {
   ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
-import type { RequestContext } from "../utils/index.js";
+import { directVaultFreshness } from "./headlessVaultReader.js";
+import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan } from "./headlessSearchQuery.js";
 import type { SearchJob, SearchReply } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
 
-const SEARCH_TIMEOUT_MS = 15_000;
+const SEARCH_TIMEOUT_MS = 30_000;
 const slots: Array<{ worker?: Worker; busy: boolean }> = [{ busy: false }, { busy: false }];
 
 export function headlessSearchEnabled(): boolean {
@@ -19,7 +20,6 @@ export function headlessSearchEnabled(): boolean {
 
 export async function searchHeadless(
   params: ObsidianGlobalSearchInput,
-  context: RequestContext,
   dates: { sinceDate: Date | null; untilDate: Date | null },
   signal?: AbortSignal,
 ): Promise<ObsidianGlobalSearchResponse> {
@@ -51,8 +51,12 @@ export async function searchHeadless(
       slot.worker = worker;
     }
     worker.ref();
-    const job: SearchJob = { vault, scope, params, dates, context, plan, scanStartedAt: Date.now() };
+    const job: SearchJob = {
+      vault, scope, params, dates, plan, scanStartedAt: Date.now(),
+      excludePatterns: config.obsidianVaultExcludePatterns,
+    };
     let reply: SearchReply;
+    const sync = readConfiguredHeadlessSync();
     try {
       reply = await runJob(worker, job, signal);
     } catch (error) {
@@ -63,7 +67,7 @@ export async function searchHeadless(
       worker.unref();
     }
     if ("error" in reply) throw new McpError(reply.error.code, reply.error.message, reply.error.details);
-    return reply.response;
+    return { ...reply.response, headlessRead: directVaultFreshness(await sync) };
   } finally {
     slot.busy = false;
   }

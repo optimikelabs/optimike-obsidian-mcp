@@ -291,7 +291,7 @@ export const processObsidianGlobalSearch = async (
   }
 
   if (local) {
-    return searchHeadless(params, opContext, { sinceDate, untilDate }, signal);
+    return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
 
   // 2. Attempt API Search with Retries and Timeout

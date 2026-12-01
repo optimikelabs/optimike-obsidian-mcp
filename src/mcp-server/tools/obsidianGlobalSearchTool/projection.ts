@@ -7,7 +7,7 @@ export function projectSearchResponse(
   allFilteredResults: GlobalSearchResult[],
   totalMatchesCount: number,
   strategyMessage: string,
-  metadata?: HeadlessSearchMetadata,
+  metadata?: Omit<HeadlessSearchMetadata, "headlessRead">,
 ): ObsidianGlobalSearchResponse {
   const totalFilesFound = allFilteredResults.length;
   const { pageSize, page: currentPage } = params;
