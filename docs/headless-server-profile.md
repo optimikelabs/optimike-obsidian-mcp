@@ -6,6 +6,67 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
+## Optional filesystem links
+
+Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
+shared filesystem cache enabled to expose `obsidian_note_links`. The cache
+stores the link index in its local SQLite database. A worker builds it after
+the first filesystem cache refresh. The rest of the server can answer while
+it builds. Later refreshes parse only new or changed notes and remove deleted
+sources. Restarting with the same cache reuses the saved index. The setting is
+off by default and has no effect on the Desktop tool or write admission.
+
+The tool returns `link_index_building` while it builds the index for the
+current schema. If the build fails, `link_index_refresh_failed` asks the
+operator to refresh the filesystem cache. `link_snapshot_corrupt` calls for a
+fresh cache database.
+Servers of different versions can share one cache. A server never drops an
+index written under a newer schema version: it leaves that index untouched,
+logs a warning and answers `link_index_version_newer` (not retryable) until it
+is updated or restarted on the current version. The newer server rebuilds once
+when it finds an older index. After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
+Freshness is relative to the cache, whose own refresh state is reported
+separately. Disk freshness and anchor validation remain unknown.
+`incompleteSources` lists up to 100 paths and their reasons. The total is in
+`incompleteSourcesTotal`. If a note exhausts the parser's memory, the index
+records it as `parse_failed` and continues indexing the other notes. Editing
+the note allows the next refresh to try it again. Treat sources marked
+incomplete as unsuitable for link repair.
+
+`backlinksComplete` is proven for the queried note, never estimated. It is
+`true` when no incomplete source can hold a link to the note: the ASCII letters
+and digits of its file name, and of its aliases, are absent from each incomplete
+source, also after reversing percent encoding, character references and YAML
+escapes. A longer name that contains them stays unproven. It is `false` when
+the proof is impossible: the index is degraded, a name has no ASCII letter or
+digit, an incomplete source exceeds 4 MiB or its cached text is not the whole
+file, or more than 128 sources are incomplete.
+
+The index reports `degraded` while a scan is incomplete or the configured vault
+mount cannot be verified. Cached links remain visible as historical evidence.
+The cache waits for a verified scan before pruning absent notes. If the vault
+has intentionally moved to a different directory identity, use a fresh cache
+database for that vault.
+
+An ordinary Markdown note in the source directory outranks other basenames.
+Attachments resolve by filename across the vault, preferring the source
+directory and then the root and shortest matching path. The attachment
+inventory refreshes with the full cache scan. It ignores symbolic links,
+dot directories and configured cache exclusions. A dotted name alone does
+not identify an attachment. Ambiguous links, incomplete attachment lookups and
+broken links have separate statuses.
+
+The query inventory supports 50,000 notes and 8 MiB of paths. Beyond those
+limits, narrow the cache scope after `link_snapshot_capacity`. There is no
+vault-wide reference count limit. Each note is bounded to 2 MiB of UTF-8 and
+8,192 references. The attachment inventory scans at most 32,768 entries and
+keeps up to 2 MiB of paths. There are at most 256 attachment lookups per query.
+The query worker has an eight-second deadline and a timeout is non-retryable
+at the same scope. Identical concurrent queries share a result and at most
+eight distinct queries can be active or queued. Each worker limits the V8 old
+generation to 96 MiB. Keep the shared cache private since the index also stores
+vault-relative paths and extracted link text.
+
 ## Contract
 
 - Use a dedicated or copied vault, not the live desktop vault.

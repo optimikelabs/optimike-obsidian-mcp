@@ -254,6 +254,15 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  "link_index_building",
+  "link_index_refresh_failed",
+  "link_index_version_newer",
+  "link_snapshot_capacity",
+  "link_snapshot_cache_not_ready",
+  "link_snapshot_busy",
+  "link_snapshot_corrupt",
+  "link_snapshot_timeout",
+  "link_snapshot_unavailable",
   "invalid_tool_arguments",
   "path_normalization_collision",
   "headless_entry_changed",
@@ -724,6 +733,16 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  if (reasonCode === "link_snapshot_capacity")
+    return "The filesystem link inventory exceeds 50,000 notes or 8 MiB of paths. Reduce the indexed scope before retrying.";
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_building")
+    return "The filesystem link index is building. Retry once the build completes.";
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_refresh_failed")
+    return "The initial filesystem link index build failed. Refresh the filesystem cache to try again.";
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_version_newer")
+    return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
+    return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")
@@ -1329,6 +1348,10 @@ export function publicMcpToolErrorPayload(
   const code = safeMcpErrorCode(mcpError) ?? BaseErrorCode.INTERNAL_ERROR;
   const details = safeMcpErrorDetails(mcpError) ?? {};
   const publicDetails = safeDiagnosticFields(details, SAFE_ERROR_DETAIL_FIELDS);
+  const reasonCode = publicDetails.reasonCode;
+  const indexFreshness = code !== BaseErrorCode.SERVICE_UNAVAILABLE ? undefined
+    : reasonCode === "link_index_building" ? { status: "building", relativeTo: "filesystem_cache" }
+    : reasonCode === "link_index_refresh_failed" ? { status: "unavailable" } : undefined;
   return {
     ok: false,
     requestId:
@@ -1337,8 +1360,8 @@ export function publicMcpToolErrorPayload(
         : undefined,
     error: {
       code,
-      message: publicErrorMessage(code, publicDetails.reasonCode),
-      details: publicDetails,
+      message: publicErrorMessage(code, reasonCode),
+      details: indexFreshness ? { ...publicDetails, indexFreshness } : publicDetails,
     },
   };
 }
