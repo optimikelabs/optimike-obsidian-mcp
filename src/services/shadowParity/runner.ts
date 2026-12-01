@@ -108,7 +108,7 @@ export class ShadowRunner {
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
     const separate = path.relative(root, replica) !== "";
     const heartbeat = config.upstreamSyncHeartbeatFile;
-    const before = await captureBoundedUpstreamSync(replica, heartbeat);
+    const before = await captureBoundedUpstreamSync(replica, heartbeat, true);
     const refused = inconclusive("sync", "refusal");
     if (before?.running || (separate && before?.().upstreamSync !== "current")) return refused;
     if (this.stopped) return inconclusive("worker");
@@ -116,7 +116,7 @@ export class ShadowRunner {
     const reply = await this.replay(job, replica);
     if (typeof reply === "string") return inconclusive(reply);
     this.resources = reply.resources;
-    const after = await captureBoundedUpstreamSync(replica, heartbeat);
+    const after = await captureBoundedUpstreamSync(replica, heartbeat, true);
     const sync = after?.();
     const evidence = {
       lastRefreshAt: reply.measurement.replica.lastRefreshAt,

@@ -22,14 +22,16 @@ export async function captureConfiguredHeadlessSync(): Promise<UpstreamSyncSampl
 
 // Shadow parity observes the receipt in its coordinator so its worker can
 // replay without filesystem permission for the external heartbeat file.
-export async function captureBoundedUpstreamSync(vault?: string, file?: string): Promise<UpstreamSyncSample | undefined> {
+export async function captureBoundedUpstreamSync(
+  vault?: string, file?: string, fingerprintReceipt = false,
+): Promise<UpstreamSyncSample | undefined> {
   if (!file) return;
   if (!vault || !path.isAbsolute(file)) return unknownSample;
   if (inFlight) return inFlight;
 
   // Keep the slot occupied until the I/O settles, even after the reply budget.
   const controller = new AbortController();
-  const observation = captureUpstreamSync(vault, file).catch(() => unknownSample).finally(() => {
+  const observation = captureUpstreamSync(vault, file, false, undefined, fingerprintReceipt).catch(() => unknownSample).finally(() => {
     controller.abort();
     inFlight = undefined;
   });

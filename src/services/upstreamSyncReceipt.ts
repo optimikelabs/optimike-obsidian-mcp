@@ -62,6 +62,7 @@ export type UpstreamSyncSample = {
 
 export async function captureUpstreamSync(
   vaultRoot: string, filename: string, requireClientBinding = false, clock = Date.now,
+  fingerprintReceipt = requireClientBinding,
 ): Promise<UpstreamSyncSample> {
   const [vault, receiptPath] = await Promise.all([realpath(vaultRoot), realpath(filename)]);
   const relative = path.relative(vault, receiptPath);
@@ -108,7 +109,9 @@ export async function captureUpstreamSync(
   };
   return Object.assign(evaluate, {
     running: state === "running",
-    receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
+    ...(fingerprintReceipt ? {
+      receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
+    } : {}),
   });
 }
 
