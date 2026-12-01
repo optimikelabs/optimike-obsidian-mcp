@@ -34,3 +34,10 @@ filter definitions, projected task details and ordered matching IDs.
 The fixture assertions use the same local date as the capture. Filters
 depending on modification times of file tasks are checked on inline scope
 because file times change when the fixture is recreated.
+
+For a local comparison against a separately built main checkout, run:
+
+    node scripts/compare-operon-disabled-baseline.mjs /path/to/main/dist/index.js
+
+The comparison checks the disabled opt-in across 50 configurations. The CI
+tranche test exercises disabled-mode behavior with its own synthetic fixtures.

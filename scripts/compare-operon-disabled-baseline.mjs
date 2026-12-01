@@ -1,4 +1,5 @@
-// Usage: node scripts/test-operon-headless-inertia.mjs <built-main/dist/index.js>
+// Manual comparison requiring two builds. CI runs its own self-contained inertia tests.
+// Usage: node scripts/compare-operon-disabled-baseline.mjs <built-main/dist/index.js>
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
