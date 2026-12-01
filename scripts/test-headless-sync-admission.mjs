@@ -139,7 +139,13 @@ try {
   await rm(receiptPath);
   await rm(inside);
   await putReceipt(valid);
-  assert.equal((await read(path.relative(process.cwd(), receiptPath), fakeNow)).refusal, "evidence_unavailable", "reject a relative receipt path");
+  const cwd = process.cwd();
+  try {
+    process.chdir(scratch);
+    assert.equal((await read(path.basename(receiptPath), fakeNow)).refusal, "evidence_unavailable", "reject a relative receipt path");
+  } finally {
+    process.chdir(cwd);
+  }
 
   // Run the external producer against a fake CLI. The fake pull checks the
   // on-disk running receipt before returning, so ordering needs no timing guesses.
