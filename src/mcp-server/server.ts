@@ -49,6 +49,7 @@ import type { ErrorContext } from "../utils/internal/errorHandler.js";
 import { ObsidianRestApiService } from "../services/obsidianRestAPI/index.js";
 // Import the Vault Cache service
 import { VaultCacheService } from "../services/obsidianRestAPI/vaultCache/index.js";
+import { HeadlessBaseSelectionService } from "../services/headlessBaseSelectionService.js";
 import { LocalBasesService } from "../services/localBasesService.js";
 import {
   extractMarkdownTags,
@@ -1904,6 +1905,9 @@ async function createMcpServerInstance(
     const isHeadlessGuarded = config.obsidianRuntimeMode === "headless-guarded";
     const isHeadlessFilesystem =
       config.obsidianRuntimeMode === "headless-filesystem";
+    const headlessBaseSelection = isHeadlessReadonly && config.obsidianHeadlessBasesSelection && config.obsidianVaultPath
+      ? new HeadlessBaseSelectionService(config.obsidianVaultPath)
+      : undefined;
     const localBasesService = vaultCacheService
       ? new LocalBasesService(vaultCacheService)
       : undefined;
@@ -2024,7 +2028,7 @@ async function createMcpServerInstance(
     } else if (isHeadlessReadonly && localBasesService) {
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
-      await registerBasesQueryTool(server, undefined, localBasesService);
+      await registerBasesQueryTool(server, undefined, localBasesService, headlessBaseSelection);
     } else {
       logger.info(
         "Skipping live/write/Bases tools because runtime mode is headless-readonly or Obsidian REST is unavailable.",

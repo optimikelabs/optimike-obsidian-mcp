@@ -151,6 +151,7 @@ export interface HeadlessSearchMetadata {
   headlessRead: DirectVaultFreshness;
   scanStartedAt: number;
   mode?: "ranked";
+  hybridSearch?: import("../../../services/headlessHybridSearch.js").HybridSearchProvenance;
 }
 
 export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMetadata> {

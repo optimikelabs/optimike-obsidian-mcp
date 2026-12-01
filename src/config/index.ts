@@ -161,8 +161,11 @@ const EnvSchema = z
     OBSIDIAN_CACHE_CONCURRENCY: z.coerce.number().int().positive().default(8),
     OBSIDIAN_VAULT_EXCLUDE_PATTERNS: z.string().optional(),
     OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
+    OBSIDIAN_HEADLESS_BASES_SELECTION: z.string().optional(),
     OBSIDIAN_HEADLESS_DIRECT_READS: z.string().optional(),
     OBSIDIAN_HEADLESS_READ_PROVENANCE: z.string().optional(),
+    OBSIDIAN_HEADLESS_OPERON_READS: z.string().optional(),
+    OPERON_TIMEZONE: z.string().optional(),
     OBSIDIAN_SHARED_CACHE_DB_PATH: z.string().optional(),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
@@ -586,6 +589,7 @@ export const config = {
   obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
+  obsidianHeadlessBasesSelection: env.OBSIDIAN_HEADLESS_BASES_SELECTION === "true",
   obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
   obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
   obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
@@ -687,6 +691,8 @@ export const config = {
   mcpProtectedFrontmatterKeys: env.MCP_PROTECTED_FRONTMATTER_KEYS.split(",")
     .map((key) => key.trim())
     .filter(Boolean),
+  operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
+  operonTimeZone: env.OPERON_TIMEZONE || undefined,
   operonMutationsEnabled: env.OPERON_MUTATIONS_ENABLED,
   operonMutationAllowedPathPrefixes: (
     env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES ?? ""

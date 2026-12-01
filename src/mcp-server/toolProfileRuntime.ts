@@ -2,6 +2,7 @@ import type { McpServer, RegisteredTool } from "@modelcontextprotocol/server";
 import { currentToolProfileContext } from "./toolProfileContext.js";
 import {
   parseToolProfileId,
+  OPERON_FILESYSTEM_READ_META,
   selectAvailableToolProfileNames,
   type ToolProfileId,
 } from "./toolProfiles.js";
@@ -35,6 +36,7 @@ export function installToolProfileRegistrationGate(
 ): void {
   if (profile === "full") return;
 
+  let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
   const originalRegisterTool = server.registerTool.bind(server) as (
     name: string,
@@ -46,6 +48,7 @@ export function installToolProfileRegistrationGate(
       selectAvailableToolProfileNames({
         profile,
         availableNames: [...handles.keys()],
+        operonFilesystemReads,
         planningOnlyFamilies,
       }),
     );
@@ -67,9 +70,9 @@ export function installToolProfileRegistrationGate(
   // One public registration API, for both protocol eras.
   (
     server as unknown as { registerTool: typeof server.registerTool }
-  ).registerTool = ((name: string, ...rest: unknown[]) =>
-    remember(
-      name,
-      originalRegisterTool(name, ...rest),
-    )) as typeof server.registerTool;
+  ).registerTool = ((name: string, ...rest: unknown[]) => {
+    const metadata = (rest[0] as { _meta?: Record<string, unknown> } | undefined)?._meta;
+    if (metadata?.[OPERON_FILESYSTEM_READ_META] === true) operonFilesystemReads = true;
+    return remember(name, originalRegisterTool(name, ...rest));
+  }) as typeof server.registerTool;
 }

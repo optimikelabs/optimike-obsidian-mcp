@@ -1,0 +1,787 @@
+{
+  "operonVersion": "4.6.0",
+  "instant": "2026-03-28T23:30:00Z",
+  "timeZone": "Europe/Paris",
+  "pipelines": [
+    {
+      "id": "pl_cn",
+      "name": "CN",
+      "description": null,
+      "statuses": [
+        {
+          "id": "st_0",
+          "label": "Planifié",
+          "color": null,
+          "isFinished": false,
+          "isCancelled": false,
+          "isScheduledTarget": true,
+          "isTrackingTarget": false,
+          "propertyMapping": null
+        },
+        {
+          "id": "st_1",
+          "label": "En cours",
+          "color": null,
+          "isFinished": false,
+          "isCancelled": false,
+          "isScheduledTarget": false,
+          "isTrackingTarget": true,
+          "propertyMapping": null
+        },
+        {
+          "id": "st_2",
+          "label": "Terminé",
+          "color": null,
+          "isFinished": true,
+          "isCancelled": false,
+          "isScheduledTarget": false,
+          "isTrackingTarget": false,
+          "propertyMapping": null
+        },
+        {
+          "id": "st_3",
+          "label": "Abandonné",
+          "color": null,
+          "isFinished": false,
+          "isCancelled": true,
+          "isScheduledTarget": false,
+          "isTrackingTarget": false,
+          "propertyMapping": null
+        }
+      ]
+    }
+  ],
+  "priorities": [
+    {
+      "id": "pr_a",
+      "label": "A",
+      "color": null,
+      "description": null
+    },
+    {
+      "id": "pr_b",
+      "label": "B",
+      "color": null,
+      "description": null
+    },
+    {
+      "id": "pr_c",
+      "label": "C",
+      "color": null,
+      "description": null
+    }
+  ],
+  "files": {
+    "Projets/Été 2026/Plan (v2) — l’équipe.md": "# Plan\n- [ ] 09:00-10:00 Réunion [[Note#Section|alias]] #pro {{operonId:: t000001}} {{status:: CN.Planifié}} {{priority:: A}} {{dateDue:: 2026-03-29}} {{assignees:: Dupont, Jean; Claude}} {{estimate:: 3600}}\n  - [ ] Lire [doc](#anchor) et suite {{operonId:: t000002}} {{status:: CN.En cours}} {{priority:: B}} {{dateDue:: 2026-03-30}} {{parentTask:: t000001}} {{estimate:: 7200}}\n- [x] Tâche  avec   espaces {{operonId:: t000003}} {{status:: CN.Terminé}} {{dateCompleted:: 2026-03-28}} {{blockedBy:: t000001}} {{priority:: A}} {{dateDue:: 2026-03-26}}\n- [ ] Hebdo récurrente {{operonId:: t000008}} {{status:: CN.Planifié}} {{repeat:: every week}} {{repeatSeriesId:: s000001}} {{repeatOccurrenceDate:: 2026-03-29}} {{dateScheduled:: 2026-03-29}} {{dateDue:: 2026-03-29}}\n- [ ] Modifiée aujourd'hui {{operonId:: t000009}} {{status:: CN.Planifié}} {{datetimeModified:: 2026-03-29T10:00:00}} {{dateDue:: 2026-03-29}}\n- [x] Statut inconnu {{operonId:: t000010}} {{status:: CN.Inconnu}} {{dateDue:: 2026-03-27}}\n- [ ] Sans statut {{operonId:: t000011}} {{dateDue:: 2026-03-29}}\n- [ ] Tag collé note#urgent {{operonId:: t000012}} {{status:: CN.Planifié}}\n",
+    "Inbox.md": "# Inbox\n<!--\n- [ ] Commentée HTML {{operonId:: t000004}} {{status:: CN.Planifié}}\n-->\n%%\n- [ ] Commentée Obsidian {{operonId:: t000005}} {{status:: CN.Planifié}}\n%%\n\n    - [ ] Indentée quatre espaces {{operonId:: t000006}} {{status:: CN.Planifié}}\n\n- [ ] ID non canonique {{operonId:: Tache-1}} {{status:: CN.Planifié}}\n",
+    "Notes/Code.md": "```js\n~~~\n- [ ] Après clôture mixte {{operonId:: t000007}} {{status:: CN.Planifié}}\n```\n",
+    "Projets/Fichier tâche.md": "---\noperonId: f000001\nstatus: CN.Planifié\npriority: C\ndateDue: 2026-03-29\nassignees:\n  - Claude\n---\nCorps\n"
+  },
+  "tasks": [
+    {
+      "operonId": "t000001",
+      "description": "Réunion [[Note#Section|alias]]",
+      "checkbox": "open",
+      "tags": [
+        "pro"
+      ],
+      "fieldValues": {
+        "operonId": "t000001",
+        "status": "CN.Planifié",
+        "priority": "A",
+        "dateDue": "2026-03-29",
+        "assignees": "Dupont, Jean; Claude",
+        "estimate": "3600"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000002",
+      "description": "Lire [doc](#anchor) et suite",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000002",
+        "status": "CN.En cours",
+        "priority": "B",
+        "dateDue": "2026-03-30",
+        "parentTask": "t000001",
+        "estimate": "7200"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000003",
+      "description": "Tâche avec espaces",
+      "checkbox": "done",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000003",
+        "status": "CN.Terminé",
+        "dateCompleted": "2026-03-28",
+        "blockedBy": "t000001",
+        "priority": "A",
+        "dateDue": "2026-03-26"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000008",
+      "description": "Hebdo récurrente",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000008",
+        "status": "CN.Planifié",
+        "repeat": "every week",
+        "repeatSeriesId": "s000001",
+        "repeatOccurrenceDate": "2026-03-29",
+        "dateScheduled": "2026-03-29",
+        "dateDue": "2026-03-29"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000009",
+      "description": "Modifiée aujourd'hui",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000009",
+        "status": "CN.Planifié",
+        "datetimeModified": "2026-03-29T10:00:00",
+        "dateDue": "2026-03-29"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000010",
+      "description": "Statut inconnu",
+      "checkbox": "done",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000010",
+        "status": "CN.Inconnu",
+        "dateDue": "2026-03-27"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000011",
+      "description": "Sans statut",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000011",
+        "dateDue": "2026-03-29"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000012",
+      "description": "Tag collé note",
+      "checkbox": "open",
+      "tags": [
+        "urgent"
+      ],
+      "fieldValues": {
+        "operonId": "t000012",
+        "status": "CN.Planifié"
+      },
+      "path": "Projets/Été 2026/Plan (v2) — l’équipe.md"
+    },
+    {
+      "operonId": "t000004",
+      "description": "Commentée HTML",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000004",
+        "status": "CN.Planifié"
+      },
+      "path": "Inbox.md"
+    },
+    {
+      "operonId": "t000005",
+      "description": "Commentée Obsidian",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000005",
+        "status": "CN.Planifié"
+      },
+      "path": "Inbox.md"
+    },
+    {
+      "operonId": "t000006",
+      "description": "Indentée quatre espaces",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000006",
+        "status": "CN.Planifié"
+      },
+      "path": "Inbox.md"
+    },
+    {
+      "operonId": "Tache-1",
+      "description": "ID non canonique",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "Tache-1",
+        "status": "CN.Planifié"
+      },
+      "path": "Inbox.md"
+    },
+    {
+      "operonId": "t000007",
+      "description": "Après clôture mixte",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "t000007",
+        "status": "CN.Planifié"
+      },
+      "path": "Notes/Code.md"
+    },
+    {
+      "operonId": "f000001",
+      "description": "Fichier tâche",
+      "checkbox": "open",
+      "tags": [],
+      "fieldValues": {
+        "operonId": "f000001",
+        "status": "CN.Planifié",
+        "priority": "C",
+        "dateDue": "2026-03-29",
+        "assignees": "Claude",
+        "datetimeCreated": "2026-12-01T05:51:41",
+        "datetimeModified": "2026-12-01T05:51:41"
+      },
+      "path": "Projets/Fichier tâche.md"
+    }
+  ],
+  "cases": [
+    {
+      "definition": {
+        "id": "S01-open-due-asc",
+        "name": "S01-open-due-asc",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isOpen"
+          }
+        ],
+        "sorts": [
+          {
+            "field": "dateDue",
+            "order": "asc"
+          }
+        ]
+      },
+      "ids": [
+        "t000012",
+        "t000004",
+        "t000005",
+        "t000006",
+        "Tache-1",
+        "t000007",
+        "t000001",
+        "t000008",
+        "t000009",
+        "t000011",
+        "f000001",
+        "t000002"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S02-priority-text-A",
+        "name": "S02-priority-text-A",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "priority",
+            "fieldType": "text",
+            "operator": "is",
+            "value": "A"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001",
+        "t000003"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S03-desc-startswith",
+        "name": "S03-desc-startswith",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "description",
+            "fieldType": "text",
+            "operator": "startsWith",
+            "value": "réunion"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S04-tags-anchor",
+        "name": "S04-tags-anchor",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "tags",
+            "fieldType": "tags",
+            "operator": "anyContains",
+            "value": "anchor"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": []
+    },
+    {
+      "definition": {
+        "id": "S05-tags-urgent",
+        "name": "S05-tags-urgent",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "tags",
+            "fieldType": "tags",
+            "operator": "anyContains",
+            "value": "urgent"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000012"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S06-assignees-count2",
+        "name": "S06-assignees-count2",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "assignees",
+            "fieldType": "list",
+            "operator": "countIs",
+            "value": "2"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S07-modified-today",
+        "name": "S07-modified-today",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "datetimeModified",
+            "fieldType": "datetime",
+            "operator": "isToday"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": []
+    },
+    {
+      "definition": {
+        "id": "S08-modified-after-today",
+        "name": "S08-modified-after-today",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "datetimeModified",
+            "fieldType": "datetime",
+            "operator": "afterToday"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000009",
+        "f000001"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S09-due-today",
+        "name": "S09-due-today",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "dateDue",
+            "fieldType": "date",
+            "operator": "isToday"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001",
+        "t000008",
+        "t000009",
+        "t000011",
+        "f000001"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S10-occurrence-date",
+        "name": "S10-occurrence-date",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "repeatOccurrenceDate",
+            "fieldType": "date",
+            "operator": "dateIs",
+            "value": "2026-03-29"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000008"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S11-parent-is",
+        "name": "S11-parent-is",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "parentTask",
+            "fieldType": "text",
+            "operator": "is",
+            "value": "t000001"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000002"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S12-blockedby",
+        "name": "S12-blockedby",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "blockedBy",
+            "fieldType": "list",
+            "operator": "anyContains",
+            "value": "t000001"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000003"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S13-folder-ete",
+        "name": "S13-folder-ete",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "folders",
+            "fieldType": "folders",
+            "operator": "isInFolderTree",
+            "value": "Été 2026"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001",
+        "t000002",
+        "t000003",
+        "t000008",
+        "t000009",
+        "t000010",
+        "t000011",
+        "t000012"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S14-estimate-lte",
+        "name": "S14-estimate-lte",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "estimate",
+            "fieldType": "number",
+            "operator": "lte",
+            "value": "3600"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000001",
+        "t000002"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S15-status-desc",
+        "name": "S15-status-desc",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [],
+        "sorts": [
+          {
+            "field": "status",
+            "order": "desc"
+          }
+        ]
+      },
+      "ids": [
+        "t000003",
+        "t000002",
+        "t000001",
+        "t000008",
+        "t000009",
+        "t000012",
+        "t000004",
+        "t000005",
+        "t000006",
+        "Tache-1",
+        "t000007",
+        "f000001",
+        "t000010",
+        "t000011"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S16-description-asc",
+        "name": "S16-description-asc",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [],
+        "sorts": [
+          {
+            "field": "description",
+            "order": "asc"
+          }
+        ]
+      },
+      "ids": [
+        "t000007",
+        "t000004",
+        "t000005",
+        "f000001",
+        "t000008",
+        "Tache-1",
+        "t000006",
+        "t000002",
+        "t000009",
+        "t000001",
+        "t000011",
+        "t000010",
+        "t000003",
+        "t000012"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S17-done",
+        "name": "S17-done",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isDone"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000003",
+        "t000010"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S18-inventory",
+        "name": "S18-inventory",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [],
+        "sorts": []
+      },
+      "ids": [
+        "t000001",
+        "t000002",
+        "t000003",
+        "t000008",
+        "t000009",
+        "t000010",
+        "t000011",
+        "t000012",
+        "t000004",
+        "t000005",
+        "t000006",
+        "Tache-1",
+        "t000007",
+        "f000001"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S19-desc-contains-spaces",
+        "name": "S19-desc-contains-spaces",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "description",
+            "fieldType": "text",
+            "operator": "contains",
+            "value": "avec espaces"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000003"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S20-due-this-week",
+        "name": "S20-due-this-week",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "dateDue",
+            "fieldType": "date",
+            "operator": "thisWeek"
+          }
+        ],
+        "sorts": [
+          {
+            "field": "priority",
+            "order": "asc"
+          }
+        ]
+      },
+      "ids": [
+        "t000001",
+        "t000003",
+        "f000001",
+        "t000008",
+        "t000009",
+        "t000010",
+        "t000011"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S21-due-before",
+        "name": "S21-due-before",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "dateDue",
+            "fieldType": "date",
+            "operator": "before",
+            "value": "2026-03-29"
+          }
+        ],
+        "sorts": []
+      },
+      "ids": [
+        "t000003",
+        "t000010"
+      ]
+    },
+    {
+      "definition": {
+        "id": "S22-priority-sort",
+        "name": "S22-priority-sort",
+        "icon": null,
+        "matchLogic": "all",
+        "conditions": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isOpen"
+          }
+        ],
+        "sorts": [
+          {
+            "field": "priority",
+            "order": "asc"
+          },
+          {
+            "field": "description",
+            "order": "asc"
+          }
+        ]
+      },
+      "ids": [
+        "t000001",
+        "t000002",
+        "f000001",
+        "t000007",
+        "t000004",
+        "t000005",
+        "t000008",
+        "Tache-1",
+        "t000006",
+        "t000009",
+        "t000011",
+        "t000012"
+      ]
+    }
+  ]
+}
