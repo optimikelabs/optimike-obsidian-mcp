@@ -5,9 +5,10 @@ import { parentPort, workerData } from "node:worker_threads";
 import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "../vaultExclusions.js";
 import type { HeadlessNoteLinksResponse, LinkSnapshotQuery, LinkSnapshotResult } from "./headlessNoteLinks.js";
-import { INDEX_VERSION, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
+import { indexVersionRelation, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
 import { attachment, attachmentExtensions, folded, preferredAttachment } from "./headlessLinkAttachments.js";
 import { basenameKey, MarkdownLinkResolver } from "./vaultCache/markdownLinkResolver.js";
+import { cannotBeLinked, proofSources, targetNames, type ProofCache, type ProofSources } from "./headlessBacklinkProof.js";
 
 const MAX_NOTES = 50_000;
 const MAX_PATH_BYTES = 8 * 1024 * 1024;
@@ -75,12 +76,26 @@ function verifiedVaultRoot(root: string, expected: unknown): string | undefined 
   }
 }
 
+type Indexed = {
+  inventory: NonNullable<ReturnType<typeof inventory>>;
+  freshness: ReturnType<typeof freshness>;
+  /** Reduced incomplete sources, built on first use; null once they cannot be proven. */
+  proof?: ProofSources | null;
+};
+
+function incompleteSourcesCannotLink(db: DatabaseSync, cached: Indexed, target: string, reductions: ProofCache) {
+  cached.proof ??= proofSources(db, cached.freshness.incomplete.keys(), reductions) ?? null;
+  const names = cached.proof ? targetNames(db, target) : undefined;
+  return !!cached.proof && !!names && cannotBeLinked(cached.proof, target, names);
+}
+
 type Reference = Omit<HeadlessNoteLinksResponse["outgoing"][number], "resolution" | "subpathValidation" | "provenance">;
 
 class LinkSnapshot {
   private db?: DatabaseSync;
   private version = -1;
-  private indexedSnapshot?: { inventory: NonNullable<ReturnType<typeof inventory>>; freshness: ReturnType<typeof freshness> };
+  private indexedSnapshot?: Indexed;
+  private readonly reductions: ProofCache = new Map();
 
   read(query: LinkSnapshotQuery): LinkSnapshotResult {
     const db = this.db ??= new DatabaseSync(query.databasePath, { readOnly: true });
@@ -91,7 +106,9 @@ class LinkSnapshot {
       const hasIndex = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='headless_link_meta'").get();
       if (cacheMeta.get("last_refresh_source")?.value !== "filesystem" || !hasIndex) return { error: "building" };
       const indexMeta = db.prepare("SELECT value FROM headless_link_meta WHERE key=?");
-      if (indexMeta.get("version")?.value !== INDEX_VERSION || !indexMeta.get("built")) return { error: "building" };
+      const relation = indexVersionRelation(indexMeta.get("version")?.value);
+      if (relation === "newer") return { error: "newer" };
+      if (relation !== "current" || !indexMeta.get("built")) return { error: "building" };
 
       if (dataVersion !== this.version) {
         const paths = inventory(db);
@@ -202,7 +219,8 @@ class LinkSnapshot {
         .slice(0, query.limit).map(([linkText, count]) => ({ linkText, count }));
       const sourceReason = incomplete.get(physical);
       const sourceComplete = !sourceReason && !unresolvedAttachment;
-      const backlinksComplete = !degraded && incomplete.size === 0;
+      // Incomplete sources only withhold the backlinks of notes they might name.
+      const backlinksComplete = !degraded && (incomplete.size === 0 || incompleteSourcesCannotLink(db, cached, physical, this.reductions));
       const extraReason = !sourceReason && unresolvedAttachment ? "attachment_lookup_incomplete" : undefined;
       const queriedSourceReason = sourceReason ?? extraReason;
       const namedSources = queriedSourceReason && !incompleteSources.some(source => source.path === physical.slice(1))

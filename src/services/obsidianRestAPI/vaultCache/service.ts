@@ -345,8 +345,19 @@ export class VaultCacheService {
     return identity;
   }
 
+  private newerLinkIndexReported = false;
+
   private scheduleLinkRefresh(scanFiles: boolean, changedPath?: string): void {
-    if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(() => undefined);
+    if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(error => this.reportLinkIndexFailure(error));
+  }
+
+  private reportLinkIndexFailure(error: unknown): void {
+    if (this.newerLinkIndexReported || !(error instanceof McpError) || error.details?.reasonCode !== "link_index_version_newer") return;
+    this.newerLinkIndexReported = true;
+    logger.warning(
+      "The filesystem link index was written by a newer server version sharing this cache. This server leaves it untouched and refuses link queries; update or restart it.",
+      requestContextService.createRequestContext({ operation: "linkIndexVersion" }),
+    );
   }
 
   public getStats(): Record<string, unknown> {

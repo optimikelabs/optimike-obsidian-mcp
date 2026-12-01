@@ -256,6 +256,7 @@ const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"])
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "link_index_building",
   "link_index_refresh_failed",
+  "link_index_version_newer",
   "link_snapshot_capacity",
   "link_snapshot_cache_not_ready",
   "link_snapshot_busy",
@@ -738,6 +739,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The filesystem link index is building. Retry once the build completes.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_refresh_failed")
     return "The initial filesystem link index build failed. Refresh the filesystem cache to try again.";
+  if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_version_newer")
+    return "The filesystem link index was written by a newer server version that shares this cache. Update or restart this server; it will not rewrite that index.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_snapshot_corrupt")
     return "The filesystem link index contains an invalid reference. Rebuild it with a fresh filesystem cache database.";
   if (reasonCode === "headless_entry_changed")

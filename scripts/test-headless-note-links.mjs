@@ -48,7 +48,7 @@ try {
   await writeFile(path.join(vault, "B", "Duplicate.md"), "# Second\n", "utf8");
   await writeFile(path.join(vault, "image.png"), Buffer.from("fixture"));
   await writeFile(path.join(vault, "A", "Local.md"), "[[Duplicate]] ![[Local.png]]");
-  await writeFile(path.join(vault, "Large.md"), "x".repeat(2 * 1024 * 1024 + 1), "utf8");
+  await writeFile(path.join(vault, "Large.md"), "x".repeat(2 * 1024 * 1024) + " [[Project]]", "utf8");
 
   const { OBSIDIAN_HEADLESS_LINK_INDEX: _ignore, ...environment } = process.env;
   const tool = "obsidian_note_links";
@@ -139,11 +139,14 @@ try {
     assert.deepEqual(local.outgoing[1].resolution, { status: "attachment", targetPath: "A/Local.png" },
       "the source folder must take priority for attachments");
     assert.deepEqual(response.backlinks, [{ sourcePath: "Project.md", count: 1 }]);
+    // Large.md is incomplete, yet no spelling of this note's name occurs in it: its backlinks are proven complete.
     assert.deepEqual(response.indexCoverage, {
-      sourceComplete: true, backlinksComplete: false,
+      sourceComplete: true, backlinksComplete: true,
       incompleteSources: [{ path: "Large.md", reason: "note_size_limit" }],
       incompleteSourcesTotal: 1,
     }, "the index names incomplete sources and reports the total");
+    assert.equal((await call("Project.md", 5)).indexCoverage.backlinksComplete, false,
+      "an incomplete source that names the note withholds its backlinks");
     assert.equal(response.indexFreshness.status, "current");
     const budgeted = await call("Budget.md", 300);
     assert.equal(budgeted.outgoing.at(-1).resolution.status, "non_markdown_target_unindexed",
@@ -252,6 +255,12 @@ try {
       };
       const db = new DatabaseSync(cache);
       try {
+        const version = db.prepare("SELECT value FROM headless_link_meta WHERE key='version'").get().value;
+        db.exec("UPDATE headless_link_meta SET value='9' WHERE key='version'");
+        await expectError("link_index_version_newer", false, undefined, /newer server version/u);
+        db.prepare("UPDATE headless_link_meta SET value=? WHERE key='version'").run(version);
+        db.exec("UPDATE headless_link_refs SET payload='not JSON' WHERE path='/Project.md'");
+        await expectError("link_snapshot_corrupt", false, undefined, /Rebuild it with a fresh filesystem cache database/u);
         db.exec("DELETE FROM headless_link_meta WHERE key='built'; DROP TABLE headless_link_refs");
         await expectError("link_index_building", true, { status: "building", relativeTo: "filesystem_cache" }, /building/u);
         const failed = once(updates, "index-failed", { signal: AbortSignal.timeout(10_000) });

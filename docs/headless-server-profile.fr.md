@@ -22,6 +22,11 @@ ni l'admission des écritures.
 L'outil renvoie `link_index_building` pendant la construction de l'index au
 schéma courant. En cas d'échec, `link_index_refresh_failed` invite à rafraîchir
 le cache filesystem. `link_snapshot_corrupt` demande une nouvelle base de cache.
+Des serveurs de versions différentes peuvent partager un cache. Un serveur ne
+supprime jamais un index écrit sous un schéma plus récent : il le laisse
+intact, écrit un avertissement et répond `link_index_version_newer` (non
+réessayable) jusqu'à sa mise à jour ou son redémarrage sur la version courante.
+Le serveur plus récent reconstruit une fois l'index plus ancien qu'il trouve.
 Ensuite, `indexFreshness` indique `current` ou `lagging` avec `lagNotes`.
 Cette fraîcheur est relative au cache, dont l'état est indiqué séparément.
 La fraîcheur sur disque et la validation des ancres restent inconnues.
@@ -30,6 +35,16 @@ La fraîcheur sur disque et la validation des ancres restent inconnues.
 parseur, l'index la marque `parse_failed` et poursuit avec les autres notes.
 Une modification de la note permet de réessayer au prochain rafraîchissement.
 Éviter les réparations de liens à partir d'une source incomplète.
+
+`backlinksComplete` est prouvé pour la note interrogée, jamais estimé. Il vaut
+`true` quand aucune source incomplète ne peut contenir un lien vers elle : les
+lettres et chiffres ASCII de son nom de fichier, et de ses alias, sont absents de
+chaque source incomplète, y compris après annulation du codage en pourcentage,
+des références de caractères et des échappements YAML. Un nom plus long qui les
+contient reste non prouvé. Il vaut `false` quand la preuve est impossible :
+index `degraded`, nom sans lettre ni chiffre ASCII, source incomplète de plus de
+4 Mio ou dont le texte en cache n'est pas le fichier entier, ou plus de 128
+sources incomplètes.
 
 L'index indique `degraded` si un scan est incomplet ou si le montage du coffre
 ne peut pas être vérifié. Les liens en cache restent visibles comme observations

@@ -14,6 +14,8 @@ const index = "dist/services/obsidianRestAPI/headlessLinkIndexWorker.js";
 const parser = "dist/services/obsidianRestAPI/vaultCache/markdownLinkReferences.js";
 const server = "dist/mcp-server/server.js";
 const service = "dist/services/obsidianRestAPI/vaultCache/service.js";
+const proof = "dist/services/obsidianRestAPI/headlessBacklinkProof.js";
+const errors = "dist/utils/internal/errorHandler.js";
 const cases = [
   ["dotted-names", snapshot, ": inconclusive", ': (inconclusive || extension === ".js" || extension === ".3")', /missing dotted targets must remain broken links/u, "--resolution-only"],
   ["attachment-existence", snapshot, ": checkedAttachment", ": false && checkedAttachment", /missing dotted targets must remain broken links/u, "--resolution-only"],
@@ -35,7 +37,7 @@ const cases = [
   ["unbounded-queue", queue, "if (pending.size >= MAX_PENDING)", "if (false)", /the ninth distinct request must be refused/u, "--snapshot-only"],
   ["timeout-retryable", queue, 'unavailable("link_snapshot_timeout", false)', 'unavailable("link_snapshot_timeout", true)', /an unchanged snapshot timeout must not be retried/u, "--snapshot-only"],
   ["overlapping-workers", queue, "last.then(() => runSnapshot(query))", "Promise.resolve().then(() => runSnapshot(query))", /query workers must never overlap/u, "--snapshot-only"],
-  ["review-n1-ignore-incomplete-backlinks", snapshot, "const backlinksComplete = !degraded && incomplete.size === 0;", "const backlinksComplete = true;", /the index names incomplete sources/u, "--resolution-only"],
+  ["review-n1-ignore-incomplete-backlinks", snapshot, "!degraded && (incomplete.size === 0 || incompleteSourcesCannotLink(db, cached, physical))", "!degraded", /an incomplete source that names the note withholds its backlinks/u, "--resolution-only"],
   ["review-n2-ignore-lag-count", snapshot, 'if (reason === "pending")\n            lagNotes++;', "", /a changed cache hash is reported/u, "--snapshot-only"],
   ["review-n3-ignore-data-version", snapshot, "if (dataVersion !== this.version)", "if (this.version === -1)", /a changed cache hash is reported/u, "--snapshot-only"],
   ["review-n4-ignore-extraction-reason", index, 'const reason = !parsed.complete ? parsed.limitReason : parsed.references.length > maxReferences ? "cap" : null;', "const reason = null;", /a parser limit names the actual source/u, "--snapshot-only"],
@@ -43,6 +45,20 @@ const cases = [
   ["review-n6-unbounded-worker-heap", queue, "resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8 },", "", /workers run with a bounded old generation/u, "--snapshot-only"],
   ["review-v6-idle-workers-stay-alive", queue, "this.idle = setTimeout(() => { void this.close(); }, this.idleMs).unref();", "", /idle index and query workers must exit/u, "--snapshot-only"],
   ["review-n7-hide-reference-ceiling", index, 'parsed.references.length > maxReferences ? "cap" : null', "null", /exceeding the reference ceiling must name the source/u, "--snapshot-only"],
+  // Cases that only the refresh suite can see run `node --test scripts/test-headless-link-refresh.mjs`.
+  ["review-v7-drop-newer-index", index, 'if (indexVersionRelation(stored) === "newer")', "if (false)", /a server never drops or rewrites an index of a newer schema version/u, "--refresh-suite"],
+  ["review-v7-publish-without-version-guard", index, "if (stored !== INDEX_VERSION)", "if (false)", /an older server mid-build cannot publish into an index rebuilt by a newer one/u, "--refresh-suite"],
+  ["review-v7-reader-reports-newer-as-building", snapshot, 'if (relation === "newer")', "if (false)", /a server never drops or rewrites an index of a newer schema version/u, "--refresh-suite"],
+  ["review-v7-newer-code-not-public", errors, '"link_index_version_newer",', "", /link_index_version_newer/u, "--mcp-only"],
+  ["review-v7-corrupt-code-not-public", errors, '"link_snapshot_corrupt",', "", /link_snapshot_corrupt/u, "--mcp-only"],
+  ["review-v7-proof-always-complete", snapshot, "return !!cached.proof && !!names && cannotBeLinked(cached.proof, target, names);", "return true;", /pending or oversized source only withholds/u, "--refresh-suite"],
+  ["review-v7-proof-ignores-encodings", proof, "if (!/[%&\\\\]/u.test(text))", "if (true)", /pending or oversized source only withholds/u, "--refresh-suite"],
+  ["review-v7-proof-ignores-aliases", proof, 'for (const key of ["aliases", "alias"])', "for (const key of [])", /pending or oversized source only withholds/u, "--refresh-suite"],
+  ["review-v7-proof-trusts-truncated-cache", proof, "length(CAST(content AS BLOB)) = size", "length(CAST(content AS BLOB)) >= 0", /evidence is missing/u, "--refresh-suite"],
+  ["review-v7-proof-without-source-ceiling", proof, "MAX_PROOF_SOURCE_BYTES = 4 * 1024 * 1024", "MAX_PROOF_SOURCE_BYTES = 64 * 1024 * 1024", /evidence is missing/u, "--refresh-suite"],
+  ["review-v7-proof-without-source-count-ceiling", proof, "MAX_PROOF_SOURCES = 128", "MAX_PROOF_SOURCES = 1000000", /evidence is missing/u, "--refresh-suite"],
+  ["review-v7-proof-cache-ignores-edits", proof, "if (kept?.hash !== hash || kept.size !== size)", "if (!kept)", /pending or oversized source only withholds/u, "--refresh-suite"],
+  ["review-v7-proof-counts-the-target-itself", proof, "if (source === self)", "if (false)", /pending or oversized source only withholds/u, "--refresh-suite"],
 ];
 const selected = cases.filter(([name]) => process.argv.length <= 2 || process.argv.slice(2).includes(name));
 if (!selected.length) throw new Error("No matching mutation");
@@ -56,9 +72,9 @@ for (const [name, file, before, after, expected, focus] of selected) {
   let result;
   try {
     writeFileSync(target, changed, "utf8");
-    const args = ["scripts/test-headless-note-links.mjs"];
-    if (focus) args.push(focus);
-    result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 180_000 });
+    const args = focus === "--refresh-suite" ? ["--test", "scripts/test-headless-link-refresh.mjs"] : ["scripts/test-headless-note-links.mjs"];
+    if (focus && focus !== "--refresh-suite") args.push(focus);
+    result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 300_000 });
   } finally {
     writeFileSync(target, bytes);
   }

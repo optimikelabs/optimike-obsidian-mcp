@@ -2,6 +2,7 @@ import { Worker } from "node:worker_threads";
 import type { CacheIdentity, LinkIndexProgress, LinkIndexSetup, LinkIndexWork, LinkIndexWorkResult } from "./headlessLinkIndexWorker.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { NoteLinkObservation } from "../obsidianRestAPI/types.js";
+import { NEWER_INDEX } from "./headlessLinkIndexSchema.js";
 
 type FilesystemLink = Omit<NoteLinkObservation, "provenance" | "resolution"> & {
   provenance: "filesystem-cache";
@@ -40,7 +41,7 @@ export type HeadlessNoteLinksResponse = {
 };
 
 export type LinkSnapshotQuery = LinkIndexSetup & { path: string; limit: number };
-export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "corrupt" | "capacity" | "building" };
+export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "corrupt" | "capacity" | "building" | "newer" };
 
 const pending = new Map<string, Promise<HeadlessNoteLinksResponse>>();
 let last = Promise.resolve();
@@ -182,11 +183,13 @@ export class HeadlessLinkIndexer {
     while (!this.closed) {
       const progress: { source?: CacheIdentity; indexedNotes: number } = { indexedNotes: 0 };
       try {
-        const result = await this.worker.request<LinkIndexWorkResult | { failed: true }>(work, undefined, message => {
+        const result = await this.worker.request<LinkIndexWorkResult | { failed: true; code?: string }>(work, undefined, message => {
           progress.source = message.parsing ?? undefined;
           if (message.parsing === null) progress.indexedNotes = message.indexedNotes;
         });
-        if ("failed" in result) throw unavailable("link_index_refresh_failed");
+        if ("failed" in result) {
+          throw result.code === NEWER_INDEX ? unavailable(NEWER_INDEX, false) : unavailable("link_index_refresh_failed");
+        }
         return { indexedNotes: indexedNotes + result.indexedNotes, elapsedMs: performance.now() - began };
       } catch (error) {
         const source = progress.source;
@@ -231,6 +234,7 @@ async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksR
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The filesystem link index is building.",
         { reasonCode: "link_index_building", retryable: true, indexFreshness: { status: "building", relativeTo: "filesystem_cache" } });
     }
+    if (result.error === "newer") throw unavailable(NEWER_INDEX, false);
     if (result.error === "missing") {
       throw new McpError(BaseErrorCode.NOT_FOUND, "The note is absent from the filesystem index.");
     }

@@ -20,7 +20,11 @@ The tool returns `link_index_building` while it builds the index for the
 current schema. If the build fails, `link_index_refresh_failed` asks the
 operator to refresh the filesystem cache. `link_snapshot_corrupt` calls for a
 fresh cache database.
-After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
+Servers of different versions can share one cache. A server never drops an
+index written under a newer schema version: it leaves that index untouched,
+logs a warning and answers `link_index_version_newer` (not retryable) until it
+is updated or restarted on the current version. The newer server rebuilds once
+when it finds an older index. After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
 Freshness is relative to the cache, whose own refresh state is reported
 separately. Disk freshness and anchor validation remain unknown.
 `incompleteSources` lists up to 100 paths and their reasons. The total is in
@@ -28,6 +32,15 @@ separately. Disk freshness and anchor validation remain unknown.
 records it as `parse_failed` and continues indexing the other notes. Editing
 the note allows the next refresh to try it again. Treat sources marked
 incomplete as unsuitable for link repair.
+
+`backlinksComplete` is proven for the queried note, never estimated. It is
+`true` when no incomplete source can hold a link to the note: the ASCII letters
+and digits of its file name, and of its aliases, are absent from each incomplete
+source, also after reversing percent encoding, character references and YAML
+escapes. A longer name that contains them stays unproven. It is `false` when
+the proof is impossible: the index is degraded, a name has no ASCII letter or
+digit, an incomplete source exceeds 4 MiB or its cached text is not the whole
+file, or more than 128 sources are incomplete.
 
 The index reports `degraded` while a scan is incomplete or the configured vault
 mount cannot be verified. Cached links remain visible as historical evidence.

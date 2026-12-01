@@ -6,7 +6,7 @@ import { extractMarkdownLinkReferences } from "./vaultCache/markdownLinkReferenc
 import { basenameKey } from "./vaultCache/markdownLinkResolver.js";
 import { scanAttachments, type Attachments } from "./headlessLinkAttachments.js";
 import { createVaultExclusionMatcher } from "../vaultExclusions.js";
-import { DROP_INDEX, INDEX_VERSION, SCHEMA, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
+import { DROP_INDEX, INDEX_VERSION, indexVersionRelation, NEWER_INDEX, SCHEMA, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
 
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
 export type LinkIndexSetup = { databasePath: string; vaultRoot?: string; excludePatterns?: string[] };
@@ -54,6 +54,12 @@ function openDatabase(databasePath: string) {
 
 type Connection = { db?: DatabaseSync };
 
+/** A coded failure for the coordinator: this server never rewrites a newer index. */
+function schemaFailure(stored: unknown) {
+  return Object.assign(new Error("Link index schema changed during refresh"),
+    { code: indexVersionRelation(stored) === "newer" ? NEWER_INDEX : undefined });
+}
+
 function schemaVersion(db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='headless_link_meta'").get()) return;
   return db.prepare("SELECT value FROM headless_link_meta WHERE key='version'").get()?.value;
@@ -68,7 +74,11 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
   }
   if (schemaVersion(db) !== INDEX_VERSION) {
     transaction(db, () => {
-      if (schemaVersion(db) === INDEX_VERSION) return;
+      const stored = schemaVersion(db);
+      if (stored === INDEX_VERSION) return;
+      // Another server on this cache already moved to a newer schema.
+      // Dropping it would make both servers rebuild the index in turn.
+      if (indexVersionRelation(stored) === "newer") throw schemaFailure(stored);
       db.exec(DROP_INDEX);
       db.exec(SCHEMA);
       db.prepare("INSERT INTO headless_link_meta VALUES ('version', ?)").run(INDEX_VERSION);
@@ -76,7 +86,8 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
   }
   const meta = db.prepare("SELECT value FROM headless_link_meta WHERE key=?");
   const publish = (write: () => void) => transaction(db, () => {
-    if (meta.get("version")?.value !== INDEX_VERSION) throw new Error("Link index schema changed during refresh");
+    const stored = meta.get("version")?.value;
+    if (stored !== INDEX_VERSION) throw schemaFailure(stored);
     write();
   });
   if (work.scanFiles || !meta.get("attachments_complete")) {
