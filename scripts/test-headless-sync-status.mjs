@@ -15,11 +15,10 @@ let server;
 let logs;
 try {
   await mkdir(vault);
-  delete process.env.OBSIDIAN_RUNTIME_MODE;
+  process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
   delete process.env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
   process.env.OBSIDIAN_SYNC_HEARTBEAT_FILE = receiptPath;
   process.env.OBSIDIAN_VAULT = vault;
-  process.env.OBSIDIAN_API_KEY = "local-fixture-key";
   process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
   process.env.OBSIDIAN_SHARED_CACHE_DB_PATH = path.join(scratch, "cache.sqlite");
   const logsBase = path.resolve("logs");
@@ -31,7 +30,7 @@ try {
 
   const { config } = await import("../dist/config/index.js");
   const { registerRuntimeTools } = await import("../dist/mcp-server/tools/runtimeTools/registration.js");
-  assert.equal(config.obsidianRuntimeMode, "live");
+  assert.equal(config.obsidianRuntimeMode, "headless-readonly");
   assert.equal(config.upstreamSyncHeartbeatFile, receiptPath);
 
   const vaultBinding = await syncVaultBinding(vault);

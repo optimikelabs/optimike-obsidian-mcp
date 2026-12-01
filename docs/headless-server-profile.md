@@ -76,6 +76,20 @@ Leaving the variable unset omits the observation. Live and hybrid modes ignore
 it. This setting only adds diagnostic fields to runtime status. Existing write
 policy, tool availability and HTTP readiness keep their current contracts.
 
+### Sync write admission threshold
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` is the age bound for the internal Sync
+write admission check, measured from the start of the last successful pull. It
+has no default and is read only with `OBSIDIAN_RUNTIME_MODE=headless-filesystem`
+and a write policy other than `MCP_WRITE_MODE=readonly`. Set a whole number of
+seconds from 1 to 600 (for example 60). Any other value, including an empty
+one, stops the server from starting in that mode. In every other mode the
+variable is ignored, even when invalid. Admission also requires a version 3
+receipt with both bindings, stored as a regular file outside the vault. A
+symbolic link, a Windows junction, a link in a parent directory and a file with
+several hard links are refused. This check prepares later governed writes and
+changes no tool, route or permission.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable

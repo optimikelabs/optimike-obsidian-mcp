@@ -153,7 +153,7 @@ node scripts/obsidian-sync-heartbeat.mjs --vault <coffre-absolu> --heartbeat <re
 
 Lancer un seul producteur à la fois par coffre et garder le reçu dans un espace local privé. Le producteur publie `running` avant d’appeler Sync et vérifie à nouveau la liaison au coffre et au client avant d’enregistrer un succès. Le délai par défaut de `--timeout-seconds` est de 300 secondes. Renseigner `OBSIDIAN_SYNC_HEARTBEAT_FILE` avec le chemin du reçu pour activer le diagnostic de lecture optionnel en mode headless.
 
-Le contrôle interne d’admission exige `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, une politique d’écriture différente de `readonly` et un entier positif explicite pour `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (par exemple 60). L’âge est mesuré depuis le **début** du dernier pull réussi. Le contrôle exige un reçu v3 avec les deux liaisons et prépare les futures écritures gouvernées sur disque. Les opérations MCP et HTTP conservent leurs droits actuels.
+Le contrôle interne d’admission exige `OBSIDIAN_RUNTIME_MODE=headless-filesystem`, une politique d’écriture différente de `readonly` et un nombre entier de secondes de 1 à 600 dans `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` (par exemple 60). Le reçu doit être un fichier ordinaire : un lien symbolique, une jonction ou un fichier à liens physiques multiples est refusé. L’âge est mesuré depuis le **début** du dernier pull réussi. Le contrôle exige un reçu v3 avec les deux liaisons et prépare les futures écritures gouvernées sur disque. Les opérations MCP et HTTP conservent leurs droits actuels.
 
 ## Dépendances requises
 

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import type { SyncWriteVerdict } from "../upstreamSyncEvidence.js";
+import type { SyncWriteVerdict } from "../upstreamSyncReceipt.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";

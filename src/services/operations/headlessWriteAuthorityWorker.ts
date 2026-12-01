@@ -76,7 +76,7 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
     const { command } = request;
     if (command.kind === "sync-admission") {
       assertVaultBinding(context.root, context.binding);
-      const { readHeadlessSyncWriteVerdict } = await import("../upstreamSyncEvidence.js");
+      const { readHeadlessSyncWriteVerdict } = await import("../upstreamSyncReceipt.js");
       const verdict = await readHeadlessSyncWriteVerdict(context.root, command.file, command.maximumAge);
       assertVaultBinding(context.root, context.binding);
       if (isCancelled()) throw overdue();
