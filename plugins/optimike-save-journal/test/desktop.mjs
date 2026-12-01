@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -12,6 +12,7 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
   throw new Error("Pass the Obsidian Desktop executable and expected app version on Windows");
 }
 const options = { expectedVersion, appAsar, withoutNode: true };
+const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const id = "optimike-save-journal";
 const note = "Example.md";
 const hash = text => createHash("sha256").update(text).digest("hex");
@@ -191,6 +192,83 @@ await desktop(exe, async session => {
   await startEditor(evaluate);
   const reader = openReader(state.directory);
   try {
+    mark("file manager lifecycle");
+    const local = Buffer.from("Local lifecycle, café\r\n");
+    await evaluate(async bytes => {
+      const { vault, fileManager } = app;
+      vault.setConfig("trashOption", "local");
+      await vault.createFolder("Destination");
+      const file = await vault.createBinary("Local.md", new Uint8Array(bytes).buffer);
+      await fileManager.renameFile(file, "Renamed.md");
+      await fileManager.renameFile(file, "Destination/Renamed.md");
+      await fileManager.trashFile(file);
+    }, [...local]);
+    assert.deepEqual(await readFile(join(vault, ".trash", "Renamed.md")), local);
+    await receipt(evaluate, hash(local), "delete");
+    const lifecycle = [...reader.entries()].filter(entry => entry.sha256 === hash(local) && entry.event !== "create");
+    assert.deepEqual(lifecycle.map(entry => [entry.event, entry.fromPath, entry.path, entry.origin, entry.actorId]), [
+      ["rename", "Local.md", "Renamed.md", "editor-save", "fixture-author"],
+      ["rename", "Renamed.md", "Destination/Renamed.md", "editor-save", "fixture-author"],
+      ["delete", undefined, "Destination/Renamed.md", "editor-save", "fixture-author"],
+    ]);
+    assert.deepEqual(reader.restore(hash(local)), local);
+
+    mark("external filesystem lifecycle");
+    const external = "External lifecycle, café\n";
+    await evaluate(async value => { await app.vault.create("Outside.md", value); }, external);
+    await receipt(evaluate, hash(external), "create");
+    for (const [source, destination] of [
+      ["Outside.md", "Outside-renamed.md"],
+      ["Outside-renamed.md", "Destination/Outside-renamed.md"],
+      ["Destination/Outside-renamed.md", null],
+    ]) {
+      if (destination) {
+        await rename(join(vault, source), join(vault, destination));
+        // A filesystem rename is observed by the watcher as a create and delete.
+        await evaluate(async name => {
+          const plugin = app.plugins.plugins["optimike-save-journal"];
+          const matches = item => item.entry.path === name && item.entry.event === "create";
+          if (window.fixtureReceipts.some(matches)) return;
+          await new Promise(resolve => plugin.receipts.addEventListener("durable", function listener(event) {
+            if (!matches(event.detail)) return;
+            plugin.receipts.removeEventListener("durable", listener);
+            resolve();
+          }));
+        }, destination);
+      } else {
+        await unlink(join(vault, source));
+      }
+      await evaluate(async name => {
+        if (!app.vault.getFileByPath(name)) return;
+        await new Promise(resolve => {
+          const ref = app.vault.on("delete", file => {
+            if (file.path !== name) return;
+            app.vault.offref(ref);
+            resolve();
+          });
+        });
+      }, source);
+    }
+    await evaluate(async () => {
+      const plugin = app.plugins.plugins["optimike-save-journal"];
+      await plugin.serial;
+      if (!plugin.pending.size) return;
+      await new Promise(resolve => plugin.receipts.addEventListener("durable", function listener() {
+        if (plugin.pending.size) return;
+        plugin.receipts.removeEventListener("durable", listener);
+        resolve();
+      }));
+    });
+    for (const name of ["Outside.md", "Outside-renamed.md", "Destination/Outside-renamed.md"]) {
+      const entries = [...reader.entries({ path: name })];
+      assert.deepEqual(entries.map(entry => [entry.event, entry.origin, entry.actorId]), [
+        ["create", "external", "unknown"], ["delete", "external", "unknown"],
+      ]);
+      assert.equal(entries[1].previousSha256, hash(external));
+    }
+
+    console.log("File-manager and external lifecycle: origins, authors and bytes verified");
+    if (lifecycleOnly) return;
     let n = 0;
     for (let pair = 0; pair < 5; pair++) {
       const row = {};
@@ -255,10 +333,15 @@ await desktop(exe, async session => {
     const renamed = await receipt(evaluate, hash(direct), "rename");
     assert.equal(renamed.entry.fromPath, "Création.md");
     assert.equal(renamed.entry.path, "Renommée.md");
+    assert.equal(renamed.entry.origin, "external");
+    assert.equal(renamed.entry.actorId, "unknown");
     const creates = [...reader.entries({ path: "Création.md" })].filter(entry => entry.event === "create");
     assert.equal(creates.length, 1, "the native write and the Vault event describe the same creation");
     await evaluate(async () => app.vault.delete(app.vault.getFileByPath("Renommée.md")));
-    assert.equal((await receipt(evaluate, hash(direct), "delete")).entry.previousSha256, hash(direct));
+    const removed = (await receipt(evaluate, hash(direct), "delete")).entry;
+    assert.equal(removed.previousSha256, hash(direct));
+    assert.equal(removed.origin, "external");
+    assert.equal(removed.actorId, "unknown");
     assert.deepEqual(reader.restore(hash(direct)), direct);
 
     mark("editor overwrite");
@@ -379,7 +462,7 @@ await desktop(exe, async session => {
   }
 }, { ...options, settings: { actorId: "fixture-author" } });
 
-await desktop(exe, async ({ evaluate }) => {
+if (!lifecycleOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /capture gap/);
   assert.match(state.detail, /known sync folder/);
@@ -387,7 +470,7 @@ await desktop(exe, async ({ evaluate }) => {
   console.log("Known sync folder: refused with a visible capture gap");
 }, { ...options, syncedLocation: true });
 
-await desktop(exe, async ({ evaluate }) => {
+if (!lifecycleOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /: active$/, state.detail);
   const gap = await evaluate(async id => {

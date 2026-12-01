@@ -415,3 +415,85 @@ test("bounded restart failure counts discarded captures and names their paths in
     assert.match(plugin.notice.noticeEl.textContent, /discarded: 2.*Offline.md/i);
   } finally { plugin.onunload(); }
 });
+
+test("file actions require matching file-manager, adapter and Vault events", async () => {
+  const { installNativeCapture, observeVault } = require("../capture.cjs");
+  const events = new EventEmitter();
+  class File {
+    constructor(path) { this.path = path; }
+  }
+  class View {
+    save() {}
+    getViewData() {}
+  }
+  const adapter = {
+    files: {},
+    fsPromises: { writeFile() {} },
+    getBasePath: () => os.tmpdir(),
+    getFullPath: name => path.join(os.tmpdir(), name),
+    write() {},
+    async rename(source, destination, file) {
+      await Promise.resolve();
+      file.path = destination;
+      events.emit("rename", new File(destination), source);
+      events.emit("rename", file, "Unrelated.md");
+      file.path = "Unrelated.md";
+      events.emit("rename", file, source);
+      file.path = destination;
+      events.emit("rename", file, source);
+    },
+    async trashLocal(name, file) {
+      await Promise.resolve();
+      events.emit("delete", new File(name));
+      events.emit("delete", file);
+    },
+  };
+  const vault = { adapter, modify() {}, on: events.on.bind(events) };
+  const fileManager = {
+    renameFile(file, destination, actual = destination) {
+      return adapter.rename(file.path, actual, file);
+    },
+    trashFile(file, actual = file.path) {
+      return adapter.trashLocal(actual, file);
+    },
+  };
+  const rows = [];
+  const capture = {
+    snapshot: () => ({ release() {} }),
+    submit: entry => rows.push([entry.event, entry.path, entry.origin]),
+    failed: assert.fail,
+  };
+  const native = installNativeCapture(vault, View.prototype, capture, fileManager);
+  observeVault(vault, File, capture, native);
+  const local = new File("Local.md");
+  try {
+    await fileManager.renameFile(local, "Folder/Local.md");
+    await fileManager.trashFile(local);
+    await fileManager.renameFile(new File("Wrong.md"), "Expected.md", "Actual.md");
+    await fileManager.trashFile(new File("Expected.md"), "Other.md");
+    await adapter.rename("Sync.md", "Incoming.md", new File("Sync.md"));
+    await adapter.trashLocal("Incoming.md", new File("Incoming.md"));
+  } finally {
+    native.uninstall();
+  }
+  assert.deepEqual(rows, [
+    ["rename", "Folder/Local.md", "external"],
+    ["rename", "Folder/Local.md", "external"],
+    ["rename", "Unrelated.md", "external"],
+    ["rename", "Folder/Local.md", "editor-save"],
+    ["delete", "Folder/Local.md", "external"],
+    ["delete", "Folder/Local.md", "editor-save"],
+    ["rename", "Actual.md", "external"],
+    ["rename", "Actual.md", "external"],
+    ["rename", "Unrelated.md", "external"],
+    ["rename", "Actual.md", "external"],
+    ["delete", "Other.md", "external"],
+    ["delete", "Expected.md", "external"],
+    ["rename", "Incoming.md", "external"],
+    ["rename", "Incoming.md", "external"],
+    ["rename", "Unrelated.md", "external"],
+    ["rename", "Incoming.md", "external"],
+    ["delete", "Incoming.md", "external"],
+    ["delete", "Incoming.md", "external"],
+  ]);
+});
