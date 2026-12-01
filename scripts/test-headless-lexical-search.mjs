@@ -246,7 +246,7 @@ test("unknown operators and unsupported query syntax are refused", () => withCli
 
 test("filesystem source is reported on both hits and empty results", () => withClient(async client => {
   for (const query of ["sourceword", "nohitkeyword"]) {
-    const response = await good(client, { query });
+    const response = await good(client, { query, freshRead: true });
     assert.equal(response.headlessRead.source, "filesystem-direct");
     assert.equal(response.headlessRead.freshness, "local-disk");
     assert.equal(response.headlessRead.upstreamSync, "unknown");
