@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { validateCapture } from "../replay.mjs";
+import { campaign } from "./campaign.mjs";
 import { materialize } from "./corpus.mjs";
 import { difference, minimize } from "./reduce.mjs";
 
@@ -60,4 +63,55 @@ test("a deletion specification cannot change a path, add content or remove readi
   for (const spec of [{ seed: 0, files: {} }, { seed: -1 }, { seed: 0, omit: ["Probe.md"] }]) {
     assert.throws(() => materialize(spec));
   }
+});
+
+test("a campaign reduces identical CRLF cases for different seeds", async (t) => {
+  const optIn = process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
+  process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = "true";
+  t.after(() => {
+    if (optIn === undefined) delete process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
+    else process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = optIn;
+  });
+  const root = await mkdtemp(join(tmpdir(), "oracle-campaign-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const out = join(root, "out");
+  const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
+  const scope = "Crlf.md";
+
+  await campaign({ seed: ["1729", "2718"], deb: "unused.deb", out }, {
+    scratchRoot: root,
+    async captureNative({ input, capture }) {
+      const corpus = materialize(await readJson(input));
+      const frontmatter = corpus.files[scope]?.includes("format: CRLF\r\n") ? { format: "CRLF" } : {};
+      await writeFile(capture, JSON.stringify({
+        corpus: corpus.corpusId, corpusDigest: corpus.corpusDigest, frontmatter,
+      }), { flag: "wx" });
+    },
+    async replay({ input, capture }) {
+      const corpus = materialize(await readJson(input));
+      const native = await readJson(capture);
+      assert.equal(native.corpus, corpus.corpusId);
+      assert.equal(native.corpusDigest, corpus.corpusDigest);
+      const mismatches = native.frontmatter.format
+        ? [{ surface: "frontmatter", scope, native: native.frontmatter, headless: {} }]
+        : [];
+      return { digest: corpus.corpusDigest, report: { mismatches, refusals: [], unavailable: [] } };
+    },
+  });
+
+  const summary = await readJson(join(out, "summary.json"));
+  assert.deepEqual(summary.map(({ seed }) => seed), [1729, 2718]);
+  const captures = [];
+  for (const { seed, cases } of summary) {
+    assert.equal(cases.length, 1);
+    assert.equal(cases[0].scope, scope);
+    const path = join(out, "seed-" + seed, cases[0].name);
+    const reduced = materialize(await readJson(join(path, "input.json")));
+    assert.deepEqual(Object.keys(reduced.files).sort(), ["Crlf.md", "Probe.md", "Ready.md"]);
+    const native = await readJson(join(path, "native.json"));
+    assert.equal(native.corpus, "fuzz-v2-" + seed);
+    assert.equal(native.corpusDigest, reduced.corpusDigest);
+    captures.push(native);
+  }
+  assert.equal(captures[0].corpusDigest, captures[1].corpusDigest);
 });
