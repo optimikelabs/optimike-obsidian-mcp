@@ -115,12 +115,15 @@ function vaultIdFor(vault) {
 function settingsFor(root) {
   const file = safeFile(root, "settings.json");
   const parsed = statIfPresent(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-  const { retentionDays = 30, maxBytes = 512 * 1024 * 1024 } = parsed;
+  const { retentionDays = 30, maxBytes = 512 * 1024 * 1024, actorId } = parsed;
   if (!Number.isSafeInteger(retentionDays) || retentionDays < 1 || retentionDays > 36_500 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 128 * 1024) {
     throw new Error("Invalid retentionDays or maxBytes");
   }
-  return { retentionDays, maxBytes };
+  if (actorId !== undefined && (typeof actorId !== "string" || !actorId.trim())) {
+    throw new Error("Invalid actorId");
+  }
+  return { retentionDays, maxBytes, actorId };
 }
 
 module.exports = { sha256, notePath, isNote, localRoot, inside, validateLocation, safeFile, vaultIdFor, settingsFor };

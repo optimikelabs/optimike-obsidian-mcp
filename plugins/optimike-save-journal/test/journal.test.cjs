@@ -3,6 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
+const { once, EventEmitter } = require("node:events");
+const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
 const { openJournal, DB_NAME } = require("../store.cjs");
 const { openReader } = require("../reader.cjs");
@@ -161,4 +163,150 @@ test("vault and sync targets are rejected before creating any paths, including a
   fs.linkSync(privateFile, filename + "-journal");
   assert.throws(() => openJournal(config), /linked/);
   assert.equal(fs.readFileSync(privateFile, "utf8"), "untouched");
+});
+
+test("both real SQLite write transactions use durable rollback mode", t => {
+  const config = fixture(t);
+  const exec = DatabaseSync.prototype.exec;
+  const settings = new Map();
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === "BEGIN IMMEDIATE") {
+      const file = this.prepare("PRAGMA database_list").get().file;
+      settings.set(path.basename(file), [
+        this.prepare("PRAGMA synchronous").get().synchronous,
+        this.prepare("PRAGMA journal_mode").get().journal_mode,
+        this.prepare("PRAGMA fullfsync").get().fullfsync,
+      ]);
+    }
+    return result;
+  });
+  const journal = openJournal({ ...config, now: () => start });
+  try {
+    append(journal, "durable");
+  } finally { journal.close(); }
+  for (const file of ["device.sqlite", DB_NAME]) {
+    assert.deepEqual(settings.get(file), [3, "delete", 1], file + " commits must sync to disk");
+  }
+});
+
+test("actor attribution survives restart and old entries remain readable", t => {
+  const config = fixture(t);
+  const defaults = { ...config, now: () => start };
+  const editor = { origin: "editor-save" };
+  let journal = openJournal(defaults);
+  const directory = journal.directory;
+  const first = append(journal, "First", editor);
+  journal.close();
+  assert.ok(first.actorId);
+  assert.notEqual(first.actorId, first.deviceId);
+
+  journal = openJournal(defaults);
+  assert.equal(append(journal, "Second", editor).actorId, first.actorId);
+  journal.close();
+  fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ actorId: "another-author" }));
+  journal = openJournal(defaults);
+  assert.equal(append(journal, "Configured", editor).actorId, "another-author");
+  assert.equal(append(journal, "Unattributed").actorId, "unknown");
+  assert.equal(append(journal, "Another configured note", editor).deviceId, first.deviceId);
+  journal.close();
+
+  const db = new DatabaseSync(path.join(directory, DB_NAME));
+  db.exec("ALTER TABLE entries DROP COLUMN actorId");
+  db.close();
+  const oldReader = openReader(directory);
+  try {
+    assert.ok([...oldReader.entries()].every(entry => entry.actorId === "unknown"));
+    assert.deepEqual(oldReader.restore(first.sha256), Buffer.from("First"));
+  } finally { oldReader.close(); }
+  journal = openJournal(defaults);
+  try {
+    assert.equal(append(journal, "After migration", editor).actorId, "another-author");
+  } finally { journal.close(); }
+});
+
+test("plugin persists real bytes outside the vault without launching any executable", async t => {
+  const config = fixture(t);
+  const sentinel = path.join(config.vault, "Note.md");
+  fs.writeFileSync(sentinel, "Sentinel");
+  const tree = () => fs.readdirSync(config.vault, { recursive: true }).sort()
+    .map(name => [name, fs.statSync(path.join(config.vault, name)).isFile()
+      ? fs.readFileSync(path.join(config.vault, name)) : null]);
+  const before = tree();
+  t.mock.method(ChildProcess.prototype, "spawn", () => {
+    assert.fail("Journal must never launch a process, including Obsidian or Node");
+  });
+
+  // Exercise the plugin and real thread/SQLite behind the Electron API boundary.
+  class FileSystemAdapter {
+    getBasePath() { return config.vault; }
+    getFullPath() { return path.resolve(__dirname, ".."); }
+  }
+  class Plugin {
+    app = { vault: { adapter: new FileSystemAdapter(), on() {} } };
+    manifest = {};
+    addStatusBarItem() {
+      return { setText() {}, setAttribute() {} };
+    }
+    registerEvent() {}
+    registerInterval(timer) { clearInterval(timer); }
+  }
+  class Notice { hide() {} }
+  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const electron = { remote: { require, getCurrentWebContents: () => owner } };
+  const pluginRequire = name => name === "obsidian"
+    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
+    : require(name);
+  const window = {
+    require(name) {
+      if (name === "electron") return electron;
+      if (name.endsWith("paths.cjs")) return { ...require(name), localRoot: () => config.root };
+      return require(name);
+    },
+    setInterval, setTimeout, clearTimeout,
+  };
+  const pluginModule = {};
+  const code = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
+  new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
+  const plugin = new pluginModule.exports();
+  plugin.onload();
+  try {
+    assert.ok(plugin.modeNotice, "missing native functions visibly degrade to events");
+    const receipt = once(plugin.receipts, "durable", { signal: AbortSignal.timeout(3_000) });
+    plugin.submit({
+      path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
+    }, Buffer.from([0xef, 0x0d, 0xff]));
+    const [{ detail }] = await receipt;
+    const reader = openReader(plugin.directory);
+    try { assert.deepEqual(reader.restore(detail.entry.sha256), Buffer.from([0xef, 0x0d, 0xff])); }
+    finally { reader.close(); }
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+  }
+  assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
+
+  const retry = new pluginModule.exports();
+  retry.indicator = retry.addStatusBarItem();
+  retry.pending = new Map();
+  retry.gaps = 0;
+  retry.restartAttempts = 0;
+  retry.launch = () => { throw new Error("Cannot start worker"); };
+  const delays = [];
+  let scheduled;
+  window.setTimeout = (callback, delay) => {
+    delays.push(delay);
+    scheduled = callback;
+  };
+  retry.startWorker();
+  const notice = retry.notice;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const run = scheduled;
+    scheduled = undefined;
+    run();
+  }
+  assert.deepEqual(delays, [500, 1000, 2000, 4000, 8000]);
+  assert.equal(scheduled, undefined);
+  assert.equal(retry.notice, notice, "failed retries update one failure episode");
+  assert.match(retry.lastGap, /Restart limit reached/);
 });

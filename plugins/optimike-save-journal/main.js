@@ -1,6 +1,8 @@
-const { Notice, Plugin, MarkdownView, FileSystemAdapter, TFile, apiVersion } = require("obsidian");
+const { Notice, Plugin, MarkdownView, FileSystemAdapter, TFile } = require("obsidian");
 const path = require("node:path");
-const { fork } = require("node:child_process");
+
+const RESTART_LIMIT = 5;
+const HEALTHY_MS = 60_000;
 
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
@@ -12,6 +14,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.snapshotBytes = 0;
     this.serial = Promise.resolve();
     this.seq = 0;
+    this.restartAttempts = 0;
+    this.gaps = 0;
 
     const vault = this.app.vault;
     const adapter = vault.adapter;
@@ -20,54 +24,90 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       return;
     }
 
-    // Obsidian injects its API into require() for main.js. Load the plugin's
-    // sibling files with native require from the resolved plugin directory.
     try {
       const pluginDir = adapter.getFullPath(this.manifest.dir);
       const { localRoot } = window.require(path.join(pluginDir, "paths.cjs"));
       const { installNativeCapture, observeVault, MAX_CAPTURE_BYTES } =
         window.require(path.join(pluginDir, "capture.cjs"));
       this.queueLimit = MAX_CAPTURE_BYTES;
-      const config = JSON.stringify({ root: localRoot(), vault: adapter.getBasePath() });
-      const env = { ...process.env };
-      delete env.NODE_OPTIONS;
-      delete env.ELECTRON_RUN_AS_NODE;
-      this.worker = fork(path.join(pluginDir, "worker.cjs"), [config], {
-        execPath: "node",
-        execArgv: [],
-        env,
-        windowsHide: true,
-        silent: true,
-      });
-      // Drain diagnostics privately. Only explicit IPC errors appear in the UI.
-      this.worker.stderr.resume();
-      this.worker.stdout.resume();
-      this.worker.on("message", message => this.onWorkerMessage(message));
-      this.worker.once("error", error => {
-        this.workerFailure = true;
-        this.failed(error.code === "ENOENT" ? "Node.js 22.13+ is required on the Desktop PATH" : error.message);
-      });
-      this.worker.once("disconnect", () => {
-        if (this.closing || this.workerFailure) return;
-        this.workerFailure = true;
-        this.failed("Journal worker stopped");
-      });
 
-      // The private adapter and native editor handoff were verified on this
-      // version. Other Desktop versions use event observation only.
       const capture = {
         submit: (entry, bytes) => this.submit(entry, bytes),
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
+        degraded: () => this.useEventsOnly(),
       };
-      this.nativeCapture = apiVersion === "1.14.5"
-        ? installNativeCapture(vault, MarkdownView.prototype, capture) : null;
+      try {
+        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture);
+      } catch {
+        // A non-writable or incompatible adapter still supports Vault events.
+      }
+      if (!this.nativeCapture) this.useEventsOnly();
       for (const event of observeVault(vault, TFile, capture, this.nativeCapture)) this.registerEvent(event);
+
+      const remote = window.require("electron").remote;
+      const start = remote.require(path.join(pluginDir, "worker.cjs"));
+      const owner = remote.getCurrentWebContents();
+      const config = { root: localRoot(), vault: adapter.getBasePath() };
+      this.launch = (onMessage, onExit) => start(owner, config, onMessage, onExit);
+      this.startWorker();
       this.registerInterval(window.setInterval(() => {
-        if (!this.workerFailure) this.send({ type: "prune" });
+        if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
     } catch (error) {
-      this.failed(error.message);
+      this.failed("Journal worker unavailable. " + error.message);
+    }
+  }
+
+  useEventsOnly() {
+    if (this.modeNotice) return;
+    this.nativeCapture?.uninstall();
+    this.nativeCapture = null;
+    const message = "Save journal is using after-the-fact events. Fast overwrites can escape capture.";
+    this.modeNotice = new Notice(message, 0);
+    if (this.directory && !this.gapActive) this.status("events only", message);
+  }
+
+  startWorker() {
+    const generation = {};
+    this.generation = generation;
+    this.startupError = undefined;
+    this.stopped = new Promise(resolve => { generation.resolve = resolve; });
+    try {
+      this.worker = this.launch(
+        message => {
+          if (this.generation === generation) this.onWorkerMessage(message);
+        },
+        error => this.workerStopped(generation, error ?? this.startupError),
+      );
+    } catch (error) {
+      this.workerStopped(generation, error.message);
+    }
+  }
+
+  workerStopped(generation, error) {
+    generation.resolve();
+    if (this.generation !== generation) return;
+    this.generation = null;
+    this.worker = null;
+    this.directory = undefined;
+    const unconfirmed = this.pending.size;
+    this.pending.clear();
+    this.queuedBytes = 0;
+    if (this.closing) return;
+
+    if (this.healthySince !== undefined && performance.now() - this.healthySince >= HEALTHY_MS) {
+      this.restartAttempts = 0;
+    }
+    this.healthySince = undefined;
+    this.outageStarted ??= new Date().toISOString();
+    const detail = (error || "Journal worker stopped") +
+      (unconfirmed ? ". " + unconfirmed + " captures did not receive confirmation" : "");
+    const retry = this.restartAttempts < RESTART_LIMIT;
+    this.failed(detail + (retry ? ". Restart scheduled." : ". Restart limit reached. Reload the plugin to retry."));
+    if (retry) {
+      const delay = 500 * 2 ** this.restartAttempts++;
+      this.restartTimer = window.setTimeout(() => this.startWorker(), delay);
     }
   }
 
@@ -81,23 +121,34 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   failed(message) {
     if (this.closing) return;
-    this.status("capture gap", message);
-    if (!this.gap) {
-      this.gap = true;
-      this.notice = new Notice("Save journal could not capture a change. " + message, 0);
+    if (!this.gapActive) {
+      this.gapActive = true;
+      this.gaps++;
+      this.notice?.hide();
+      this.notice = new Notice("Save journal could not confirm a capture. " + message, 0);
     }
+    this.lastGap = message;
+    this.status("capture gap", message + " Episodes: " + this.gaps + ".");
+  }
+
+  recovered() {
+    this.gapActive = false;
+    const mode = this.nativeCapture ? "Desktop write capture is active."
+      : "Fast overwrites can escape after-the-fact events.";
+    this.status(this.nativeCapture ? "active" : "events only", mode +
+      (this.gaps ? " Capture gap episodes: " + this.gaps + ". Last: " + this.lastGap : ""));
   }
 
   stageSnapshot(read) {
     let size = 0;
     let released = false;
     const result = read(length => {
-      if (released || this.closing || this.workerFailure ||
+      if (released || !this.worker ||
           this.queuedBytes + this.snapshotBytes + length > this.queueLimit) {
         throw new Error("Cannot reserve memory for Markdown snapshot");
       }
-      size = length;
-      this.snapshotBytes += size;
+      size += length;
+      this.snapshotBytes += length;
     }).then(value => ({ value }), error => ({ error }));
     return {
       result, consumed: false,
@@ -109,13 +160,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     };
   }
 
-  submit(entry, bytes) {
+  submit(entry, bytes, nativeBytes) {
     const staged = bytes?.result ? bytes : null;
     if (staged) {
       if (staged.consumed) return;
       staged.consumed = true;
     }
-    if (this.closing || this.workerFailure || this.pending.size >= 256) {
+    if (this.closing || !this.worker || this.pending.size >= 256) {
       staged?.release();
       if (this.pending.size >= 256) this.failed("Capture queue is full");
       return;
@@ -133,19 +184,22 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       try {
         const { value, error } = staged ? await staged.result : { value: bytes };
         staged?.release();
+        if (!this.pending.has(id)) return;
         // A delete still needs its receipt if the before-image could not be read.
         if (error && entry.event !== "delete") throw error;
-        if (this.workerFailure) throw new Error("Journal worker has stopped");
+        if (nativeBytes !== undefined && value?.equals(
+          typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
+        )) {
+          this.release(id);
+          return;
+        }
         const size = typeof value === "string" ? Buffer.byteLength(value) : value?.byteLength ?? 0;
         if (this.queuedBytes + this.snapshotBytes - reserved + size > this.queueLimit) {
           throw new Error("Capture queue byte limit reached");
         }
         this.queuedBytes += size - reserved;
         this.pending.set(id, size);
-        const isBase64 = Buffer.isBuffer(value);
-        this.send({ type: "append", id, input: {
-          ...entry, bytes: isBase64 ? value.toString("base64") : value ?? null, isBase64,
-        } });
+        this.send({ type: "append", id, input: { ...entry, bytes: value ?? null } });
       } catch (error) {
         this.release(id);
         this.failed(error.message);
@@ -154,11 +208,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   send(message) {
-    this.worker.send(message, error => {
-      if (!error) return;
-      this.release(message.id);
+    try {
+      this.worker.post(message);
+    } catch (error) {
+      // A transport failure can leave this request unconfirmed.
+      this.worker?.terminate();
       this.failed(error.message);
-    });
+    }
   }
 
   release(id) {
@@ -170,31 +226,33 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (this.closing) return;
     if (message.type === "ready") {
       this.directory = message.directory;
-      if (!this.gap) this.status(this.nativeCapture ? "active" : "events only",
-        this.nativeCapture ? "Desktop write capture is active"
-          : "This Desktop version uses after-the-fact events. Fast overwrites can escape capture.");
+      this.healthySince = performance.now();
+      if (this.outageStarted) {
+        this.lastGap += " Worker outage: " + this.outageStarted + " to " + new Date().toISOString() + ".";
+        this.outageStarted = undefined;
+      }
+      this.recovered();
       return;
     }
     this.release(message.id);
-    if (message.type === "error") {
-      if (message.id === undefined && !this.directory) this.workerFailure = true;
-      this.failed(message.message);
-    }
+    if (message.type === "startup-error") this.startupError = message.message;
+    if (message.type === "error") this.failed(message.message);
     if (message.type === "receipt" && message.entry) {
       if (message.entry.sha256 === null) this.failed("Deleted Markdown bytes were unavailable");
+      else if (this.gapActive) this.recovered();
       this.receipts.dispatchEvent(new CustomEvent("durable", { detail: message }));
     }
   }
 
   onunload() {
+    this.closing = true;
+    window.clearTimeout(this.restartTimer);
     this.nativeCapture?.uninstall();
     this.notice?.hide();
-    this.closing = true;
-    if (this.worker && !this.workerFailure) {
-      // Let the already admitted captures finish before closing the database.
-      void this.serial.then(() => {
-        if (!this.workerFailure) this.send({ type: "close" });
-      });
-    }
+    this.modeNotice?.hide();
+    // Drain already admitted captures before closing the database.
+    void this.serial.then(() => {
+      if (this.worker) this.send({ type: "close" });
+    });
   }
 };

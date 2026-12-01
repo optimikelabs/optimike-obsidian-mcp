@@ -83,6 +83,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs
+      - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
         run: npm run test:external-roots

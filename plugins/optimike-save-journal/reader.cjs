@@ -7,6 +7,10 @@ function openReader(directory) {
   const db = new DatabaseSync(join(directory, DB_NAME), { readOnly: true });
   db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
 
+  // Older databases can be read without migrating them.
+  const actor = db.prepare("PRAGMA table_info(entries)").all().some(column => column.name === "actorId")
+    ? "actorId" : "'unknown' AS actorId";
+
   function entries({ path, since, until, deviceId } = {}) {
     const filters = [];
     const args = [];
@@ -23,7 +27,7 @@ function openReader(directory) {
       if (condition.startsWith("(path")) args.push(value);
     }
     const where = filters.length ? " WHERE " + filters.join(" AND ") : "";
-    const select = `SELECT deviceId, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event
+    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event
       FROM entries${where} ORDER BY seq`;
     return (function* () {
       for (const row of db.prepare(select).iterate(...args)) {

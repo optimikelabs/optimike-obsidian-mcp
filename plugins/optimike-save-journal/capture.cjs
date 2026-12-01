@@ -35,6 +35,7 @@ function installNativeCapture(vault, markdownPrototype, capture) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
+      typeof vault.modify !== "function" || typeof adapter.write !== "function" ||
       typeof markdownPrototype.save !== "function" || typeof markdownPrototype.getViewData !== "function") {
     return null;
   }
@@ -62,18 +63,12 @@ function installNativeCapture(vault, markdownPrototype, capture) {
     const modify = vault.modify;
     replace(markdownPrototype, "save", function (...args) {
       if (this.app.vault !== vault || !this.file) return save.apply(this, args);
-      return editor.run({ view: this, file: this.file, reading: true }, () => {
-        try {
-          return save.apply(this, args);
-        } finally {
-          editor.getStore().reading = false;
-        }
-      });
+      return editor.run({ view: this, file: this.file }, () => save.apply(this, args));
     });
     replace(markdownPrototype, "getViewData", function (...args) {
       const data = getViewData.apply(this, args);
       const token = editor.getStore();
-      if (token?.reading && token.view === this) token.data = data;
+      if (token?.view === this && !token.used) token.data = data;
       return data;
     });
     replace(vault, "modify", function (file, data, ...args) {
@@ -82,7 +77,12 @@ function installNativeCapture(vault, markdownPrototype, capture) {
         return modify.call(this, file, data, ...args);
       }
       token.used = true;
-      return operation.run({ editorPath: file.path, editorData: data }, () => modify.call(this, file, data, ...args));
+      const trace = { editorPath: file.path, editorData: data, reachedWrite: false };
+      return operation.run(trace, async () => {
+        const result = await modify.call(this, file, data, ...args);
+        if (!trace.reachedWrite) capture.degraded();
+        return result;
+      });
     });
 
     // Scope interception to this Desktop adapter. Node's shared fs APIs stay untouched.
@@ -102,12 +102,13 @@ function installNativeCapture(vault, markdownPrototype, capture) {
         : null;
       const result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
       if (tracked) {
+        if (scope.trace) scope.trace.reachedWrite = true;
         if (bytes === null) capture.failed("Markdown save exceeds the capture limit");
         else {
-          scope.written = true;
+          scope.written = bytes;
           capture.submit({
             path: relative,
-            origin: scope.editorData === data ? "editor-save" : "external",
+            origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save" : "external",
             event: scope.event,
             observedMs: Date.now(),
           }, bytes);
@@ -126,7 +127,8 @@ function installNativeCapture(vault, markdownPrototype, capture) {
         const editorData = context?.editorPath === name && method === "write" && context.editorData === args[0]
           ? context.editorData : undefined;
         const event = Object.hasOwn(adapter.files, name) || editorData !== undefined ? "modify" : "create";
-        return operation.run({ path: name, event, editorData }, () => original.call(this, name, ...args));
+        const trace = editorData === undefined ? undefined : context;
+        return operation.run({ path: name, event, editorData, trace }, () => original.call(this, name, ...args));
       });
     }
 
@@ -167,15 +169,15 @@ function observeVault(vault, TFile, capture, native) {
       const scope = native?.duringEvent(name);
       const bytes = event === "delete" ? scope?.deleted ?? null
         : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+      // Compare exact bytes: an external write can beat even the first stat after writeFile.
       capture.submit({
         path: notePath(name),
         origin: "external",
         event,
         observedMs,
+        skipIfSame: event === "modify",
         ...(oldName !== undefined ? { fromPath: notePath(oldName) } : {}),
-        // Read anyway: direct external writes may have replaced the bytes during native reconciliation.
-        skipIfSame: !!scope?.written && scope.event === event,
-      }, bytes);
+      }, bytes, scope?.event === event ? scope.written : undefined);
     } catch (error) {
       capture.failed(error.message);
     }

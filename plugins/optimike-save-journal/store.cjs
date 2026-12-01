@@ -40,7 +40,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
   let directory = validateLocation(path.join(root, vaultId), vault, syncRoots);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   directory = validateLocation(directory, vault, syncRoots);
-  const { retentionDays, maxBytes } = settings ?? settingsFor(root);
+  const { retentionDays, maxBytes, actorId: configuredActor } = settings ?? settingsFor(root);
   const device = openDurable(safeFile(root, "device.sqlite"));
   let db;
   try {
@@ -49,7 +49,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         slot INTEGER PRIMARY KEY CHECK (slot = 1),
         id TEXT NOT NULL, seq INTEGER NOT NULL
       );`);
-    device.prepare("INSERT OR IGNORE INTO device VALUES (1, ?, 0)").run(randomUUID());
+    device.prepare("INSERT OR IGNORE INTO device (slot, id, seq) VALUES (1, ?, 0)").run(randomUUID());
+    transaction(device, () => {
+      if (!device.prepare("PRAGMA table_info(device)").all().some(column => column.name === "actorId")) {
+        device.exec("ALTER TABLE device ADD COLUMN actorId TEXT");
+      }
+      device.prepare("UPDATE device SET actorId = ? WHERE slot = 1 AND actorId IS NULL").run(randomUUID());
+    });
+    const localActor = configuredActor ?? device.prepare("SELECT actorId FROM device WHERE slot = 1").get().actorId;
     const nextSequence = device.prepare("UPDATE device SET seq = seq + 1 WHERE slot = 1 RETURNING id, seq");
 
     db = openDurable(safeFile(directory, DB_NAME));
@@ -72,12 +79,19 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       CREATE INDEX IF NOT EXISTS entries_blob ON entries(sha256);
       CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
     `);
+    transaction(db, () => {
+      if (!db.prepare("PRAGMA table_info(entries)").all().some(column => column.name === "actorId")) {
+        db.exec("ALTER TABLE entries ADD COLUMN actorId TEXT NOT NULL DEFAULT 'unknown'");
+      }
+    });
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
     const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
     const blobSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
-    const addEntry = db.prepare(`INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const addEntry = db.prepare(`INSERT INTO entries
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const expire = db.prepare("DELETE FROM entries WHERE capturedMs <= ?");
     const collect = db.prepare(`DELETE FROM blobs WHERE
       NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
@@ -120,14 +134,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           if (digest) writeBlob.run(digest, bytes);
           const { seq, id: deviceId } = nextSequence.get();
           const savedAt = new Date(observedMs).toISOString();
+          const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event);
+            hash, size, previousSha256, origin, event, actorId);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
             setHead.run(name, hash);
           }
-          return { deviceId, vaultId, seq, path: name, savedAt, sha256: hash, size,
+          return { deviceId, actorId, vaultId, seq, path: name, savedAt, sha256: hash, size,
             previousSha256, origin, event, ...(fromPath !== null ? { fromPath } : {}) };
         });
       } catch (error) {

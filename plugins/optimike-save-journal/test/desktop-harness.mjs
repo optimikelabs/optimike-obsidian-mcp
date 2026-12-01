@@ -50,7 +50,7 @@ async function cdpSession(url, signal) {
   return { send, events, close: () => socket.close() };
 }
 
-export async function desktop(executable, run, { install = true, settings, syncedLocation = false } = {}) {
+export async function desktop(executable, run, { install = true, settings, syncedLocation = false, appAsar, expectedVersion, withoutNode = false } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");
@@ -62,8 +62,18 @@ export async function desktop(executable, run, { install = true, settings, synce
   let child;
   let cdp;
   let done;
+  let phase = "launch";
   try {
     await Promise.all([profile, local, appData, pluginDir].map(dir => mkdir(dir, { recursive: true })));
+    if (appAsar) {
+      if (!expectedVersion || !/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error("Specify the update version");
+      const updates = join(appData, "obsidian");
+      await mkdir(updates);
+      const name = "obsidian-" + expectedVersion + ".asar";
+      await copyFile(appAsar, join(updates, name));
+      // The launcher follows Electron's overridden userData for update files.
+      await copyFile(join(updates, name), join(profile, name));
+    }
     if (install) {
       for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "paths.cjs", "worker.cjs"]) {
         await copyFile(join(plugin, name), join(pluginDir, name));
@@ -81,6 +91,13 @@ export async function desktop(executable, run, { install = true, settings, synce
       vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: Date.now(), open: true } },
       updateDisabled: true,
     });
+    const env = { ...process.env };
+    if (withoutNode) {
+      for (const key of Object.keys(env)) {
+        if (/^path$/i.test(key)) delete env[key];
+      }
+      env.Path = join(process.env.SystemRoot, "System32");
+    }
     child = spawn(resolve(executable), [
       "--user-data-dir=" + profile,
       "--remote-debugging-address=127.0.0.1",
@@ -88,10 +105,10 @@ export async function desktop(executable, run, { install = true, settings, synce
       "--disable-gpu",
     ], {
       cwd: parent, windowsHide: true,
-      env: { ...process.env, APPDATA: appData, LOCALAPPDATA: local, ...(syncedLocation ? { OneDrive: local } : {}) },
+      env: { ...env, APPDATA: appData, LOCALAPPDATA: local, ...(syncedLocation ? { OneDrive: local } : {}) },
       stdio: ["ignore", "ignore", "pipe"],
     });
-    done = once(child, "close").catch(() => []);
+    done = once(child, "exit").catch(() => []);
     const endpoint = new Promise((resolve, reject) => {
       const stderr = createInterface({ input: child.stderr });
       stderr.on("line", line => {
@@ -146,15 +163,21 @@ export async function desktop(executable, run, { install = true, settings, synce
       });
       const electron = window.require("electron");
       return {
-        version: app.version ?? electron.remote.app.getVersion(),
+        version: electron.ipcRenderer.sendSync("version"),
+        appData: process.env.APPDATA,
+        node: process.versions.node,
         vault: app.vault.adapter.getBasePath(),
         profile: electron.remote.app.getPath("userData"),
         local: process.env.LOCALAPPDATA,
+        workerPath: process.env.PATH ?? process.env.Path,
         sqlite: (() => { try { window.require("node:sqlite"); return true; } catch { return false; } })(),
       };
     });
-    for (const [actual, expected] of [[identity.vault, vault], [identity.profile, profile], [identity.local, local]]) {
+    for (const [actual, expected] of [[identity.vault, vault], [identity.profile, profile], [identity.local, local], [identity.appData, appData]]) {
       if (!actual || await realpath(actual) !== await realpath(expected)) throw new Error("Desktop isolation check failed");
+    }
+    if (expectedVersion && identity.version !== expectedVersion) {
+      throw new Error("Wrong Desktop version: " + identity.version + ", expected " + expectedVersion);
     }
     if (install) {
       await evaluate(async id => {
@@ -164,20 +187,23 @@ export async function desktop(executable, run, { install = true, settings, synce
         if (!app.plugins.plugins[id]) throw new Error("Isolated plugin failed to load");
       }, pluginId);
     }
-    await run({ identity, vault, local, evaluate, send: (method, params) => cdp.send(method, params, sessionId) });
+    await run({ identity, vault, local, evaluate, mark: value => { phase = value; }, send: (method, params) => cdp.send(method, params, sessionId) });
     if (install) {
+      phase = "plugin shutdown";
       await evaluate(async id => {
-        const worker = app.plugins.plugins[id]?.worker;
-        const stopped = worker?.connected ? new Promise(resolve => worker.once("disconnect", resolve)) : null;
+        const plugin = app.plugins.plugins[id];
         await app.plugins.disablePlugin(id);
-        await stopped;
+        await plugin?.stopped;
       }, pluginId);
     }
     await cdp.send("Browser.close").catch(() => {});
+  } catch (error) {
+    throw new Error("Desktop fixture failed during " + phase + ": " + error.message, { cause: error });
   } finally {
     cdp?.close();
     if (child && child.exitCode === null) child.kill();
     if (done) await done;
+    child?.stderr.destroy();
     // Delete only the fresh fixture created by this invocation.
     const realLab = await realpath(lab);
     const subpath = relative(parent, realLab);
