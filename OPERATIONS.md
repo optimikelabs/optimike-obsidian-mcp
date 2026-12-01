@@ -652,8 +652,16 @@ detects both cases after the fact. It never applies a repair.
   refused before the note changes. The rank decides the order, never the
   clock, and it is kept through a crash and a late import (entries recorded
   before ranks existed come first, without reordering ranked ones). An intent
-  of the running process is a publication in flight: a check leaves it alone.
-  A proposal and its notification are recorded in one transaction. The intent is marked published when
+  of a running owner (this process, or another one whose lease is fresh) is a
+  publication in flight: a check leaves it alone. Its confirmation moves with
+  the governed receipt, in one transaction, so a confirmed publication is
+  never left in flight. Each pending publication is imported on its own: a
+  persistent error on one (counted in `pendingImportErrors`) never blocks the
+  next. A proposal and its notification are recorded in one transaction; every
+  notification stays visible by proposal. A check that saw an older head than
+  one already recorded never replaces it. A last check runs before a
+  surveillance ends. A loss episode closes only after a complete check, per
+  occurrence; an incomplete history gives no repair text. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed
   it. After a crash at any point, the reconciler imports it from there; an
   intent never confirmed is imported too, and its losses are reported as
@@ -825,27 +833,21 @@ detects both cases after the fact. It never applies a repair.
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
-- **Noise classes, recall first.** The exact finding is always kept. Without
-  knowing who changed a line, the server cannot tell a wanted retouch from a
-  loss, and an upload time is no proof that a device received the server's
-  line. So:
-  - every **change of content** of a server line notifies immediately: a
-    value, a number, a date, a negation, a task box, a link, a case. When a
-    close line stands at the same place, the proposal offers the choice
-    between both versions and never puts the old line back beside the new
-    one. An exact proof from the client save journal will later explain such
-    a retouch; until then none is explained.
-  - a **format equivalence** goes to the daily digest
-    (`reason: "format_equivalent"`) and is never put back, only when it is
-    checked in the same structure without loss of information: the same
-    paragraph rewrapped word for word, spaces outside code, a list marker,
-    table padding, a heading's capitalization; in the frontmatter, every value
-    at its path and position and every comment still there, or a duplicate
-    removed from a set-like list (`tags`, `aliases`, `cssclasses`). Code blocks,
-    inline code, hard line breaks, case elsewhere and Unicode forms compare
-    byte for byte. A YAML list is ordered (by position), except those set-like
-    properties. A frontmatter with duplicated keys is reported as not
-    verifiable (`yaml_duplicate_keys`).
+- **No digest without exact proof.** The exact finding is always kept. Without
+  knowing who changed a line, the server cannot tell a wanted change from a
+  loss: an upload time, two consecutive versions of one device or a "format"
+  reading prove nothing (spaces, indentation, case and markers often carry
+  meaning in Markdown). So every change of a server line notifies
+  immediately: a value, a date, a negation, a task box, a link, a case,
+  spaces, an indentation, a list marker, a rewrapped paragraph, a removed
+  blank line. The only equivalences are document-wide line endings (CRLF/LF)
+  and a byte order mark. When a close line stands at the same place, the
+  proposal offers the choice between both versions and never puts the old
+  line back beside the new one. An exact proof from the client save journal
+  will later explain such a change (`retouchExplainedByClientJournal`); until
+  then none is explained. A YAML list is ordered (by position), except
+  `tags`, `aliases`, `cssclasses`; duplicated keys are not verifiable
+  (`yaml_duplicate_keys`).
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
   When the history exceeds the version or byte budget, when the reader returns
   an incomplete history, or when a check fails, the reconciler opens an

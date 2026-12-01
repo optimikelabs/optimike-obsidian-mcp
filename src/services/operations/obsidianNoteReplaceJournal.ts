@@ -311,6 +311,28 @@ function sameRequestInput(
   );
 }
 
+/**
+ * Add a column if it is missing, safely when several processes open the same database at once: the column is read
+ * again inside an immediate transaction (which serializes the migrations), and a column another process added
+ * first counts as success.
+ */
+function ensureColumn(db: DatabaseSync, table: string, column: string, sql: string): void {
+  const present = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => String(row.name) === column);
+  if (present()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!present()) {
+      try { db.exec(sql); } catch (error) {
+        if (!/duplicate column name/iu.test(String((error as Error)?.message ?? error))) throw error;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /** A verified publication, as the Sync reconciler records it. */
 export type PendingPublication = {
   operationId: string;
@@ -493,8 +515,7 @@ export class ObsidianNoteReplaceJournal {
           ) STRICT
         `);
         this.migratePendingPublications();
-        const publicationColumns = new Set(this.db.prepare("PRAGMA table_info(sync_reconciler_publications)").all().map(row => String(row.name)));
-        if (!publicationColumns.has("owner")) this.db.exec("ALTER TABLE sync_reconciler_publications ADD COLUMN owner TEXT");
+        ensureColumn(this.db, "sync_reconciler_publications", "owner", "ALTER TABLE sync_reconciler_publications ADD COLUMN owner TEXT");
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -590,8 +611,18 @@ export class ObsidianNoteReplaceJournal {
    * `unconfirmed`.
    */
   pendingPublications(): PendingPublication[] {
-    return this.db.prepare("SELECT * FROM sync_reconciler_publications WHERE state = 'published' OR owner IS NULL OR owner <> ? ORDER BY rank")
-      .all(this.executionOwner.instanceId).map(row => ({
+    return this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+      if (row.state === "published") return true;
+      // An intent whose receipt confirms the publication is published, whatever happened to its own flag.
+      const plan = this.get(String(row.operation_id));
+      if (plan?.filesystem?.publicationConfirmed) { row.state = "published"; return true; }
+      // A publication that settled unpublished never changed the note.
+      if (plan && (plan.status === "failed" || plan.status === "conflict")) return false;
+      // An intent whose owner is still running (this instance or another with a fresh lease) is in flight.
+      const owner = row.owner === null ? undefined : String(row.owner);
+      if (owner && (owner === this.executionOwner.instanceId || this.executionOwnerHasFreshLease({ instanceId: owner } as never))) return false;
+      return true;
+    }).map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
@@ -1024,7 +1055,16 @@ export class ObsidianNoteReplaceJournal {
   }
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {
-    this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true });
+    // The receipt and the publication intent move together: a confirmed publication is never left "in flight".
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true });
+      this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   recordFilesystemDivergence(operationId: string, observation: Exclude<NonNullable<ObsidianNoteReplacePlan["filesystem"]>["divergentObservation"], undefined>,

@@ -39,7 +39,8 @@ const ver=(uid,text,device="desk")=>({uid,text,device,ts:T+uid*30000,sha256:sha(
 const w=(p,op,b,a)=>({path:p,operationId:op,beforeText:b,afterText:a,beforeSha256:sha(b),afterSha256:sha(a),committedAtMs:T+30000});
 const at=()=>T+900000;
 function open({crashImport=false, history={}, crashProposal=false}={}){
-  const journal=new ObsidianNoteReplaceJournal(jdb);
+  // A recovery process runs after the stopped writer's lease expired (30 s).
+  const journal=new ObsidianNoteReplaceJournal(jdb,mode==="import"?{now:()=>Date.now()+120_000}:{});
   const ledger=new SyncReconcilerLedger(rdb);
   const notice=ledger.recordNotice.bind(ledger);
   ledger.recordNotice=(p,t,id)=>{log("notice",{p,id});return notice(p,t,id);};
@@ -155,14 +156,14 @@ if(mode==="write"){
     child(["write",caseRoot,point],point==="intent-throws"?90:77);
     const auditFile=path.join(caseRoot,"audit.jsonl");
     const v=path.join(caseRoot,"vault");
-    const j=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"));
+    const j=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"),{now:()=>Date.now()+120_000});
     const l=new SyncReconcilerLedger(path.join(caseRoot,"reconcile.sqlite"));
     const initial={disk:["a.md","b.md"].map(p=>existsSync(path.join(v,p))?readFileSync(path.join(v,p),"utf8"):null),
       pending:pending(j),saved:copy({ledger:l})};
     l.close();j.close();
     for(const p of ["a.md","b.md"])writeFileSync(path.join(v,p),HUMAN,"utf8");
     child(["import",caseRoot],78);
-    const j2=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"));
+    const j2=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"),{now:()=>Date.now()+120_000});
     const l2=new SyncReconcilerLedger(path.join(caseRoot,"reconcile.sqlite"));
     const halfway={pending:pending(j2),saved:copy({ledger:l2})};
     l2.close();j2.close();
@@ -173,7 +174,7 @@ if(mode==="write"){
     // The restart uses the production imports/acknowledgement logic and the same two databases.
     const writes={};
     const db=new SyncReconcilerLedger(path.join(caseRoot,"reconcile.sqlite"));
-    const gov=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"));
+    const gov=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"),{now:()=>Date.now()+120_000});
     const record=db.recordNotice.bind(db);
     db.recordNotice=(p,t,proposalId)=>{appendFileSync(auditFile,JSON.stringify({event:"notice",p,proposalId})+"\n");return record(p,t,proposalId);};
     const svc=new SyncReconciler({vaultRoot:v,ledger:db,now:at,serverDevices:[S],

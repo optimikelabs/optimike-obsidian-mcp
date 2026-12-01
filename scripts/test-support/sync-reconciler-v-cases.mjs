@@ -171,7 +171,8 @@ for(const [id,phase] of [["V22","--crash-after-postflight"],["V23","--crash-befo
   const root=path.join(dir,id);mkdirSync(root);
   const child=spawnSync(process.execPath,[fileURLToPath(import.meta.url),phase,root],{encoding:"utf8",timeout:60000});
   if(child.status!==77)throw Error(JSON.stringify({phase,status:child.status,error:child.error?.message,stderr:child.stderr}));
-  const journal=new ObsidianNoteReplaceJournal(path.join(root,"governed.sqlite"));
+  // The restart comes after the stopped process's lease expired (30 s): before, its intent may still be in flight.
+  const journal=new ObsidianNoteReplaceJournal(path.join(root,"governed.sqlite"),{now:()=>Date.now()+120_000});
   let published=false;
   try { published=readFileSync(path.join(root,"vault",P),"utf8").includes(L); } catch { /* never written */ }
   const pendingCount=journal.pendingPublications().length;

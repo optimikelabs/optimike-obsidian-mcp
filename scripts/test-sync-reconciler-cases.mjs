@@ -1,5 +1,5 @@
 // Non-regression cases of the Sync reconciler from the independent counter-checks: W1-W13 and X (v4, v5),
-// N01-N29 (v6), R01-R21 (v7), V01-V32 and B01-B19 (v8), D, G and J (v9). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
+// N01-N29 (v6), R01-R21 (v7), V01-V32 and B01-B19 (v8), D, G and J (v9), F and L (v10). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
 // when the invariant is disabled, emitted before the heuristics, reduced to one occurrence or blind to the frontmatter.
 import assert from "node:assert/strict";
 
@@ -52,11 +52,9 @@ assert.deepEqual(alerts(get("N05")), ["    - urgent"], "N05: value lost under wo
 assert.deepEqual(get("N05").repair.yaml, { workflow: { qa: ["base-qa", "urgent"], prod: ["base-prod", "urgent"] } });
 assert.deepEqual(alerts(get("N06")), ["- urgent"], "N06: list without indentation");
 assert.deepEqual(get("N06").repair.yaml, { tags: ["projet", "urgent"], aliases: ["nom", "urgent"] });
-// The structure is whole, but the raw line the server wrote is gone: the raw floor cites it, and the noise classes
-// put it in the digest as a format equivalence (same decoded values), without any repair.
-assert.deepEqual(get("N07").findings.map(f => [f[1], f[2], f[4]]), [["format_equivalent", "digest", ["tags: [projet, urgent]"]]],
-  "N07: inline list rewritten as a block: cited, format equivalence");
-assert.equal(get("N07").repair, null, "N07: nothing to put back");
+// The structure is whole, but the raw line the server wrote is gone: no equivalence without exact proof, an alert.
+assert.deepEqual(get("N07").findings.map(f => [f[1], f[2], f[4]]), [["raw_floor", "alert", ["tags: [projet, urgent]"]]],
+  "N07: inline list rewritten as a block: an alert");
 assert.deepEqual(alerts(get("N08")), ["Ligne serveur."], "N08: deleted, then recreated");
 assert.deepEqual(alerts(get("N09")), ["  - urgent", "  - urgent"], "N09: body and frontmatter");
 assert.deepEqual(get("N09").repair.yaml, { tags: ["projet", "urgent"] });
@@ -176,8 +174,11 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.deepEqual(rget("R12").checks.map(c => [c.path, c.findings.flatMap(f => f.missing)]), [["A.md", ["Message commun"]], ["B.md", []]], "R12");
   {
     const r13 = rget("R13");
-    assert.deepEqual(r13.one[0].findings.map(f => f.reason), ["ledger_invariant_ambiguous"], "R13: 2 → 1, the human copy may remain");
-    assert.deepEqual(r13.two[0].findings.map(f => [f.reason, f.missing]), [["ledger_invariant", ["Unité à compter"]]], "R13: 2 → 0, proven");
+    // 2 → 1: the human copy may remain (ambiguous); the blank line the server wrote before it is gone too (blank lines count).
+    assert.deepEqual(r13.one[0].findings.map(f => [f.reason, f.missing]), [["ledger_invariant_ambiguous", ["Unité à compter"]], ["raw_floor_ambiguous", [""]]],
+      "R13: 2 → 1, the human copy may remain");
+    assert.deepEqual(r13.two[0].findings.map(f => [f.reason, f.missing]), [["ledger_invariant", ["Unité à compter"]], ["raw_floor_ambiguous", [""]]],
+      "R13: 2 → 0, proven");
     assert.notEqual(r13.second.proposalId, r13.first.proposalId, "R13: the proven loss notifies again the same day");
     // Without a head there is no repair text: the proposal stays unverified, never "proposed" with nothing to apply.
     assert.deepEqual(r13.publishedOne.map(p => [p.status, p.text]), [["unverified", ""]], "R13: first proposal");
@@ -258,7 +259,9 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   const reasons = x => (x.findings ?? []).map(f => f.reason ?? "");
   const cites = (x, why, severity = "alert") => (x.findings ?? []).filter(f => (f.reason ?? "") === why && f.severity === severity).flatMap(f => f.lines);
   const line = "Valider le devis avant jeudi.";
-  assert.deepEqual(cites(vget("V01"), "raw_floor"), [""], "V01: a blank line inside a code block is content");
+  // Blank lines count everywhere now; with other blank lines in the note, this one is an ambiguous alert.
+  assert.deepEqual([...cites(vget("V01"), "raw_floor"), ...cites(vget("V01"), "raw_floor_ambiguous")], [""], "V01: a blank line inside a code block is content");
+  assert.equal(vget("V01").notice, true, "V01: notified");
   for (const id of ["V02", "V03", "V04"]) assert.deepEqual(vget(id).findings, [], `${id}: final newline, BOM, CRLF are encoding`);
   // V05 and V07 have no Sync history: nothing proves a person received the server's line, so a close line is no retouch.
   assert.deepEqual(reasons(vget("V05")), ["ledger_invariant"], "V05: an emoji variant selector removed, no history: an alert");
@@ -302,10 +305,11 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   // without the client journal, the server cannot tell a wanted retouch from a loss). Format changes stay in the digest.
   const noLoss = ["B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12", "B13", "B14", "B15", "B17", "B18"];
   const notified = noLoss.filter(id => vget(id).notice);
-  assert.deepEqual(notified, ["B12", "B13"], "immediate notifications for writes without loss: changed lines only");
-  for (const id of noLoss.filter(x => !notified.includes(x))) {
-    assert.ok(vget(id).findings.every(f => f.severity === "digest"), `${id}: digest only ${JSON.stringify(vget(id).findings)}`);
-  }
+  // No downgrade without exact proof: every change of a server line notifies (Linter, formatters, retouches). Only the
+  // client save journal can explain them; this list is the measure of how much it is needed.
+  assert.deepEqual(notified, ["B02", "B03", "B04", "B05", "B06", "B10", "B11", "B12", "B13", "B14", "B15", "B18"],
+    "immediate notifications for writes without loss");
+  for (const id of noLoss.filter(x => !notified.includes(x))) assert.deepEqual(vget(id).findings, [], `${id}: no finding`);
   for (const id of ["B16", "B19"]) assert.equal(vget(id).notice, true, `${id}: a true loss notifies`);
   for (const id of ["B12", "B13"]) {
     assert.ok(vget(id).findings.every(f => f.severity === "alert"), `${id}: a changed server line is an alert`);
@@ -349,8 +353,8 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   };
   for (const id of ["D01", "D02", "D03", "D04", "D05", "D06", "D07", "D08", "D09", "D10", "D11", "D12", "D14",
     "G01b", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "G12", "G13", "G14", "G15", "G16", "G17"]) alertNow(id);
-  assert.deepEqual(reasonsOf("D13"), ["format_equivalent"], "D13: the same paragraph rewrapped, word for word");
-  assert.equal(dg.D13.notice, false, "D13: digest only");
+  // No format equivalence without exact proof: even the same paragraph rewrapped word for word notifies.
+  alertNow("D13");
   for (const id of ["D15", "G01"]) assert.ok(reasonsOf(id).includes("yaml_duplicate_keys"), `${id}: duplicated YAML keys are not verifiable`);
   // A changed line is offered as a choice, never put back beside its new form.
   for (const id of ["D01", "D05", "D06"]) {
@@ -386,4 +390,124 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J)`);
+// F cases (counter-check v10): no format equivalence without exact proof; every change of a server line notifies.
+{
+  const { results: fr } = await import("./test-support/sync-reconciler-f-cases.mjs");
+  for (const [id, r] of Object.entries(fr)) {
+    if (id === "F29") {
+      assert.ok(r.findings.some(f => f.reason === "yaml_duplicate_keys"), "F29: duplicated keys are not verifiable");
+      continue;
+    }
+    assert.equal(r.notice, true, `${id}: notified immediately ${JSON.stringify(r.findings)}`);
+    assert.ok(r.findings.every(f => (f.severity ?? "alert") === "alert"), `${id}: never in the digest ${JSON.stringify(r.findings)}`);
+  }
+  assert.ok(fr.F09.findings.some(f => f.missingLines.includes("")), "F09: a removed paragraph boundary is cited");
+}
+
+// L cases (counter-check v10): publications never out of surveillance, two instances, stale checks, last check,
+// episodes per occurrence, notifications per proposal, no intent deduced from a device.
+{
+  const { results: lr } = await import("./test-support/sync-reconciler-l-cases.mjs");
+  assert.deepEqual([lr.L01.ownVisible, lr.L01.crossVisible, lr.L01.unconfirmed], [0, 0, false], "L01: an intent of a live owner is in flight");
+  assert.equal(lr.L01.afterConfirmed["l01.md"][0][1], "ledger_invariant", "L01: the confirmed publication is checked");
+  assert.deepEqual([lr.L02.written, lr.L02.watched], [1, 1], "L02: a confirmed publication is never left in flight");
+  assert.ok(lr.L02.checks["l02.md"].some(f => f[2].length), "L02: its loss is reported");
+  assert.equal(lr.L04.written, 1, "L04: a persistent error on one pending publication never blocks the next");
+  assert.ok(lr.L04.checks[0]["l04.md"].length, "L04: the next one is checked");
+  assert.deepEqual(lr.L05.after.open, lr.L05.before.open, "L05: a stale check never replaces a newer state");
+  assert.equal(lr.L05.operation.state, "content_missing", "L05: the receipt keeps the newer state");
+  assert.equal(lr.L06.last.note, lr.L06.first.note, "L06: an incomplete history keeps the episode open (no renotification)");
+  assert.equal(lr.L08.one.note, lr.L08.both.note, "L08: restoring one occurrence of two never renotifies the other");
+  assert.equal(lr.L12.status, "unverified", "L12: an incomplete history gives no repair text");
+  assert.equal(lr.L12.hasRepair, false, "L12");
+  assert.equal(lr.L13.watched, 0, "L13: the surveillance closes");
+  assert.ok(lr.L13.note, "L13: after a last check that reports the loss");
+  assert.equal(lr.L14.notified.length, 2, "L14: every notification stays visible by proposal");
+  for (const id of ["L15", "L15-control"]) {
+    assert.ok(lr[id].findings.every(f => (f.severity ?? "alert") === "alert"), `${id}: no intent deduced from a device's versions`);
+    assert.ok(lr[id].note, `${id}: notified`);
+  }
+}
+
+// L06b: an incomplete history with a newer head (not a stale check) never closes a loss episode: the same loss seen
+// again afterwards does not notify again.
+{
+  const { createHash } = await import("node:crypto");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SyncReconcilerLedger } = await import("../dist/services/syncReconciler/ledger.js");
+  const { SyncReconciler } = await import("../dist/services/syncReconciler/reconciler.js");
+  const sha = t => createHash("sha256").update(t).digest("hex");
+  const T = 1_800_000_000_000;
+  const v = (uid, text, device = "desk") => ({ uid, text, device, ts: T + uid * 30_000, sha256: sha(text), deleted: false });
+  const base = "Ouverture.\nClôture.\n";
+  const full = "Ouverture.\nAutorisation du lot.\nClôture.\n";
+  const lost = "Ouverture.\nRefus du lot.\nClôture.\n";
+  const dir = mkdtempSync(path.join(os.tmpdir(), "optimike-l06b-"));
+  let listed = { complete: true, versions: [v(1, base), v(2, full, "srv"), v(4, lost)] };
+  let now = T + 900_000;
+  const ledger = new SyncReconcilerLedger(":memory:");
+  const svc = new SyncReconciler({ vaultRoot: dir, ledger, serverDevices: ["srv"], now: () => now++,
+    history: { list: async () => listed, state: () => ({ state: "ready" }), close() {} } });
+  try {
+    svc.recordWrite({ operationId: "l06b", path: "n.md", beforeText: base, afterText: full, beforeSha256: sha(base), afterSha256: sha(full),
+      committedAtMs: T + 30_000 });
+    writeFileSync(path.join(dir, "n.md"), lost);
+    await svc.checkAll();
+    const first = ledger.notice("n.md")?.proposalId;
+    writeFileSync(path.join(dir, "n.md"), full);
+    listed = { complete: false, versions: [v(1, base), v(2, full, "srv"), v(5, full)] };
+    await svc.checkAll();
+    writeFileSync(path.join(dir, "n.md"), lost);
+    listed = { complete: true, versions: [v(1, base), v(2, full, "srv"), v(6, lost)] };
+    await svc.checkAll();
+    assert.equal(ledger.notice("n.md")?.proposalId, first, "L06b: an incomplete check never closes the episode");
+  } finally {
+    svc.stop();
+    ledger.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Two first openings of one database race on the new columns: the second never fails ("duplicate column name").
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SyncReconcilerLedger } = await import("../dist/services/syncReconciler/ledger.js");
+  const { ObsidianNoteReplaceJournal } = await import("../dist/services/operations/obsidianNoteReplaceJournal.js");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "optimike-column-race-"));
+  const prepare = DatabaseSync.prototype.prepare;
+  try {
+    for (const [make, table, columns] of [
+      [file => new SyncReconcilerLedger(file), "sync_reconciler_writes", ["publication_rank", "unconfirmed"]],
+      [file => new ObsidianNoteReplaceJournal(file), "sync_reconciler_publications", ["owner"]],
+    ]) {
+      const file = path.join(dir, `${table}.sqlite`);
+      make(file).close();
+      // The second opening read the columns before the first added them (the interleaving of two processes).
+      DatabaseSync.prototype.prepare = function (sql) {
+        const statement = prepare.call(this, sql);
+        if (sql !== `PRAGMA table_info(${table})`) return statement;
+        return { all: (...args) => statement.all(...args).filter(row => !columns.includes(String(row.name))) };
+      };
+      try { make(file).close(); } finally { DatabaseSync.prototype.prepare = prepare; }
+    }
+  } finally {
+    DatabaseSync.prototype.prepare = prepare;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Several processes open one database at once during the column migration: every opening succeeds.
+{
+  const { race } = await import("./test-support/sync-reconciler-column-race.mjs");
+  for (const kind of ["journal", "ledger"]) {
+    const results = await race(kind);
+    assert.ok(results.every(r => r.ok), `${kind}: parallel openings during the migration ${JSON.stringify(results)}`);
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L)`);

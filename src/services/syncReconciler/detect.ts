@@ -126,7 +126,7 @@ export type Detection = {
   invariantBody?: string[];
   /** Raw lines only the raw floor saw missing (no structural reading of them). */
   floorLines?: string[];
-  /** Cited lines never put back by the repair (reformatted, or changed in place and offered as a choice), with counts. */
+  /** Cited lines never put back by the repair (changed in place and offered as a choice), with counts. */
   noise?: Map<string, number>;
   /** Changed lines: the server's line and the current line at its place, presented as a choice in the repair. */
   retouchChoices?: Array<{ server: string; current: string }>;
@@ -695,7 +695,7 @@ function detectNormalized(input: DetectionInput): Detection {
   findings.push(...restoredAfterDelete(input, group, isManaged));
   // Another reading of the same server line follows the server-content verdict: once the history proves a
   // person edited the line, that reading goes to the digest too. Anything else it cites stays an alert.
-  const digestLines = new Set(watched.filter(f => f.severity === "digest").flatMap(f => f.missingLines));
+  const digestLines = new Set(DEVICE_INTENT_DEDUCTION ? watched.filter(f => f.severity === "digest").flatMap(f => f.missingLines) : []);
   const alertLines = new Set(watched.filter(f => f.severity !== "digest").flatMap(f => f.missingLines));
   for (const f of findings) {
     if (f.kind === "server_write_never_published" || f.kind === "deleted_after_server_write" || f.kind === "check_unverified") continue;
@@ -878,7 +878,8 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       const added = linesOf(next.text!).filter(l => l.trim() && !had.has(l) && !isManaged(l));
       return added.every(l => !versions.some(x => x.device !== v.device && x.uid < next.uid && linesOf(x.text!).includes(l)));
     };
-    const proven = versions.some((v, i) => !servers.has(v.device) && v.ts >= first.committedAtMs && versions[i + 1]?.device === v.device &&
+    // No intent is deduced from a device's consecutive versions (only the client journal's exact proof could).
+    const proven = DEVICE_INTENT_DEDUCTION && versions.some((v, i) => !servers.has(v.device) && v.ts >= first.committedAtMs && versions[i + 1]?.device === v.device &&
       (placeCount(v.text!, place) ?? 0) >= t.held && (placeCount(versions[i + 1].text!, place) ?? 0) < (placeCount(v.text!, place) ?? 0) &&
       ownEdit(v, versions[i + 1]));
     // Other occurrences shared the place: the lost one may be a person's.
@@ -1057,6 +1058,12 @@ function restoredAfterDelete(input: DetectionInput, group: HistoryVersion[], isM
 
 const RESTORE_WINDOW_MS = 60_000;
 
+/**
+ * Off: two consecutive versions from one device do not prove that a person meant to remove a server line. Kept as a
+ * switch only so the tests can show it stays off.
+ */
+const DEVICE_INTENT_DEDUCTION = false;
+
 const sha256Of = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const compareOptional = (x: number | undefined, y: number | undefined) =>
@@ -1230,7 +1237,8 @@ const nfcOf = (s: string) => s.normalize("NFC");
 
 function coverPool(findings: readonly Finding[]): CoverPool {
   return findings.filter(f => COVERING.has(f.kind) || f.reason === "publication_unconfirmed")
-    .map(f => ({ op: f.operationId, lines: counts(f.missingLines.map(nfcOf)), uncertain: UNCERTAIN_COVER.has(f.reason ?? "") }));
+    .map(f => ({ op: f.operationId, lines: counts(f.missingLines.map(nfcOf)),
+      uncertain: UNCERTAIN_COVER.has(f.reason ?? "") || f.severity === "digest" }));
 }
 
 /** Consume `n` cited occurrences of `line`: the same write first, then findings without a write. */
@@ -1278,7 +1286,8 @@ function reportJournal(prefix: string, losses: readonly JournalLoss[], pool: Cov
   for (const loss of losses) {
     const line = nfcOf(loss.raw);
     const unrestored = loss.n - loss.restored;
-    let open = unrestored - cover(pool, loss.writer, line, unrestored, !loss.certain);
+    // A certain loss is covered only by an alert that is not uncertain; a deletion (itself in the digest) by any finding.
+    let open = unrestored - cover(pool, loss.writer, line, unrestored, !loss.certain || (deleted && loss.final));
     if (open > 0 && deleted && loss.final) {
       add(finding(loss.writer, `${prefix}_deleted`, "digest"), loss.raw, open);
       open = 0;
@@ -1367,8 +1376,8 @@ function rawLines(text: string, managedKeys: readonly string[]): JournalIndex {
   const out = new Map<string, number>();
   const raw = new Map<string, string>();
   lines.forEach((line, i) => {
-    // An empty line counts inside a code block only (there it is content).
-    if (!line.length && !fenced.has(i)) return;
+    // Every line counts, blank ones included (a paragraph boundary is content); only the end after the last newline does not.
+    if (i === lines.length - 1 && !line.length) return;
     let key = line;
     if (fm && i > 0 && i < fm.end) {
       // A managed date (quoted key or not): only its value is left out; a comment next to it still counts.
@@ -1408,7 +1417,7 @@ function rawFloor(original: DetectionInput, input: DetectionInput, detection: De
   return out;
 }
 
-/** Kinds whose cited lines are server content a person may have only reformatted or retouched. */
+/** Kinds whose cited lines are server content a person may have changed in place. */
 const CLASSIFIED = new Set<FindingKind>(["server_content_missing", "other_overwrote_server", "server_overwrote_server"]);
 
 /** Lines inside fenced code blocks (``` or ~~~, also inside a block quote), by index: there, every byte is content. */
@@ -1425,24 +1434,6 @@ function fencedLines(lines: readonly string[]): Set<number> {
   });
   return out;
 }
-
-/**
- * The decoded form of a body line, for format equivalence only: spaces collapsed and trimmed outside code spans,
- * one list marker, table cells and separators without padding, and a heading's first letter in lower case
- * (a capitalization rule). Bytes are compared exactly elsewhere: inline code, case of any other word, Unicode
- * normalization, a hard line break.
- */
-function decodedLine(line: string): string {
-  const parts = line.split(/(`+[^`]*`+)/u);
-  let s = parts.map((part, i) => (i % 2 ? part : part.replace(/\s+/gu, " "))).join("").trim();
-  s = s.replace(/^((?:> ?)*)[*+-] (?!\[)/u, "$1- ");
-  if (/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/u.test(s)) s = s.replace(/-{3,}/gu, "---").replace(/\s+/gu, "");
-  if (s.startsWith("|")) s = s.replace(/\s*\|\s*/gu, "|");
-  return s.replace(/^(#{1,6} )(\p{Lu})(\p{Ll}*)(?=\s|$)/u, (_, h: string, c: string, rest: string) => h + c.toLowerCase() + rest);
-}
-
-/** A line whose bytes carry meaning a format change cannot alter: a hard line break (two spaces or a backslash). */
-const hardBreak = (line: string) => / {2,}$|\\$/u.test(line);
 
 /** Edit distance of two lines (beyond 400 characters, what their common prefix and suffix leave). */
 function editDistance(a: string, b: string): number {
@@ -1464,7 +1455,7 @@ function editDistance(a: string, b: string): number {
   return row[b.length];
 }
 
-/** A retouch changes a few characters (a box checked, a typo): at most 2, or a tenth of the line. */
+/** A line changed in place differs by a few characters: at most 2, or a tenth of the line. */
 const retouchOf = (a: string, b: string) => editDistance(a, b) <= Math.max(2, Math.floor(Math.max(a.length, b.length) / 10));
 
 const neighbour = (lines: readonly string[], index: number, step: -1 | 1) => {
@@ -1472,58 +1463,32 @@ const neighbour = (lines: readonly string[], index: number, step: -1 | 1) => {
   return undefined;
 };
 
-/** Paragraphs of a body (runs of non-blank lines outside code blocks), as line indexes. */
-function paragraphs(lines: readonly string[], skip: (i: number) => boolean): number[][] {
-  const out: number[][] = [];
-  let current: number[] = [];
-  lines.forEach((line, i) => {
-    if (skip(i) || !line.trim()) { if (current.length) out.push(current); current = []; return; }
-    current.push(i);
-  });
-  if (current.length) out.push(current);
-  return out;
-}
-
 /**
  * Where an exact proof from the client save journal (#302) will explain a retouch: a recognized editor save, on
- * a device that held `server` at its place, that wrote `current`. Upload times are no proof of reception, so
- * until that journal exists no retouch is explained and every changed server line notifies.
+ * a device that held `server` at its place, that wrote `current`. Upload times and device order are no proof of
+ * intent, so until that journal exists no retouch is explained and every changed server line notifies.
  */
 function retouchExplainedByClientJournal(_input: DetectionInput, _server: string, _current: string): boolean {
   return false;
 }
 
 /**
- * Noise classes, never silence, recall first. Each occurrence an alert cites is a disappearance (immediate
- * alert), unless it is a format equivalence checked in the same structure without loss of information (the same
- * paragraph rewrapped, spaces outside code, a list marker, table padding, a heading's capitalization; in the
- * frontmatter every value at its path and position and every comment still there, a set-like list deduplicated),
- * which goes to the daily digest (`format_equivalent`) and is never put back. A changed line at the same place
- * (a value, a date, a negation, a task box, a link, a case) stays an immediate alert: the repair presents the
- * choice between both versions and never puts the old line back beside the new one. Code-block lines, inline
- * code, hard line breaks and Unicode forms compare byte for byte.
+ * No downgrade without exact proof. Every occurrence an alert cites stays an immediate alert: a value, a date, a
+ * negation, a task box, a link, a case, spaces, an indentation, a list marker, a rewrapped paragraph. The only
+ * equivalences are document-wide line endings (CRLF/LF) and a byte order mark, removed before detection. When a
+ * close line stands at the same place, the repair offers the choice between both versions and never puts the old
+ * line back beside the new one; only the client journal's proof (not active) may later explain it.
  */
 function classifyNoise(original: DetectionInput, input: DetectionInput, detection: Detection): void {
   const state = finalState(original, input, detection);
   if (state.text === undefined || state.deleted) return;
-  const final = state.text;
-  const finalLines = final.split("\n");
-  const fm = frontmatterOf(final);
+  const finalLines = state.text.split("\n");
+  const fm = frontmatterOf(state.text);
   const finalFenced = fencedLines(finalLines);
-  const inBody = (i: number) => !(fm && i <= fm.end) && !finalFenced.has(i);
-  const bodyIndex = finalLines.map((_, i) => i).filter(inBody);
-  const managed = input.managedKeys ?? [];
-  const finalTokens = tokenIndex(final, managed);
-  const decodedCount = counts(bodyIndex.map(i => decodedLine(finalLines[i])).filter(Boolean));
-  const exactCount = counts(finalLines);
-  // Spaces collapse outside inline code only: a code span keeps its exact bytes.
-  const collapse = (text: string) => text.split(/(`+[^`]*`+)/u).map((part, i) => (i % 2 ? part : part.replace(/\s+/gu, " "))).join("").trim();
-  const finalParagraphs = counts(paragraphs(finalLines, i => !inBody(i)).map(p => collapse(p.map(i => finalLines[i]).join(" "))));
+  const bodyIndex = finalLines.map((_, i) => i).filter(i => !(fm && i <= fm.end) && !finalFenced.has(i));
   const writes = judgedWrites(input, true);
   const byId = new Map(writes.map(w => [w.operationId, w]));
   const serverLines = new Set(writes.flatMap(w => w.afterText!.split("\n")));
-  const usedFormat = new Map<string, number>();
-  const usedParagraph = new Map<string, number>();
   const usedCurrent = new Set<number>();
   const noRestore = new Map<string, number>();
   const choices: Array<{ server: string; current: string }> = [];
@@ -1535,37 +1500,11 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
     const afterLines = after.split("\n");
     const afterFm = frontmatterOf(after);
     const afterFenced = fencedLines(afterLines);
-    const afterTokens = tokenIndex(after, managed);
-    const afterParagraphs = paragraphs(afterLines, i => Boolean(afterFm && i <= afterFm.end) || afterFenced.has(i));
     const keep: string[] = [];
-    const format: string[] = [];
     for (const line of f.missingLines) {
-      const at = afterLines.findIndex((l, i) => l === line && !(afterFm && i > 0 && i < afterFm.end));
-      const inFm = afterFm ? afterLines.slice(1, afterFm.end).includes(line) : false;
-      if (inFm) {
-        // Every value the line wrote is still at its path (and position, in an ordered list), and its comment is
-        // still a comment; else the content changed.
-        const values = [...afterTokens.info.values()].filter(t => t.raw === line && t.shape !== "unmodeled");
-        const comment = /\s#\s?(.*)$/u.exec(line.replace(/"[^"]*"|'[^']*'/gu, ""))?.[1]?.trim();
-        const commentKept = !comment || finalLines.slice(1, fm?.end ?? 0)
-          .some(l => (/\s#\s?(.*)$/u.exec(l.replace(/"[^"]*"|'[^']*'/gu, ""))?.[1]?.trim() ?? "") === comment);
-        if (values.length && commentKept && values.every(t => (finalTokens.counts.get(t.key) ?? 0) >= 1)) format.push(line); else keep.push(line);
-        continue;
-      }
-      if (at < 0 || afterFenced.has(at) || !line.trim() || hardBreak(line)) { keep.push(line); continue; }
-      const decoded = decodedLine(line);
-      const surplus = (decodedCount.get(decoded) ?? 0) - (exactCount.get(line) ?? 0) - (usedFormat.get(decoded) ?? 0);
-      // The same paragraph rewrapped: its whole text is still one paragraph, word for word.
-      const paragraph = afterParagraphs.find(p => p.includes(at));
-      const text = paragraph && !paragraph.some(i => hardBreak(afterLines[i])) ? collapse(paragraph.map(i => afterLines[i]).join(" ")) : undefined;
-      const rewrapped = text !== undefined && !exactCount.get(line) && (finalParagraphs.get(text) ?? 0) > (usedParagraph.get(text) ?? 0);
-      if (surplus > 0 || rewrapped) {
-        if (surplus > 0) usedFormat.set(decoded, (usedFormat.get(decoded) ?? 0) + 1);
-        else usedParagraph.set(text!, (usedParagraph.get(text!) ?? 0) + 1);
-        format.push(line);
-        continue;
-      }
       keep.push(line);
+      const at = afterLines.findIndex((l, i) => l === line && !(afterFm && i <= afterFm.end));
+      if (at < 0 || afterFenced.has(at) || !line.trim()) continue;
       // A changed line at the same place: still an immediate alert; the repair offers the choice between both.
       const up = neighbour(afterLines, at, -1);
       const down = neighbour(afterLines, at, 1);
@@ -1581,10 +1520,7 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
         added.push({ ...f, missingLines: [line], revivedLines: [finalLines[candidate]], severity: "digest", reason: "retouch_explained" });
       }
     }
-    if (format.length === 0 && keep.length === f.missingLines.length) continue;
     f.missingLines = keep;
-    if (format.length) added.push({ ...f, missingLines: format, revivedLines: [], severity: "digest", reason: "format_equivalent" });
-    for (const line of format) noRestore.set(line, (noRestore.get(line) ?? 0) + 1);
   }
   detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || !CLASSIFIED.has(f.kind));
   detection.findings.push(...added);
@@ -1765,7 +1701,7 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
   }
   if (!head || head.text === null || !findings.length) return undefined;
   const isManaged = managedMatcher(input.managedKeys);
-  const noiseReasons = new Set(["format_equivalent", "retouch_explained"]);
+  const noiseReasons = new Set(["retouch_explained"]);
   if (expected === undefined || findings.some(f => f.certainty === "unknown")) {
     // Nothing to rebuild from (deleted note): present what was written.
     const most = new Map<string, number>();

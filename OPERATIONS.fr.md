@@ -636,9 +636,18 @@ après coup. Il n'applique jamais de réparation.
   durable, la publication est refusée avant de toucher la note. Ce rang
   décide de l'ordre, jamais l'horloge, et il est conservé à travers un arrêt
   et une reprise tardive (les entrées antérieures aux rangs passent d'abord,
-  sans réordonner les autres). Une intention du processus en cours est une
-  publication en vol : un contrôle n'y touche pas. Une proposition et sa
-  notification sont enregistrées dans une même transaction. L'intention passe
+  sans réordonner les autres). Une intention d'un propriétaire encore actif (ce
+  processus, ou un autre dont le bail est frais) est une publication en vol :
+  un contrôle n'y touche pas. Sa confirmation suit le reçu gouverné, dans une
+  même transaction : une publication confirmée ne reste jamais en vol. Chaque
+  publication en attente est reprise isolément : une erreur persistante sur
+  l'une (comptée dans `pendingImportErrors`) ne bloque pas la suivante. Une
+  proposition et sa notification sont enregistrées dans une même
+  transaction ; chaque notification reste consultable par proposition. Un
+  contrôle qui a vu une tête plus ancienne qu'une tête déjà enregistrée ne la
+  remplace jamais. Un dernier contrôle a lieu avant la fin d'une surveillance.
+  Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
+  occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe
   à publiée quand la publication est confirmée, et disparaît une fois inscrite
   par le réconciliateur. Après un arrêt à n'importe quel moment, le
   réconciliateur la reprend de là ; une intention jamais confirmée est reprise
@@ -837,28 +846,22 @@ après coup. Il n'applique jamais de réparation.
   l'épisode de perte : une perte suivante notifie de nouveau, même le jour
   même. L'épisode se clôt perte par perte : une occurrence rétablie puis
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
-- **Classes de bruit, le rappel d'abord.** Le constat exact est toujours
-  gardé. Sans savoir qui a modifié une ligne, le serveur ne peut pas
-  distinguer une retouche voulue d'une perte, et une heure de téléversement
-  ne prouve pas qu'un appareil a reçu la ligne du serveur. Donc :
-  - tout **changement de contenu** d'une ligne du serveur notifie tout de
-    suite : valeur, nombre, date, négation, case de tâche, lien, casse. Quand
-    une ligne proche se trouve au même endroit, la proposition présente le
-    choix entre les deux versions et ne remet jamais l'ancienne à côté de la
-    nouvelle. Une preuve exacte du journal client de sauvegardes expliquera
-    plus tard une telle retouche ; d'ici là, aucune ne l'est.
-  - une **équivalence de format** va au récapitulatif quotidien
-    (`reason: "format_equivalent"`) et n'est jamais remise, seulement quand
-    elle est vérifiée dans la même structure sans perte d'information : le
-    même paragraphe replié mot pour mot, des espaces hors code, un marqueur de
-    liste, le remplissage d'un tableau, la majuscule d'un titre ; dans le
-    frontmatter, chaque valeur à son chemin et à sa position et chaque
-    commentaire encore là, ou un doublon retiré d'une liste à sémantique
-    d'ensemble (`tags`, `aliases`, `cssclasses`). Les blocs de code, le code en
-    ligne, les sauts de ligne forcés, la casse ailleurs et les formes Unicode
-    se comparent octet pour octet. Une liste YAML est ordonnée (par position),
-    sauf ces propriétés d'ensemble. Un frontmatter à clés dupliquées est
-    signalé invérifiable (`yaml_duplicate_keys`).
+- **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
+  gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un
+  changement voulu d'une perte : une heure de téléversement, deux versions
+  consécutives d'un même appareil ou une lecture « de forme » ne prouvent
+  rien (espaces, indentation, casse et marqueurs portent souvent du sens en
+  Markdown). Tout changement d'une ligne écrite par le serveur notifie donc
+  tout de suite : valeur, date, négation, case de tâche, lien, casse,
+  espaces, indentation, marqueur de liste, paragraphe replié, ligne vide
+  retirée. Les seules équivalences sont les fins de ligne (CRLF/LF) et la
+  marque d'ordre des octets, pour tout le document. Quand une ligne proche se
+  trouve au même endroit, la proposition présente le choix entre les deux
+  versions et ne remet jamais l'ancienne à côté de la nouvelle. Une preuve
+  exacte du journal client de sauvegardes expliquera plus tard un tel
+  changement (`retouchExplainedByClientJournal`) ; d'ici là, aucun ne l'est.
+  Une liste YAML est ordonnée (par position), sauf `tags`, `aliases`,
+  `cssclasses` ; des clés dupliquées sont invérifiables (`yaml_duplicate_keys`).
 - **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
   n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
   d'octets, quand le lecteur renvoie un historique incomplet ou quand un

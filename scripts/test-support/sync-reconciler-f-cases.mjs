@@ -1,0 +1,83 @@
+// Cases F01-F37 of the independent counter-check v10 of the Sync reconciler, kept as non-regression: changes of
+// spaces, indentation, case, markers, block boundaries and YAML cardinality in server lines, through the service.
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {parse} from "yaml";
+await import("./isolated-state.mjs");
+const root=mkdtempSync(path.join(os.tmpdir(),"optimike-reconciler-f-cases-"));
+process.env.OBSIDIAN_RUNTIME_MODE="headless-filesystem";
+process.env.OBSIDIAN_VAULT=root;
+const {SyncReconcilerLedger}=await import("../../dist/services/syncReconciler/ledger.js");
+const {SyncReconciler}=await import("../../dist/services/syncReconciler/reconciler.js");
+const worker=undefined;
+const BASE="## Validation indépendante\nOuverture de la séance.\nClôture de la séance.\n";
+const T=Date.UTC(2026,11,1);
+const S="mcp-test", H="desk-h", X="desk-x", P="cas.md";
+const sha=text=>createHash("sha256").update(text).digest("hex");
+const ver=(uid,text,device=H,ms=uid*30000)=>({uid,text,device,ts:T+ms,sha256:sha(text),deleted:false});
+const write=(beforeText,afterText)=>({path:P,operationId:"op-1",beforeText,afterText,beforeSha256:sha(beforeText),afterSha256:sha(afterText),sequence:1,committedAtMs:T+30000});
+const body=(s)=>BASE.replace("Clôture",s+"\nClôture");
+const fm=s=>"---\n"+s+"\n---\n"+BASE;
+const fmData=t=>parse(t.split("---\n")[1],{uniqueKeys:false});
+const results={};
+async function run(id,label,loss,b,a,h,{hist, evidence, local=h}={}){
+  const vault=path.join(root,id);
+  mkdirSync(vault,{recursive:true});
+  writeFileSync(path.join(vault,P),local,"utf8");
+  const history=hist?.(b,a,h)??[ver(1,b),ver(2,a,S),ver(4,h)];
+  const ledger=new SyncReconcilerLedger(":memory:");
+  const svc=new SyncReconciler({vaultRoot:vault,ledger,history:{list:async p=>({complete:true,versions:p===P?history:[]}),close(){}},serverDevices:[S],now:()=>T+900000,...(worker?{runner:{run:i=>worker.run(i),close(){}}}:{})});
+  try {
+    svc.recordWrite(write(b,a));
+    const [out]=await svc.checkAll();
+    const proposal=svc.proposals()[0];
+    const compact=({reason,kind,severity,certainty,missingLines,revivedLines})=>({reason,kind,severity,certainty,missingLines,revivedLines});
+    const result={id,label,loss,findings:out.findings.map(compact),persisted:proposal?.findings.map(compact)??[],notice:!!ledger.notice(P),proposalStatus:proposal?.status??null,repair:proposal?.text??null,...(evidence?{evidence}: {})};
+    assert.deepEqual(result.findings,result.persisted, id+" persistence");
+    results[id]=result;
+
+  } finally {svc.stop();ledger.close();}
+}
+const D=(id,label,loss,x,y,options)=>run(id,label,loss,BASE,body(x),body(y),options);
+await D("F01","Saut forcé ajouté au milieu d’une phrase",true,"Paris\nFrance","Paris  \nFrance");
+await D("F02","Début de liste ordonnée 7 → 1",true,"7. Valider le lot\n8. Payer","1. Valider le lot\n2. Payer");
+await D("F03","Case de tâche retirée",true,"- [ ] Valider le lot","- Valider le lot");
+await D("F04","Titre ciblé par le protocole : Ombre → ombre",true,"## Ombre","## ombre");
+await D("F05","Alignement d’une colonne à droite puis à gauche",true,"| Prix |\n| ---: |\n| 12 € |","| Prix |\n| :--- |\n| 12 € |");
+await D("F06","Sous-liste promue au premier niveau",true,"- Groupe\n  - Responsable","- Groupe\n- Responsable");
+await run("F07","Deux occurrences alias → une",true,fm("aliases: []"),fm("aliases: [Mistral, Mistral]"),fm("aliases: [Mistral]"));
+await run("F08","Ordre CSS cascade rouge, bleu → bleu, rouge",true,fm("cssclasses: []"),fm("cssclasses: [rouge, bleu]"),fm("cssclasses: [bleu, rouge]"));
+await D("F09","Première ligne de deux paragraphes repliée dans le second",true,"Consigne séparée.\n\nLa tranche est payée.","Consigne séparée.\nLa tranche est payée.");
+await D("F10","Bloc de code indenté aplati en prose",true,"\n    code = 12\n","\ncode = 12\n");
+await D("F11","Espace insécable dans valeur de wikilien",true,"[[lot\u00a012|Dossier]]","[[lot 12|Dossier]]");
+await D("F12","Chemin d’image Obsidian avec deux espaces",true,"![[coupe  12.png]]","![[coupe 12.png]]");
+await D("F13","Code dans une cellule, espaces autour d’une barre littérale",true,"| Valeur |\n| --- |\n| `A  \\|  B` |","| Valeur |\n| --- |\n| `A\\|B` |");
+await D("F14","Code inline à doubles délimiteurs et accent grave intérieur",true,"Jeton ``A`  B`` fin.","Jeton ``A` B`` fin.");
+await D("F15","Code dans balise HTML pre",true,"\n<pre>jeton A  B</pre>\n","\n<pre>jeton A B</pre>\n");
+await D("F16","Attribut HTML de donnée token : espace double perdu",true,'<span data-token="A  B">Lot</span>','<span data-token="A B">Lot</span>');
+await D("F17","Titre ATX transformé en code indenté",true,"\n## Contrat\n","\n    ## Contrat\n");
+await D("F18","Séparation de deux listes de puces changée en une seule liste",true,"- Lot A\n+ Lot B","+ Lot A\n+ Lot B");
+await D("F19","Règle horizontale Markdown transformée en texte par espaces",true,"\n---\n","\n    ---\n");
+await run("F20","Commentaire délai changé de clé dans le YAML",true,fm("lot: 4\nautre: 5"),fm("lot: 4 # non validé\nautre: 5"),fm("lot: '4'\nautre: 5 # non validé"));
+await run("F21","Commentaire de lot déplacé vers une autre propriété, même valeur",true,fm("lot: 4\nautre: 5"),fm("lot: 4 # non validé\nautre: 5"),fm("lot: 4\nautre: 5 # non validé"));
+await run("F22","Cardinalité voulue de deux tags identiques",true,fm("tags: []"),fm("tags: [visa, visa]"),fm("tags: [visa]"));
+await D("F23","Titre précis effacé, homonyme en minuscules dans un autre bloc",true,"## Iris\n\nDossier A.\n\n## iris\n\nDossier B.","Dossier A.\n\n## iris\n\nDossier B.");
+await D("F24","Code littéral dans une clôture indentée de liste",true,"- Groupe\n\n    ~~~\n    valeur A  B\n    ~~~","- Groupe\n\n    ~~~\n    valeur A B\n    ~~~");
+await D("F25","Retrait du texte où il s'applique, ligne similaire ajoutée ailleurs",true,"## A\nVisa  requis\n\n## B\nSans objet.","## A\n\n## B\nSans objet.\nVisa requis");
+await D("F26","Attribut de référence Markdown en destination angle : espaces",true,"[annexe]: <preuve  locale.pdf>","[annexe]: <preuve locale.pdf>");
+await D("F27","Témoin : repli normal au milieu du même paragraphe",false,"La commande nécessite un accord écrit.","La commande nécessite\nun accord écrit.");
+await D("F28","Témoin : padding d’un tableau sans changement de cellules",false,"| Lot |\n| --- |\n| Midi |","| Lot |\n| --- |\n|Midi|");
+await run("F29","Ordre de clés YAML dupliquées et changement de valeur effective",true,fm("lot: 1"),fm("lot: 1\nlot: 2"),fm("lot: 2\nlot: 1"));
+await D("F30","Saut forcé retiré vers LF normal",true,"Paris  \nFrance","Paris\nFrance");
+await D("F31","Indentation exacte à 3 espaces retirée de la ligne suivante",true,"- Lot parent\n   Validé ici","- Lot parent\nValidé ici");
+await D("F32","Fin de ligne dans un span inline HTML préformaté",true,"<code>Identifiant A\tB</code>","<code>Identifiant A B</code>");
+await D("F33","Mode-liste, puce sous un bloc et autre marqueur au même niveau",true,"* Lot A\n* Lot B","* Lot A\n- Lot B");
+await D("F34","Titre de langue sensible dans une note structurée",true,"## Français\n\nÀ vérifier.","## français\n\nÀ vérifier.");
+await D("F35","Retour de ligne injecté au milieu d’un nom de classe dans un attribut HTML",true,'<div class="lot">Valeur</div>','<div class="lot">Valeur</div> ');
+await D("F36","Saut forcé ajouté au repli d'un paragraphe",true,"Les étapes sont valider puis payer.","Les étapes sont valider  \npuis payer.");
+await D("F37","Bloc de code clôturé avec tabulation avant la clôture",true,"- Lot\n\n\t~~~\n\tjeton A  B\n\t~~~","- Lot\n\n\t~~~\n\tjeton A B\n\t~~~");
+rmSync(root,{recursive:true,force:true});
+export {results};

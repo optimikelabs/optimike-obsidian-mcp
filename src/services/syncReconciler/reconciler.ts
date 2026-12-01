@@ -55,6 +55,8 @@ export type SyncReconcilerStatus = {
   checks: number;
   failedChecks: number;
   truncatedChecks: number;
+  /** Pending publications whose import failed (each retried on the next pass, the others still imported). */
+  pendingImportErrors: number;
   lastCheckAt: string | null;
   lastError: string | null;
   applyPolicy: "never_automatic";
@@ -99,6 +101,7 @@ export class SyncReconciler {
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
   private pending?: PendingPublications;
+  private pendingErrors = 0;
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -124,13 +127,20 @@ export class SyncReconciler {
   /** Import the publications the governed journal kept because their inscription here failed. */
   private importPending(): void {
     if (!this.pending) return;
-    try {
-      for (const write of this.pending.list()) {
+    let writes: LedgerWrite[];
+    try { writes = this.pending.list(); } catch (error) {
+      this.lastError = `pending_list_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
+      return;
+    }
+    for (const write of writes) {
+      try {
         this.recordWrite(write);
         this.pending.done(write.operationId);
+      } catch (error) {
+        // Left pending (retried next pass) and exposed; the next publications are still imported.
+        this.pendingErrors++;
+        this.lastError = `pending_import_failed ${write.operationId}: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
       }
-    } catch (error) {
-      this.lastError = `pending_import_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
     }
   }
 
@@ -181,6 +191,7 @@ export class SyncReconciler {
       checks: this.checks,
       failedChecks: this.failedChecks,
       truncatedChecks: this.truncatedChecks,
+      pendingImportErrors: this.pendingErrors,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
       applyPolicy: "never_automatic",
@@ -203,7 +214,12 @@ export class SyncReconciler {
       this.importPending();
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
-        if (row.untilMs < now && row.nextCheckMs > row.untilMs) { this.options.ledger.unwatch(row.path); continue; }
+        if (row.untilMs < now && row.nextCheckMs > row.untilMs) {
+          // A last check covers what changed since the previous one, before the surveillance ends.
+          if (row.lastCheckedMs === null || row.lastCheckedMs < row.untilMs) await this.check(row);
+          this.options.ledger.unwatch(row.path);
+          continue;
+        }
         const stamp = await this.localStamp(row.path);
         const changed = row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= this.minIntervalMs;
         if (row.nextCheckMs <= now || changed) await this.check(row, stamp);
@@ -324,12 +340,22 @@ export class SyncReconciler {
       }
       const head = detection.head;
       const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}) };
+      // A check that saw an older head than one already recorded is stale: it never replaces the newer state.
+      const recorded = this.options.ledger.watched().find(w => w.path === row.path);
+      if (head && recorded?.lastHeadUid != null && head.uid < recorded.lastHeadUid) {
+        return { ...outcome, error: "stale_check" };
+      }
       // A proven loss this check no longer sees was restored: its episode closes, and losing it again notifies again.
-      this.options.ledger.keepProven(row.path, detection.findings.filter(f => (f.severity ?? "alert") === "alert" && provenLoss(f)).map(provenSignature));
+      // Only a complete check that could judge the note closes an episode.
+      if (!truncated && !detection.findings.some(f => f.kind === "check_unverified")) {
+        this.options.ledger.keepProven(row.path, detection.findings.filter(f => (f.severity ?? "alert") === "alert" && provenLoss(f)).flatMap(provenSignatures));
+      }
       const open = this.options.ledger.openProposal(row.path);
       let proposal: ProposalRow | undefined;
       // Every finding gets a proposal: without a repair text, an unverified one (nothing to apply, still visible).
-      const prepared = detection.findings.length ? detection.repair ??
+      // An incomplete history gives no repair text: what it hides may change the repair.
+      const repair = detection.repair && truncated ? { ...detection.repair, status: "unverified" as const, text: "" } : detection.repair;
+      const prepared = detection.findings.length ? repair ??
         { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined;
       if (!detection.findings.length) {
         if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
@@ -355,12 +381,16 @@ export class SyncReconciler {
       if (proposal) Object.assign(outcome, { proposalId: proposal.id, proposalStatus: proposal.status });
       this.recordOperations(ledger, new Set(detection.publishedOperations), detection.findings, versions, now, proposal?.id);
       const settled = head?.uid === row.lastHeadUid;
+      // A write recorded while this check ran brought its own earlier due time: it is kept.
+      const current = this.options.ledger.watched().find(w => w.path === row.path);
+      const rescheduled = current && current.nextCheckMs < row.nextCheckMs ? current : undefined;
+      const next = now + this.schedule[settled ? step : Math.min(row.step, 1)];
       this.options.ledger.updateWatch({
-        ...row, lastCheckedMs: now, lastHeadUid: head?.uid ?? null, lastHeadSha256: head?.sha256 ?? null,
-        lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null,
+        ...row, untilMs: Math.max(row.untilMs, current?.untilMs ?? row.untilMs), lastCheckedMs: now, lastHeadUid: head?.uid ?? null,
+        lastHeadSha256: head?.sha256 ?? null, lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null,
         // A moving head is checked again soon; a quiet one backs off.
-        step: settled ? step : Math.min(row.step, 1),
-        nextCheckMs: now + this.schedule[settled ? step : Math.min(row.step, 1)],
+        step: rescheduled ? 0 : settled ? step : Math.min(row.step, 1),
+        nextCheckMs: rescheduled ? Math.min(rescheduled.nextCheckMs, next) : next,
       });
       this.checks++;
       this.lastCheckAt = now;
@@ -444,7 +474,7 @@ export class SyncReconciler {
     if (!alerts.length) return;
     // Uncertain findings of a note are grouped: one notification per note and per day. A proven loss
     // not notified yet always notifies, even if the note was notified earlier that day.
-    const proven = alerts.filter(provenLoss).map(provenSignature);
+    const proven = alerts.filter(provenLoss).flatMap(provenSignatures);
     const already = this.options.ledger.provenNotified(proposal.path);
     const fresh = proven.filter(signature => !already.has(signature));
     const last = this.options.ledger.notice(proposal.path);
@@ -482,9 +512,14 @@ const UNCERTAIN_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven
   "ledger_invariant_restored", "ledger_invariant_deleted", "ledger_invariant_ambiguous", "server_copy_differs_from_sync_head", "local_copy_missing", "local_copy_unreadable",
   "local_copy_order_differs"]);
 
-/** Identity of a proven loss for notifications: its kind, its write and its lines. */
-function provenSignature(f: Finding): string {
-  return `${f.kind}|${f.operationId ?? ""}|${[...f.missingLines].sort().join("\u001e")}`;
+/** Identities of a proven loss for notifications: one per occurrence (kind, write, line, occurrence number). */
+function provenSignatures(f: Finding): string[] {
+  const seen = new Map<string, number>();
+  return f.missingLines.map(line => {
+    const n = (seen.get(line) ?? 0) + 1;
+    seen.set(line, n);
+    return `${f.kind}|${f.operationId ?? ""}|${line}|${n}`;
+  });
 }
 
 /** A loss the bytes prove: not a check that could not judge, not an uncertain reading. */

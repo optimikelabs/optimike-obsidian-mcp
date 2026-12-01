@@ -40,6 +40,28 @@ export type OperationReconciliation = {
   proposalId?: string;
 };
 
+/**
+ * Add a column if it is missing, safely when several processes open the same database at once: the column is read
+ * again inside an immediate transaction (which serializes the migrations), and a column another process added
+ * first counts as success.
+ */
+function ensureColumn(db: DatabaseSync, table: string, column: string, sql: string): void {
+  const present = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => String(row.name) === column);
+  if (present()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!present()) {
+      try { db.exec(sql); } catch (error) {
+        if (!/duplicate column name/iu.test(String((error as Error)?.message ?? error))) throw error;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /** Private reconciler state, stored next to the governed journal (outside the vault). */
 export class SyncReconcilerLedger {
   private readonly db: DatabaseSync;
@@ -76,9 +98,11 @@ export class SyncReconcilerLedger {
     `);
     // The publication rank given by the governed journal before the note changed, and whether that publication
     // was confirmed (a crash between intent and confirmation leaves it unconfirmed).
-    const columns = new Set(this.db.prepare("PRAGMA table_info(sync_reconciler_writes)").all().map(row => String(row.name)));
-    if (!columns.has("publication_rank")) this.db.exec("ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
-    if (!columns.has("unconfirmed")) this.db.exec("ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
+    ensureColumn(this.db, "sync_reconciler_writes", "publication_rank", "ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
+    ensureColumn(this.db, "sync_reconciler_writes", "unconfirmed", "ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
+    // Every notification, by proposal (the notice table keeps only the last one of a note).
+    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
+      proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
     for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
       if (!existsSync(file)) continue;
       try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
@@ -178,6 +202,7 @@ export class SyncReconcilerLedger {
   }
 
   recordNotice(notePath: string, atMs: number, proposalId: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_notifications VALUES (?, ?, ?)`).run(proposalId, notePath, atMs);
     this.db.prepare(`INSERT INTO sync_reconciler_notices VALUES (?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET notified_at_ms = excluded.notified_at_ms, proposal_id = excluded.proposal_id`).run(notePath, atMs, proposalId);
   }
@@ -220,7 +245,8 @@ export class SyncReconcilerLedger {
   }
 
   notifiedProposals(): Set<string> {
-    return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notices`).all().map(row => String(row.proposal_id)));
+    return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notifications UNION SELECT proposal_id FROM sync_reconciler_notices`)
+      .all().map(row => String(row.proposal_id)));
   }
 
   insertProposal(row: ProposalRow): void {
