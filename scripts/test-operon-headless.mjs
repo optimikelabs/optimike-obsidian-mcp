@@ -442,8 +442,43 @@ try {
         } finally {
           await rm(ambiguousMarkdown);
         }
-        await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
         await writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8");
+        const anglePath = "Angle links.md";
+        const angleFile = path.join(vault, anglePath);
+        const qualifiedDescription = 'Read [Guide](<Weekly notes.md> "[draft [v2]](draft.md#section)")';
+        await writeFile(angleFile, [
+          "- [ ] " + qualifiedDescription + " #outside {{operonId:: link002}}",
+          "- [ ] [Guide](<a b.md> [free](draft.md#section)) {{operonId:: link003}}",
+        ].join("\n"), "utf8");
+        try {
+          const qualified = await read("get_task", { operonId: "link002", forceRefresh: true });
+          assert.deepEqual([qualified.task.description, qualified.task.tags, qualified.partial, qualified.stale],
+            [qualifiedDescription, ["outside"], false, false]);
+          const scoped = await read("query_tasks", { pathExcludes: [anglePath], forceRefresh: true });
+          assert.equal(scoped.partial, false);
+          assert.deepEqual(scoped.tasks.map(task => task.operonId).sort(),
+            ["child01", "child02", "child03", "child04", "root001"]);
+          const scopedFilter = await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath: notesPath });
+          assert.deepEqual(scopedFilter.tasks.map(task => task.operonId), ["child01"]);
+          const fileTasks = await read("list_tasks", { sources: ["file"] });
+          assert.ok(fileTasks.tasks.some(task => task.operonId === "root001"));
+          assert.equal((await read("get_configuration")).ok, true);
+          for (const [tool, args] of [
+            ["get_task", { operonId: "link003" }],
+            ["query_tasks", { pathIncludes: [anglePath] }],
+            ["query_saved_filter", { filterSetId: dueFilter.id }],
+            ["query_saved_filter", { filterSetId: dueFilter.id, scopePath: anglePath }],
+            ["get_relationships", { operonId: "child01" }],
+            ["status", {}],
+            ["validate", {}],
+          ]) {
+            const refusal = await read(tool, args, true);
+            assert.equal(refusal.error?.details?.reasonCode, "operon_filesystem_task_link_unsupported", tool);
+          }
+        } finally {
+          await rm(angleFile);
+        }
+        await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
       });
     }
   });
@@ -505,6 +540,24 @@ try {
       ["\\\\\x60\x60a  #tag\x60 b", "Read \\\\\x60\x60a \x60 b", ["tag"], {}],
       ["\\![img #tag](url)", "Read \\!![img #tag](url)", [], {}],
       ["[Reference  #label](<a  b.md#anchor>) #outside", "Read [Reference ](<a b.md>)", ["anchor", "label", "outside"], {}],
+      ['[Guide](<Weekly notes.md> "[draft [v2]](draft.md#section)") #outside',
+        'Read [Guide](<Weekly notes.md> "[draft [v2]](draft.md#section)")', ["outside"], {}],
+      [String.raw`[Guide](<Weekly notes.md> "\![draft [v2]](draft.md#section)") #outside`,
+        String.raw`Read [Guide](<Weekly notes.md> "\!![draft [v2]](draft.md#section)")`, ["outside"], {}],
+      ["[Guide](<Weekly notes.md> '[draft](draft.md#section)') #outside",
+        "Read [Guide](<Weekly notes.md> '[draft](draft.md#section)')", ["outside"], {}],
+      ["[Guide](<Weekly notes.md> ([draft](draft.md#section))) #outside",
+        "Read [Guide](<Weekly notes.md> ([draft](draft.md#section)))", ["outside"], {}],
+      ['[Guide](<Weekly notes.md> "[[Outer [[Inner]] #section]]") #outside',
+        'Read [Guide](<Weekly notes.md> "[[Outer [[Inner]] #section]]")', ["outside"], {}],
+      ['[Guide](<Weekly notes.md> "[[Page#heading|a  #alias]]") #outside',
+        'Read [Guide](<Weekly notes.md> "[[Page#heading|a  #alias]]")', ["outside"], {}],
+      [String.raw`[Guide](<Weekly notes.md> "a \"b\" \#title") #outside`,
+        String.raw`Read [Guide](<Weekly notes.md> "a \"b\" \#title")`, ["outside"], {}],
+      ['[Guide](<Weekly  notes.md> "tag {{progress:: 50}} #title") #outside',
+        'Read [Guide](<Weekly notes.md> "tag ")', ["outside", "title"], { progress: "50" }],
+      ['[Guide](<Page.md#dest> "[draft [v2]](draft.md#section)") #outside',
+        'Read [Guide](<Page.md#dest> "[draft [v2]](draft.md#section)")', ["outside"], {}],
       ["{{taskGallery:: [[a.png]]; [Label](doc.pdf)}}", "Read", [],
         { taskGallery: ["\\[\\[a.png\\]\\]", "\\[Label\\](doc.pdf)"] }],
     ];
@@ -514,6 +567,19 @@ try {
       const task = projectFilesystemTask(decoded.tasks[0], "Edge.md", { mtime: 0 }, cfg);
       assert.deepEqual([task.description, task.tags], [description, tags], syntax);
       for (const [key, value] of Object.entries(fields)) assert.deepEqual(task.fields[key], value, key);
+    }
+    for (const syntax of [
+      '[Guide [draft]](<Page.md#anchor>)',
+      '[Guide](<Page.md#dest> ([draft](draft.md#section)))',
+      '[Guide](<Weekly notes.md> "[draft [v2 [r3]]](draft.md#section)")',
+      '[Guide](<Weekly notes.md "missing > #title")',
+      '[Guide](<Weekly notes.md> free #title)',
+      '[Guide]({{progress:: 25}}<Page.md> "[draft [v2 [r3]]](draft.md#section)")',
+      '[Guide](<Weekly notes.md> [draft [v2]](draft.md#section))',
+    ]) {
+      const decoded = parseOperonMarkdown("- [ ] Read " + syntax + " #outside {{operonId:: edge002}}", "Edge.md", cfg);
+      assert.equal(decoded.unsupportedTaskSyntax, true, syntax);
+      assert.deepEqual(decoded.tasks, [], syntax);
     }
     const ambiguousGallery = parseOperonMarkdown(
       "- [ ] Read {{taskGallery:: [[photo;detail.png]]}} {{operonId:: edge002}}", "Edge.md", cfg,
@@ -570,7 +636,7 @@ try {
     assert.deepEqual(multiDocument.tasks, []);
 
     const progress = [
-      parseOperonMarkdown("- [ ] Parent {{operonId:: parent1}} {{progress:: 50}} {{directSubtaskCount:: 2}}", "Edge.md", cfg),
+      parseOperonMarkdown("- [ ] Parent {{operonId:: parent1}} {{progress:: 10}} {{progress:: 50}} {{directSubtaskCount:: 2}}", "Edge.md", cfg),
       yamlShape(["operonId: parent2", "progress: 50", "directSubtaskCount: 2"]),
     ];
     for (const decoded of progress) {
