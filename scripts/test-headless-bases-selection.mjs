@@ -19,6 +19,7 @@ process.env.OBSIDIAN_RUNTIME_MODE = "live";
 process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
 process.env.OBSIDIAN_BASE_URL = "http://127.0.0.1:1";
 const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
+const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
 
 const oracle = new URL("./native-oracle/fixtures/", import.meta.url);
 const fixture = async file => JSON.parse(await readFile(new URL(file + ".json", oracle), "utf8"));
@@ -131,7 +132,14 @@ test("native Bases captures agree with every accepted disk selection", async t =
       if (sortable) assert.ok(eligibleSort, "an unresolved sort tie was accepted: " + name);
       if (!sortable) assert.ok(entry.paths.length <= 1, "an unproven native order was accepted: " + name);
       const expectedRows = eligibleSort ? expectedOrder.slice(1, 2) : expectedOrder;
-      assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+      const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
+      assert.deepEqual(warnings, [], name);
+      assert.deepEqual(baseSnapshot, {
+        contractVersion: 1, path: entry.path,
+        sha256: createHash("sha256").update(yaml).digest("hex"),
+        bindingFingerprint: createHash("sha256").update("filesystem-selection\0" + root).digest("hex"),
+      }, name);
+      assert.deepEqual(resultCore, {
         source: "filesystem-selection", freshness: "local-disk", upstreamSync: "unknown",
         evaluate: true, total: entry.paths.length, page: eligibleSort ? 2 : 1,
         rows: expectedRows.map(row => projection(row, compiled.properties, observation)),
@@ -194,12 +202,84 @@ test("ambiguity, excluded candidates, and incomplete requests never return parti
 
   await mkdir(path.join(root, "tmp"));
   await writeFile(path.join(root, "tmp", "Excluded.md"), "Excluded from MCP, potentially visible on Desktop");
-  await assert.rejects(service.queryBase("Rows.base", { view: "Second" }), requiresDesktop);
+  assert.equal((await service.queryBase("Rows.base", { view: "Second" })).total, 1);
+  await writeFile(path.join(root, "Excluded.base"),
+    'filters: \'file.path == "tmp/Excluded.md"\'\nviews:\n  - type: table\n    name: Rows\n');
+  await assert.rejects(service.queryBase("Excluded.base", {}), error =>
+    requiresDesktop(error) && error.details.feature === "excluded_entries");
   assert.equal(await readFile(path.join(root, "Rows.base"), "utf8"), base);
   const aliasVault = await vault(t, { "Rows.base": base });
   await symlink(root, path.join(aliasVault, "Data"), process.platform === "win32" ? "junction" : "dir");
   await assert.rejects(new HeadlessBaseSelectionService(aliasVault).queryBase("Rows.base", {}), requiresDesktop);
 });
+
+test("numeric directions lead to different first rows and the root folder is empty", async t => {
+  const root = await vault(t, {
+    "Rows.base": 'filters: \'file.ext == "md"\'\nproperties:\n  file.folder: {}\nviews:\n  - type: table\n    name: Rows\n',
+    "Low.md": "\uFEFF---\nscore: 2\n---\n",
+    "Mid.md": "---\nscore: 10\n---\n",
+    "High.md": "---\nscore: 30\n---\n",
+  });
+  const service = new HeadlessBaseSelectionService(root);
+  for (const [dir, name] of [["asc", "Low"], ["desc", "High"]]) {
+    const result = await service.queryBase("Rows.base", { limit: 1, sort: [{ prop: "score", dir }] });
+    assert.deepEqual(result.rows, [{ file: { path: name + ".md", name }, props: { "file.folder": "" } }]);
+  }
+});
+
+test("native exclusions and supported selection options match the captured rows", async t => {
+  const capture = await fixture("bases-exclusions-1.15.1");
+  assert.equal(capture.obsidianVersion, "1.15.1");
+  const root = await vault(t, capture.files);
+  const service = new HeadlessBaseSelectionService(root);
+  for (const { path: base, view, request, expected } of capture.probes) {
+    const result = JSON.parse(JSON.stringify(await service.queryBase(base, { view, ...request })));
+    const { evaluate, total, page, rows } = result;
+    assert.deepEqual({ evaluate, total, page, rows }, expected, base);
+  }
+  await assert.rejects(service.queryBase("B/unused-formula.base", {
+    evaluate: true, sort: [{ prop: "note.score" }],
+  }), error => requiresDesktop(error) && error.details.feature === "formulas");
+  await assert.rejects(service.queryBase("B/column-width-view-sort.base", {}), requiresDesktop);
+  await writeFile(path.join(root, "C", "column-width-view-sort", "b.md"), "---\nscore: 2\n---\n");
+  await assert.rejects(service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] }),
+    error => requiresDesktop(error) && error.details.feature === "native_row_order");
+  for (const settings of ['{', '{"userIgnoreFilters":"a.md"}', '{"userIgnoreFilters":["/(a+)+/"]}']) {
+    await writeFile(path.join(root, ".obsidian", "app.json"), settings);
+    await assert.rejects(service.queryBase("B/ign-only.base", {}),
+      error => requiresDesktop(error) && error.details.feature === "obsidian_excluded_files");
+  }
+});
+
+for (const [feature, target, content] of [
+  ["note_changed", "A.md", "---\nscore: 3\n---\n"],
+  ["inventory_changed", "New.md", "# added"],
+  ["base_changed", "Rows.base", "# edited"],
+  ["obsidian_config_changed", ".obsidian/app.json", '{"userIgnoreFilters":["A.md"]}'],
+]) {
+  test("declines a real write during selection: " + feature, async t => {
+    const root = await vault(t, {
+      "Rows.base": 'filters: \'file.ext == "md"\'\nproperties:\n  score: {}\nviews:\n  - type: table\n    name: Rows\n',
+      "A.md": "---\nscore: 1\n---\n",
+      ".obsidian/app.json": "{}",
+    });
+    const readNote = HeadlessVaultReader.prototype.readNote;
+    let written = false;
+    t.mock.method(HeadlessVaultReader.prototype, "readNote", async function (...args) {
+      const snapshot = await readNote.apply(this, args);
+      if (!written) {
+        written = true;
+        await writeFile(path.join(root, target), content);
+      }
+      return snapshot;
+    });
+    const service = new HeadlessBaseSelectionService(root);
+    await assert.rejects(service.queryBase("Rows.base", {}), {
+      details: { reasonCode: desktopRequired, feature, retryable: true },
+    });
+    assert.equal(await readFile(path.join(root, target), "utf8"), content);
+  });
+}
 
 const call = async (client, args) => {
   const reply = await client.callTool({ name: "bases_query", arguments: args });

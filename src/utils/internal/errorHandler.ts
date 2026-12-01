@@ -759,7 +759,9 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
     return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
   if (reasonCode === "base_row_selection_requires_desktop")
-    return "This Base selection requires the Obsidian Desktop engine.";
+    return code === BaseErrorCode.CONFLICT
+      ? "The vault changed during selection. This is transient; retry the query."
+      : "This Base selection requires the Obsidian Desktop engine.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_row_disappeared")
     return "A selected Base row is no longer available. Run the query again.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_selection_unavailable")

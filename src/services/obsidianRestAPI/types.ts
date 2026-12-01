@@ -513,6 +513,8 @@ export interface BaseQueryRow {
  * Response payload emitted by the query endpoint.
  */
 export interface BaseQueryResponse {
+  warnings?: string[];
+  baseSnapshot?: { contractVersion: 1; path: string; sha256: string; bindingFingerprint: string };
   filterVersion?: number;
   total: number;
   page: number;

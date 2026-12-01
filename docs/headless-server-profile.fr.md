@@ -21,13 +21,25 @@ Le sélecteur accepte les vues de type table avec comparaisons de chemin et
 d’extension, `file.inFolder()` et groupes imbriqués `and`, `or` et `not`
 à un seul opérande. Les filtres de requête peuvent utiliser les tables de
 propriétés JSON du Bridge sur les champs de fichier et sur certaines valeurs
-YAML scalaires. Plusieurs lignes exigent un tri numérique explicite sans
-égalité restante avant la pagination. Les expressions non prises en charge,
-les formules, les tris et limites de vue, les collisions, les exclusions et les
-lectures incertaines déclenchent un refus. Utiliser Desktop pour ces requêtes.
+YAML, dont les chaînes simples, les dates rendues en chaînes et les listes
+simples. Plusieurs lignes exigent un tri numérique explicite sans égalité
+restante avant la pagination. Ce tri peut remplacer un tri de vue pris en
+charge. La largeur des colonnes ne change pas la sélection. Les formules
+déclarées et inutilisées sont admises si leur évaluation est désactivée.
+Les expressions hors périmètre, l’évaluation de formules, les limites de
+vue et les identités ambiguës exigent Desktop.
+
+Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
+`.obsidian/app.json` avant et après la requête. Il applique les préfixes de
+chemin et les expressions simples entre barres obliques. Un réglage illisible,
+une expression hors périmètre ou un dossier de configuration alternatif
+détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
+peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
-`freshness: local-disk` et `upstreamSync: unknown`. La réponse reflète une
+`freshness: local-disk`, `upstreamSync: unknown`, `warnings` et un
+`baseSnapshot` lié au coffre local. La réponse reflète une
 observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
 

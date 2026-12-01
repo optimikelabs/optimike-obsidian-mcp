@@ -19,14 +19,25 @@ existing behavior.
 The disk selector supports table views with path and extension comparisons,
 `file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
 Additional request filters can use the Bridge's JSON property tables on
-supported file values and a restricted subset of scalar YAML frontmatter.
+supported file values and a restricted subset of YAML frontmatter, including
+simple strings, dates returned as strings, and simple lists.
 Multi-row results require an explicit numeric request sort with no remaining
-ties before pagination. Unsupported expressions, formulas, stored view limits
-and sorts, ambiguous identities, excluded entries, and uncertainty during
-inventory or file reads are refused. Use Desktop for those queries.
+ties before pagination. This request sort can override a supported stored
+view sort. Table column widths do not affect selection. Unused formula
+declarations are allowed when evaluation is off. Unsupported expressions,
+formula evaluation, stored view limits and ambiguous identities require Desktop.
+
+The selector checks Obsidian's Excluded files setting in
+`.obsidian/app.json` before and after the query. It applies path prefixes and
+simple slash-delimited expressions. Unreadable settings, unsupported
+expressions and detected alternate config directories require Desktop.
+MCP path exclusions cause a refusal if a candidate can still be selected.
+A change detected during the read is transient. Retry the query after the
+vault settles.
 
 Successful responses report `source: filesystem-selection`,
-`freshness: local-disk` and `upstreamSync: unknown`. This is a checked local
+`freshness: local-disk`, `upstreamSync: unknown`, `warnings` and a
+`baseSnapshot` bound to the local vault. This is a checked local
 disk observation and upstream Sync freshness remains unknown. The setting is
 off by default and has no effect in the other runtime modes.
 

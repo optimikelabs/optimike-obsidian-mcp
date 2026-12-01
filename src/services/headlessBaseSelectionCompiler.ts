@@ -16,8 +16,8 @@ const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
-const rootKeys = new Set(["filters", "properties", "views"]);
-const viewKeys = new Set(["type", "name", "filters", "order", "sort", "limit"]);
+const rootKeys = new Set(["filters", "properties", "views", "formulas"]);
+const viewKeys = new Set(["type", "name", "filters", "order", "sort", "limit", "columnSize"]);
 const checkLiteral = (value: string) => {
   if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
@@ -96,7 +96,10 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
     return requiresDesktop("base_yaml");
   }
   if (!record(parsed) || !Array.isArray(parsed.views)) return requiresDesktop("base_view");
-  if (Object.hasOwn(parsed, "formulas")) return requiresDesktop("formulas");
+  const formulas = Object.hasOwn(parsed, "formulas") ? parsed.formulas : {};
+  if (!record(formulas) || Object.values(formulas).some(value => typeof value !== "string")) {
+    return requiresDesktop("formulas");
+  }
   if (Object.keys(parsed).some(key => !rootKeys.has(key)) || parsed.views.some(view =>
     !record(view) || Object.keys(view).some(key => !viewKeys.has(key)))) return requiresDesktop("base_structure");
   // Match Desktop's default and exact view name. Duplicate names are ambiguous.
@@ -121,13 +124,22 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
     const name = view.name as string;
     if (viewFilters.has(name)) return requiresDesktop("base_view");
     if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
-    if (Object.hasOwn(view, "sort")) return requiresDesktop("view_sort");
+    if (Object.hasOwn(view, "sort") && (!Array.isArray(view.sort) || view.sort.some(item =>
+      !record(item) || Object.keys(item).some(key => key !== "property" && key !== "direction") ||
+      typeof item.property !== "string" || item.property.startsWith("formula.") ||
+      (item.direction !== "ASC" && item.direction !== "DESC")))) return requiresDesktop("view_sort");
+    if (Object.hasOwn(view, "columnSize") && (!record(view.columnSize) ||
+      Object.values(view.columnSize).some(size => typeof size !== "number" || !Number.isFinite(size)))) {
+      return requiresDesktop("base_structure");
+    }
     viewFilters.set(name, Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow);
   }
   const viewFilter = viewFilters.get(viewName ?? views[0]!.name as string);
   if (!viewFilter) return requiresDesktop("base_view");
   const matches = (note: string) => rootFilter(note) && viewFilter(note);
   return {
+    hasFormulas: Object.keys(formulas).length > 0,
+    hasViewSort: Object.hasOwn(views.find(view => view.name === (viewName ?? views[0]!.name))!, "sort"),
     properties: Object.keys(properties),
     matches: (diskPath: string) => {
       // Exclude hidden entries and ancestors even for negated filters.
