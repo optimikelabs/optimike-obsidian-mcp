@@ -4,7 +4,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { config } from "../config/index.js";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
-import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseRowFilter.js";
+import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
 import type { BaseQueryRequest, BaseQueryResponse, BaseQueryRow } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";

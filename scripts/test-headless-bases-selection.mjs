@@ -8,11 +8,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseRowFilter.js";
+import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
+import { runReplay } from "./native-oracle/replay.mjs";
 
 process.env.OBSIDIAN_RUNTIME_MODE = "live";
 process.env.OBSIDIAN_API_KEY = "synthetic-loopback-key";
@@ -35,6 +36,21 @@ async function vault(t, files) {
   }
   return root;
 }
+
+test("the historical oracle replay remains usable with the strict compiler installed", async t => {
+  const scratch = await vault(t, {});
+  const previous = process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
+  process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = "true";
+  try {
+    const { report } = await runReplay({
+      dist: "dist", capture: "scripts/native-oracle/fixtures/obsidian-1.15.1.json", scratch,
+    });
+    assert.ok(report.unavailable.some(item => item.surface === "base-row-selector" && !item.scope));
+  } finally {
+    if (previous === undefined) delete process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED;
+    else process.env.OBSIDIAN_NATIVE_ORACLE_ENABLED = previous;
+  }
+});
 
 function projection(row, properties, observation) {
   const extension = path.posix.extname(row);
