@@ -8,7 +8,6 @@ import { operationDigest } from "./contract.js";
 import { assertVaultBinding } from "./filesystemVaultIdentity.js";
 import { publishMarkdown, reconcilePublication, recoverPublication, resolvePublication } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
-import { executeImageTransaction } from "./vaultImageTransaction.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 
 const validDigest = /^[a-f0-9]{64}$/u;
@@ -138,7 +137,7 @@ async function resolvePending(
 export async function executeFilesystemWrite(
   context: FilesystemWriteWorkerContext, command: FilesystemWriteCommand, control: Control,
 ): Promise<FilesystemWriteResult> {
-  if (!["replace", "recover", "startup-recover", "publish", "reconcile-publication", "recover-publication", "image-transaction"].includes(command.kind)
+  if (!["replace", "recover", "startup-recover", "publish", "reconcile-publication", "recover-publication"].includes(command.kind)
     || !validDigest.test(command.operationId)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
   }
@@ -151,12 +150,6 @@ export async function executeFilesystemWrite(
   if (control.cancelled()) throw overdue();
   if (command.kind === "startup-recover") {
     return pending ? resolvePending(context, journal, pending, control) : { operationId: command.operationId, phase: "idle" };
-  }
-  if (command.kind === "image-transaction") {
-    // A reserved Markdown publication is settled first, as before any write.
-    if (pending) await resolvePending(context, journal, pending, control);
-    control.prepared();
-    return executeImageTransaction(context, command);
   }
   if (command.kind === "reconcile-publication") {
     return reconcilePublication(context, journal, command.operationId, command.abandonUnstarted, control, command.hold === true);

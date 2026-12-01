@@ -334,7 +334,7 @@ jobs:
       - run: node scripts/test-headless-markdown-publish.mjs --trials=1
 
   headless-markdown-recovery:
-    # Real process stops for recovery, revert and multi-image transactions:
+    # Real process stops for recovery and revert:
     # kept out of the 20-minute runtime job, like the publication suite.
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -356,7 +356,6 @@ jobs:
       - run: npm ci --silent
       - run: npm run build
       - run: node scripts/test-headless-markdown-recovery.mjs
-      - run: node scripts/test-vault-image-transaction.mjs
 
   http-headless-multiclient:
     needs: changes

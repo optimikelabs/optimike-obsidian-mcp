@@ -5,7 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
-import type { ImageTransactionCommand } from "./vaultImageTransaction.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
@@ -69,8 +68,7 @@ export type FilesystemWriteCommand =
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement }
   | { kind: "publish"; operationId: string } & MarkdownPublication
   | { kind: "reconcile-publication"; operationId: string; abandonUnstarted: boolean; hold?: boolean }
-  | { kind: "recover-publication"; operationId: string; resume?: MarkdownPublication; refusal?: string }
-  | ImageTransactionCommand;
+  | { kind: "recover-publication"; operationId: string; resume?: MarkdownPublication; refusal?: string };
 export type FilesystemWriteResult = {
   operationId: string; phase: "committed" | "abandoned" | "conflict" | "rejected" | "idle"; reason?: string;
   publication?: "published" | "unconfirmed" | "not_published";

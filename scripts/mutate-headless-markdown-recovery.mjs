@@ -14,9 +14,7 @@ const planner = dist("headlessMarkdownPlanner");
 const journal = dist("headlessOperationJournal");
 const policy = dist("headlessMarkdownPlanPolicy");
 const revert = dist("headlessMarkdownRevert");
-const transaction = dist("vaultImageTransaction");
 const recovery = "scripts/test-headless-markdown-recovery.mjs";
-const images = "scripts/test-vault-image-transaction.mjs";
 const exchangeOnly = process.platform === "win32";
 // [name, file(s), search(es), replacement(s), test, sections, needs an atomic exchange]
 const cases = [
@@ -53,10 +51,6 @@ const cases = [
     "return publicationFamilies().length > 0;", recovery, "inert"],
   ["dispatch-tracked-without-opt-in", planner, "...(headlessMarkdownRecoveryEnabled() ? { recovery: true } : {}),", "recovery: true,", recovery, "inert"],
   ["revert-image-without-opt-in", planner, "...(config.headlessMarkdownRevert && source &&", "...(source &&", recovery, "inert", true],
-  ["transaction-cas-skipped", transaction, "if (row.edits.some((edit, index) => !matches(states[index], edit.before))) {", "if (false) {", images, ""],
-  ["transaction-inverse-wrong", transaction, "before: bytesOf(edit.after), after: bytesOf(edit.before)", "before: bytesOf(edit.before), after: bytesOf(edit.after)", images, ""],
-  ["transaction-redispatch-without-cas", transaction, "if (originalMatches(current) && (edit.after ? preparedMatches(staged) : !staged)) {",
-    "if ((edit.after ? preparedMatches(staged) : !staged)) {", images, ""],
 ];
 const only = process.argv.slice(2);
 const results = [];
