@@ -6,10 +6,12 @@ import {
 import { fallback, type SemanticInput, type SemanticReply } from "./headlessHybridSearch.js";
 import { validQueryVector } from "./semanticSearchHealth.js";
 
-export type SemanticJob = { query: string; scope: string; port: MessagePort };
+export type SemanticJob = { query: string; scope: string; port: MessagePort; rejected?: string };
+export type SemanticFailure = { reason: string; cacheKey?: string; retry?: true };
+export type SemanticWorkerMessage = "encoding" | { failure?: SemanticFailure };
 type Index = Awaited<ReturnType<typeof readExternalSemanticGeneration>>;
 let loaded: { generation: SemanticGenerationObservation; index: Index; norms: Float64Array } | undefined;
-let rejected: { generation: SemanticGenerationObservation; retryAfter: number } | undefined;
+let observed: SemanticGenerationObservation | undefined;
 
 const MAX_VECTOR_BYTES = 160 * 1024 * 1024;
 const MAX_METADATA_BYTES = 48n * 1024n * 1024n;
@@ -27,21 +29,20 @@ function cosine(query: readonly number[], queryNorm: number, vector: ArrayLike<n
   return norm ? dot / (queryNorm * norm) : 0;
 }
 
-async function prepare(query: string, scope: string, port: MessagePort): Promise<SemanticReply> {
+async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<SemanticInput | SemanticFailure> {
   const env = process.env;
   if ((env.ENABLE_QUERY_EMBEDDING ?? "true").toLowerCase() !== "true")
-    return fallback("unavailable", "Semantic query embedding is disabled.");
+    return { reason: "Semantic query embedding is disabled.", retry: true };
   let generation;
-  const invalid = () => fallback("unavailable", "The external semantic generation failed validation.");
   try {
-    generation = await resolveExternalSemanticGeneration(loaded?.generation ?? rejected?.generation);
+    generation = await resolveExternalSemanticGeneration(observed);
     if (!generation) {
       loaded = undefined;
-      rejected = undefined;
-      return fallback("unavailable", "No external semantic index is configured.");
+      observed = undefined;
+      return { reason: "No external semantic index is configured." };
     }
-    if (rejected?.generation.cacheKey === generation.cacheKey && Date.now() < rejected.retryAfter) return invalid();
-    rejected = undefined;
+    const { id, directory, cacheKey, manifest, manifestDigest, manifestVersion } = generation;
+    observed = { id, directory, cacheKey, manifest, manifestDigest, manifestVersion };
     if (loaded?.generation.cacheKey !== generation.cacheKey) {
       loaded = undefined;
       const { model, vectors } = generation.manifest;
@@ -49,21 +50,21 @@ async function prepare(query: string, scope: string, port: MessagePort): Promise
       if (rowCount > MAX_VECTOR_ROWS || model.dimensions > 4096 ||
           rowCount * model.dimensions * 4 > MAX_VECTOR_BYTES ||
           generation.metadataBytes > MAX_METADATA_BYTES)
-        return fallback("unavailable", "The external semantic generation exceeds the hybrid search memory budget.");
+        return { reason: "The external semantic generation exceeds the hybrid search memory budget.", cacheKey };
+      if (rejected === cacheKey) {
+        return { reason: "The external semantic generation failed validation.", cacheKey };
+      }
       port.postMessage("loading");
       const index = await readExternalSemanticGeneration(generation);
-      const { id, directory, cacheKey, manifest, manifestDigest, manifestVersion } = generation;
-      loaded = { generation: { id, directory, cacheKey, manifest, manifestDigest, manifestVersion },
+      loaded = { generation: observed,
         index, norms: Float64Array.from(index.notes, item => norm(item.vec)) };
     }
   } catch {
     loaded = undefined;
-    // Give a lightweight, scoped retry time to observe the definitive
-    // refusal. Transient I/O errors can be checked again after one second.
-    rejected = generation && { generation, retryAfter: Date.now() + 1_000 };
-    return invalid();
+    return { reason: "The external semantic generation failed validation.", cacheKey: generation?.cacheKey };
   }
   const { model } = generation.manifest;
+  parentPort!.postMessage("encoding" satisfies SemanticWorkerMessage);
   port.postMessage("encoding");
   try {
     const selection = await getQueryEmbedder({
@@ -74,7 +75,7 @@ async function prepare(query: string, scope: string, port: MessagePort): Promise
     });
     const vector = await selection.embed(query);
     if (!validQueryVector(vector, model.dimensions))
-      return fallback("unavailable", "The query embedding is incompatible with the external generation.");
+      return { reason: "The query embedding is incompatible with the external generation.", retry: true };
     const { index, norms } = loaded;
     const { blocks, sourceProofs } = index;
     const queryNorm = norm(vector);
@@ -99,15 +100,20 @@ async function prepare(query: string, scope: string, port: MessagePort): Promise
     }
     return { generation: loaded.generation, notes, sections };
   } catch {
-    return fallback("unavailable", "The configured semantic query encoder failed.");
+    return { reason: "The configured semantic query encoder failed.", retry: true };
   }
 }
 
-parentPort!.on("message", async ({ query, scope, port }: SemanticJob) => {
+parentPort!.on("message", async (job: SemanticJob) => {
+  const { port } = job;
   try {
-    port.postMessage(await prepare(query, scope, port));
+    const outcome = await prepare(job);
+    const failure = "reason" in outcome ? outcome : undefined;
+    // The lexical request may already have closed its port. The supervisor
+    // needs the outcome even after the caller received its lexical fallback.
+    parentPort!.postMessage({ failure } satisfies SemanticWorkerMessage);
+    port.postMessage(("reason" in outcome ? fallback("unavailable", outcome.reason) : outcome) satisfies SemanticReply);
   } finally {
     port.close();
-    parentPort!.postMessage("settled");
   }
 });

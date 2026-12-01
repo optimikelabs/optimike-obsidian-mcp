@@ -8,7 +8,8 @@ import { directVaultFreshness } from "./headlessVaultReader.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 import { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
 import { headlessSearchError, MAX_QUERY_CHARS, queryPlan, SearchStop, searchStopError } from "./headlessSearchQuery.js";
-import type { SemanticJob } from "./headlessHybridSearchWorker.js";
+import type { Fallback } from "./headlessHybridSearch.js";
+import type { SemanticFailure, SemanticJob, SemanticWorkerMessage } from "./headlessHybridSearchWorker.js";
 import type { SearchJob, SearchReply } from "./headlessVaultSearchWorker.js";
 
 export { headlessSearchError };
@@ -22,49 +23,104 @@ const slots: Array<{ worker?: Worker; busy: boolean; idle?: NodeJS.Timeout }> =
 // One independently retained generation for both lexical slots. A busy
 // semantic worker never queues extra work behind an in-flight load or encoder.
 const SEMANTIC_IDLE_MS = 60_000;
-let semanticWorker: Worker | undefined;
-let semanticBusy = false;
-let semanticIdle: NodeJS.Timeout | undefined;
+const SEMANTIC_PREPARE_MS = 30_000;
+const SEMANTIC_ENCODE_MS = 10_000;
+const SEMANTIC_RETRY_MS = 30_000;
+type SemanticSlot = {
+  worker: Worker;
+  idle?: NodeJS.Timeout;
+  deadline?: NodeJS.Timeout;
+  stopping?: boolean;
+};
+let semanticSlot: SemanticSlot | undefined;
+let semanticFailure: SemanticFailure | undefined;
+let semanticRetryAt = 0;
+let rejectedGenerationKey: string | undefined;
 
-function startSemanticSearch(query: string, scope: string): MessagePort | null | undefined {
-  let worker = semanticWorker;
-  if (!worker) {
-    try {
-      worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
-        resourceLimits: { maxOldGenerationSizeMb: 256 },
-      });
-    } catch {
-      return null;
+function rememberSemanticFailure(failure?: SemanticFailure) {
+  semanticFailure = failure;
+  if (failure?.cacheKey) rejectedGenerationKey = failure.cacheKey;
+  semanticRetryAt = failure?.retry ? performance.now() + SEMANTIC_RETRY_MS : 0;
+}
+
+function stopSemanticWorker(slot: SemanticSlot) {
+  clearTimeout(slot.idle);
+  clearTimeout(slot.deadline);
+  slot.stopping = true;
+  void slot.worker.terminate().catch(() => {});
+}
+
+function setSemanticDeadline(slot: SemanticSlot, ms: number, reason: string) {
+  clearTimeout(slot.deadline);
+  slot.deadline = setTimeout(function expireSemanticJob() {
+    rememberSemanticFailure({ reason, retry: true });
+    stopSemanticWorker(slot);
+  }, ms).unref();
+}
+
+function createSemanticSlot(): SemanticSlot {
+  const worker = new Worker(new URL("./headlessHybridSearchWorker.js", import.meta.url), {
+    resourceLimits: { maxOldGenerationSizeMb: 256 },
+  });
+  const slot: SemanticSlot = { worker };
+  worker.on("message", (message: SemanticWorkerMessage) => {
+    if (slot.stopping) return;
+    if (message === "encoding") {
+      setSemanticDeadline(slot, SEMANTIC_ENCODE_MS, "The configured semantic query encoder timed out.");
+      return;
     }
-    const created = worker;
-    created.on("message", () => { if (semanticWorker === created) semanticBusy = false; });
-    created.on("error", () => {});
-    created.once("exit", () => {
-      if (semanticWorker !== created) return;
-      semanticWorker = undefined;
-      semanticBusy = false;
-    });
-    created.unref();
-    semanticWorker = created;
-  }
-  clearTimeout(semanticIdle);
-  const active = worker;
-  semanticIdle = setTimeout(() => {
-    if (semanticWorker !== active) return;
-    semanticBusy = true;
-    active.terminate().catch(() => {});
-  }, SEMANTIC_IDLE_MS).unref();
-  if (semanticBusy) return undefined;
-  const { port1, port2 } = new MessageChannel();
-  const work: SemanticJob = { query, scope, port: port2 };
+    clearTimeout(slot.deadline);
+    slot.deadline = undefined;
+    rememberSemanticFailure(message.failure);
+  });
+  worker.on("error", (error: Error & { code?: string }) => {
+    if (slot.stopping) return;
+    const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY"
+      ? "The semantic search worker exceeded its memory limit."
+      : "The semantic search worker failed.";
+    rememberSemanticFailure({ reason, retry: true });
+    stopSemanticWorker(slot);
+  });
+  worker.once("exit", () => {
+    clearTimeout(slot.idle);
+    clearTimeout(slot.deadline);
+    if (!slot.stopping) {
+      rememberSemanticFailure({ reason: "The semantic search worker stopped.", retry: true });
+    }
+    semanticSlot = undefined;
+  });
+  worker.unref();
+  return slot;
+}
+
+function startSemanticSearch(query: string, scope: string): { semanticPort?: MessagePort; semanticFallback?: Fallback } {
+  const unavailable = () => semanticFailure && {
+    semanticFallback: { mode: "lexical", semanticStatus: "unavailable", reason: semanticFailure.reason } as const,
+  };
+  if (performance.now() < semanticRetryAt || semanticSlot?.stopping) return unavailable() ?? {};
   try {
-    worker.postMessage(work, [port2]);
-    semanticBusy = true;
-    return port1;
+    semanticSlot ??= createSemanticSlot();
+  } catch {
+    rememberSemanticFailure({ reason: "The semantic search worker could not start.", retry: true });
+    return unavailable()!;
+  }
+  const slot = semanticSlot;
+  clearTimeout(slot.idle);
+  slot.idle = setTimeout(() => stopSemanticWorker(slot), SEMANTIC_IDLE_MS).unref();
+  if (slot.deadline) return unavailable() ?? {};
+
+  const { port1, port2 } = new MessageChannel();
+  const work: SemanticJob = { query, scope, port: port2, rejected: rejectedGenerationKey };
+  try {
+    slot.worker.postMessage(work, [port2]);
+    setSemanticDeadline(slot, SEMANTIC_PREPARE_MS, "The semantic search worker timed out preparing the index.");
+    return { semanticPort: port1, ...unavailable() };
   } catch {
     port1.close();
     port2.close();
-    return null;
+    rememberSemanticFailure({ reason: "The semantic search worker could not accept the query.", retry: true });
+    stopSemanticWorker(slot);
+    return unavailable()!;
   }
 }
 
@@ -107,10 +163,9 @@ export async function searchHeadless(
     }
     worker.ref();
     const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
-    const semanticPort = hybrid ? startSemanticSearch(params.query, normalizeVaultPathIdentity(scope)) : undefined;
     const job: SearchJob = {
       vault, scope, params, dates, plan, scanStartedAt: Date.now(),
-      ...(hybrid && { hybrid: true, semanticPort }),
+      ...(hybrid && { hybrid: true, ...startSemanticSearch(params.query, normalizeVaultPathIdentity(scope)) }),
       excludePatterns: config.obsidianVaultExcludePatterns,
       stop: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     };

@@ -32,7 +32,8 @@ type HybridAttempt = { module: HybridModule; preparation: ReturnType<HybridModul
 
 export type SearchJob = {
   hybrid?: boolean;
-  semanticPort?: MessagePort | null;
+  semanticPort?: MessagePort;
+  semanticFallback?: import("./headlessHybridSearch.js").Fallback;
   vault: string;
   scope: string;
   params: ObsidianGlobalSearchInput;
@@ -444,7 +445,7 @@ parentPort!.on("message", async (job: SearchJob) => {
   try {
     if (job.hybrid) {
       const module = await import("./headlessHybridSearch.js");
-      hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort) };
+      hybrid = { module, preparation: module.beginHybridSearch(job.semanticPort, job.semanticFallback) };
     }
     reply = await search(job, hybrid);
   } catch (error) {

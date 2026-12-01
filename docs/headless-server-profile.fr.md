@@ -321,7 +321,10 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 
 Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
 vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
-résultats. Un résultat purement sémantique compte zéro
+résultats. En mode hybride, `totalFilesFound` compte les résultats fusionnés et
+`hybridSearch.lexicalTotal` compte toutes les notes qui correspondent en lexical
+dans la portée. `hybridSearch.lexicalTruncated` indique qu’au moins une de ces
+notes manque dans les résultats fusionnés. Un résultat purement sémantique compte zéro
 occurrence lexicale. `hybridSearch` indique la génération utilisée ou le
 motif du repli lexical. Un index ou un encodeur en chargement indique `slow`.
 Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
@@ -329,11 +332,16 @@ du cache selon `headlessRead`. Si la génération change pendant la requête,
 ses résultats sémantiques sont écartés. Un worker séparé conserve une génération
 validée jusqu’à 60 secondes d’inactivité hybride. Le chargement de l’index
 s’exécute en parallèle du balayage lexical. Si l’index charge encore à la fin
-du balayage, la recherche renvoie les résultats lexicaux avec `slow`. La vérification
+du balayage, la recherche renvoie les résultats lexicaux avec `slow` ou le dernier
+motif d’échec connu. La vérification
 de disponibilité et l’encodeur disposent d’un délai supplémentaire de 150 ms. Le chargement accepte au
 plus 160 Mio de vecteurs, 48 Mio de métadonnées et 60 000 lignes de vecteurs
-(jusqu’à 4 096 dimensions). Un index trop volumineux ou un encodeur en échec
-donne `unavailable`.
+(jusqu’à 4 096 dimensions). Une génération invalide reste refusée jusqu’à ce que
+son identité change. Un worker ou un encodeur en panne indique `unavailable`
+avec le motif, puis attend 30 secondes avant qu’une nouvelle requête hybride
+puisse réessayer. Le worker dispose de 30 secondes pour préparer l’index et de
+10 secondes pour l’encodage et le calcul des scores. Il est arrêté en cas de
+dépassement, même si les requêtes continuent.
 
 `hybridSearch.freshness` indique `sha256` quand l’empreinte des octets publiée
 par le producteur correspond au texte observé. Les anciennes générations et les

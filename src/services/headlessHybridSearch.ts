@@ -8,7 +8,7 @@ type Document = { path: string; content: string };
 type Hit<T> = { document: T; matchCount: number; score: number | undefined };
 export type HybridSearchProvenance =
   | { mode: "hybrid"; semanticStatus: "ready" | "partial"; generationId: string; staleNotes: number;
-      freshness: "sha256" | "approximate"; reason?: string }
+      freshness: "sha256" | "approximate"; reason?: string; lexicalTotal: number; lexicalTruncated: boolean }
   | { mode: "lexical"; semanticStatus: "slow" | "unavailable" | "stale" | "empty"; reason: string };
 
 export type Fallback = Extract<HybridSearchProvenance, { mode: "lexical" }>;
@@ -27,10 +27,10 @@ const TOP_K = 100;
 const CANDIDATE_DEPTH = Math.min(100, Math.max(60, 3 * TOP_K));
 const observedHashes = new WeakMap<Document, string>();
 
-export function beginHybridSearch(port?: MessagePort | null) {
-  const slow = () => fallback("slow", "The semantic index or query embedding is still loading.");
+export function beginHybridSearch(port?: MessagePort, previousFailure?: Fallback) {
+  const waiting = () => previousFailure ?? fallback("slow", "The semantic index or query embedding is still loading.");
   if (!port) return {
-    finish: async () => port === null ? fallback("unavailable", "The semantic search worker could not start.") : slow(),
+    finish: async () => waiting(),
     close: () => {},
   };
   let phase: "preparing" | "loading" | "encoding" = "preparing";
@@ -42,7 +42,7 @@ export function beginHybridSearch(port?: MessagePort | null) {
     port.on("message", (message: SemanticReply | "loading" | "encoding") => {
       if (message === "loading" || message === "encoding") {
         phase = message;
-        if (phase === "loading") signalLoading(slow());
+        if (phase === "loading") signalLoading(waiting());
       } else settle(message);
     });
     port.once("close", () => settle(fallback("unavailable", "The semantic search worker stopped.")));
@@ -51,11 +51,11 @@ export function beginHybridSearch(port?: MessagePort | null) {
     finish: async () => {
       if (result) return result;
       // Waiting for an index load would penalize every cold lexical fallback.
-      if (phase === "loading") return slow();
+      if (phase === "loading") return waiting();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
-          task, ...(phase === "preparing" ? [loading] : []), new Promise<Fallback>(resolve => { timer = setTimeout(() => resolve(slow()), SEMANTIC_GRACE_MS); }),
+          task, ...(phase === "preparing" ? [loading] : []), new Promise<Fallback>(resolve => { timer = setTimeout(() => resolve(waiting()), SEMANTIC_GRACE_MS); }),
         ]);
       } finally {
         clearTimeout(timer);
@@ -143,10 +143,12 @@ export function fuseHybrid<T extends Document>(
     : noteScores.size < documents.length ? "The generation does not cover all notes in this search."
     : !sectionScores.size ? "The generation has no verified sections in this search."
     : undefined;
+  const returned = new Set(hits.map(hit => hit.document.path));
   return {
     hits,
     provenance: { mode: "hybrid", semanticStatus: reason ? "partial" : "ready",
       generationId: generation.id, staleNotes, freshness: approximate ? "approximate" : "sha256",
+      lexicalTotal: lexical.length, lexicalTruncated: lexical.some(({ document }) => !returned.has(document.path)),
       ...(reason && { reason }) },
   };
 }

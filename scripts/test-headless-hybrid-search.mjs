@@ -47,7 +47,7 @@ function row(score, scale = 1) {
   return buffer;
 }
 
-async function generation(root, vaultBinding, id, indexed, { legacy = false, importSection = false } = {}) {
+async function generation(root, vaultBinding, id, indexed, { legacy = false, importSection = false, importNote = false } = {}) {
   const directory = path.join(root, "generations", id);
   for (const folder of ["smart_sources", "smart_blocks", "embedding_models"]) {
     await mkdir(path.join(directory, folder), { recursive: true });
@@ -57,7 +57,8 @@ async function generation(root, vaultBinding, id, indexed, { legacy = false, imp
   const sectionRows = [];
   const records = indexed.map(doc => {
     const lines = doc.content.split("\n");
-    const note = { row: noteRows.length, readHash: smartTextHash(doc.content) };
+    const note = { row: noteRows.length, readHash: smartTextHash(doc.content),
+      ...(importNote && { provenance: "sc-hash32" }) };
     noteRows.push(row(doc.noteScore, doc.scale));
     const blocks = {};
     for (const [i, score] of doc.sectionScores.entries()) {
@@ -148,7 +149,23 @@ test("a responsive encoder can complete within the semantic grace period", async
   }
 });
 
-test("headless hybrid ranking, generation validation and lexical fallback", { timeout: 90_000 }, async () => {
+test("a semantic observation cannot load a rewritten manifest", async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-manifest-")));
+  try {
+    const { readExternalSemanticGeneration } = await import("../dist/services/externalSemanticGeneration.js");
+    const directory = await generation(root, sha256("synthetic-vault"), "g1", changed);
+    const file = path.join(directory, "generation.json");
+    const original = await readFile(file, "utf8");
+    const observation = { directory, manifest: JSON.parse(original), manifestDigest: sha256(original),
+      sourceFiles: ["smart_sources/smart_sources.ajson"] };
+    await writeFile(file, original + "\n");
+    await assert.rejects(readExternalSemanticGeneration(observation), /manifest changed/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless hybrid ranking, generation validation and lexical fallback", { timeout: 90_000 }, async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-fusion-")));
   const vault = path.join(root, "vault");
   const pointer = path.join(root, "CURRENT");
@@ -167,6 +184,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const action = beforeReply;
     beforeReply = undefined;
     await action?.();
+    if (mode === "hang") return;
     if (mode === "fail") res.statusCode = 500;
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ embeddings: [mode === "incompatible" ? [1] : [1, 0]] }));
@@ -177,6 +195,23 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   let semanticStarts = 0;
   let lexicalStarts = 0;
   let semanticPosts = 0;
+  let semanticMode;
+  let active;
+  let outcome;
+  let expireJob;
+  let expireIdle;
+  let clockOffset = 0;
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => now() + clockOffset);
+  const nativeTimeout = setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (callback.name === "expireSemanticJob") expireJob = { callback, ms };
+    if (ms === 60_000) expireIdle = callback;
+    return nativeTimeout(callback, ms, ...args);
+  });
+  const advanceRetry = () => { clockOffset += 30_001; };
+  const crash = new Int32Array(new SharedArrayBuffer(4));
+  const loads = new Int32Array(new SharedArrayBuffer(8));
   const hold = new Int32Array(new SharedArrayBuffer(4));
   workerThreads.Worker = class extends NativeWorker {
     constructor(url, options) {
@@ -186,17 +221,42 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
         return;
       }
       semanticStarts++;
-      // A synchronous stall in the semantic worker models a cold vector load.
+      if (semanticMode === "start-failure") throw new Error("Injected worker startup failure");
+      // The gates can delay a real vector read or model a stopped worker.
       super([
-        "const { workerData } = require('node:worker_threads');",
-        "Atomics.wait(workerData.hold, 0, 0, 15_000);",
-        "import(workerData.url);",
-      ].join("\n"), { ...options, eval: true, workerData: { hold, url: url.href } });
+        "const { MessagePort, parentPort, workerData } = require('node:worker_threads');",
+        "const { hold, loads, crash, mode, url } = workerData;",
+        "if (mode === 'crash' || mode === 'port-close' || mode === 'stall') {",
+        "  parentPort.on('message', ({ port }) => {",
+        "    if (mode === 'port-close') { port.close(); return; }",
+        "    port.postMessage('loading');",
+        "    Atomics.wait(crash, 0, 0, 60_000);",
+        "    process.exit(3);",
+        "  });",
+        "} else {",
+        "  Atomics.wait(hold, 0, 0, 15_000);",
+        "  const post = MessagePort.prototype.postMessage;",
+        "  MessagePort.prototype.postMessage = function(message, ...args) {",
+        "    const sent = post.call(this, message, ...args);",
+        "    if (message === 'loading') {",
+        "      Atomics.add(loads, 0, 1);",
+        "      Atomics.wait(loads, 1, 1, 25_000);",
+        "    }",
+        "    return sent;",
+        "  };",
+        "  import(url);",
+        "}",
+      ].join("\n"), { ...options, eval: true,
+        workerData: { hold, loads, crash, mode: semanticMode, url: url.href } });
+      active = this;
       this.semantic = true;
     }
 
     postMessage(...args) {
-      if (this.semantic) semanticPosts++;
+      if (this.semantic) {
+        semanticPosts++;
+        if (!semanticMode) outcome = once(this, "message");
+      }
       return super.postMessage(...args);
     }
   };
@@ -209,7 +269,13 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       sectionScores: doc.sectionScores.map(score => -score) }));
     await generation(root, binding, "second", [...traps, ...reversed, ...changed]);
     await generation(root, binding, "legacy", indexed, { legacy: true });
-    await generation(root, binding, "imported", changed, { importSection: true });
+    await generation(root, binding, "imported-section", changed, { importSection: true });
+    await generation(root, binding, "imported-note", changed, { importNote: true });
+    const missing = await generation(root, binding, "missing-proof", changed);
+    const missingFile = path.join(missing, "generation.json");
+    const missingManifest = JSON.parse(await readFile(missingFile, "utf8"));
+    delete missingManifest.sources[changed[0].path];
+    await writeFile(missingFile, JSON.stringify(missingManifest));
     await generation(root, binding, "notes-only", changed.map(doc => ({ ...doc, sectionScores: [] })));
     const oversized = await generation(root, binding, "oversized", changed);
     const manifestFile = path.join(oversized, "generation.json");
@@ -231,13 +297,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
       query: noMatch, mode: "ranked", responseMode: "compact", page: 1, pageSize: 100,
       maxMatchesPerFile: 3, contextLength: 100, freshRead: true, ...extra,
     }, dates);
-    const settled = async (extra = {}) => {
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const outcome = await run(extra);
-        if (outcome.hybridSearch.semanticStatus !== "slow") return outcome;
+    const settled = async (extra = {}, accept = outcome => outcome.semanticStatus !== "slow") => {
+      let outcome;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        outcome = await run(extra);
+        if (accept(outcome.hybridSearch)) return outcome;
         await delay(50);
       }
-      assert.fail("Semantic preparation never settled");
+      assert.fail("Semantic preparation did not reach the expected outcome: " + JSON.stringify(outcome?.hybridSearch));
     };
     const lexical = async args => {
       process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH = "false";
@@ -265,6 +332,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const ranked = await settled({ query: "common phrase" });
     assert.equal(ranked.hybridSearch.semanticStatus, "ready");
     assert.equal(ranked.hybridSearch.freshness, "sha256");
+    assert.equal(ranked.hybridSearch.lexicalTotal, 130);
+    assert.equal(ranked.hybridSearch.lexicalTruncated, true);
     assert.deepEqual(order(ranked), referenceOrder(order(lexicalOnly), [...docs, ...changed]));
     const moreLexical = await lexical({ query: "common phrase", page: 2 });
     assert.equal(moreLexical.results.length, 30);
@@ -272,6 +341,8 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const none = await settled();
     assert.equal(none.totalFilesFound, 100);
     assert.equal(none.totalMatchesFound, 0);
+    assert.equal(none.hybridSearch.lexicalTotal, 0);
+    assert.equal(none.hybridSearch.lexicalTruncated, false);
     assert.deepEqual(order(none), referenceOrder([], [...docs, ...changed]));
     assert.equal((await lexical()).totalFilesFound, 0);
     const page1 = await settled({ pageSize: 50 });
@@ -305,6 +376,10 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     const reloaded = await settled({ searchInPath: "Notes" });
     assert.equal(reloaded.hybridSearch.generationId, "second");
     assert.deepEqual(order(reloaded), referenceOrder([], reversed));
+    beforeReply = () => writeFile(pointer, "not a valid pointer");
+    const unreadable = await settled({ query: "common phrase", searchInPath: "Notes" });
+    assert.equal(unreadable.hybridSearch.semanticStatus, "stale");
+    assert.deepEqual(unreadable.results, lexicalOrder.results);
 
     await activate("first");
     for (const doc of changed) {
@@ -324,11 +399,14 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(approximate.hybridSearch.freshness, "approximate");
     assert.match(approximate.hybridSearch.reason, /32-bit/);
     assert.equal(approximate.totalFilesFound, 2);
-    await activate("imported");
     for (const doc of changed) await put(doc);
-    const imported = await settled(decisionScope);
-    assert.equal(imported.hybridSearch.semanticStatus, "partial");
-    assert.equal(imported.hybridSearch.freshness, "approximate");
+    for (const id of ["imported-section", "imported-note"]) {
+      await activate(id);
+      const imported = await settled(decisionScope);
+      assert.equal(imported.hybridSearch.generationId, id);
+      assert.equal(imported.hybridSearch.semanticStatus, "partial");
+      assert.equal(imported.hybridSearch.freshness, "approximate");
+    }
     await activate("notes-only");
     const notesOnly = await settled(decisionScope);
     assert.equal(notesOnly.hybridSearch.semanticStatus, "partial");
@@ -339,35 +417,132 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
     assert.equal(budget.hybridSearch.semanticStatus, "unavailable");
     assert.match(budget.hybridSearch.reason, /memory budget/);
 
+    const expectReason = (reason, extra = decisionScope) =>
+      settled(extra, outcome => outcome.semanticStatus === "unavailable" && reason.test(outcome.reason));
+    const expectReady = () => settled(decisionScope, outcome => outcome.semanticStatus === "ready");
+    const expectFailure = async reason => {
+      const { hybridSearch } = await run(decisionScope);
+      assert.equal(hybridSearch.semanticStatus, "unavailable");
+      assert.match(hybridSearch.reason, reason);
+    };
+    const workerExit = () => once(active, "exit", { signal: AbortSignal.timeout(5_000) });
+    const stopIdle = async () => {
+      const exited = workerExit();
+      expireIdle();
+      await exited;
+    };
+
+    await activate("missing-proof");
+    await expectReason(/validation/);
     await activate("first");
     mode = "incompatible";
-    assert.match((await settled(decisionScope)).hybridSearch.reason, /incompatible/);
+    await expectReason(/incompatible/);
+    advanceRetry();
     mode = "fail";
-    const failed = await settled(decisionScope);
-    assert.equal(failed.hybridSearch.semanticStatus, "unavailable");
-    assert.match(failed.hybridSearch.reason, /encoder failed/);
+    await expectReason(/encoder failed/);
+    advanceRetry();
     mode = "ok";
     const firstManifest = path.join(first, "generation.json");
     const goodManifest = await readFile(firstManifest, "utf8");
     await writeFile(firstManifest, JSON.stringify({ ...JSON.parse(goodManifest), fingerprint: "mf_incompatible" }));
-    const wrongFingerprint = await settled(decisionScope);
-    assert.equal(wrongFingerprint.hybridSearch.semanticStatus, "unavailable");
-    assert.match(wrongFingerprint.hybridSearch.reason, /validation/);
+    await expectReason(/validation/);
     await writeFile(firstManifest, goodManifest);
+    await expectReady();
     const record = path.join(first, "smart_sources/smart_sources.ajson");
     const original = await readFile(record, "utf8");
     await writeFile(record, original + "\n");
-    const corruptMetadata = await settled(decisionScope);
-    assert.equal(corruptMetadata.hybridSearch.semanticStatus, "unavailable");
-    assert.match(corruptMetadata.hybridSearch.reason, /validation/);
+    await expectReason(/validation/);
     await writeFile(record, original);
-    await writeFile(path.join(first, files.notes), Buffer.alloc(indexed.length * 8));
-    const corrupt = await settled(decisionScope);
-    assert.equal(corrupt.hybridSearch.semanticStatus, "unavailable");
-    assert.match(corrupt.hybridSearch.reason, /validation/);
+    await expectReady();
+
+    // The rejection arrives after the lexical request closed its reply port.
+    const vectorsFile = path.join(first, files.notes);
+    const goodVectors = await readFile(vectorsFile);
+    await writeFile(vectorsFile, Buffer.alloc(indexed.length * 8));
+    Atomics.store(loads, 1, 1);
+    const checksBefore = Atomics.load(loads, 0);
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    Atomics.store(loads, 1, 0);
+    Atomics.notify(loads, 1);
+    await expectReason(/validation/);
+    assert.equal(Atomics.load(loads, 0), checksBefore + 1);
+    await stopIdle();
+    advanceRetry();
+    await expectFailure(/validation/);
+    await outcome;
+    await expectFailure(/validation/);
+    await outcome;
+    assert.equal(Atomics.load(loads, 0), checksBefore + 1, "An idle restart must remember the rejected generation");
+    await writeFile(vectorsFile, goodVectors);
+    await writeFile(firstManifest, goodManifest + "\n");
+    await expectReady();
+
+    // A black-holed encoder times out after the lexical request has returned.
+    mode = "hang";
+    const called = Promise.withResolvers();
+    beforeReply = called.resolve;
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "slow");
+    await called.promise;
+    assert.equal(expireJob?.ms, 10_000);
+    const hungCalls = embeds;
+    const hungExit = workerExit();
+    expireJob.callback();
+    await hungExit;
+    await expectFailure(/encoder timed out/);
+    assert.equal(embeds, hungCalls);
+    advanceRetry();
+    mode = "ok";
+    await expectReady();
+
+    await stopIdle();
+    semanticMode = "start-failure";
+    await expectFailure(/could not start/);
+    const failedStarts = semanticStarts;
+    await expectFailure(/could not start/);
+    assert.equal(semanticStarts, failedStarts, "Startup failures must also back off");
+    advanceRetry();
+    semanticMode = "crash";
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "unavailable");
+    const crashed = workerExit();
+    Atomics.store(crash, 0, 1);
+    Atomics.notify(crash, 0);
+    assert.deepEqual(await crashed, [3]);
+    const crashStarts = semanticStarts;
+    await expectFailure(/worker stopped/);
+    assert.equal(semanticStarts, crashStarts);
+    advanceRetry();
+    semanticMode = undefined;
+    await expectReady();
+
+    await stopIdle();
+    semanticMode = "port-close";
+    await expectFailure(/worker stopped/);
+    const closed = workerExit();
+    expireJob.callback();
+    await closed;
+    advanceRetry();
+    Atomics.store(crash, 0, 0);
+    semanticMode = "stall";
+    assert.equal((await run(decisionScope)).hybridSearch.semanticStatus, "unavailable");
+    const deadline = expireJob;
+    assert.equal(deadline?.ms, 30_000);
+    const posts = semanticPosts;
+    await expectFailure(/timed out preparing/);
+    assert.equal(expireJob, deadline, "Traffic must not reset the in-flight deadline");
+    assert.equal(semanticPosts, posts);
+    const timedOut = workerExit();
+    deadline.callback();
+    await timedOut;
+    await expectFailure(/timed out preparing/);
+    advanceRetry();
+    semanticMode = undefined;
+    await expectReady();
   } finally {
     Atomics.store(hold, 0, 1);
     Atomics.notify(hold, 0);
+    Atomics.store(loads, 1, 0);
+    Atomics.notify(loads, 1);
+    await active?.terminate();
     workerThreads.Worker = NativeWorker;
     syncBuiltinESMExports();
     encoder.closeAllConnections();
