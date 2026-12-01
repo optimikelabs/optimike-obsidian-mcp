@@ -504,6 +504,14 @@ try {
           assert.ok([before, after].includes(atStop), `${scenario.kind} ${point}: half-written note`);
           const resumed = await server();
           try {
+            if (point === "after_dispatch" && scenario.recoverable) {
+              // Recover called before any status, once the dead attempt is marked
+              // interrupted: a recorded dispatch is never resumed.
+              await delay(2_500);
+              const direct = await recover(resumed, scenario.kind, planned, idempotencyKey);
+              assert.equal(direct.body.outcome, "failed", `${scenario.kind} after_dispatch direct recover: ${JSON.stringify(direct.body)}`);
+              assert.equal(await digestOf(relative), before, "a dispatched publication is not resumed");
+            }
             const first = await observed(resumed, scenario.kind, planned);
             const label = `${scenario.kind}${scenario.source ? "(" + scenario.source + ")" : ""} ${point}`;
             if (point === "after_exchange" || point === "after_check") {
