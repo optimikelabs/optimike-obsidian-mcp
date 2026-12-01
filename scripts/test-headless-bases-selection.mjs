@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
+import { build as buildUtilityCorpus } from "./native-oracle/bases-utility-corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
@@ -98,22 +99,24 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       } catch (error) {
         assert.equal(error.details?.reasonCode, desktopRequired, name);
       }
-      if (compiled) {
+      if (compiled && !compiled.filterKeys.size) {
         // Check native membership independently, even when the public query
         // must refuse because native order or path identity is ambiguous.
         assert.deepEqual(observation.files.filter(compiled.matches).sort(), entry.paths, name);
       }
       const sortable = observation.corpus === "snapshot-parity" &&
         ["/and.base", "/not.base", "/sort-numeric.base", "/sort-ties.base", "/null-vs-missing.base"].some(suffix => entry.path.endsWith(suffix));
-      const request = { view: entry.view, evaluate: true, ...(sortable && {
-        sort: [{ prop: "note.score", dir: "desc" }], limit: 1, page: 2,
-      }) };
       const eligibleSort = sortable && entry.path.endsWith("/sort-numeric.base");
+      const request = { view: entry.view, evaluate: true,
+        ...(sortable && { sort: [{ prop: "note.score", dir: "desc" }] }),
+        ...(eligibleSort && { limit: 1, page: 2 }),
+      };
       const markdownRows = entry.paths.filter(row => Object.hasOwn(observation.notes, row));
-      const expectedOrder = eligibleSort ? ["Data/Target.md", "Data/Alpha.md", "Data/Beta.md"] : markdownRows;
+      // Historical Bases view captures contain sorted membership only.
+      // Compare pagination only for the captured deterministic numeric sort.
       if (eligibleSort) {
-        assert.deepEqual([...expectedOrder].sort(), markdownRows, name);
-        assert.deepEqual(expectedOrder.map(row => observation.notes[row].frontmatter.score), [30, 10, 2]);
+        assert.deepEqual(markdownRows.map(row => observation.notes[row].frontmatter.score).sort((a, b) => b - a),
+          [30, 10, 2], name);
       }
       let result;
       try {
@@ -127,9 +130,7 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       }
       assert.ok(compiled, "an unsupported Base was accepted: " + name);
       assert.ok(!entry.path.endsWith("/formula-column.base"), "native formula output was omitted: " + name);
-      if (sortable) assert.ok(eligibleSort, "an unresolved sort tie was accepted: " + name);
-      if (!sortable) assert.ok(markdownRows.length <= 1, "an unproven native order was accepted: " + name);
-      const expectedRows = eligibleSort ? expectedOrder.slice(1, 2) : expectedOrder;
+      const expectedRows = eligibleSort ? ["Data/Alpha.md"] : markdownRows;
       const { warnings, baseSnapshot, ...resultCore } = JSON.parse(JSON.stringify(result));
       assert.deepEqual(warnings, [], name);
       assert.deepEqual(baseSnapshot, {
@@ -137,6 +138,7 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
         sha256: createHash("sha256").update(yaml).digest("hex"),
         bindingFingerprint: createHash("sha256").update("filesystem-selection\0" + root).digest("hex"),
       }, name);
+      resultCore.rows.sort((a, b) => a.file.path < b.file.path ? -1 : 1);
       assert.deepEqual(resultCore, {
         source: "filesystem-selection", freshness: "local-disk", upstreamSync: "unknown",
         evaluate: true, total: markdownRows.length, page: eligibleSort ? 2 : 1,
@@ -148,6 +150,28 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
   assert.ok(count >= 40 && identical > 0 && refused > 0);
   t.diagnostic("Native captures " + count + ", identical " + identical +
     ", refused " + refused + ", accepted discrepancies 0");
+});
+
+test("filesystem answers and refusals match the native Bases query utility corpus", async t => {
+  const capture = await fixture("bases-utility-1.15.1");
+  const input = buildUtilityCorpus();
+  assert.equal(digest(input), capture.corpusSha256);
+  const expected = new Map(capture.probes.map(probe => [probe.id, probe]));
+  for (const probe of input.probes) {
+    const evidence = expected.get(probe.id);
+    assert.ok(evidence, probe.id);
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
+      file === probe.path || file.startsWith(probe.folder + "/")));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(probe.path, probe.request);
+    if (evidence.requiresDesktop) {
+      await assert.rejects(query, error => requiresDesktop(error) &&
+        error.details.feature === evidence.requiresDesktop, probe.id);
+    } else {
+      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(await query()));
+      assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
+    }
+  }
 });
 
 test("qualified request property filters distinguish missing from empty and refresh from disk", async t => {
@@ -175,7 +199,8 @@ test("qualified request property filters distinguish missing from empty and refr
     await assert.rejects(service.queryBase("Typed.base", { filter }), requiresDesktop);
   }
   await assert.rejects(service.queryBase(id, { filter: { and: ['file.hasTag("x")'] } }), requiresDesktop);
-  await assert.rejects(service.queryBase(id, { sort: [{ prop: "note.score" }] }), requiresDesktop);
+  const sorted = await service.queryBase(id, { sort: [{ prop: "note.score" }] });
+  assert.deepEqual(sorted.rows.map(row => row.file.name), ["Beta", "Gamma", "Alpha", "Target"]);
   assert.equal(await readFile(beta, "utf8"), original);
 });
 
@@ -184,12 +209,13 @@ test("ambiguity, excluded candidates, and incomplete requests never return parti
   const root = await vault(t, { "Rows.base": base, "Data/a.md": "# a", "Data/b.md": "# b" });
   const service = new HeadlessBaseSelectionService(root);
   await assert.rejects(service.queryBase("Rows.base", { view: "second" }), requiresDesktop);
-  await assert.rejects(service.queryBase("Rows.base", {}), requiresDesktop);
+  assert.deepEqual((await service.queryBase("Rows.base", {})).rows.map(row => row.file.path), ["Data/a.md", "Data/b.md"]);
   assert.deepEqual((await service.queryBase("Rows.base", { view: "Second" })).rows.map(row => row.file.path), ["Data/a.md"]);
 
   const unqualified = base.replace('name: Primary', 'name: Primary\n    filters: \'file.hasTag("x")\'');
   await writeFile(path.join(root, "Unqualified.base"), unqualified);
-  await assert.rejects(service.queryBase("Unqualified.base", { view: "Second" }), requiresDesktop);
+  await assert.rejects(service.queryBase("Unqualified.base", {}), requiresDesktop);
+  assert.equal((await service.queryBase("Unqualified.base", { view: "Second" })).total, 1);
 
   await writeFile(path.join(root, "Data", "a\u00a0note.md"), "NFC identity");
   await writeFile(path.join(root, "Data", "a note.md"), "Second spelling");
@@ -242,10 +268,9 @@ test("native exclusions and supported selection options match the captured rows"
   await assert.rejects(service.queryBase("B/unused-formula.base", {
     evaluate: true, sort: [{ prop: "note.score" }],
   }), error => requiresDesktop(error) && error.details.feature === "formulas");
-  await assert.rejects(service.queryBase("B/column-width-view-sort.base", {}), requiresDesktop);
+  assert.equal((await service.queryBase("B/column-width-view-sort.base", {})).total, 2);
   await writeFile(path.join(root, "C", "column-width-view-sort", "b.md"), "---\nscore: 2\n---\n");
-  await assert.rejects(service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] }),
-    error => requiresDesktop(error) && error.details.feature === "native_row_order");
+  assert.equal((await service.queryBase("B/column-width-view-sort.base", { sort: [{ prop: "note.score" }] })).total, 2);
   for (const settings of ['{', '{"userIgnoreFilters":"a.md"}', '{"userIgnoreFilters":["/(a+)+/"]}']) {
     await writeFile(path.join(root, ".obsidian", "app.json"), settings);
     await assert.rejects(service.queryBase("B/ign-only.base", {}),

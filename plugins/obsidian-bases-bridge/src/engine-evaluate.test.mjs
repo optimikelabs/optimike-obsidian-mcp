@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   EngineRequestError,
+  buildProbeCandidate,
   ENGINE_SAMPLE_ROWS,
   evaluateBaseFormulas,
   parseEvaluateRequest,
@@ -34,6 +35,21 @@ const deps = (app, obsidianVersion = "1.15.1") => ({
 });
 
 const ROWS = ["a", "b", "c", "d"].map((name) => ({ name, path: `Notes/${name}.md` }));
+
+test("the native selection probe keeps effective sort columns without shadowing row paths", () => {
+  const baseView = {
+    type: "table", name: "Main", order: ["score"],
+    sort: [{ property: "note.score", direction: "DESC" }, { property: "note.hidden", direction: "ASC" }],
+  };
+  const doc = { views: [baseView], properties: { "note.score": { displayName: "path" } } };
+  const { candidate, viewName } = buildProbeCandidate(doc, [], { parseProbes: false, baseView });
+  const selected = candidate.views.find(view => view.name === viewName);
+  assert.ok(selected.order.includes("note.score"));
+  assert.ok(!selected.order.includes("note.hidden"));
+  assert.deepEqual(selected.sort, baseView.sort);
+  assert.notEqual(candidate.properties["note.score"].displayName, "path");
+  assert.equal(doc.properties["note.score"].displayName, "path");
+});
 
 test("classifies each formula on every row with syntax > runtime > all_null > ok", async () => {
   const base = {

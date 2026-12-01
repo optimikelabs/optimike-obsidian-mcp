@@ -227,6 +227,28 @@ export function buildProbeCandidate(
       if (key !== "name" && key !== "order" && key !== "type") inherited[key] = value;
     }
   }
+  if (baseView && Array.isArray(baseView.sort)) {
+    // Desktop applies a stored sort only when its property is in the view's
+    // order. Keep exactly those columns alongside the canaries. Give them
+    // private JSON labels so a column label cannot replace "path" or a canary.
+    const normalizeColumn = (property) => property === "file" ? "file.file" :
+      /^(?:file|note|formula)\./u.test(property) ? property : "note." + property;
+    const visible = new Set((Array.isArray(baseView.order) ? baseView.order : ["file.name"])
+      .filter(property => typeof property === "string")
+      .map(normalizeColumn));
+    for (const [index, item] of baseView.sort.entries()) {
+      if (!item || (item.direction !== "ASC" && item.direction !== "DESC")) continue;
+      const property = item.column || item.property;
+      if (typeof property !== "string" || !property) continue;
+      const normalized = normalizeColumn(property);
+      if (!visible.has(normalized) || order.includes(normalized)) continue;
+      order.push(normalized);
+      candidate.properties[normalized] = {
+        ...candidate.properties[normalized],
+        displayName: PROBE_PREFIX + "sort_" + index,
+      };
+    }
+  }
   const view = { ...inherited, type: "table", name: viewName, order };
   if (Array.isArray(onlyPaths)) {
     // Restrict the probe to rows already selected, so formulas are computed
