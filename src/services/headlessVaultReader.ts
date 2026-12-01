@@ -17,7 +17,10 @@ type FileSnapshot = {
   path: string;
   content: string;
   ctime: number;
-  birthtime?: number;
+  ctimeObservation: {
+    milliseconds: number;
+    source: "filesystem-reported-birthtime" | "filesystem-change-time";
+  };
   mtime: number;
   size: number;
 };
@@ -216,11 +219,19 @@ class HeadlessVaultReader {
           reasonCode: "headless_note_unsupported_encoding",
         });
       }
+      const hasBirthtime = after.birthtimeNs > 0n;
+      const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
+      // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+      const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
+        Number(observedCtimeNs % 1_000_000_000n) / 1_000_000;
       return {
         path: "/" + diskPath,
         content,
         ctime: Math.round(Number(after.ctimeNs) / 1e6),
-        ...(after.birthtimeNs > 0n && { birthtime: Math.round(Number(after.birthtimeNs) / 1e6) }),
+        ctimeObservation: {
+          milliseconds: Math.round(observedCtimeMs),
+          source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+        },
         mtime: Math.round(Number(after.mtimeNs) / 1e6),
         size: Number(after.size),
       };

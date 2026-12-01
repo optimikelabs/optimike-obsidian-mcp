@@ -124,7 +124,8 @@ try {
     assert.deepEqual(read.payload.headlessRead, responseFreshness);
     assert.deepEqual(read.payload.content.frontmatter, { label: "fixture" });
     assert.equal(read.payload.content.stat.size, bytes.length);
-    assert.equal(read.payload.content.stat.ctime, Math.round((await fs.stat(physical)).ctimeMs));
+    const originalStat = await fs.stat(physical, { bigint: true });
+    assert.equal(read.payload.content.stat.ctime, Math.round(Number(originalStat.ctimeNs) / 1e6));
     assert.equal(read.payload.statProvenance, undefined);
     assert.equal(read.payload.sha256, createHash("sha256").update(bytes).digest("hex"));
 

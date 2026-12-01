@@ -266,9 +266,9 @@ export const processObsidianReadNote = async (
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
       const file = await directReader.readNote(originalFilePath);
-      const ctimeSource = file.birthtime === undefined ? "filesystem-change-time" : "filesystem-reported-birthtime";
-      const entry = needsVerifiedStat ? { ...file, ctime: file.birthtime ?? file.ctime } : file;
-      const response = await formatLocalRead(file.path, entry, needsVerifiedStat ? ctimeSource : undefined);
+      const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
+      const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
+      const response = await formatLocalRead(file.path, entry, observation?.source);
       return { ...response, headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()) };
     }
     let noteJson: NoteJson;
