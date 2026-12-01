@@ -37,7 +37,7 @@ const cases = [
   ["unbounded-queue", queue, "if (pending.size >= MAX_PENDING)", "if (false)", /the ninth distinct request must be refused/u, "--snapshot-only"],
   ["timeout-retryable", queue, 'unavailable("link_snapshot_timeout", false)', 'unavailable("link_snapshot_timeout", true)', /an unchanged snapshot timeout must not be retried/u, "--snapshot-only"],
   ["overlapping-workers", queue, "last.then(() => runSnapshot(query))", "Promise.resolve().then(() => runSnapshot(query))", /query workers must never overlap/u, "--snapshot-only"],
-  ["review-n1-ignore-incomplete-backlinks", snapshot, "!degraded && (incomplete.size === 0 || incompleteSourcesCannotLink(db, cached, physical))", "!degraded", /an incomplete source that names the note withholds its backlinks/u, "--resolution-only"],
+  ["review-n1-ignore-incomplete-backlinks", snapshot, "!degraded && (incomplete.size === 0 || incompleteSourcesCannotLink(db, cached, physical, this.reductions))", "!degraded", /an incomplete source that names the note withholds its backlinks/u, "--resolution-only"],
   ["review-n2-ignore-lag-count", snapshot, 'if (reason === "pending")\n            lagNotes++;', "", /a changed cache hash is reported/u, "--snapshot-only"],
   ["review-n3-ignore-data-version", snapshot, "if (dataVersion !== this.version)", "if (this.version === -1)", /a changed cache hash is reported/u, "--snapshot-only"],
   ["review-n4-ignore-extraction-reason", index, 'const reason = !parsed.complete ? parsed.limitReason : parsed.references.length > maxReferences ? "cap" : null;', "const reason = null;", /a parser limit names the actual source/u, "--snapshot-only"],
