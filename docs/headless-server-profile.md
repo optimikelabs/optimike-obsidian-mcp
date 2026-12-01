@@ -159,6 +159,13 @@ When a hard link, directory or junction blocks verified recovery,
 `headless_recovery_path_blocked` names the vault-relative path and explains
 what to fix before running recovery again.
 
+If `images.sqlite` is corrupt with no pending reservation, the next write checks
+that SQLite reports corruption in the image database itself. Under the vault
+lock it discards the private file and its ordinary sidecars, records the last
+discard time in the metadata journal, and retries preparation once. A locked or
+temporarily inaccessible database is preserved. If the private state still
+blocks recovery, the error names the affected file and the action to take.
+
 The 8 MiB metadata journal purges terminal records after 30 days and retains
 pending reservations. It excludes paths and bodies. A separate local SQLite
 file holds the pending vault-relative path and before/after images, capped at

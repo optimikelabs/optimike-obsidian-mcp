@@ -221,8 +221,9 @@ export async function executeFilesystemWrite(
   if (command.kind === "replace" && pending && pending.id !== row.id) {
     const recovered = await resolvePending(context, journal, pending, control);
     if (recovered.reason === missingImage) {
-      throw new McpError(BaseErrorCode.CONFLICT, "The previous recovery image was unavailable. The reservation was released without touching any note. Check for an orphaned staging file before retrying.",
-        { reasonCode: missingImage, operationId: pending.id, retryable: false });
+      const filePath = journal.recoveryPath();
+      throw new McpError(BaseErrorCode.CONFLICT, `The previous recovery image at "${filePath}" was unavailable. The reservation was released without touching any note. Inspect orphaned staging files before submitting the plan again.`,
+        { reasonCode: missingImage, operationId: pending.id, filePath, retryable: false });
     }
   }
   if (row.phase === "committed" || row.phase === "abandoned" || row.phase === "conflict") {
@@ -254,7 +255,7 @@ export async function executeFilesystemWrite(
   if (control.cancelled()) throw overdue();
   const image = { id: row.id, relativePath: plan.relativePath, stageName: ".optimike-" + randomUUID() + ".tmp",
     before: current.state.bytes, after: plan.bytes, mode: current.state.mode };
-  const applying = journal.transaction(tx => tx.prepareWrite(row, image), true);
+  const applying = journal.prepareWrite(row, image);
   control.prepared();
   return finishEffect(context, journal, applying, image, current.target, from, image.after, "committed", control, true);
 }

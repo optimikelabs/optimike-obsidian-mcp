@@ -163,6 +163,14 @@ les écritures. En cas de lien physique, de dossier ou de jonction bloquante,
 `headless_recovery_path_blocked` indique le chemin relatif et la correction à
 appliquer avant de relancer la reprise.
 
+Si `images.sqlite` est corrompu et qu'aucune réservation n'est en attente, la
+prochaine écriture vérifie que SQLite signale une corruption dans la sauvegarde
+elle-même. Sous verrou, elle supprime le fichier privé et ses fichiers annexes
+ordinaires, date la dernière suppression dans le journal de métadonnées et
+relance la préparation une fois. Une sauvegarde verrouillée ou temporairement
+inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreur
+indique le fichier concerné et la correction à apporter.
+
 Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
 après 30 jours et conserve les réservations en attente. Il exclut les chemins
 et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif

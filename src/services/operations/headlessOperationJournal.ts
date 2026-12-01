@@ -18,6 +18,32 @@ function journalFull() {
     { reasonCode: "headless_operation_journal_full", retryable: false });
 }
 
+function sqliteCorruption(error: unknown): boolean {
+  return [11, 26].includes(((error as { errcode?: number })?.errcode ?? 0) % 256);
+}
+
+function databaseBlocked(filePath: string, reasonCode: string, action: string, cause?: unknown) {
+  const error = new McpError(BaseErrorCode.CONFLICT, `The headless journal is blocked at "${filePath}". ${action}`,
+    { reasonCode, filePath, retryable: false });
+  error.cause = cause;
+  return error;
+}
+
+function recoveryBlocked(filePath: string, action: string, cause?: unknown) {
+  return databaseBlocked(filePath, "headless_recovery_database_blocked", action, cause);
+}
+
+function recoverySidecars(requested: string): string[] {
+  return [requested + "-journal", requested + "-wal", requested + "-shm"].filter(file => {
+    const item = lstatSync(file, { throwIfNoEntry: false });
+    if (!item) return false;
+    if (!item.isFile() || item.nlink !== 1) {
+      throw recoveryBlocked(file, "Move the unexpected entry aside without deleting the image database, then run recovery again.");
+    }
+    return true;
+  });
+}
+
 export type HeadlessPhase = "planned" | "applying" | "committed" | "conflict" | "rejected" | "abandoned";
 export type HeadlessRow = {
   id: string; key: string; phase: HeadlessPhase; payload: HeadlessProof; reason?: string; createdAt: string; updatedAt: string;
@@ -28,57 +54,89 @@ export type HeadlessRow = {
 export class HeadlessOperationJournal {
   constructor(private readonly authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">) {}
 
-  private recoveryPath(): string {
+  recoveryPath(): string {
     return path.join(path.dirname(this.authority.journal), "recovery", this.authority.binding, "images.sqlite");
   }
 
   /** Called under the vault lock after SQLite has refused to read an image. */
   discardCorruptRecovery(id: string, failure: unknown): boolean {
-    const sqliteCorruption = (error: unknown) => [11, 26].includes(((error as { errcode?: number })?.errcode ?? 0) % 256);
-    if (!sqliteCorruption(failure)) return false;
+    if (!sqliteCorruption(failure instanceof McpError ? failure.cause : failure)) return false;
     const requested = this.recoveryPath();
-    if (filesystemJournalPath(this.authority.root, requested) !== requested) return false;
-    const entry = lstatSync(requested, { throwIfNoEntry: false });
-    if (!entry || !entry.isFile() || entry.nlink !== 1) return false;
-
-    // Prove the fault belongs to the private image DB before discarding it.
-    // A corrupt metadata journal must never cause us to erase healthy images.
-    const recovery = new DatabaseSync(requested, { readOnly: true });
     try {
-      recovery.prepare("SELECT * FROM before_write WHERE id=?").get(id);
-      return false;
-    } catch (error) {
-      if (!sqliteCorruption(error)) return false;
-    } finally { recovery.close(); }
+      if (filesystemJournalPath(this.authority.root, requested) !== requested) return false;
+      const entry = lstatSync(requested, { throwIfNoEntry: false });
+      if (!entry || !entry.isFile() || entry.nlink !== 1) return false;
+      recoverySidecars(requested);
 
-    const current = lstatSync(requested, { throwIfNoEntry: false });
-    if (!current || current.dev !== entry.dev || current.ino !== entry.ino || current.nlink !== 1) return false;
-    // SQLite already attempted its own hot-journal recovery. Remove only
-    // private regular files. Do not follow a replacement path or a link.
-    const files = [requested + "-journal", requested + "-wal", requested + "-shm", requested];
-    const entries = files.filter(file => {
-      const item = lstatSync(file, { throwIfNoEntry: false });
-      if (!item) return false;
-      if (!item.isFile() || item.nlink !== 1) throw failure;
+      // A failure in the metadata journal must never erase healthy images.
+      try {
+        const recovery = new DatabaseSync(requested, { readOnly: true });
+        try {
+          recovery.prepare("SELECT * FROM before_write WHERE id=?").get(id);
+          // A write can discover damaged pages that a single image lookup did not read.
+          const check = recovery.prepare("PRAGMA integrity_check(1)").get()?.integrity_check;
+          if (typeof check !== "string" || check === "ok") return false;
+        } finally { recovery.close(); }
+      } catch (error) {
+        if (!sqliteCorruption(error)) return false;
+      }
+
+      const current = lstatSync(requested, { throwIfNoEntry: false });
+      if (!current || !current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.nlink !== 1
+        || filesystemJournalPath(this.authority.root, requested) !== requested) return false;
+      // Validate every sidecar before unlinking any of them.
+      for (const file of [...recoverySidecars(requested), requested]) unlinkSync(file);
       return true;
-    });
-    for (const file of entries) unlinkSync(file);
-    return true;
+    } catch (error) {
+      if (error instanceof McpError) throw error;
+      throw recoveryBlocked(requested, "Close processes using the database and check its permissions before running recovery again.", error);
+    }
+  }
+
+  /** Called under the vault lock, before any vault file has been staged. */
+  prepareWrite(row: HeadlessRow, image: BeforeWrite): HeadlessRow {
+    const prepare = () => this.transaction(tx => tx.prepareWrite(row, image), true);
+    try { return prepare(); } catch (error) {
+      if (!(error instanceof McpError) || !sqliteCorruption(error.cause)) throw error;
+      const discarded = this.transaction(tx => {
+        tx.ensureVaultAvailable();
+        if (!this.discardCorruptRecovery(row.id, error)) return false;
+        tx.recordIdleRecoveryDiscard();
+        return true;
+      });
+      if (!discarded) throw error;
+    }
+    return prepare();
   }
 
   transaction<R>(work: (tx: HeadlessJournalTransaction) => R, withRecovery = false): R {
+    try {
+      return this.runTransaction(work, withRecovery);
+    } catch (error) {
+      if (error instanceof McpError || !(error instanceof Error)
+        || (!("errcode" in error) && !/^E[A-Z]+$/u.test((error as NodeJS.ErrnoException).code ?? ""))) throw error;
+      if (withRecovery) {
+        throw recoveryBlocked(this.recoveryPath(),
+          "Close processes using the database and check its permissions. If it is damaged, preserve it and check the operation journal before running recovery again.", error);
+      }
+      throw databaseBlocked(this.authority.journal, "headless_metadata_journal_blocked",
+        "Close processes using the journal and check its permissions. If it is damaged, preserve it and restore a verified copy before attempting another write.", error);
+    }
+  }
+
+  private runTransaction<R>(work: (tx: HeadlessJournalTransaction) => R, withRecovery: boolean): R {
     const { root, journal, binding } = this.authority;
     if (filesystemJournalPath(root, journal) !== journal) {
-      throw new McpError(BaseErrorCode.CONFLICT, "The headless operation journal path changed.");
+      throw databaseBlocked(journal, "headless_metadata_journal_blocked", "Restore the journal at its original private path before retrying.");
     }
     mkdirSync(path.dirname(journal), { recursive: true, mode: 0o700 });
     if (filesystemJournalPath(root, journal) !== journal) {
-      throw new McpError(BaseErrorCode.CONFLICT, "The headless operation journal path changed.");
+      throw databaseBlocked(journal, "headless_metadata_journal_blocked", "Restore the journal at its original private path before retrying.");
     }
     try {
       const current = lstatSync(journal);
       if (!current.isFile() || current.nlink !== 1) {
-        throw new McpError(BaseErrorCode.CONFLICT, "The headless operation journal is not an ordinary file.");
+        throw databaseBlocked(journal, "headless_metadata_journal_blocked", "Restore the journal as an ordinary file with only one link before retrying.");
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
@@ -93,20 +151,28 @@ export class HeadlessOperationJournal {
       if (withRecovery) {
         const requested = this.recoveryPath();
         const directory = path.dirname(requested);
-        const invalidRecoveryPath = () => new McpError(BaseErrorCode.CONFLICT, "The private before-write journal path changed or is not private.");
-        if (filesystemJournalPath(root, requested) !== requested) throw invalidRecoveryPath();
+        const invalidRecoveryPath = (cause?: unknown) => recoveryBlocked(requested,
+          "Restore the private directory and database as ordinary entries with no extra links, then run recovery again.", cause);
+        const checkRecoveryPath = () => {
+          try {
+            if (filesystemJournalPath(root, requested) === requested) return;
+          } catch (error) { throw invalidRecoveryPath(error); }
+          throw invalidRecoveryPath();
+        };
+        checkRecoveryPath();
         mkdirSync(directory, { recursive: true, mode: 0o700 });
-        if (filesystemJournalPath(root, requested) !== requested
-          || (process.platform !== "win32" && (lstatSync(directory).mode & 0o077) !== 0)) throw invalidRecoveryPath();
+        checkRecoveryPath();
+        if (process.platform !== "win32" && (lstatSync(directory).mode & 0o077) !== 0) throw invalidRecoveryPath();
         const entry = lstatSync(requested, { throwIfNoEntry: false });
         if (entry && (!entry.isFile() || entry.nlink !== 1
           || (process.platform !== "win32" && (entry.mode & 0o077) !== 0))) throw invalidRecoveryPath();
+        recoverySidecars(requested);
         if (!entry) closeSync(openSync(requested, "wx", 0o600));
         // SQLite atomically commits across attached databases in rollback-journal mode.
         db.prepare("ATTACH DATABASE ? AS recovery").run(requested);
         if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete"
           || db.prepare("PRAGMA recovery.journal_mode").get()?.journal_mode !== "delete") {
-          throw new McpError(BaseErrorCode.CONFLICT, "Headless recovery requires SQLite rollback-journal mode.");
+          throw recoveryBlocked(requested, "Restore SQLite rollback-journal mode before running recovery again.");
         }
         const recoveryPageSize = Number(db.prepare("PRAGMA recovery.page_size").get()?.page_size);
         db.exec(`PRAGMA recovery.synchronous = FULL; PRAGMA recovery.secure_delete = ON;
@@ -148,6 +214,9 @@ export class HeadlessOperationJournal {
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
         );
         INSERT OR IGNORE INTO headless_file_revision VALUES (1, 0);
+        CREATE TABLE IF NOT EXISTS headless_recovery_maintenance (
+          id INTEGER PRIMARY KEY CHECK(id=1), last_discarded_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_headless_file_phase ON headless_file_operations(binding, phase);
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
@@ -259,6 +328,10 @@ class HeadlessJournalTransaction {
   pending(): string | undefined {
     return this.db.prepare("SELECT operation_id FROM headless_file_reservations WHERE binding=?")
       .get(this.binding)?.operation_id as string | undefined;
+  }
+
+  recordIdleRecoveryDiscard(): void {
+    this.db.prepare("INSERT OR REPLACE INTO headless_recovery_maintenance VALUES (1, ?)").run(new Date().toISOString());
   }
 
   finishWrite(row: HeadlessRow, phase: "committed" | "abandoned" | "conflict", reason?: string): HeadlessRow {

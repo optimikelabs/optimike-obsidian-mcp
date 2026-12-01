@@ -186,10 +186,14 @@ try {
   await assert.rejects(access(staleStage), { code: "ENOENT" }, "abandonment removes the operation's staged file");
   assert.equal(writes.transaction(tx => tx.beforeWrite(plan.id), true), undefined, "terminal backup is purged");
 
-  const prepareOnly = async (label, relativePath = "Original.md") => {
+  const planOnly = (label, relativePath = "Original.md") => {
     const row = { ...plan, id: hash(label), key: hash(label + " key"),
       payload: { planDigest: operationDigest(["replace", relativePath, hash(originalBytes), hash(replacement)]) } };
     writes.transaction(tx => tx.insert(row));
+    return row;
+  };
+  const prepareOnly = async (label, relativePath = "Original.md") => {
+    const row = planOnly(label, relativePath);
     await writeFile(path.join(root, relativePath), originalBytes);
     await assert.rejects(executeFilesystemWrite(authority, { ...command, relativePath, operationId: row.id }, {
       cancelled: () => false, prepared: () => { throw processCrash; },
@@ -228,6 +232,94 @@ try {
     "an unreadable private database must not block future writes");
   assert.equal(writes.transaction(tx => tx.read(unreadable.id)).phase, "conflict");
   assert.deepEqual(await readFile(note), originalBytes);
+
+  await writeFile(backupPath, "synthetic corrupt idle backup");
+  const idlePlan = planOnly("idle backup corruption");
+  assert.equal((await second.lock.run({ ...command, operationId: idlePlan.id })).phase, "committed",
+    "corruption of an idle image database must not block a verified write");
+  assert.deepEqual(await readFile(note), replacement);
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
+  assert.equal(writes.transaction(tx => tx.beforeWrite(idlePlan.id), true), undefined);
+  const repairAudit = new DatabaseSync(authority.journal, { readOnly: true });
+  try {
+    assert.ok(repairAudit.prepare("SELECT last_discarded_at FROM headless_recovery_maintenance").get()?.last_discarded_at,
+      "the idle discard must leave a durable record in the metadata journal");
+  } finally { repairAudit.close(); }
+
+  const lostImage = await prepareOnly("lost image before another apply");
+  const successor = planOnly("successor of lost image", "Successor.md");
+  const successorPath = path.join(root, "Successor.md");
+  await writeFile(successorPath, originalBytes);
+  await rm(backupPath);
+  const successorCommand = { ...command, operationId: successor.id, relativePath: "Successor.md" };
+  await assert.rejects(second.lock.run(successorCommand), error =>
+    error.details?.reasonCode === "recovery_image_unavailable" && error.details.operationId === lostImage.id
+      && error.details.filePath === backupPath && /Inspect.*staging/u.test(error.message),
+  "new apply must refuse after detecting a lost image");
+  assert.equal(writes.transaction(tx => tx.read(lostImage.id)).phase, "conflict");
+  assert.equal(writes.transaction(tx => tx.read(successor.id)).phase, "planned");
+  assert.equal(writes.transaction(tx => tx.pending()), undefined);
+  assert.deepEqual(await readFile(note), originalBytes);
+  assert.deepEqual(await readFile(successorPath), originalBytes);
+  assert.equal((await second.lock.run(successorCommand)).phase, "committed");
+  await rm(successorPath);
+
+  const protectedImage = await prepareOnly("healthy pending image");
+  const healthyBytes = await readFile(backupPath);
+  const corruptMetadataPath = path.join(scratch, "corrupt-metadata.sqlite");
+  await writeFile(corruptMetadataPath, "synthetic corrupt metadata");
+  let metadataFailure;
+  assert.throws(() => {
+    const corruptMetadata = new DatabaseSync(corruptMetadataPath, { readOnly: true });
+    try { corruptMetadata.prepare("SELECT name FROM sqlite_schema").get(); }
+    finally { corruptMetadata.close(); }
+  }, error => {
+    metadataFailure = error;
+    return error.errcode % 256 === 26;
+  });
+  assert.equal(writes.discardCorruptRecovery(protectedImage.id, metadataFailure), false,
+    "metadata corruption must not discard a healthy image database");
+  assert.deepEqual(await readFile(backupPath), healthyBytes);
+
+  const locker = new DatabaseSync(backupPath);
+  try {
+    locker.exec("BEGIN EXCLUSIVE");
+    const reader = new DatabaseSync(backupPath, { readOnly: true });
+    try {
+      assert.throws(() => reader.prepare("SELECT name FROM sqlite_schema").get(), error => {
+        assert.equal(error.errcode % 256, 5, "a real SQLite lock must produce SQLITE_BUSY");
+        assert.doesNotThrow(() => assert.equal(writes.discardCorruptRecovery(protectedImage.id, error), false),
+          "a transient SQLite lock must not discard a healthy image database");
+        return true;
+      });
+    } finally { reader.close(); }
+  } finally { locker.close(); }
+  assert.deepEqual(await readFile(backupPath), healthyBytes);
+  assert.equal((await second.lock.recoverOnStartup()).phase, "abandoned", "the healthy image remains usable");
+
+  await writeFile(backupPath, "synthetic corrupt image database");
+  const linkedJournal = backupPath + "-journal";
+  const independentFile = path.join(scratch, "sidecar-link-target");
+  const walDirectory = backupPath + "-wal";
+  await writeFile(independentFile, "preserve this file");
+  await link(independentFile, linkedJournal);
+  await mkdir(walDirectory);
+  try {
+    for (const [sidecar, remove] of [[linkedJournal, rm], [walDirectory, rmdir]]) {
+      assert.throws(() => writes.discardCorruptRecovery(protectedImage.id, metadataFailure), error =>
+        error.details?.filePath === sidecar && /Move the unexpected entry aside/u.test(error.message),
+      "unsafe SQLite sidecars must be preserved");
+      assert.equal(await readFile(backupPath, "utf8"), "synthetic corrupt image database");
+      await remove(sidecar);
+    }
+    assert.equal(await readFile(independentFile, "utf8"), "preserve this file");
+  } finally {
+    await rm(linkedJournal, { force: true });
+    await rmdir(walDirectory).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
+  assert.equal(writes.discardCorruptRecovery(protectedImage.id, metadataFailure), true,
+    "a confirmed-corrupt private database can be discarded after its path is safe");
+  await assert.rejects(access(backupPath), { code: "ENOENT" });
 
   const publication = await prepareOnly("already published");
   await writeFile(note, replacement);
