@@ -66,8 +66,7 @@ async function withTransientSqliteError(directory, sql, errcode, effect) {
   }
 }
 
-const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-filesystem-authority-"));
-try {
+async function testAuthority(scratch) {
   const root = path.join(scratch, "vault");
   const profileOne = path.join(scratch, "profile-one");
   const profileTwo = path.join(scratch, "profile-two");
@@ -94,7 +93,7 @@ try {
     /outside known synchronization roots/u);
 
   const lockPath = filesystemLockDirectory(authority.root, authority.binding, state);
-  if (!process.argv.includes("--effects-only")) {
+  if (!process.argv.includes("--effects-only") && !process.argv.includes("--disconnect-only")) {
     const client = new Client({ name: "dormant-headless-authority-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -160,6 +159,122 @@ try {
     kill(signal) { this.kills.push(signal); }
   }
   const fixtureRequest = { command, context: authority, lockDirectory: lockPath, holdMs: 10, waitMs: 0 };
+  const writes = new HeadlessOperationJournal(authority);
+
+  // Pause the real worker after fsync of the stage, before its atomic rename.
+  // This preload is scoped to the synthetic fixture and never used by runtime.
+  const loader = path.join(scratch, "stall-before-publication.mjs");
+  const preload = path.join(scratch, "register-stall.mjs");
+  await writeFile(loader, `
+    export async function load(url, context, next) {
+      const loaded = await next(url, context);
+      if (!url.endsWith("/filesystemWriteEffect.js")) return loaded;
+      const source = Buffer.from(loaded.source).toString("utf8");
+      const anchor = "await checkpoint();";
+      if (!source.includes(anchor)) throw new Error("Missing staged effect boundary");
+      let injected = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); ";
+      if (process.env.HEADLESS_FIXTURE_EXTERNAL) {
+        injected = '(await import("node:fs")).writeFileSync(target, "# External edit" + String.fromCharCode(10)); ';
+      } else if (process.env.HEADLESS_FIXTURE_PORT) {
+        injected = \`
+          const disconnected = new Promise(resolve => process.once("disconnect", resolve));
+          const { createConnection } = await import("node:net");
+          const socket = createConnection({ host: "127.0.0.1", port: Number(process.env.HEADLESS_FIXTURE_PORT) });
+          await new Promise((resolve, reject) => {
+            socket.once("error", reject);
+            socket.end(stage, resolve);
+          });
+          await disconnected;
+        \`;
+      }
+      return { ...loaded, source: source.replace(anchor, injected + anchor) };
+    }
+  `);
+  await writeFile(preload, 'import { register } from "node:module"; register("./stall-before-publication.mjs", import.meta.url);');
+  const fixtureOptions = [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
+
+  async function testWorkerDisconnects() {
+    // Receive the exact stage path after fsync, then interrupt the worker's IPC.
+    async function interruptStagedWorker(start, stop, inspect = async () => {}) {
+      const server = createServer();
+      try {
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const connection = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
+        const child = start({ ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_PORT: String(server.address().port) });
+        const exited = once(child, "exit");
+        try {
+          const [socket] = await Promise.race([connection, exited.then(() => {
+            throw new Error("Fixture process exited before staging");
+          })]);
+          let stage = "";
+          try {
+            socket.setEncoding("utf8");
+            socket.setTimeout(10_000, () => socket.destroy(new Error("Fixture did not send its staged path")));
+            for await (const chunk of socket) stage += chunk;
+          } finally {
+            socket.destroy();
+          }
+          assert.ok(stage, "fixture sent its staged path");
+          await inspect();
+          return stage;
+        } finally {
+          stop(child);
+          await exited;
+        }
+      } finally {
+        server.close();
+      }
+    }
+
+    const orphanPlan = { ...plan, id: hash("parent death plan"), key: hash("parent death key") };
+    writes.transaction(tx => tx.insert(orphanPlan));
+    await writeFile(note, originalBytes);
+    const parentScript = path.join(scratch, "synthetic-parent.mjs");
+    const authorityModule = new URL("../dist/services/operations/headlessWriteAuthority.js", import.meta.url).href;
+    await writeFile(parentScript, `
+      import { createFilesystemWriteAuthority } from ${JSON.stringify(authorityModule)};
+      const authority = createFilesystemWriteAuthority(${JSON.stringify(root)});
+      await authority.lock.run({ ...${JSON.stringify({ ...command, bytes: undefined, operationId: orphanPlan.id })},
+        bytes: Buffer.from(${JSON.stringify([...replacement])}) });
+    `);
+    const orphanStage = await interruptStagedWorker(
+      env => spawn(process.execPath, [parentScript], { stdio: "ignore", env }),
+      child => child.kill("SIGKILL"));
+    const startup = await second.lock.recoverOnStartup();
+    assert.ok(["abandoned", "idle"].includes(startup.phase), "restart reconciles a parent death automatically");
+    assert.equal(writes.transaction(tx => tx.read(orphanPlan.id)).phase, "abandoned",
+      "IPC disconnect must cancel the worker after parent death");
+    assert.deepEqual(await readFile(note), originalBytes);
+    await assert.rejects(access(orphanStage), { code: "ENOENT" });
+    assert.equal(writes.transaction(tx => tx.pending()), undefined);
+
+    const disconnectPlan = { ...plan, id: hash("disconnect plan"), key: hash("disconnect key") };
+    writes.transaction(tx => tx.insert(disconnectPlan));
+    const holdMs = 20_000;
+    const beforeAdmission = Date.now();
+    const disconnectedStage = await interruptStagedWorker(env => {
+      const child = fork(new URL("../dist/services/operations/headlessWriteAuthorityWorker.js", import.meta.url), [], {
+        stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced", env,
+      });
+      child.send({ ...fixtureRequest, command: { ...command, operationId: disconnectPlan.id }, holdMs });
+      return child;
+    }, child => { if (child.connected) child.disconnect(); }, async () => {
+      const lease = JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"));
+      assert.ok(lease.until >= beforeAdmission + holdMs && lease.until <= Date.now() + holdMs,
+        "owner admission marker tracks the configured deadline");
+    });
+    assert.equal(writes.transaction(tx => tx.read(disconnectPlan.id)).phase, "abandoned",
+      "IPC disconnect must cancel the worker at the next clean boundary");
+    assert.deepEqual(await readFile(note), originalBytes);
+    await assert.rejects(access(disconnectedStage), { code: "ENOENT" });
+  }
+
+  if (process.argv.includes("--disconnect-only")) {
+    await testWorkerDisconnects();
+    console.log("PASS: parent death and explicit IPC disconnect cancel publication.");
+    return;
+  }
   const captured = new ProcessFixture();
   const cooperative = superviseFilesystemWrite(captured, fixtureRequest);
   captured.emit("message", { kind: "locked" });
@@ -209,7 +324,6 @@ try {
   await assert.rejects(authority.lock.run({ kind: "arbitrary-handler", module: "node:child_process", operationId: command.operationId }),
     /Invalid filesystem write command/u, "worker only accepts fixed commands and cannot run a child handler");
 
-  const writes = new HeadlessOperationJournal(authority);
   writes.transaction(tx => tx.insert(plan));
   const processCrash = new Error("simulated stop after durable prepare");
   await assert.rejects(executeFilesystemWrite(authority, command, {
@@ -588,41 +702,11 @@ try {
     expectedCurrent: hash(originalBytes) })).phase, "committed", "verified recovery can finish a prepared replacement");
   assert.deepEqual(await readFile(note), replacement);
 
-  // Pause the real worker after fsync of the stage, before its atomic rename.
-  // This preload is scoped to the synthetic fixture and never used by runtime.
-  const loader = path.join(scratch, "stall-before-publication.mjs");
-  const preload = path.join(scratch, "register-stall.mjs");
-  await writeFile(loader, `
-    export async function load(url, context, next) {
-      const loaded = await next(url, context);
-      if (!url.endsWith("/filesystemWriteEffect.js")) return loaded;
-      const source = Buffer.from(loaded.source).toString("utf8");
-      const anchor = "await checkpoint();";
-      if (!source.includes(anchor)) throw new Error("Missing staged effect boundary");
-      let injected = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); ";
-      if (process.env.HEADLESS_FIXTURE_EXTERNAL) {
-        injected = '(await import("node:fs")).writeFileSync(target, "# External edit" + String.fromCharCode(10)); ';
-      } else if (process.env.HEADLESS_FIXTURE_PORT) {
-        injected = \`
-          const disconnected = new Promise(resolve => process.once("disconnect", resolve));
-          const { createConnection } = await import("node:net");
-          const socket = createConnection({ host: "127.0.0.1", port: Number(process.env.HEADLESS_FIXTURE_PORT) });
-          await new Promise((resolve, reject) => {
-            socket.once("error", reject);
-            socket.end(stage, resolve);
-          });
-          await disconnected;
-        \`;
-      }
-      return { ...loaded, source: source.replace(anchor, injected + anchor) };
-    }
-  `);
-  await writeFile(preload, 'import { register } from "node:module"; register("./stall-before-publication.mjs", import.meta.url);');
   const forcePlan = { ...plan, id: "9".repeat(64), key: "0".repeat(64) };
   await writeFile(note, originalBytes);
   writes.transaction(tx => tx.insert(forcePlan));
   const options = process.env.NODE_OPTIONS;
-  process.env.NODE_OPTIONS = [options, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
+  process.env.NODE_OPTIONS = fixtureOptions;
   try {
     await assert.rejects(second.lock.run({ ...command, operationId: forcePlan.id }, { holdMs: 2500, forceAfterMs: 4000 }),
       error => error.details?.reasonCode === "headless_vault_lock_worker_stopped");
@@ -642,7 +726,6 @@ try {
   const externalPlan = { ...plan, id: hash("external plan"), key: hash("external key") };
   writes.transaction(tx => tx.insert(externalPlan));
   await writeFile(note, originalBytes);
-  const fixtureOptions = [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
   process.env.NODE_OPTIONS = fixtureOptions;
   process.env.HEADLESS_FIXTURE_EXTERNAL = "1";
   try {
@@ -673,80 +756,7 @@ try {
   assert.deepEqual(await readFile(note), externalBytes);
   await assert.rejects(access(path.join(root, interrupted.stageName)), { code: "ENOENT" });
 
-  // Receive the exact stage path after fsync, then interrupt the worker's IPC.
-  async function interruptStagedWorker(start, stop, inspect = async () => {}) {
-    const server = createServer();
-    try {
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const connection = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
-      const child = start({ ...process.env, NODE_OPTIONS: fixtureOptions, HEADLESS_FIXTURE_PORT: String(server.address().port) });
-      const closed = once(child, "close");
-      try {
-        const [socket] = await Promise.race([connection, closed.then(() => {
-          throw new Error("Fixture process exited before staging");
-        })]);
-        let stage = "";
-        try {
-          socket.setEncoding("utf8");
-          socket.setTimeout(10_000, () => socket.destroy(new Error("Fixture did not send its staged path")));
-          for await (const chunk of socket) stage += chunk;
-        } finally {
-          socket.destroy();
-        }
-        assert.ok(stage, "fixture sent its staged path");
-        await inspect();
-        return stage;
-      } finally {
-        stop(child);
-        await closed;
-      }
-    } finally {
-      server.close();
-    }
-  }
-
-  const orphanPlan = { ...plan, id: hash("parent death plan"), key: hash("parent death key") };
-  writes.transaction(tx => tx.insert(orphanPlan));
-  await writeFile(note, originalBytes);
-  const parentScript = path.join(scratch, "synthetic-parent.mjs");
-  const authorityModule = new URL("../dist/services/operations/headlessWriteAuthority.js", import.meta.url).href;
-  await writeFile(parentScript, `
-    import { createFilesystemWriteAuthority } from ${JSON.stringify(authorityModule)};
-    const authority = createFilesystemWriteAuthority(${JSON.stringify(root)});
-    await authority.lock.run({ ...${JSON.stringify({ ...command, bytes: undefined, operationId: orphanPlan.id })},
-      bytes: Buffer.from(${JSON.stringify([...replacement])}) });
-  `);
-  const orphanStage = await interruptStagedWorker(
-    env => spawn(process.execPath, [parentScript], { stdio: "ignore", env }),
-    child => child.kill("SIGKILL"));
-  assert.deepEqual(await readFile(note), originalBytes);
-  const startup = await second.lock.recoverOnStartup();
-  assert.ok(["abandoned", "idle"].includes(startup.phase), "restart reconciles a parent death automatically");
-  assert.equal(writes.transaction(tx => tx.read(orphanPlan.id)).phase, "abandoned",
-    "IPC disconnect must cancel the worker after parent death");
-  await assert.rejects(access(orphanStage), { code: "ENOENT" });
-  assert.equal(writes.transaction(tx => tx.pending()), undefined);
-
-  const disconnectPlan = { ...plan, id: hash("disconnect plan"), key: hash("disconnect key") };
-  writes.transaction(tx => tx.insert(disconnectPlan));
-  const holdMs = 20_000;
-  const beforeAdmission = Date.now();
-  const disconnectedStage = await interruptStagedWorker(env => {
-    const child = fork(new URL("../dist/services/operations/headlessWriteAuthorityWorker.js", import.meta.url), [], {
-      stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced", env,
-    });
-    child.send({ ...fixtureRequest, command: { ...command, operationId: disconnectPlan.id }, holdMs });
-    return child;
-  }, child => { if (child.connected) child.disconnect(); }, async () => {
-    const lease = JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"));
-    assert.ok(lease.until >= beforeAdmission + holdMs && lease.until <= Date.now() + holdMs,
-      "owner admission marker tracks the configured deadline");
-  });
-  assert.equal(writes.transaction(tx => tx.read(disconnectPlan.id)).phase, "abandoned",
-    "IPC disconnect must cancel the worker at the next clean boundary");
-  assert.deepEqual(await readFile(note), originalBytes);
-  await assert.rejects(access(disconnectedStage), { code: "ENOENT" });
+  await testWorkerDisconnects();
 
   const stillPlanned = { ...plan, id: hash("planned abandon"), key: hash("planned abandon key") };
   writes.transaction(tx => tx.insert(stillPlanned));
@@ -854,6 +864,11 @@ try {
   await assert.rejects(readFilesystemDatePolicy(file => Promise.resolve(files.get(file))), error =>
     error.code === "SERVICE_UNAVAILABLE" && error.details.reasonCode === "headless_date_policy_unavailable");
   console.log("PASS: dormant authority, vault lock and journal isolation, rollback and date policy.");
+}
+
+const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-filesystem-authority-"));
+try {
+  await testAuthority(scratch);
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 }
