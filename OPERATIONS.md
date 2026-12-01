@@ -648,8 +648,12 @@ detects both cases after the fact. It never applies a repair.
   (base) and the published bytes in `<governed journal>.sync-reconciler.sqlite`,
   outside the vault, in publication order. Before a governed write changes the
   note on disk, the governed journal records a publication intent with its
-  publication rank; the rank decides the order, never the clock, and it is
-  kept through a crash and a late import. The intent is marked published when
+  publication rank; if that intent cannot be made durable, the publication is
+  refused before the note changes. The rank decides the order, never the
+  clock, and it is kept through a crash and a late import (entries recorded
+  before ranks existed come first, without reordering ranked ones). An intent
+  of the running process is a publication in flight: a check leaves it alone.
+  A proposal and its notification are recorded in one transaction. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed
   it. After a crash at any point, the reconciler imports it from there; an
   intent never confirmed is imported too, and its losses are reported as
@@ -821,21 +825,27 @@ detects both cases after the fact. It never applies a repair.
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
-- **Noise classes.** The exact finding is always kept; only its delivery
-  changes. Each occurrence an alert cites is one of:
-  - a **disappearance**: the content exists under no form. Immediate
-    notification.
-  - a **format equivalence**: the same decoded content is there (spaces, line
-    endings, list markers, a rewrapped paragraph, YAML style or key order, a
-    duplicate list value removed). Daily digest, `reason: "format_equivalent"`,
-    never put back.
-  - a **plausible retouch**: a line at the same place, close to it, that no
-    server write wrote (a task checked, a typo fixed, a cell changed). Daily
-    digest, `reason: "plausible_retouch"`, the current line in
-    `revivedLines`. The proposal presents a choice between both versions and
-    never puts the old line back beside the new one.
-  Frontmatter lines are judged by structure (every value and comment still
-  there) and code-block lines exactly: never as a retouch.
+- **Noise classes, recall first.** The exact finding is always kept. Without
+  knowing who changed a line, the server cannot tell a wanted retouch from a
+  loss, and an upload time is no proof that a device received the server's
+  line. So:
+  - every **change of content** of a server line notifies immediately: a
+    value, a number, a date, a negation, a task box, a link, a case. When a
+    close line stands at the same place, the proposal offers the choice
+    between both versions and never puts the old line back beside the new
+    one. An exact proof from the client save journal will later explain such
+    a retouch; until then none is explained.
+  - a **format equivalence** goes to the daily digest
+    (`reason: "format_equivalent"`) and is never put back, only when it is
+    checked in the same structure without loss of information: the same
+    paragraph rewrapped word for word, spaces outside code, a list marker,
+    table padding, a heading's capitalization; in the frontmatter, every value
+    at its path and position and every comment still there, or a duplicate
+    removed from a set-like list (`tags`, `aliases`, `cssclasses`). Code blocks,
+    inline code, hard line breaks, case elsewhere and Unicode forms compare
+    byte for byte. A YAML list is ordered (by position), except those set-like
+    properties. A frontmatter with duplicated keys is reported as not
+    verifiable (`yaml_duplicate_keys`).
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
   When the history exceeds the version or byte budget, when the reader returns
   an incomplete history, or when a check fails, the reconciler opens an

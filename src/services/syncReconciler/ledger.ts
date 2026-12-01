@@ -100,13 +100,15 @@ export class SyncReconcilerLedger {
     // Publication order: the rank the governed journal gave each publication before it changed the note (kept
     // through a crash and a late import); for writes recorded without one, the order of inscription. Never the clock.
     const rows = this.db.prepare(`SELECT rowid AS inscription, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath);
-    const ranked = rows.length > 0 && rows.every(row => row.publication_rank !== null);
-    if (ranked) rows.sort((a, b) => Number(a.publication_rank) - Number(b.publication_rank));
-    return rows.map(row => ({
+    // Entries without a rank predate ranks (migration): they come first, in inscription order. Ranked entries keep
+    // their rank order, whatever the order of their inscription. A single legacy entry never reorders the others.
+    const legacy = rows.filter(row => row.publication_rank === null);
+    const ranked = rows.filter(row => row.publication_rank !== null).sort((a, b) => Number(a.publication_rank) - Number(b.publication_rank));
+    return [...legacy, ...ranked].map((row, position) => ({
       operationId: String(row.operation_id), path: String(row.path),
       beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
       beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
-      committedAtMs: Number(row.committed_at_ms), sequence: Number(ranked ? row.publication_rank : row.inscription),
+      committedAtMs: Number(row.committed_at_ms), sequence: position + 1,
       ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
     }));
   }
@@ -181,6 +183,19 @@ export class SyncReconcilerLedger {
   }
 
   /** Proven losses of a note already notified, by signature. */
+  /** Run `work` in one SQLite transaction: all of it is durable, or none of it. */
+  transaction<T>(work: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   /** Close a note's loss episode: its proven losses may notify again. */
   clearProven(notePath: string): void {
     this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);

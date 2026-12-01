@@ -1,5 +1,5 @@
 // Non-regression cases of the Sync reconciler from the independent counter-checks: W1-W13 and X (v4, v5),
-// N01-N29 (v6), R01-R21 (v7), V01-V32 and B01-B19 (v8). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
+// N01-N29 (v6), R01-R21 (v7), V01-V32 and B01-B19 (v8), D, G and J (v9). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
 // when the invariant is disabled, emitted before the heuristics, reduced to one occurrence or blind to the frontmatter.
 import assert from "node:assert/strict";
 
@@ -262,8 +262,9 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   for (const id of ["V02", "V03", "V04"]) assert.deepEqual(vget(id).findings, [], `${id}: final newline, BOM, CRLF are encoding`);
   // V05 and V07 have no Sync history: nothing proves a person received the server's line, so a close line is no retouch.
   assert.deepEqual(reasons(vget("V05")), ["ledger_invariant"], "V05: an emoji variant selector removed, no history: an alert");
-  assert.deepEqual(reasons(vget("V06")), ["format_equivalent"], "V06: NFD → NFC, a format equivalence in the digest");
-  assert.equal(vget("V06").notice, false, "V06: digest only, no immediate notification");
+  // Unicode forms compare byte for byte (a machine literal may depend on them): NFD → NFC is a change, an alert.
+  assert.deepEqual(reasons(vget("V06")), ["raw_floor"], "V06: NFD → NFC, an alert");
+  assert.equal(vget("V06").notice, true, "V06: notified");
   assert.deepEqual(reasons(vget("V07")), ["ledger_invariant"], "V07: a 1 MiB line with its last character changed, no history: an alert");
   assert.deepEqual(cites(vget("V08"), "ledger_invariant"), [line], "V08: final line without a newline");
   assert.deepEqual(cites(vget("V09"), "raw_floor"), ["modification: 2026-11-30 # Date du lot retenu par le comité"],
@@ -297,14 +298,17 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.deepEqual([cites(vget("V30"), "ledger_invariant").length, cites(vget("V30"), "ledger_invariant_ambiguous").length], [2, 1], "V30");
   assert.deepEqual(cites(vget("V32").first, "ledger_invariant"), ["Ajustement A."], "V32: a server line is never a person's retouch");
 
-  // Noise: writes without loss (B01-B15, B17, B18) never notify; their cited lines stay in the digest.
+  // Noise: of the writes without loss (B01-B15, B17, B18), only the ones whose content changed notify (recall first:
+  // without the client journal, the server cannot tell a wanted retouch from a loss). Format changes stay in the digest.
   const noLoss = ["B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12", "B13", "B14", "B15", "B17", "B18"];
   const notified = noLoss.filter(id => vget(id).notice);
-  assert.deepEqual(notified, [], "no immediate notification for a write without loss");
-  for (const id of noLoss) assert.ok(vget(id).findings.every(f => f.severity === "digest"), `${id}: digest only ${JSON.stringify(vget(id).findings)}`);
+  assert.deepEqual(notified, ["B12", "B13"], "immediate notifications for writes without loss: changed lines only");
+  for (const id of noLoss.filter(x => !notified.includes(x))) {
+    assert.ok(vget(id).findings.every(f => f.severity === "digest"), `${id}: digest only ${JSON.stringify(vget(id).findings)}`);
+  }
   for (const id of ["B16", "B19"]) assert.equal(vget(id).notice, true, `${id}: a true loss notifies`);
   for (const id of ["B12", "B13"]) {
-    assert.deepEqual(reasons(vget(id)), ["plausible_retouch"], id);
+    assert.ok(vget(id).findings.every(f => f.severity === "alert"), `${id}: a changed server line is an alert`);
     assert.equal(vget(id).proposal, "conflict", `${id}: a choice between both versions`);
     assert.ok(vget(id).repair.includes("<<<<<<< current"), `${id}: presented as a choice ${vget(id).repair}`);
   }
@@ -333,4 +337,53 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.deepEqual(byReason(back), { ledger_invariant: 1, ledger_invariant_restored: 1 }, `interval minimum kept after a restoration ${JSON.stringify(back)}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B)`);
+// D and G cases (counter-check v9): recall first. A changed server line notifies immediately (value, date, negation,
+// task box, link, case, code); a format equivalence is only the same structure without loss of information.
+{
+  const { results: dg } = await import("./test-support/sync-reconciler-d-g-cases.mjs");
+  const reasonsOf = id => dg[id].findings.map(f => f.reason ?? "");
+  const alertNow = id => {
+    assert.equal(dg[id].notice, true, `${id}: notified immediately ${JSON.stringify(dg[id].findings)}`);
+    assert.ok(dg[id].findings.some(f => (f.severity ?? "alert") === "alert" && f.missingLines.length), `${id}: an alert cites the line`);
+    assert.ok(dg[id].findings.every(f => f.reason !== "format_equivalent" && f.reason !== "plausible_retouch"), `${id}: never downgraded`);
+  };
+  for (const id of ["D01", "D02", "D03", "D04", "D05", "D06", "D07", "D08", "D09", "D10", "D11", "D12", "D14",
+    "G01b", "G02", "G03", "G04", "G05", "G06", "G07", "G08", "G09", "G10", "G11", "G12", "G13", "G14", "G15", "G16", "G17"]) alertNow(id);
+  assert.deepEqual(reasonsOf("D13"), ["format_equivalent"], "D13: the same paragraph rewrapped, word for word");
+  assert.equal(dg.D13.notice, false, "D13: digest only");
+  for (const id of ["D15", "G01"]) assert.ok(reasonsOf(id).includes("yaml_duplicate_keys"), `${id}: duplicated YAML keys are not verifiable`);
+  // A changed line is offered as a choice, never put back beside its new form.
+  for (const id of ["D01", "D05", "D06"]) {
+    assert.equal(dg[id].proposalStatus, "conflict", `${id}: a choice between both versions`);
+    assert.ok(dg[id].repair.includes("<<<<<<< current"), id);
+  }
+  assert.ok(!/^- \[x\] Accord de paiement vérifié$/mu.test(dg.D05.repair.replace(/<<<<<<<[\s\S]*?>>>>>>>[^\n]*/gu, "")), "D05: no old box beside the new one");
+  // A choice is offered when a few characters changed at the same place (at most 2, or a tenth of the line).
+  assert.ok(dg.G10.repair.includes("<<<<<<< current"), "G10: 2 characters on a short line: a choice");
+  assert.ok(!dg.G11.repair.includes("<<<<<<< current"), "G11: 3 characters of 29: the server's line is put back");
+  assert.ok(dg.G12.repair.includes("<<<<<<< current"), "G12: 3 characters of 30: a choice");
+}
+
+// J cases (counter-check v9): the publication intent journal, fail closed, in flight, atomic notification, legacy order.
+{
+  const { results: jr } = await import("./test-support/sync-reconciler-j-cases.mjs");
+  const by = Object.fromEntries(jr.map(x => [x.id, x]));
+  assert.deepEqual(by.J06.initial.disk, [null, "Dossier de versement signé.\n"], "J06: A's publication refused before the note changed");
+  assert.equal(by.J06.notices["b.md"], 1, "J06: B's loss notified");
+  assert.deepEqual(Object.keys(by.J07.first), ["a.md"], "J07");
+  assert.equal(by.J07.first["a.md"][0][1], "ledger_invariant", "J07: a check during the publication never marks it unconfirmed");
+  assert.deepEqual(by.J07.pending, [], "J07: inscribed after its confirmation");
+  assert.equal(by.J08.notice, true, "J08: a crash between proposal and notification leaves neither, so the next check notifies");
+  assert.deepEqual(by.J09.rows.map(r => r[0]), ["migration-J09", "retire-J09", "rajoute-J09"], "J09: a legacy entry never reorders ranked ones");
+  assert.equal(by.J09.notice, true, "J09: the loss is reported");
+  assert.equal(by.J10.duplicate, false, "J10: an absent head compares as absent; one notification per loss episode");
+  // The rank given with the intent is the one the reconciler inscribes (listener or recovery), never another.
+  for (const id of ["J04", "J05"]) {
+    const intents = by[id].events.filter(e => e.event === "intent");
+    const listened = by[id].events.filter(e => e.event === "published-listener");
+    assert.ok(listened.length > 0, `${id}: a publication reached the listener`);
+    for (const e of listened) assert.equal(e.rank, intents.find(i => i.p === e.p)?.rank, `${id}: ${e.p} keeps its intent's rank`);
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J)`);

@@ -126,9 +126,9 @@ export type Detection = {
   invariantBody?: string[];
   /** Raw lines only the raw floor saw missing (no structural reading of them). */
   floorLines?: string[];
-  /** Cited lines a person only reformatted or retouched (never put back), with their counts. */
+  /** Cited lines never put back by the repair (reformatted, or changed in place and offered as a choice), with counts. */
   noise?: Map<string, number>;
-  /** Retouches: the server's line and the current line that replaced it, presented as a choice. */
+  /** Changed lines: the server's line and the current line at its place, presented as a choice in the repair. */
   retouchChoices?: Array<{ server: string; current: string }>;
   /** Conflict copies set aside by Sync, to merge into the proposal. */
   copyMerges?: Array<{ base: string; theirs: string }>;
@@ -1336,6 +1336,10 @@ function ledgerInvariant(original: DetectionInput, input: DetectionInput, detect
     if (added.length) out.push(unverified("yaml_unmodeled", w.operationId, added.map(t => t.raw)));
   }
   let losses = journalLosses(writes, text => { const i = tokensOf(text); return { counts: i.counts, raw: k => i.info.get(k)?.raw }; }, state.text);
+  // Duplicated keys: a permissive reader picks one value, another reader the other; the effective value cannot be checked.
+  if (state.text !== undefined && invalidFrontmatter(state.text) && !unparseableFrontmatter(state.text)) {
+    out.push(unverified("yaml_duplicate_keys", writes.at(-1)!.operationId));
+  }
   if (state.text !== undefined && unparseableFrontmatter(state.text) && writes.some(w => !unparseableFrontmatter(w.afterText!))) {
     losses = losses.filter(l => !(l.final && info.get(l.token)?.zone === "frontmatter"));
     out.push(unverified("final_yaml_unparseable", writes.at(-1)!.operationId));
@@ -1407,14 +1411,15 @@ function rawFloor(original: DetectionInput, input: DetectionInput, detection: De
 /** Kinds whose cited lines are server content a person may have only reformatted or retouched. */
 const CLASSIFIED = new Set<FindingKind>(["server_content_missing", "other_overwrote_server", "server_overwrote_server"]);
 
-/** Lines inside fenced code blocks (``` or ~~~), by index: there, every byte is content. */
+/** Lines inside fenced code blocks (``` or ~~~, also inside a block quote), by index: there, every byte is content. */
 function fencedLines(lines: readonly string[]): Set<number> {
   const out = new Set<number>();
   let fence: string | undefined;
   lines.forEach((line, i) => {
-    const m = /^\s{0,3}(`{3,}|~{3,})/u.exec(line);
+    const bare = line.replace(/^(?:\s{0,3}>)+/u, "");
+    const m = /^\s{0,3}(`{3,}|~{3,})/u.exec(bare);
     if (fence) {
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) { fence = undefined; return; }
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !bare.trim().slice(m[1].length).trim()) { fence = undefined; return; }
       out.add(i);
     } else if (m) fence = m[1];
   });
@@ -1422,16 +1427,22 @@ function fencedLines(lines: readonly string[]): Set<number> {
 }
 
 /**
- * The decoded form of a body line: Unicode NFC, spaces collapsed and trimmed, one list marker, table separator
- * cells reduced, first letter in lower case. Two lines with the same form say the same thing in another format.
+ * The decoded form of a body line, for format equivalence only: spaces collapsed and trimmed outside code spans,
+ * one list marker, table cells and separators without padding, and a heading's first letter in lower case
+ * (a capitalization rule). Bytes are compared exactly elsewhere: inline code, case of any other word, Unicode
+ * normalization, a hard line break.
  */
 function decodedLine(line: string): string {
-  let s = line.normalize("NFC").replace(/\s+/gu, " ").trim();
-  s = s.replace(/^([>\s]*)[*+-] (?!\[)/u, "$1- ");
+  const parts = line.split(/(`+[^`]*`+)/u);
+  let s = parts.map((part, i) => (i % 2 ? part : part.replace(/\s+/gu, " "))).join("").trim();
+  s = s.replace(/^((?:> ?)*)[*+-] (?!\[)/u, "$1- ");
   if (/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/u.test(s)) s = s.replace(/-{3,}/gu, "---").replace(/\s+/gu, "");
-  s = s.replace(/\s*\|\s*/gu, "|");
-  return s.replace(/^([#>\-*\s]*(?:\[.\]\s)?)(\p{Lu})/u, (_, p: string, c: string) => p + c.toLowerCase());
+  if (s.startsWith("|")) s = s.replace(/\s*\|\s*/gu, "|");
+  return s.replace(/^(#{1,6} )(\p{Lu})(\p{Ll}*)(?=\s|$)/u, (_, h: string, c: string, rest: string) => h + c.toLowerCase() + rest);
 }
+
+/** A line whose bytes carry meaning a format change cannot alter: a hard line break (two spaces or a backslash). */
+const hardBreak = (line: string) => / {2,}$|\\$/u.test(line);
 
 /** Edit distance of two lines (beyond 400 characters, what their common prefix and suffix leave). */
 function editDistance(a: string, b: string): number {
@@ -1461,14 +1472,36 @@ const neighbour = (lines: readonly string[], index: number, step: -1 | 1) => {
   return undefined;
 };
 
+/** Paragraphs of a body (runs of non-blank lines outside code blocks), as line indexes. */
+function paragraphs(lines: readonly string[], skip: (i: number) => boolean): number[][] {
+  const out: number[][] = [];
+  let current: number[] = [];
+  lines.forEach((line, i) => {
+    if (skip(i) || !line.trim()) { if (current.length) out.push(current); current = []; return; }
+    current.push(i);
+  });
+  if (current.length) out.push(current);
+  return out;
+}
+
 /**
- * Noise classes, never silence: each occurrence an alert cites is a disappearance (the content exists under no
- * form: it stays an immediate alert), a format equivalence (the same decoded content is there: spaces, line
- * endings, list markers, YAML style or key order, duplicate list values), or a plausible retouch (a line at the
- * same place, close to it, that the server did not write: a task checked, a typo fixed). The last two keep an
- * exact finding in the daily digest (`format_equivalent`, `plausible_retouch` with the current line in
- * `revivedLines`); they are never put back by the repair, and a retouch is presented as a choice between both.
- * Frontmatter and code-block lines are judged by structure or exactly, never as a retouch.
+ * Where an exact proof from the client save journal (#302) will explain a retouch: a recognized editor save, on
+ * a device that held `server` at its place, that wrote `current`. Upload times are no proof of reception, so
+ * until that journal exists no retouch is explained and every changed server line notifies.
+ */
+function retouchExplainedByClientJournal(_input: DetectionInput, _server: string, _current: string): boolean {
+  return false;
+}
+
+/**
+ * Noise classes, never silence, recall first. Each occurrence an alert cites is a disappearance (immediate
+ * alert), unless it is a format equivalence checked in the same structure without loss of information (the same
+ * paragraph rewrapped, spaces outside code, a list marker, table padding, a heading's capitalization; in the
+ * frontmatter every value at its path and position and every comment still there, a set-like list deduplicated),
+ * which goes to the daily digest (`format_equivalent`) and is never put back. A changed line at the same place
+ * (a value, a date, a negation, a task box, a link, a case) stays an immediate alert: the repair presents the
+ * choice between both versions and never puts the old line back beside the new one. Code-block lines, inline
+ * code, hard line breaks and Unicode forms compare byte for byte.
  */
 function classifyNoise(original: DetectionInput, input: DetectionInput, detection: Detection): void {
   const state = finalState(original, input, detection);
@@ -1477,24 +1510,22 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
   const finalLines = final.split("\n");
   const fm = frontmatterOf(final);
   const finalFenced = fencedLines(finalLines);
-  const bodyIndex = finalLines.map((_, i) => i).filter(i => !(fm && i <= fm.end) && !finalFenced.has(i));
+  const inBody = (i: number) => !(fm && i <= fm.end) && !finalFenced.has(i);
+  const bodyIndex = finalLines.map((_, i) => i).filter(inBody);
   const managed = input.managedKeys ?? [];
   const finalTokens = tokenIndex(final, managed);
   const decodedCount = counts(bodyIndex.map(i => decodedLine(finalLines[i])).filter(Boolean));
   const exactCount = counts(finalLines);
-  const collapsed = ` ${bodyIndex.map(i => decodedLine(finalLines[i])).filter(Boolean).join(" ")} `;
+  // Spaces collapse outside inline code only: a code span keeps its exact bytes.
+  const collapse = (text: string) => text.split(/(`+[^`]*`+)/u).map((part, i) => (i % 2 ? part : part.replace(/\s+/gu, " "))).join("").trim();
+  const finalParagraphs = counts(paragraphs(finalLines, i => !inBody(i)).map(p => collapse(p.map(i => finalLines[i]).join(" "))));
   const writes = judgedWrites(input, true);
   const byId = new Map(writes.map(w => [w.operationId, w]));
+  const serverLines = new Set(writes.flatMap(w => w.afterText!.split("\n")));
   const usedFormat = new Map<string, number>();
+  const usedParagraph = new Map<string, number>();
   const usedCurrent = new Set<number>();
-  const versions = [...input.versions].filter(usable).sort((a, b) => a.uid - b.uid);
-  const versionLines = new Map<number, Set<string>>();
-  const linesOfVersion = (x: HistoryVersion) => {
-    let set = versionLines.get(x.uid);
-    if (!set) { set = new Set(x.text!.split("\n")); versionLines.set(x.uid, set); }
-    return set;
-  };
-  const noise = new Map<string, number>();
+  const noRestore = new Map<string, number>();
   const choices: Array<{ server: string; current: string }> = [];
   const added: Finding[] = [];
   for (const f of detection.findings) {
@@ -1505,65 +1536,59 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
     const afterFm = frontmatterOf(after);
     const afterFenced = fencedLines(afterLines);
     const afterTokens = tokenIndex(after, managed);
-    // A retouch is a line no server write wrote.
-    const afterSet = new Set(writes.flatMap(w => w.afterText!.split("\n")));
+    const afterParagraphs = paragraphs(afterLines, i => Boolean(afterFm && i <= afterFm.end) || afterFenced.has(i));
     const keep: string[] = [];
     const format: string[] = [];
-    const retouched: Array<{ server: string; current: string }> = [];
     for (const line of f.missingLines) {
       const at = afterLines.findIndex((l, i) => l === line && !(afterFm && i > 0 && i < afterFm.end));
       const inFm = afterFm ? afterLines.slice(1, afterFm.end).includes(line) : false;
       if (inFm) {
-        // A frontmatter line is reformatted when every value it wrote is still there (layout, quotes, order, duplicates).
-        // A YAML comment is content: it must still be there too.
+        // Every value the line wrote is still at its path (and position, in an ordered list), and its comment is
+        // still a comment; else the content changed.
         const values = [...afterTokens.info.values()].filter(t => t.raw === line && t.shape !== "unmodeled");
         const comment = /\s#\s?(.*)$/u.exec(line.replace(/"[^"]*"|'[^']*'/gu, ""))?.[1]?.trim();
-        const commentKept = !comment || finalLines.slice(1, fm?.end ?? 0).some(l => l.includes(comment));
+        const commentKept = !comment || finalLines.slice(1, fm?.end ?? 0)
+          .some(l => (/\s#\s?(.*)$/u.exec(l.replace(/"[^"]*"|'[^']*'/gu, ""))?.[1]?.trim() ?? "") === comment);
         if (values.length && commentKept && values.every(t => (finalTokens.counts.get(t.key) ?? 0) >= 1)) format.push(line); else keep.push(line);
         continue;
       }
-      if (at < 0 || afterFenced.has(at) || !line.trim()) { keep.push(line); continue; }
+      if (at < 0 || afterFenced.has(at) || !line.trim() || hardBreak(line)) { keep.push(line); continue; }
       const decoded = decodedLine(line);
       const surplus = (decodedCount.get(decoded) ?? 0) - (exactCount.get(line) ?? 0) - (usedFormat.get(decoded) ?? 0);
-      // Same decoded line elsewhere (beyond the exact copies), or a paragraph rewrapped over several lines.
-      if (surplus > 0 || (decoded.length >= 20 && !exactCount.get(line) && collapsed.includes(` ${decoded} `) && !(usedFormat.get(decoded) ?? 0))) {
-        usedFormat.set(decoded, (usedFormat.get(decoded) ?? 0) + 1);
+      // The same paragraph rewrapped: its whole text is still one paragraph, word for word.
+      const paragraph = afterParagraphs.find(p => p.includes(at));
+      const text = paragraph && !paragraph.some(i => hardBreak(afterLines[i])) ? collapse(paragraph.map(i => afterLines[i]).join(" ")) : undefined;
+      const rewrapped = text !== undefined && !exactCount.get(line) && (finalParagraphs.get(text) ?? 0) > (usedParagraph.get(text) ?? 0);
+      if (surplus > 0 || rewrapped) {
+        if (surplus > 0) usedFormat.set(decoded, (usedFormat.get(decoded) ?? 0) + 1);
+        else usedParagraph.set(text!, (usedParagraph.get(text!) ?? 0) + 1);
         format.push(line);
         continue;
       }
-      // A retouch: a line the server did not write, at the same place (same neighbour above or below), close to it,
-      // first uploaded by a person's device that had received the server's line (Sync showed it at least the window
-      // earlier). Without that proof it may be a concurrent line that replaced the server's: a disappearance.
+      keep.push(line);
+      // A changed line at the same place: still an immediate alert; the repair offers the choice between both.
       const up = neighbour(afterLines, at, -1);
       const down = neighbour(afterLines, at, 1);
-      const shownAt = versions.filter(x => input.serverDevices.has(x.device) && linesOfVersion(x).has(line)).map(x => x.ts);
-      const received = (current: string) => {
-        if (!shownAt.length) return false;
-        const first = versions.find(x => linesOfVersion(x).has(current));
-        return !!first && !input.serverDevices.has(first.device) && first.ts >= Math.min(...shownAt) + input.deltaMs;
-      };
-      const candidate = decoded.length >= 6 ? bodyIndex.find(i => !usedCurrent.has(i) && finalLines[i].trim() && !afterSet.has(finalLines[i]) &&
-        (neighbour(finalLines, i, -1) === up || neighbour(finalLines, i, 1) === down) && retouchOf(decoded, decodedLine(finalLines[i])) &&
-        received(finalLines[i])) : undefined;
-      if (candidate !== undefined) {
-        usedCurrent.add(candidate);
-        retouched.push({ server: line, current: finalLines[candidate] });
-        continue;
+      const candidate = bodyIndex.find(i => !usedCurrent.has(i) && finalLines[i].trim() && !serverLines.has(finalLines[i]) &&
+        (neighbour(finalLines, i, -1) === up || neighbour(finalLines, i, 1) === down) && retouchOf(line, finalLines[i]));
+      if (candidate === undefined) continue;
+      usedCurrent.add(candidate);
+      choices.push({ server: line, current: finalLines[candidate] });
+      noRestore.set(line, (noRestore.get(line) ?? 0) + 1);
+      if (retouchExplainedByClientJournal(input, line, finalLines[candidate])) {
+        // Not reachable yet (see retouchExplainedByClientJournal): an explained retouch will go to the digest here.
+        keep.pop();
+        added.push({ ...f, missingLines: [line], revivedLines: [finalLines[candidate]], severity: "digest", reason: "retouch_explained" });
       }
-      keep.push(line);
     }
-    if (keep.length === f.missingLines.length) continue;
+    if (format.length === 0 && keep.length === f.missingLines.length) continue;
     f.missingLines = keep;
-    const digest = (reason: string, missingLines: string[], revivedLines: string[] = []): Finding => ({ ...f, missingLines, revivedLines,
-      severity: "digest", reason });
-    if (format.length) added.push(digest("format_equivalent", format));
-    if (retouched.length) added.push(digest("plausible_retouch", retouched.map(r => r.server), retouched.map(r => r.current)));
-    for (const line of [...format, ...retouched.map(r => r.server)]) noise.set(line, (noise.get(line) ?? 0) + 1);
-    choices.push(...retouched);
+    if (format.length) added.push({ ...f, missingLines: format, revivedLines: [], severity: "digest", reason: "format_equivalent" });
+    for (const line of format) noRestore.set(line, (noRestore.get(line) ?? 0) + 1);
   }
   detection.findings = detection.findings.filter(f => f.missingLines.length || f.revivedLines.length || !CLASSIFIED.has(f.kind));
   detection.findings.push(...added);
-  detection.noise = noise;
+  detection.noise = noRestore;
   detection.retouchChoices = choices;
 }
 
@@ -1625,7 +1650,7 @@ function frontmatterWatch(input: DetectionInput, head: HistoryVersion, copies: N
       t.expected = n;
       // The values this key had before the write: a scalar may go back over one of them only.
       t.baseValues = token.item || !token.path ? [] : [...before.info.values()]
-        .filter(b => b.zone === "frontmatter" && !b.item && b.path?.join("\u0002") === token.path!.join("\u0002")).map(b => b.value!);
+        .filter(b => b.zone === "frontmatter" && !b.item && JSON.stringify(b.path) === JSON.stringify(token.path)).map(b => b.value!);
       tracked.set(key, t);
       tokenOf.set(key, token);
     }
@@ -1740,7 +1765,7 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
   }
   if (!head || head.text === null || !findings.length) return undefined;
   const isManaged = managedMatcher(input.managedKeys);
-  const noiseReasons = new Set(["format_equivalent", "plausible_retouch"]);
+  const noiseReasons = new Set(["format_equivalent", "retouch_explained"]);
   if (expected === undefined || findings.some(f => f.certainty === "unknown")) {
     // Nothing to rebuild from (deleted note): present what was written.
     const most = new Map<string, number>();
@@ -1851,7 +1876,7 @@ function prepareNormalized(input: DetectionInput, detection: Detection): RepairP
     const lines = splitLines(text);
     const at = lines.indexOf(choice.current);
     if (at < 0) continue;
-    lines.splice(at, 1, "<<<<<<< current", choice.current, "=======", choice.server, ">>>>>>> server (retouch: choose one)");
+    lines.splice(at, 1, "<<<<<<< current", choice.current, "=======", choice.server, ">>>>>>> server (changed line: choose one)");
     text = lines.join("\n");
     extraUnresolved++;
   }

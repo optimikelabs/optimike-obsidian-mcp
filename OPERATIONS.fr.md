@@ -632,8 +632,13 @@ après coup. Il n'applique jamais de réparation.
   (base) et les octets publiés dans `<journal gouverné>.sync-reconciler.sqlite`,
   hors du coffre, dans l'ordre de publication. Avant qu'une écriture gouvernée
   change la note sur disque, le journal gouverné inscrit une intention de
-  publication avec son rang ; ce rang décide de l'ordre, jamais l'horloge, et
-  il est conservé à travers un arrêt et une reprise tardive. L'intention passe
+  publication avec son rang ; si cette intention ne peut pas être rendue
+  durable, la publication est refusée avant de toucher la note. Ce rang
+  décide de l'ordre, jamais l'horloge, et il est conservé à travers un arrêt
+  et une reprise tardive (les entrées antérieures aux rangs passent d'abord,
+  sans réordonner les autres). Une intention du processus en cours est une
+  publication en vol : un contrôle n'y touche pas. Une proposition et sa
+  notification sont enregistrées dans une même transaction. L'intention passe
   à publiée quand la publication est confirmée, et disparaît une fois inscrite
   par le réconciliateur. Après un arrêt à n'importe quel moment, le
   réconciliateur la reprend de là ; une intention jamais confirmée est reprise
@@ -832,22 +837,28 @@ après coup. Il n'applique jamais de réparation.
   l'épisode de perte : une perte suivante notifie de nouveau, même le jour
   même. L'épisode se clôt perte par perte : une occurrence rétablie puis
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
-- **Classes de bruit.** Le constat exact est toujours gardé ; seule sa
-  diffusion change. Chaque occurrence citée par une alerte est :
-  - une **disparition** : le contenu n'existe plus sous aucune forme.
-    Notification immédiate.
-  - une **équivalence de format** : le même contenu décodé est là (espaces,
-    fins de ligne, marqueurs de liste, paragraphe replié, style YAML ou ordre
-    des clés, valeur de liste en double retirée). Récapitulatif quotidien,
-    `reason: "format_equivalent"`, jamais remis.
-  - une **retouche plausible** : une ligne au même endroit, proche, qu'aucune
-    écriture du serveur n'a écrite (tâche cochée, coquille corrigée, cellule
-    changée). Récapitulatif quotidien, `reason: "plausible_retouch"`, la ligne
-    actuelle dans `revivedLines`. La proposition présente le choix entre les
-    deux versions et ne remet jamais l'ancienne à côté de la nouvelle.
-  Les lignes du frontmatter sont jugées par la structure (chaque valeur et
-  chaque commentaire encore là) et celles des blocs de code exactement :
-  jamais comme une retouche.
+- **Classes de bruit, le rappel d'abord.** Le constat exact est toujours
+  gardé. Sans savoir qui a modifié une ligne, le serveur ne peut pas
+  distinguer une retouche voulue d'une perte, et une heure de téléversement
+  ne prouve pas qu'un appareil a reçu la ligne du serveur. Donc :
+  - tout **changement de contenu** d'une ligne du serveur notifie tout de
+    suite : valeur, nombre, date, négation, case de tâche, lien, casse. Quand
+    une ligne proche se trouve au même endroit, la proposition présente le
+    choix entre les deux versions et ne remet jamais l'ancienne à côté de la
+    nouvelle. Une preuve exacte du journal client de sauvegardes expliquera
+    plus tard une telle retouche ; d'ici là, aucune ne l'est.
+  - une **équivalence de format** va au récapitulatif quotidien
+    (`reason: "format_equivalent"`) et n'est jamais remise, seulement quand
+    elle est vérifiée dans la même structure sans perte d'information : le
+    même paragraphe replié mot pour mot, des espaces hors code, un marqueur de
+    liste, le remplissage d'un tableau, la majuscule d'un titre ; dans le
+    frontmatter, chaque valeur à son chemin et à sa position et chaque
+    commentaire encore là, ou un doublon retiré d'une liste à sémantique
+    d'ensemble (`tags`, `aliases`, `cssclasses`). Les blocs de code, le code en
+    ligne, les sauts de ligne forcés, la casse ailleurs et les formes Unicode
+    se comparent octet pour octet. Une liste YAML est ordonnée (par position),
+    sauf ces propriétés d'ensemble. Un frontmatter à clés dupliquées est
+    signalé invérifiable (`yaml_duplicate_keys`).
 - **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
   n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
   d'octets, quand le lecteur renvoie un historique incomplet ou quand un

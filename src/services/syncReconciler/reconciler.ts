@@ -333,20 +333,24 @@ export class SyncReconciler {
         { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined;
       if (!detection.findings.length) {
         if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
-      } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings) &&
+      } else if (open && open.headUid === (head?.uid ?? 0) && sameFindings(open.findings, detection.findings) &&
         open.status === prepared!.status && open.text === prepared!.text) {
         proposal = open;
       } else {
-        if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
-        if (prepared) {
-          proposal = {
-            id: randomUUID(), path: row.path, headUid: prepared.headUid, headSha256: prepared.headSha256,
-            status: prepared.status, state: "open", text: prepared.text, findings: detection.findings,
-            createdAtMs: now, updatedAtMs: now,
-          };
-          this.options.ledger.insertProposal(proposal);
-          this.notify(proposal, now);
-        }
+        // The proposal and its notification are recorded together: a crash cannot leave a proposal never notified.
+        const created: ProposalRow | undefined = prepared ? {
+          id: randomUUID(), path: row.path, headUid: prepared.headUid, headSha256: prepared.headSha256,
+          status: prepared.status, state: "open", text: prepared.text, findings: detection.findings,
+          createdAtMs: now, updatedAtMs: now,
+        } : undefined;
+        this.options.ledger.transaction(() => {
+          if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
+          if (created) {
+            this.options.ledger.insertProposal(created);
+            this.notify(created, now);
+          }
+        });
+        proposal = created;
       }
       if (proposal) Object.assign(outcome, { proposalId: proposal.id, proposalStatus: proposal.status });
       this.recordOperations(ledger, new Set(detection.publishedOperations), detection.findings, versions, now, proposal?.id);

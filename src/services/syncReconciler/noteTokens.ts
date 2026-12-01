@@ -40,9 +40,19 @@ export function frontmatterOf(text: string): Frontmatter | undefined {
 
 const nfc = (s: string) => s.normalize("NFC");
 
+/** Frontmatter properties whose lists are sets (order and repetition carry no meaning in Obsidian). */
+export const SET_PROPERTIES = new Set(["tags", "tag", "aliases", "alias", "cssclasses", "cssclass"]);
+
+/** Occurrences of a value at `path`, whatever its position in an ordered list. */
+export function valueCount(counts: ReadonlyMap<string, number>, key: string): number {
+  let n = counts.get(key) ?? 0;
+  for (const [k, c] of counts) if (k.startsWith(`${key}\u0001#`)) n += c;
+  return n;
+}
+
 /** The counting key of a frontmatter value at `path`. */
 export function tokenKey(item: boolean, path: readonly string[], value: string): string {
-  return `${item ? "seq" : "map"}\u0001${path.join("\u0002")}=${value}`;
+  return `${item ? "seq" : "map"}\u0001${JSON.stringify(path)}=${value}`;
 }
 
 export function noteTokens(text: string, managedKeys: readonly string[] = []): NoteToken[] {
@@ -114,15 +124,15 @@ function frontmatterTokens(lines: string[], managedKeys: readonly string[]): Not
         const block = isScalar(value) && (value.type === Scalar.BLOCK_LITERAL || value.type === Scalar.BLOCK_FOLDED) && value.range;
         if (block || isMap(value) || isSeq(value)) {
           // The key itself, then its content: a list or map value by path, a block value by decoded value and line by line.
-          out.push({ key: `key\u0001${here.join("\u0002")}`, raw: keyLine, zone: "frontmatter", path: here, shape: "key" });
+          out.push({ key: `key\u0001${JSON.stringify(here)}`, raw: keyLine, zone: "frontmatter", path: here, shape: "key" });
         }
         if (block && !isAlias(raw)) {
-          out.push({ key: `blkval\u0001${here.join("\u0002")}=${scalar(value.value)}`, raw: keyLine, zone: "frontmatter", path: here, shape: "block" });
+          out.push({ key: `blkval\u0001${JSON.stringify(here)}=${scalar(value.value)}`, raw: keyLine, zone: "frontmatter", path: here, shape: "block" });
           const first = lineIndex(value.range![0]);
           const last = lineIndex(Math.max(value.range![0], value.range![1] - 1));
           for (let i = first + 1; i <= last; i++) {
             if (!lines[i]?.trim()) continue;
-            out.push({ key: `blk\u0001${here.join("\u0002")}=${nfc(lines[i].trim())}`, raw: lines[i], zone: "frontmatter", path: here, shape: "block" });
+            out.push({ key: `blk\u0001${JSON.stringify(here)}=${nfc(lines[i].trim())}`, raw: lines[i], zone: "frontmatter", path: here, shape: "block" });
           }
           continue;
         }
@@ -149,7 +159,9 @@ function frontmatterTokens(lines: string[], managedKeys: readonly string[]): Not
         if (customTag(item)) { unmodeled(item, "tag"); return; }
         if (item === null || isScalar(item)) {
           const v = item === null ? "" : scalar(item.value);
-          out.push({ key: tokenKey(true, path, v), raw: lineOf(input?.range?.[0] ?? node.range?.[0]), zone: "frontmatter",
+          // A list is ordered (its items by position), except the properties Obsidian treats as sets.
+          const position = SET_PROPERTIES.has(path.length === 1 ? path[0].toLowerCase() : "") ? "" : `\u0001#${index}`;
+          out.push({ key: tokenKey(true, path, v) + position, raw: lineOf(input?.range?.[0] ?? node.range?.[0]), zone: "frontmatter",
             path, item: true, value: v, src: srcOf(input) });
           return;
         }
@@ -353,7 +365,7 @@ export function restoreFrontmatter(text: string, loss: FrontmatterLoss, managedK
   } else {
     const found = findKeyLine(lines, 1, end, loss.path);
     if (found) {
-      const held = [...before.info.values()].filter(t => t.zone === "frontmatter" && !t.item && t.path?.join("\u0002") === loss.path.join("\u0002"));
+      const held = [...before.info.values()].filter(t => t.zone === "frontmatter" && !t.item && JSON.stringify(t.path) === JSON.stringify(loss.path));
       if (held.length !== 1 || !loss.baseValues.includes(held[0].value!)) return undefined;
       const line = lines[found.index];
       lines[found.index] = `${line.slice(0, colonOf(line) + 1)} ${loss.src}`.trimEnd();
@@ -369,6 +381,6 @@ export function restoreFrontmatter(text: string, loss: FrontmatterLoss, managedK
   // Nothing present may be lost, and the value must now be there.
   const after = tokenIndex(out, managedKeys).counts;
   for (const [key, n] of before.counts) if (key !== replaced && (after.get(key) ?? 0) < n) return undefined;
-  if ((after.get(target) ?? 0) < (before.counts.get(target) ?? 0) + (loss.item ? loss.count : 1) - (replaced === target ? 1 : 0)) return undefined;
+  if (valueCount(after, target) < valueCount(before.counts, target) + (loss.item ? loss.count : 1) - (replaced === target ? 1 : 0)) return undefined;
   return out;
 }

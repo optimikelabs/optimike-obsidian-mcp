@@ -493,6 +493,8 @@ export class ObsidianNoteReplaceJournal {
           ) STRICT
         `);
         this.migratePendingPublications();
+        const publicationColumns = new Set(this.db.prepare("PRAGMA table_info(sync_reconciler_publications)").all().map(row => String(row.name)));
+        if (!publicationColumns.has("owner")) this.db.exec("ALTER TABLE sync_reconciler_publications ADD COLUMN owner TEXT");
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -557,9 +559,10 @@ export class ObsidianNoteReplaceJournal {
 
   private insertPublication(write: PendingPublication, state: "intent" | "published"): number {
     const row = this.db.prepare(`INSERT INTO sync_reconciler_publications
-      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(operation_id) DO UPDATE SET state = excluded.state RETURNING rank`)
-      .get(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs, state);
+      .get(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs, state,
+        this.executionOwner.instanceId);
     return Number(row!.rank);
   }
 
@@ -581,9 +584,14 @@ export class ObsidianNoteReplaceJournal {
     return this.insertPublication(write, "published");
   }
 
-  /** Publications not inscribed yet, in publication rank; an intent never confirmed is marked `unconfirmed`. */
+  /**
+   * Publications not inscribed yet, in publication rank. An intent of this running instance is a publication in
+   * flight: it is left alone (its confirmation will mark it). An intent of an instance that stopped is returned as
+   * `unconfirmed`.
+   */
   pendingPublications(): PendingPublication[] {
-    return this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().map(row => ({
+    return this.db.prepare("SELECT * FROM sync_reconciler_publications WHERE state = 'published' OR owner IS NULL OR owner <> ? ORDER BY rank")
+      .all(this.executionOwner.instanceId).map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),

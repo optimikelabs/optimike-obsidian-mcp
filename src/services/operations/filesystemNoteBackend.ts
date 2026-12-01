@@ -181,6 +181,9 @@ export class PathLocks {
   }
 }
 
+/** Reason of a publication refused because its intent could not be journaled durably. */
+const PUBLICATION_INTENT_UNAVAILABLE = "headless_publication_intent_unavailable";
+
 /** A verified publication, with its publication rank (`sequence`) given before the note changed on disk. */
 export type PublishedFilesystemWrite = PendingPublication;
 
@@ -864,8 +867,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         const write: PendingPublication = { operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
           afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content,
           committedAtMs: this.now() };
+        // Fail closed: a publication whose intent is not durable could be lost without a finding, so it does not happen.
         try { intent = { rank: this.journal.recordPublicationIntent(write), write }; } catch (error) {
-          logger.error("The publication intent could not be journaled for the Sync reconciler.", { ...this.context, error: String(error) });
+          logger.error("The publication intent could not be journaled; the note is left unchanged.", { ...this.context, error: String(error) });
+          await rm(temp, { force: true });
+          this.journal.settleUnpublishedFilesystem(plan.operationId, "failed", PUBLICATION_INTENT_UNAVAILABLE);
+          throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The publication intent could not be journaled; the note was not changed.",
+            { reasonCode: PUBLICATION_INTENT_UNAVAILABLE });
         }
       }
       const recheck = async () => {
