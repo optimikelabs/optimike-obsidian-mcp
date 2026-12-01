@@ -311,6 +311,17 @@ function sameRequestInput(
   );
 }
 
+/** A verified publication, as the Sync reconciler records it. */
+export type PendingPublication = {
+  operationId: string;
+  path: string;
+  beforeSha256: string;
+  afterSha256: string;
+  beforeText: string | null;
+  afterText: string | null;
+  committedAtMs: number;
+};
+
 export class ObsidianNoteReplaceJournal {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -462,6 +473,18 @@ export class ObsidianNoteReplaceJournal {
             PRIMARY KEY (target_digest, attempt_id)
           )
         `);
+        // Publications not yet inscribed in the Sync reconciler's ledger (kept until it imports them).
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS sync_reconciler_pending_publications (
+            operation_id TEXT PRIMARY KEY,
+            path TEXT NOT NULL,
+            before_sha256 TEXT NOT NULL,
+            after_sha256 TEXT NOT NULL,
+            before_text TEXT,
+            after_text TEXT,
+            committed_at_ms INTEGER NOT NULL
+          ) STRICT
+        `);
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -513,6 +536,25 @@ export class ObsidianNoteReplaceJournal {
 
   /** A dispatched FDM preparation is never automatically replayed after an
    * uncertain response, including after restart. The target is stored hashed. */
+  /** Keep a publication for the Sync reconciler until it confirms the inscription (see clearPendingPublication). */
+  recordPendingPublication(write: PendingPublication): void {
+    this.db.prepare(`INSERT OR REPLACE INTO sync_reconciler_pending_publications
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs);
+  }
+
+  pendingPublications(): PendingPublication[] {
+    return this.db.prepare("SELECT * FROM sync_reconciler_pending_publications ORDER BY committed_at_ms, rowid").all().map(row => ({
+      operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
+      afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
+      committedAtMs: Number(row.committed_at_ms),
+    }));
+  }
+
+  clearPendingPublication(operationId: string): void {
+    this.db.prepare("DELETE FROM sync_reconciler_pending_publications WHERE operation_id = ?").run(operationId);
+  }
+
   hasDatePreparationFence(targetDigest: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM obsidian_date_preparation_fences WHERE target_digest = ?").get(targetDigest);
   }

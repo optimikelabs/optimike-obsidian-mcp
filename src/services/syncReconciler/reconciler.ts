@@ -32,7 +32,15 @@ export type SyncReconcilerOptions = {
   /** Bounds of one check: newest versions kept and total bytes read. */
   maxVersions?: number;
   maxHistoryBytes?: number;
+  /** Governed writes whose inscription failed, kept by the governed journal until imported. */
+  pending?: PendingPublications;
   now?: () => number;
+};
+
+/** Publications recorded by the governed journal and not yet in the reconciler's ledger. */
+export type PendingPublications = {
+  list(): LedgerWrite[];
+  done(operationId: string): void;
 };
 
 export type SyncReconcilerStatus = {
@@ -90,6 +98,7 @@ export class SyncReconciler {
   private readonly maxBytes: number;
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
+  private pending?: PendingPublications;
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -104,6 +113,25 @@ export class SyncReconciler {
     this.minIntervalMs = options.minCheckIntervalMs ?? 10_000;
     this.maxVersions = options.maxVersions ?? 400;
     this.maxBytes = options.maxHistoryBytes ?? 16 * 1024 * 1024;
+    this.pending = options.pending;
+  }
+
+  /** Where publications whose inscription failed are recovered from (the governed journal). */
+  setPendingSource(source: PendingPublications | undefined): void {
+    this.pending = source;
+  }
+
+  /** Import the publications the governed journal kept because their inscription here failed. */
+  private importPending(): void {
+    if (!this.pending) return;
+    try {
+      for (const write of this.pending.list()) {
+        this.recordWrite(write);
+        this.pending.done(write.operationId);
+      }
+    } catch (error) {
+      this.lastError = `pending_import_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
+    }
   }
 
   start(): void {
@@ -162,6 +190,7 @@ export class SyncReconciler {
   /** Check every watched path now, after any check already running. */
   async checkAll(): Promise<CheckOutcome[]> {
     return this.exclusive(async () => {
+      this.importPending();
       const results: CheckOutcome[] = [];
       for (const row of this.options.ledger.watched()) results.push(await this.check(row));
       return results;
@@ -171,6 +200,7 @@ export class SyncReconciler {
   async tick(): Promise<void> {
     if (this.busy) return;
     await this.exclusive(async () => {
+      this.importPending();
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
         if (row.untilMs < now && row.nextCheckMs > row.untilMs) { this.options.ledger.unwatch(row.path); continue; }
@@ -263,11 +293,11 @@ export class SyncReconciler {
   /** Run detection for one path and record its proposal and operation states. */
   async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
     const now = this.now();
-    const ledger = this.options.ledger.writesFor(row.path);
-    const since = (ledger[0]?.committedAtMs ?? now) - this.marginMs;
     const step = Math.min(row.step + 1, this.schedule.length - 1);
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
+      const ledger = this.options.ledger.writesFor(row.path);
+      const since = (ledger[0]?.committedAtMs ?? now) - this.marginMs;
       const listed = await this.options.history.list(row.path, since);
       const versions = this.bound(listed.versions);
       const truncated = !listed.complete || versions.length < listed.versions.length;
@@ -282,7 +312,9 @@ export class SyncReconciler {
         ...(versions.some(v => v.deleted) ? { siblingTexts: await this.siblingTexts(row.path) }
           : last && this.servers.has(last.device) && ledger.some(w => Math.abs(last.ts - w.committedAtMs) <= 60_000)
             ? { siblingTexts: await this.siblingTexts(row.path, last.ts) } : {}),
-        localText: await readFile(path.join(this.options.vaultRoot, row.path), "utf8").catch(() => null),
+        ...await this.localCopy(row.path),
+        repairShas: this.options.ledger.proposals({ path: row.path }).filter(p => p.text).map(p => sha256(p.text)),
+        ...(last?.deleted && last.relatedpath ? { relatedText: await this.relatedText(last.relatedpath) } : {}),
       };
       const detection = await this.runner.run(input);
       if (truncated) {
@@ -293,13 +325,15 @@ export class SyncReconciler {
       const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}) };
       const open = this.options.ledger.openProposal(row.path);
       let proposal: ProposalRow | undefined;
+      // Every finding gets a proposal: without a repair text, an unverified one (nothing to apply, still visible).
+      const prepared = detection.findings.length ? detection.repair ??
+        { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined;
       if (!detection.findings.length) {
         if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
-      } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings)) {
+      } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings) &&
+        open.status === prepared!.status && open.text === prepared!.text) {
         proposal = open;
       } else {
-        const prepared = detection.repair ?? (detection.findings.some(f => f.kind === "check_unverified")
-          ? { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined);
         if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
         if (prepared) {
           proposal = {
@@ -345,6 +379,28 @@ export class SyncReconciler {
     }
   }
 
+  /** The server's copy of the note: its text, or why it cannot stand for its bytes. */
+  private async localCopy(notePath: string): Promise<Pick<DetectionInput, "localText" | "localUnreadable">> {
+    const bytes = await readFile(path.join(this.options.vaultRoot, notePath)).catch(() => null);
+    if (!bytes) return { localText: null };
+    const text = bytes.toString("utf8");
+    return Buffer.from(text, "utf8").equals(bytes) ? { localText: text } : { localText: text, localUnreadable: true };
+  }
+
+  /** The note at the path a rename gave it (inside the vault, at most 8 MiB), when it can be read. */
+  private async relatedText(related: string): Promise<string | null> {
+    const file = path.resolve(this.options.vaultRoot, related);
+    const relative = path.relative(path.resolve(this.options.vaultRoot), file);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+    try {
+      const info = await stat(file);
+      if (info.size > 8 * 1024 * 1024) return null;
+      const bytes = await readFile(file);
+      const text = bytes.toString("utf8");
+      return Buffer.from(text, "utf8").equals(bytes) ? text : null;
+    } catch { return null; }
+  }
+
   /** One notification per note and per day; digest-only proposals do not notify. */
   private notify(proposal: ProposalRow, now: number): void {
     const alerts = proposal.findings.filter(f => (f.severity ?? "alert") === "alert");
@@ -382,7 +438,8 @@ export class SyncReconciler {
 
 /** Reasons that leave a finding uncertain: it may not be a loss of the server's content. */
 const UNCERTAIN_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven", "place_not_found", "kept_in_conflict_copy",
-  "ledger_invariant_restored", "server_copy_differs_from_sync_head"]);
+  "ledger_invariant_restored", "ledger_invariant_deleted", "ledger_invariant_ambiguous", "server_copy_differs_from_sync_head", "local_copy_missing", "local_copy_unreadable",
+  "local_copy_order_differs"]);
 
 /** A loss the bytes prove: not a check that could not judge, not an uncertain reading. */
 function provenLoss(f: Finding): boolean {
@@ -391,7 +448,8 @@ function provenLoss(f: Finding): boolean {
 }
 
 function sameFindings(left: Finding[], right: Finding[]): boolean {
-  const key = (items: Finding[]) => items.map(f => `${f.kind}:${f.path}:${f.lostUid}:${f.overwriterUid}:${f.operationId}:${[...f.missingLines].sort().join("\n")}:${[...f.revivedLines].sort().join("\n")}`).sort().join("\u0001");
+  // Reason, severity and certainty are part of a finding: a loss that becomes proven is a new finding.
+  const key = (items: Finding[]) => items.map(f => `${f.kind}:${f.path}:${f.lostUid}:${f.overwriterUid}:${f.operationId}:${f.reason ?? ""}:${f.severity ?? "alert"}:${f.certainty ?? ""}:${[...f.missingLines].sort().join("\n")}:${[...f.revivedLines].sort().join("\n")}`).sort().join("\u0001");
   return key(left) === key(right);
 }
 

@@ -917,11 +917,22 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       await syncDirectory(path.dirname(target));
       this.afterPublish?.();
       if (!await this.verifyPublicationAndSettleRestore(plan)) throw new Error("The headless postflight could not verify the published file.");
-      try {
-        this.publishedListener?.({ operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
-          afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content });
-      } catch (error) {
-        logger.warning("The publication listener failed.", { ...this.context, error: String(error) });
+      if (this.publishedListener) {
+        const published = { operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
+          afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content,
+          committedAtMs: this.now() };
+        // The governed journal keeps the publication until the listener has it: a failed inscription is recovered
+        // from there (SyncReconciler pending source), never lost.
+        let kept = false;
+        try { this.journal.recordPendingPublication(published); kept = true; } catch (error) {
+          logger.error("The publication could not be kept for the Sync reconciler.", { ...this.context, error: String(error) });
+        }
+        try {
+          this.publishedListener(published);
+          if (kept) this.journal.clearPendingPublication(published.operationId);
+        } catch (error) {
+          logger.warning("The publication listener failed; the publication stays pending in the governed journal.", { ...this.context, error: String(error) });
+        }
       }
       return { sha256, size: Buffer.byteLength(content, "utf8") };
     });

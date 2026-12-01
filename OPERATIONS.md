@@ -646,7 +646,13 @@ detects both cases after the fact. It never applies a repair.
 
 - **Ledger.** Each verified governed publication records the replaced bytes
   (base) and the published bytes in `<governed journal>.sync-reconciler.sqlite`,
-  outside the vault. Writes larger than 1 MiB keep hashes only.
+  outside the vault, in publication order (writes of the same millisecond keep
+  their inscription order). Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  accepts for a note; a larger write keeps hashes only and every check of that
+  note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
+  The governed journal keeps each publication until the reconciler has
+  inscribed it: when that inscription fails, the reconciler imports it from the
+  governed journal at its next pass, and the note is watched.
 - **History.** After each write, the reconciler reads the note's Sync version
   history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, 1 h, then
   6 h), and on a local change at most every 10 s, for
@@ -699,11 +705,15 @@ detects both cases after the fact. It never applies a repair.
     a shortfall is a loss. A place that can no longer be located otherwise is
     reported as `check_unverified` with `reason: "place_not_found"`, never as
     present; only a governed write that removes the line ends it quietly.
-  - Frontmatter lines are checked by key and value, in any order: a plugin that
-    sorts the keys loses nothing. A list item or block line counts under its
-    parent key (`tags` > `- urgent` is not `aliases` > `- urgent`). A
-    frontmatter line the server wrote must stay in the frontmatter of the next
-    write's starting bytes and of the head (or a conflict copy).
+  - The frontmatter is parsed as YAML and checked by full key path and value,
+    in any order and layout: a plugin that sorts the keys, or rewrites
+    `tags: [a, b]` as a block list, loses nothing, while a value moved under
+    another key is lost (`workflow.qa` is not `workflow.prod`; a list written
+    without indentation is read as such). A key whose value is a list, a map or
+    a block counts too, and a block value counts line by line. A value the
+    server wrote must stay in the next write's starting bytes and in the head
+    (or a conflict copy). Only the real frontmatter delimiters and the managed
+    date keys are excluded: a body line `---` or `updated: …` is content.
   - The expected number at a place is every occurrence the server's bytes hold
     there, not only the ones it inserted: a copy that was already there cannot
     stand in for a lost one. Between two server writes, the next write must
@@ -746,40 +756,73 @@ detects both cases after the fact. It never applies a repair.
   proof.
 - **Ledger invariant.** Exact, from the server's journal alone, and never
   cancelled by the rules above. For each note, between the result of server
-  write N and the base of write N+1 (or the head, after the last write), every
-  occurrence of a line the server wrote that is gone must be covered by a
-  finding. Lines are counted exactly, with their repetitions; frontmatter by
-  parent key. Only a governed write's own removal stops counting an
-  occurrence. A loss no other finding covers is reported as
-  `server_content_missing` with `reason: "ledger_invariant"` (an alert; a
-  `digest` with `ledger_invariant_restored` when the head holds every
-  occurrence again). The heuristics may add context or lower the severity;
-  they never remove these findings.
+  write N and the base of write N+1, then from the last write to the final
+  state, every occurrence of a token the server wrote that is gone must be
+  covered by a finding. Tokens are exact: body lines with their repetitions,
+  frontmatter values by full YAML path. Only a governed write's own removal
+  stops counting an occurrence. The final state is the Sync head; for a note
+  renamed upstream, the note at the path Sync gives as related; for a note
+  deleted upstream, nothing (the server's lines go to the digest with
+  `reason: "ledger_invariant_deleted"`, an alert when the deletion came right
+  after the write); with no Sync history, the server's copy. When the final
+  state cannot be read (a renamed note not found, a head whose bytes are not
+  valid UTF-8, no history and no copy), the note is reported as
+  `check_unverified` (`renamed_target_unknown`, `head_bytes_unreadable`,
+  `final_state_unknown`), never as checked. Writes still in their grace period
+  are judged once Sync shows them. Coverage is counted by write and by
+  occurrence: a finding of another write, or a `check_unverified` finding
+  (such as `place_not_found`), never covers a loss. A loss no other finding
+  covers is reported as `server_content_missing` with
+  `reason: "ledger_invariant"` (an alert; `ledger_invariant_ambiguous`, still
+  an alert with grouped notifications, when another identical occurrence was
+  there and the one gone may not be the server's). An occurrence a person put back
+  later, checked against the recorded shortfall, is a `digest` with
+  `ledger_invariant_restored`. The heuristics may add context or lower the
+  severity; they never remove these findings.
 - **Notifications.** Uncertain findings of a note (ambiguous occurrence,
   reception not proven, place not found, kept in a conflict copy, server copy
-  different from the head) are grouped: at most one notification per note
-  per 24 hours. A proven loss not notified yet always notifies, even when the
-  note was notified earlier that day. A digest-only proposal does not notify.
+  different from the head, missing or unreadable) are grouped: at most one
+  notification per note per 24 hours. A proven loss not notified yet always
+  notifies, even when the note was notified earlier that day. A digest-only
+  proposal does not notify. A finding's reason, severity and certainty, and
+  the proposed text, are part of its identity: when a loss kept in a conflict
+  copy becomes a proven loss (the copy was deleted), the proposal is replaced
+  and notifies.
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
   When the history exceeds the version or byte budget, when the reader returns
   an incomplete history, or when a check fails, the reconciler opens an
   `unverified` proposal with a `check_unverified` finding (an alert) and its
-  `reason`: `history_too_large`, `history_truncated` or the error.
+  `reason`: `history_too_large`, `history_truncated`, `ledger_body_missing`,
+  `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown` or
+  the error. A check whose findings have no repair text still opens an
+  `unverified` proposal.
 - **Server copy.** When the server's own copy stays different from the Sync
   head, it is compared too and reported as `local_copy_diverged`, with the
   lines that differ (`reason: "server_copy_differs_from_sync_head"` when the
-  replay explains nothing). The server writes from that copy, so this matters.
+  replay explains nothing). The same lines in another order are reported with
+  `local_copy_order_differs`; a missing copy with `local_copy_missing`; a copy
+  whose bytes are not valid UTF-8 with `local_copy_unreadable` (its decoded
+  text could match a line it does not hold). The server writes from that copy,
+  so this matters.
   In `conflict` mode the `obsidian-headless` client can keep a local version of
   a file durably, on any device including the server, while Sync's remote state
   is consistent: replicas then never converge on that file.
 - **Proposal.** The rebuilt document with the head's managed dates. A line
   that is not repeatable appears once. Pending conflict copies are merged in.
   When only server content is missing, the proposal is the head with the lost
-  lines put back at their place; a frontmatter value goes back under its key,
-  replacing the value that took its place. When the place is gone, the lines
-  go at the end of the note and the proposal is a `conflict` (a person places
-  them). A proposal whose frontmatter would not be valid YAML (a duplicated
-  key) is not offered: the finding stays, as `unverified`, without a repair.
+  lines put back at their place. A frontmatter value goes back at its YAML
+  path without removing anything present: a list item is added to the list
+  (inline or block), a missing key is created under its parents, and a scalar
+  replaces the head's value only when the head still holds the value the
+  server's write replaced. Otherwise the value is presented in a conflict block
+  and the proposal is a `conflict`. When the place is gone, the lines go at the
+  end of the note and the proposal is a `conflict` (a person places them). A
+  proposal whose frontmatter would not be valid YAML (a duplicated key) is not
+  offered, even when the head is empty: the finding stays, as `unverified`,
+  without a repair. A note whose final state cannot be read gets no repair text
+  either. Each line keeps the head's line ending (CRLF and LF can mix); an
+  added line takes the most common one. A later governed write that applies a
+  proposal of this reconciler counts as that restoration.
   For a note deleted or moved right after a server write, the proposal is the
   content the server last wrote, as a `conflict`. A task a person changed
   while the server changed it too can appear twice in a proposal (both
@@ -833,6 +876,9 @@ Known behaviours to expect:
   after the last server write to it (7 days by default). A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
+- **Deleted or renamed.** A note deleted upstream long after a server write is
+  a deliberate act: the server's lines go to the digest
+  (`ledger_invariant_deleted`), even when a note of the folder holds them.
 - **Deleted or renamed right after a server write.** Sync may bring back a note
   deleted within seconds of a server write: the server's upload recreates it.
   A note renamed within seconds can leave the old path recreated as a

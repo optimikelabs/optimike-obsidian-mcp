@@ -151,7 +151,9 @@ const detect = (versions, ledger, extra = {}) => {
   const history = [...before, { ...version(HUMAN, t + 101_000, null), deleted: true }];
   const unknown = detect(history, [write("op-1i", base, s1, t + 99_500)]).detection.findings;
   assert.deepEqual(unknown.map(f => [f.kind, f.certainty, f.missingLines]), [["deleted_after_server_write", "unknown", ["Écriture serveur."]]]);
-  assert.deepEqual(detect(history, [write("op-1i", base, s1, t + 99_500)], { siblingTexts: [s1] }).detection.findings, []);
+  // A neighbour holding the write explains a rename, but never silences the journal: the deletion stays in the digest.
+  assert.deepEqual(detect(history, [write("op-1i", base, s1, t + 99_500)], { siblingTexts: [s1] }).detection.findings
+    .map(f => [f.kind, f.severity, f.reason, f.missingLines]), [["server_content_missing", "digest", "ledger_invariant_deleted", ["Écriture serveur."]]]);
   // The finding is exposed with a proposal: the content the server last wrote.
   const { repair } = detect(history, [write("op-1i", base, s1, t + 99_500)]);
   assert.equal(repair.status, "conflict");
@@ -244,12 +246,13 @@ const detect = (versions, ledger, extra = {}) => {
   assert.deepEqual(detect([v0, v1, onlyDates], [write("op-4b", v0.text, server, t + 29_000)], managed).detection.findings, []);
 }
 
-// A note deleted or moved upstream is a deliberate act: no finding.
+// A note deleted upstream long after a server write is a deliberate act: no alert, the journal's lines go to the digest.
 {
   const t = 5_000_000;
   const v0 = version(SERVER, t, insertAfter(base, "Ancre.", "Ajout serveur."));
   const gone = { ...version(HUMAN, t + 60_000, null), deleted: true };
-  assert.deepEqual(detect([v0, gone], [write("op-5", base, v0.text, t - 1_000)]).detection.findings, []);
+  assert.deepEqual(detect([v0, gone], [write("op-5", base, v0.text, t - 1_000)]).detection.findings.map(f => [f.severity, f.reason, f.missingLines]),
+    [["digest", "ledger_invariant_deleted", ["Ajout serveur."]]]);
 }
 
 // Server lines kept only in a conflict copy are not lost but are still reported (nobody is told
@@ -412,7 +415,8 @@ const detect = (versions, ledger, extra = {}) => {
     h.push({ ...version(HUMAN, t + 20_000, null), deleted: true });
     assert.equal(detect(h, [write("v5", B, after, t)]).detection.findings[0]?.kind, "deleted_after_server_write");
     assert.equal(detect(h, [write("v5", B, after, t)], { siblingTexts: ["# Autre\nÉcriture serveur avant renommage.\n"] }).detection.findings.length, 1);
-    assert.deepEqual(detect(h, [write("v5", B, after, t)], { siblingTexts: [after] }).detection.findings, []);
+    assert.deepEqual(detect(h, [write("v5", B, after, t)], { siblingTexts: [after] }).detection.findings.map(f => [f.severity, f.reason]),
+      [["digest", "ledger_invariant_deleted"]]);
   }
   // V8b and D3: converting CRLF to LF (and dropping a BOM) is no loss; managed dates in CRLF frontmatter stay ignored.
   {
@@ -572,7 +576,9 @@ const detect = (versions, ledger, extra = {}) => {
   // A repair whose frontmatter would carry a duplicated key is not offered.
   const dup = runW([version(K, T, fmBase), version(SERVER, T + 31_000, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n")),
     version(K, T + 80_000, fmBase)], [write("dup", fmBase, fmServer.replace("priorite: 2\n", "priorite: 2\nstatut: archive\n"), T + 30_000)]);
-  assert.ok(!dup.repair || dup.repair.status === "unverified" || dup.repair.text.split("\n").filter(l => l.startsWith("statut:")).length <= 1);
+  // (Values that cannot go back safely are presented in a conflict block after the note, never inside the frontmatter.)
+  const frontmatterOfText = text => { const lines = text.split("\n"); const end = lines.indexOf("---", 1); return lines[0] === "---" && end > 0 ? lines.slice(1, end) : []; };
+  assert.ok(!dup.repair || dup.repair.status === "unverified" || frontmatterOfText(dup.repair.text).filter(l => l.startsWith("statut:")).length <= 1);
 }
 
 // Fifth counter-review (v5): eight constructed losses that left no finding (X2b, X2c, X4, X4d, X5, X5a, X6,

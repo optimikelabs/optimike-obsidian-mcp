@@ -3,8 +3,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
 
-/** Largest note body kept for unpublished-write repairs. Larger writes keep hashes only. */
-export const LEDGER_TEXT_LIMIT = 1024 * 1024;
+/**
+ * Largest note body kept (above the 5 MiB Sync accepts for a note). A larger write keeps its hashes only, and
+ * every check of that note then reports it as not verified (`ledger_body_missing`), never as checked.
+ */
+export const LEDGER_TEXT_LIMIT = 8 * 1024 * 1024;
 
 export type WatchRow = {
   path: string;
@@ -87,11 +90,12 @@ export class SyncReconcilerLedger {
   }
 
   writesFor(notePath: string): LedgerWrite[] {
-    return this.db.prepare(`SELECT * FROM sync_reconciler_writes WHERE path = ? ORDER BY committed_at_ms`).all(notePath).map(row => ({
+    // The rowid is the durable order of the inscriptions: it breaks ties between writes of the same millisecond.
+    return this.db.prepare(`SELECT rowid AS sequence, * FROM sync_reconciler_writes WHERE path = ? ORDER BY committed_at_ms, rowid`).all(notePath).map(row => ({
       operationId: String(row.operation_id), path: String(row.path),
       beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
       beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
-      committedAtMs: Number(row.committed_at_ms),
+      committedAtMs: Number(row.committed_at_ms), sequence: Number(row.sequence),
     }));
   }
 
