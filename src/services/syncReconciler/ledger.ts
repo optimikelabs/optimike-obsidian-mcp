@@ -62,6 +62,21 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, sql: stri
   }
 }
 
+const LEDGER_BUSY_TIMEOUT_MS = 5_000;
+const LEDGER_OPEN_RETRY_MS = 15_000;
+
+/** A lock held by another connection or process (SQLITE_BUSY, SQLITE_LOCKED). */
+function busySqlite(error: unknown): boolean {
+  const e = error as { errcode?: number; message?: string } | undefined;
+  const code = (e?.errcode ?? 0) & 0xff;
+  return code === 5 || code === 6 || /database is locked|database table is locked|SQLITE_BUSY/iu.test(String(e?.message ?? error));
+}
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+function waitFor(milliseconds: number): void {
+  Atomics.wait(pause, 0, 0, milliseconds);
+}
+
 /** Private reconciler state, stored next to the governed journal (outside the vault). */
 export class SyncReconcilerLedger {
   private readonly db: DatabaseSync;
@@ -69,8 +84,28 @@ export class SyncReconcilerLedger {
   constructor(filename: string) {
     mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(filename);
+    // Every statement of this connection waits for another process's lock (up to 5 s) instead of failing at once.
+    this.db.exec(`PRAGMA busy_timeout = ${LEDGER_BUSY_TIMEOUT_MS}`);
+    // Opening, switching to WAL and migrating can still meet another process's lock (several processes opening one
+    // database at once): retried within a bounded delay; beyond it, a clear error. The migration is transactional.
+    const deadline = Date.now() + LEDGER_OPEN_RETRY_MS;
+    for (;;) {
+      try { this.initialize(); break; } catch (error) {
+        if (!busySqlite(error) || Date.now() >= deadline) {
+          this.db.close();
+          throw error;
+        }
+        waitFor(20 + Math.floor(Math.random() * 30));
+      }
+    }
+    for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
+      if (!existsSync(file)) continue;
+      try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
+    }
+  }
+
+  private initialize(): void {
     this.db.exec(`
-      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS sync_reconciler_writes (
@@ -103,10 +138,6 @@ export class SyncReconcilerLedger {
     // Every notification, by proposal (the notice table keeps only the last one of a note).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
       proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
-    for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
-      if (!existsSync(file)) continue;
-      try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
-    }
   }
 
   close(): void { this.db.close(); }

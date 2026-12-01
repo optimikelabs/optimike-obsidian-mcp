@@ -501,13 +501,18 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-// Several processes open one database at once during the column migration: every opening succeeds.
+// Several processes open one database at once during the column migration, and a publishing process works next to a
+// checking one: every opening and every operation succeeds (no "duplicate column name", no "database is locked").
 {
-  const { race } = await import("./test-support/sync-reconciler-column-race.mjs");
+  const { race, mixed } = await import("./test-support/sync-reconciler-column-race.mjs");
   for (const kind of ["journal", "ledger"]) {
-    const results = await race(kind);
-    assert.ok(results.every(r => r.ok), `${kind}: parallel openings during the migration ${JSON.stringify(results)}`);
+    for (const n of [4, 8]) {
+      const results = await race(kind, n);
+      assert.ok(results.every(r => r.ok), `${kind} x${n}: parallel openings during the migration ${JSON.stringify(results)}`);
+    }
   }
+  const results = await mixed();
+  assert.ok(results.every(r => r.ok), `publication and check at the same time ${JSON.stringify(results)}`);
 }
 
 console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L)`);
