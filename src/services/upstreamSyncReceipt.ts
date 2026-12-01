@@ -52,8 +52,9 @@ async function readReceipt(filename: string, requireClientBinding: boolean): Pro
   }
 }
 
-type UpstreamSyncSample = {
-  (): UpstreamSyncEvidence;
+// Retain the sampled receipt; callers can age it without re-reading a newer pull.
+export type UpstreamSyncSample = {
+  (now?: number): UpstreamSyncEvidence;
   readonly running?: boolean;
 };
 
@@ -86,22 +87,24 @@ export async function captureUpstreamSync(
   if (heartbeat > now || (started !== null && completed !== null &&
       (started > completed || completed > heartbeat))) return () => unknownEvidence;
 
-  // A running pull leaves the previous successful observation intact.
-  const lagSecondsUpperBound = started === null ? null : Math.ceil((now - started) / 1000);
-  let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
-  if (now - heartbeat > STALL_SECONDS * 1000) upstreamSync = "stalled";
-  else if (state === "error") upstreamSync = "error";
-  else if (lagSecondsUpperBound !== null) {
-    upstreamSync = lagSecondsUpperBound > CURRENT_SECONDS ? "lagging" : "current";
-  }
-
-  const evidence: UpstreamSyncEvidence = {
-    upstreamSync,
-    lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
-    lagSecondsUpperBound,
-    evidenceSource: "heartbeat-file",
+  const evaluate = (at = now): UpstreamSyncEvidence => {
+    const time = Math.max(at, now);
+    // A running pull leaves the previous successful observation intact.
+    const lagSecondsUpperBound = started === null ? null : Math.ceil((time - started) / 1000);
+    let upstreamSync: UpstreamSyncEvidence["upstreamSync"] = "unknown";
+    if (time - heartbeat > STALL_SECONDS * 1000) upstreamSync = "stalled";
+    else if (state === "error") upstreamSync = "error";
+    else if (lagSecondsUpperBound !== null) {
+      upstreamSync = lagSecondsUpperBound > CURRENT_SECONDS ? "lagging" : "current";
+    }
+    return {
+      upstreamSync,
+      lastSuccessfulPullAt: lastSuccessfulPull?.completedAt ?? null,
+      lagSecondsUpperBound,
+      evidenceSource: "heartbeat-file",
+    };
   };
-  return Object.assign(() => evidence, { running: state === "running" });
+  return Object.assign(evaluate, { running: state === "running" });
 }
 
 type SyncWriteRefusal = "disabled" | "stalled" | "error" | "running" | "evidence_unavailable" | "pull_too_old";

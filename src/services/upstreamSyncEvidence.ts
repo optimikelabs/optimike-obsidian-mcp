@@ -4,31 +4,39 @@ import { config } from "../config/index.js";
 import type { FilesystemWriteAuthority, FilesystemWriteDeadlines } from "./operations/headlessWriteAuthority.js";
 import {
   captureUpstreamSync, unknownEvidence,
-  type SyncWriteVerdict, type UpstreamSyncEvidence,
+  type SyncWriteVerdict, type UpstreamSyncEvidence, type UpstreamSyncSample,
 } from "./upstreamSyncReceipt.js";
+
+export type { UpstreamSyncSample };
 
 const OBSERVATION_TIMEOUT_MS = 750;
 
-let inFlight: Promise<UpstreamSyncEvidence> | undefined;
+const unknownSample: UpstreamSyncSample = () => unknownEvidence;
 
-export async function readConfiguredHeadlessSync(): Promise<UpstreamSyncEvidence | undefined> {
+let inFlight: Promise<UpstreamSyncSample> | undefined;
+
+export async function captureConfiguredHeadlessSync(): Promise<UpstreamSyncSample | undefined> {
   const file = config.upstreamSyncHeartbeatFile;
   if (!config.obsidianRuntimeMode.startsWith("headless-") || !file) return undefined;
   const vault = config.obsidianVaultPath;
-  if (!vault || !path.isAbsolute(file)) return unknownEvidence;
+  if (!vault || !path.isAbsolute(file)) return unknownSample;
   if (inFlight) return inFlight;
 
   // Keep the slot occupied until the I/O settles, even after the reply budget.
   const controller = new AbortController();
-  const observation = captureUpstreamSync(vault, file).then(sample => sample()).catch(() => unknownEvidence).finally(() => {
+  const observation = captureUpstreamSync(vault, file).catch(() => unknownSample).finally(() => {
     controller.abort();
     inFlight = undefined;
   });
   inFlight = Promise.race([
     observation,
-    delay(OBSERVATION_TIMEOUT_MS, unknownEvidence, { signal: controller.signal }).catch(() => unknownEvidence),
+    delay(OBSERVATION_TIMEOUT_MS, unknownSample, { signal: controller.signal }).catch(() => unknownSample),
   ]);
   return inFlight;
+}
+
+export async function readConfiguredHeadlessSync(): Promise<UpstreamSyncEvidence | undefined> {
+  return (await captureConfiguredHeadlessSync())?.();
 }
 
 /** An admission snapshot only. Future effects must read again under their own held lock. */
