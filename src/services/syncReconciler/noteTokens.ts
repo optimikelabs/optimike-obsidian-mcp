@@ -135,18 +135,27 @@ function frontmatterTokens(lines: string[], managedKeys: readonly string[]): Not
       return;
     }
     if (isSeq(node)) {
+      const items = (node.items as Array<Node | null>).map(input => (isAlias(input) ? (input.resolve(doc) as Node | undefined) ?? null : input));
+      // An object of a list is identified by the first field whose scalar value is distinct across the list's objects
+      // (`id: froid`); without one, by its position, and its attachment cannot be verified (reported).
+      const objects = items.filter(isMap);
+      const identityKey = objects.length ? objects[0].items.map(p => (isScalar(p.key) ? String(p.key.value) : undefined))
+        .find(key => key !== undefined && objects.every(o => o.items.some(p => isScalar(p.key) && String(p.key.value) === key && isScalar(p.value))) &&
+          new Set(objects.map(o => scalar((o.items.find(p => isScalar(p.key) && String(p.key.value) === key)!.value as Scalar).value))).size === objects.length)
+        : undefined;
       (node.items as Array<Node | null>).forEach((input, index) => {
-        const item = isAlias(input) ? (input.resolve(doc) as Node | undefined) ?? null : input;
+        const item = items[index];
         if (input && isAlias(input) && !item) { unmodeled(input, "alias"); return; }
+        if (customTag(item)) { unmodeled(item, "tag"); return; }
         if (item === null || isScalar(item)) {
           const v = item === null ? "" : scalar(item.value);
           out.push({ key: tokenKey(true, path, v), raw: lineOf(input?.range?.[0] ?? node.range?.[0]), zone: "frontmatter",
             path, item: true, value: v, src: srcOf(input) });
           return;
         }
-        // An object of a list is identified by its first scalar field (`id: froid`), else by its position.
-        const first = isMap(item) ? item.items[0] : undefined;
-        const identity = first && isScalar(first.key) && isScalar(first.value) ? `[${String(first.key.value)}=${scalar(first.value.value)}]` : `[#${index}]`;
+        const field = identityKey !== undefined && isMap(item) ? item.items.find(p => isScalar(p.key) && String(p.key.value) === identityKey) : undefined;
+        const identity = field ? `[${identityKey}=${scalar((field.value as Scalar).value)}]` : `[#${index}]`;
+        if (!field && isMap(item) && objects.length > 1) unmodeled(item, "list_identity", lineOf(item.range?.[0]));
         walk(item, [...path, identity], depth + 1, input && isAlias(input) ? lineAt(input.range?.[0]) : at);
       });
       return;
@@ -169,6 +178,17 @@ export function tokenIndex(text: string, managedKeys: readonly string[] = []): T
     if (!info.has(t.key)) info.set(t.key, t);
   }
   return { counts, info };
+}
+
+/** Whether the leading frontmatter of `text` cannot be parsed at all (a syntax error; duplicated keys still parse). */
+export function unparseableFrontmatter(text: string): boolean {
+  const fm = frontmatterOf(text.replace(/^\uFEFF/u, ""));
+  if (!fm) return false;
+  try {
+    return parseDocument(fm.lines.slice(fm.start, fm.end).map(l => l.replace(/\r$/u, "")).join("\n"), { uniqueKeys: false }).errors.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 /** Whether the leading frontmatter of `text` is not valid YAML (duplicated key, syntax error). */

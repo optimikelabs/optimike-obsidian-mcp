@@ -1,5 +1,5 @@
 // Non-regression cases of the Sync reconciler from the independent counter-checks: W1-W13 and X (v4, v5),
-// N01-N29 (v6), R01-R21 (v7). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
+// N01-N29 (v6), R01-R21 (v7), V01-V32 and B01-B19 (v8). Several of them are seen by the ledger invariant only (N13, N26, N27, N28): this file fails
 // when the invariant is disabled, emitted before the heuristics, reduced to one occurrence or blind to the frontmatter.
 import assert from "node:assert/strict";
 
@@ -7,15 +7,23 @@ const { cases } = await import("./test-support/sync-reconciler-w-x-cases.mjs");
 const { results } = await import("./test-support/sync-reconciler-n-cases.mjs");
 
 // W and X: every server line named by a case is reported as an alert; the witnesses stay clean.
+const NOISE = new Set(["format_equivalent", "plausible_retouch"]);
+const reclassified = [];
+// W9 (a person checks the task the server was dating, without having received the date) changes more than a few
+// characters: it stays a disappearance, an alert.
+const EXPECTED_RECLASSIFIED = [];
 const knownUnverified = new Set(["X1"]); // a line moved by a person: reported as not verifiable (place_not_found), never as present
 for (const c of cases) {
   if (knownUnverified.has(c.id)) {
     assert.ok(c.findings.every(f => f.kind === "check_unverified" && f.reason === "place_not_found"), `${c.id}: ${JSON.stringify(c.findings)}`);
     continue;
   }
-  assert.ok(c.verdict === "alerte" || c.verdict === "propre", `${c.id} (${c.title}): ${c.verdict} ${JSON.stringify(c.findings)}`);
+  // A server line a person only reformatted or retouched stays cited, in the daily digest (noise classes), never silent.
+  if (c.verdict === "RÉCAPITULATIF SEULEMENT" && c.findings.some(f => NOISE.has(f.reason ?? ""))) reclassified.push(c.id);
+  else assert.ok(c.verdict === "alerte" || c.verdict === "propre", `${c.id} (${c.title}): ${c.verdict} ${JSON.stringify(c.findings)}`);
   if (c.yaml && c.yaml !== "sans fm") assert.equal(c.yaml, "valide", `${c.id}: proposal frontmatter ${c.yaml}`);
 }
+assert.deepEqual(reclassified, EXPECTED_RECLASSIFIED, "W/X cases now in the digest as a format change or a retouch");
 const verdicts = Object.fromEntries(cases.map(c => [c.id, c.verdict]));
 for (const id of ["W3b", "W6", "X5c", "X5d"]) assert.equal(verdicts[id], "propre", id);
 for (const id of ["W1", "W2", "W3", "W4", "W5", "W7", "W8", "W9", "W10", "W11", "W12", "W13", "X2", "X2b", "X2c", "X4", "X4b", "X4d", "X5", "X5a",
@@ -44,9 +52,11 @@ assert.deepEqual(alerts(get("N05")), ["    - urgent"], "N05: value lost under wo
 assert.deepEqual(get("N05").repair.yaml, { workflow: { qa: ["base-qa", "urgent"], prod: ["base-prod", "urgent"] } });
 assert.deepEqual(alerts(get("N06")), ["- urgent"], "N06: list without indentation");
 assert.deepEqual(get("N06").repair.yaml, { tags: ["projet", "urgent"], aliases: ["nom", "urgent"] });
-// The structure is whole, but the raw line the server wrote is gone: the raw floor reports it (nothing silences it).
-assert.deepEqual(get("N07").findings.map(f => [f[1], f[2], f[4]]), [["raw_floor", "alert", ["tags: [projet, urgent]"]]],
-  "N07: inline list rewritten as a block: structure whole, raw line reported");
+// The structure is whole, but the raw line the server wrote is gone: the raw floor cites it, and the noise classes
+// put it in the digest as a format equivalence (same decoded values), without any repair.
+assert.deepEqual(get("N07").findings.map(f => [f[1], f[2], f[4]]), [["format_equivalent", "digest", ["tags: [projet, urgent]"]]],
+  "N07: inline list rewritten as a block: cited, format equivalence");
+assert.equal(get("N07").repair, null, "N07: nothing to put back");
 assert.deepEqual(alerts(get("N08")), ["Ligne serveur."], "N08: deleted, then recreated");
 assert.deepEqual(alerts(get("N09")), ["  - urgent", "  - urgent"], "N09: body and frontmatter");
 assert.deepEqual(get("N09").repair.yaml, { tags: ["projet", "urgent"] });
@@ -240,4 +250,87 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R)`);
+// V and B cases (counter-check v8): crashes at each point, order, episodes, and the noise classes.
+{
+  const { results: vResults } = await import("./test-support/sync-reconciler-v-cases.mjs");
+  const v = new Map(vResults.map(x => [x.id, x]));
+  const vget = id => { const x = v.get(id); assert.ok(x, id); return x; };
+  const reasons = x => (x.findings ?? []).map(f => f.reason ?? "");
+  const cites = (x, why, severity = "alert") => (x.findings ?? []).filter(f => (f.reason ?? "") === why && f.severity === severity).flatMap(f => f.lines);
+  const line = "Valider le devis avant jeudi.";
+  assert.deepEqual(cites(vget("V01"), "raw_floor"), [""], "V01: a blank line inside a code block is content");
+  for (const id of ["V02", "V03", "V04"]) assert.deepEqual(vget(id).findings, [], `${id}: final newline, BOM, CRLF are encoding`);
+  // V05 and V07 have no Sync history: nothing proves a person received the server's line, so a close line is no retouch.
+  assert.deepEqual(reasons(vget("V05")), ["ledger_invariant"], "V05: an emoji variant selector removed, no history: an alert");
+  assert.deepEqual(reasons(vget("V06")), ["format_equivalent"], "V06: NFD → NFC, a format equivalence in the digest");
+  assert.equal(vget("V06").notice, false, "V06: digest only, no immediate notification");
+  assert.deepEqual(reasons(vget("V07")), ["ledger_invariant"], "V07: a 1 MiB line with its last character changed, no history: an alert");
+  assert.deepEqual(cites(vget("V08"), "ledger_invariant"), [line], "V08: final line without a newline");
+  assert.deepEqual(cites(vget("V09"), "raw_floor"), ["modification: 2026-11-30 # Date du lot retenu par le comité"],
+    "V09: only the value of a managed date is left out, its comment counts");
+  assert.deepEqual(cites(vget("V10"), "ledger_invariant"), ["    contenu: rappel serveur"], "V10: list objects by a unique identity");
+  assert.deepEqual(cites(vget("V11"), "ledger_invariant"), ["  - prioritaire"], "V11");
+  assert.deepEqual(cites(vget("V12"), "ledger_invariant"), ["Lot validé.", "Lot validé."], "V12: 4 → 2 → 0 proves both server losses");
+  assert.ok(reasons(vget("V13")).includes("yaml_unmodeled"), "V13: an unknown tag on a list item is reported");
+  assert.ok(reasons(vget("V14")).includes("yaml_unmodeled"), "V14");
+  assert.deepEqual(reasons(vget("V15")), ["final_yaml_unparseable"], "V15: unparseable final YAML: not verifiable, no false losses");
+  assert.ok(reasons(vget("V16")).includes("ledger_body_missing"), "V16");
+  assert.deepEqual(cites(vget("V17"), "ledger_invariant"), [line], "V17: 8 renames followed");
+  for (const [id, why] of [["V18", "rename_chain_too_long"], ["V19", "related_history_incomplete"], ["V20", "head_body_missing"]]) {
+    assert.deepEqual(reasons(vget(id)), [why], `${id}: not verifiable`);
+    assert.equal(vget(id).proposal, "unverified", `${id}: no repair text when the final state cannot be checked`);
+  }
+  assert.equal(vget("V21").notice, true, "V21");
+  for (const id of ["V22", "V23"]) {
+    assert.equal(vget(id).published, true, `${id}: the note held the publication`);
+    assert.deepEqual(cites(vget(id), "ledger_invariant"), [line], `${id}: crash before inscription, the journal recovers the publication`);
+  }
+  assert.equal(vget("V23b").published, false, "V23b: crash before the write");
+  assert.deepEqual(vget("V23b").findings.map(f => [f.kind, f.reason, f.lines]), [["check_unverified", "publication_unconfirmed", [line]]],
+    "V23b: an intent never confirmed is cited as not verifiable, never repaired");
+  assert.deepEqual(vget("V24").order, [["early", 1], ["late", 2]], "V24: publication rank given by the journal, kept through the restart");
+  assert.deepEqual(cites(vget("V24"), "ledger_invariant"), [line], "V24");
+  for (const id of ["V25", "V26", "V31", "V32"]) assert.equal(vget(id).notifiedAgain, true, `${id}: a new loss after a restoration notifies`);
+  assert.equal(vget("V27").notice, true, "V27");
+  assert.deepEqual(cites(vget("V28"), "raw_floor"), ["# Référence historique", "# Référence historique"], "V28");
+  assert.deepEqual(cites(vget("V29"), "raw_floor"), ["statut: actif # Décision du comité"], "V29");
+  assert.deepEqual([cites(vget("V30"), "ledger_invariant").length, cites(vget("V30"), "ledger_invariant_ambiguous").length], [2, 1], "V30");
+  assert.deepEqual(cites(vget("V32").first, "ledger_invariant"), ["Ajustement A."], "V32: a server line is never a person's retouch");
+
+  // Noise: writes without loss (B01-B15, B17, B18) never notify; their cited lines stay in the digest.
+  const noLoss = ["B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12", "B13", "B14", "B15", "B17", "B18"];
+  const notified = noLoss.filter(id => vget(id).notice);
+  assert.deepEqual(notified, [], "no immediate notification for a write without loss");
+  for (const id of noLoss) assert.ok(vget(id).findings.every(f => f.severity === "digest"), `${id}: digest only ${JSON.stringify(vget(id).findings)}`);
+  for (const id of ["B16", "B19"]) assert.equal(vget(id).notice, true, `${id}: a true loss notifies`);
+  for (const id of ["B12", "B13"]) {
+    assert.deepEqual(reasons(vget(id)), ["plausible_retouch"], id);
+    assert.equal(vget(id).proposal, "conflict", `${id}: a choice between both versions`);
+    assert.ok(vget(id).repair.includes("<<<<<<< current"), `${id}: presented as a choice ${vget(id).repair}`);
+  }
+  // Never the old open task back beside the checked one.
+  assert.ok(!/^- \[ \] Appeler le client\.$/mu.test(vget("B12").repair.replace(/<<<<<<<[\s\S]*?>>>>>>>[^\n]*/gu, "")), "B12: no open task recreated");
+  console.log(`v8 noise: ${notified.length}/${noLoss.length} immediate notifications for writes without loss`);
+}
+
+// Certain bounds: the interval minimum and the bound over all intervals each decide a case the other does not.
+{
+  const { createHash } = await import("node:crypto");
+  const { detectOverwrites } = await import("../dist/services/syncReconciler/detect.js");
+  const sha = t => createHash("sha256").update(t).digest("hex");
+  const w = (op, before, after, at) => ({ operationId: op, path: "n.md", beforeText: before, afterText: after, beforeSha256: sha(before),
+    afterSha256: sha(after), committedAtMs: at });
+  const run = (ledger, final) => detectOverwrites({ path: "n.md", versions: [], ledger, serverDevices: new Set(["srv"]), deltaMs: 12_000,
+    unpublishedBeforeMs: 10_000, localText: final }).findings;
+  const byReason = fs => Object.fromEntries([...new Set(fs.map(f => f.reason))].map(r => [r, fs.filter(f => f.reason === r).flatMap(f => f.missingLines).length]));
+  const B = "# N\n";
+  const X = "Ligne répétée.\n";
+  // 2 server + 2 human → 2 between writes (one ambiguous group of 2), then 1 at the end: at most 1 server copy can remain.
+  const shared = run([w("w1", B + X + X, B + X + X + X + X, 1), w("w2", B + X + X, B + X + X + "Autre.\n", 2)], B + X + "Autre.\n");
+  assert.deepEqual(byReason(shared), { ledger_invariant: 1, ledger_invariant_ambiguous: 1 }, `bound over intervals splits a group ${JSON.stringify(shared)}`);
+  // 2 server + 1 human → 1 between writes (1 certain, 1 ambiguous), then a person adds one back: the certain loss stays proven.
+  const back = run([w("w1", B + X, B + X + X + X, 1), w("w2", B + X, B + X + "Autre.\n", 2)], B + X + X + "Autre.\n");
+  assert.deepEqual(byReason(back), { ledger_invariant: 1, ledger_invariant_restored: 1 }, `interval minimum kept after a restoration ${JSON.stringify(back)}`);
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B)`);

@@ -646,8 +646,14 @@ detects both cases after the fact. It never applies a repair.
 
 - **Ledger.** Each verified governed publication records the replaced bytes
   (base) and the published bytes in `<governed journal>.sync-reconciler.sqlite`,
-  outside the vault, in publication order: the order of inscription decides,
-  never the clock (a clock moved back cannot reorder two writes). Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  outside the vault, in publication order. Before a governed write changes the
+  note on disk, the governed journal records a publication intent with its
+  publication rank; the rank decides the order, never the clock, and it is
+  kept through a crash and a late import. The intent is marked published when
+  the publication is confirmed, and removed once the reconciler has inscribed
+  it. After a crash at any point, the reconciler imports it from there; an
+  intent never confirmed is imported too, and its losses are reported as
+  `check_unverified` with `reason: "publication_unconfirmed"`, never repaired. Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
   note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
   The governed journal keeps each publication until the reconciler has
@@ -709,7 +715,9 @@ detects both cases after the fact. It never applies a repair.
     type (the number `12` is not the string `"12"`), in any order and layout.
     Aliases count as what they decode to, a block value by its decoded value
     (`|` and `>` differ) and by its lines, an object of a list by its first
-    field (`id: froid`), and a quoted key is found for the repair. A construct
+    field whose value is distinct across the list (`id: froid`; without one,
+    the attachment is reported as not verifiable), and a quoted key is found
+    for the repair. A construct
     the model does not cover (custom tag, complex or merge key) is reported as
     `check_unverified` with `reason: "yaml_unmodeled"` and its line: a plugin that sorts the keys, or rewrites
     `tags: [a, b]` as a block list, loses nothing, while a value moved under
@@ -783,7 +791,10 @@ detects both cases after the fact. It never applies a repair.
   `max(0, occurrences the server wrote − occurrences left)` are certainly the
   server's: they are a proven loss, notified as such, and only a finding that
   is not uncertain covers them. Only the rest is `ledger_invariant_ambiguous`
-  (still an alert, grouped notifications). An occurrence a person put back
+  (still an alert, grouped notifications). The bound holds over several
+  intervals: of the occurrences lost ambiguously, at most `final − still
+  owned` can be another writer's copy, the rest become proven. An occurrence
+  a person put back
   later, checked against the recorded shortfall, is a `digest` with
   `ledger_invariant_restored`. The heuristics may add context or lower the
   severity; they never remove these findings.
@@ -792,8 +803,9 @@ detects both cases after the fact. It never applies a repair.
   table, indentation line. An occurrence missing from the final state that no
   other finding cites is reported as `server_content_missing` with
   `reason: "raw_floor"` (an alert; `raw_floor_ambiguous`, `raw_floor_restored`,
-  `raw_floor_deleted` as for the invariant). Only the managed date keys of the
-  real frontmatter are excluded. Nothing silences it: rewriting
+  `raw_floor_deleted` as for the invariant). For a managed date of the real
+  frontmatter, only its value is left out (a comment next to it counts); a
+  blank line counts inside a code block. Nothing silences it: rewriting
   `tags: [a, b]` as a block list keeps every value but is reported, because the
   line the server wrote is gone. Its lines go into a conflict block of the
   proposal.
@@ -806,7 +818,24 @@ detects both cases after the fact. It never applies a repair.
   the proposed text, are part of its identity: when a loss kept in a conflict
   copy becomes a proven loss (the copy was deleted), the proposal is replaced
   and notifies. A check that finds the note whole closes the loss episode: a
-  later loss notifies again, even the same day.
+  later loss notifies again, even the same day. The episode is closed per
+  loss: an occurrence restored then lost again notifies again while another
+  loss stays open.
+- **Noise classes.** The exact finding is always kept; only its delivery
+  changes. Each occurrence an alert cites is one of:
+  - a **disappearance**: the content exists under no form. Immediate
+    notification.
+  - a **format equivalence**: the same decoded content is there (spaces, line
+    endings, list markers, a rewrapped paragraph, YAML style or key order, a
+    duplicate list value removed). Daily digest, `reason: "format_equivalent"`,
+    never put back.
+  - a **plausible retouch**: a line at the same place, close to it, that no
+    server write wrote (a task checked, a typo fixed, a cell changed). Daily
+    digest, `reason: "plausible_retouch"`, the current line in
+    `revivedLines`. The proposal presents a choice between both versions and
+    never puts the old line back beside the new one.
+  Frontmatter lines are judged by structure (every value and comment still
+  there) and code-block lines exactly: never as a retouch.
 - **Unverified checks.** A check that cannot judge says so; it is never silent.
   When the history exceeds the version or byte budget, when the reader returns
   an incomplete history, or when a check fails, the reconciler opens an
@@ -814,7 +843,9 @@ detects both cases after the fact. It never applies a repair.
   `reason`: `history_too_large`, `history_truncated`, `ledger_body_missing`,
   `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown`,
   `rename_chain_too_long`, `rename_chain_loop`, `related_bytes_unreadable`,
-  `yaml_unmodeled` or the error. A check whose findings have no repair text still opens an
+  `related_history_incomplete`, `head_body_missing`, `final_yaml_unparseable`,
+  `publication_unconfirmed`, `yaml_unmodeled` or the error. When the final
+  state cannot be checked, the proposal has no repair text. A check whose findings have no repair text still opens an
   `unverified` proposal.
 - **Server copy.** When the server's own copy stays different from the Sync
   head, it is compared too and reported as `local_copy_diverged`, with the

@@ -324,6 +324,8 @@ export class SyncReconciler {
       }
       const head = detection.head;
       const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}) };
+      // A proven loss this check no longer sees was restored: its episode closes, and losing it again notifies again.
+      this.options.ledger.keepProven(row.path, detection.findings.filter(f => (f.severity ?? "alert") === "alert" && provenLoss(f)).map(provenSignature));
       const open = this.options.ledger.openProposal(row.path);
       let proposal: ProposalRow | undefined;
       // Every finding gets a proposal: without a repair text, an unverified one (nothing to apply, still visible).
@@ -331,8 +333,6 @@ export class SyncReconciler {
         { headUid: head?.uid ?? 0, headSha256: head?.sha256 ?? null, status: "unverified" as const, text: "" } : undefined;
       if (!detection.findings.length) {
         if (open) this.options.ledger.settleProposals(row.path, "cleared", now);
-        // A check that finds the note whole closes the loss episode: a later loss notifies again.
-        this.options.ledger.clearProven(row.path);
       } else if (open && open.headUid === head?.uid && sameFindings(open.findings, detection.findings) &&
         open.status === prepared!.status && open.text === prepared!.text) {
         proposal = open;
@@ -401,7 +401,9 @@ export class SyncReconciler {
     for (let hop = 0; hop < RENAME_HOPS; hop++) {
       if (seen.has(current)) return { relatedReason: "rename_chain_loop" };
       seen.add(current);
-      const { versions } = await this.options.history.list(current, since);
+      const { versions, complete } = await this.options.history.list(current, since);
+      // An incomplete history may hide the destination's real head: not verifiable.
+      if (!complete) return { relatedReason: "related_history_incomplete" };
       const head = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
       if (head?.deleted) {
         if (!head.relatedpath) return { relatedDeleted: true };
@@ -438,7 +440,7 @@ export class SyncReconciler {
     if (!alerts.length) return;
     // Uncertain findings of a note are grouped: one notification per note and per day. A proven loss
     // not notified yet always notifies, even if the note was notified earlier that day.
-    const proven = alerts.filter(provenLoss).map(f => `${f.kind}|${f.operationId ?? ""}|${[...f.missingLines].sort().join("\u001e")}`);
+    const proven = alerts.filter(provenLoss).map(provenSignature);
     const already = this.options.ledger.provenNotified(proposal.path);
     const fresh = proven.filter(signature => !already.has(signature));
     const last = this.options.ledger.notice(proposal.path);
@@ -472,9 +474,14 @@ export class SyncReconciler {
 const RENAME_HOPS = 8;
 
 const UNCERTAIN_REASONS = new Set(["ambiguous_occurrence", "reception_not_proven", "place_not_found", "kept_in_conflict_copy",
-  "raw_floor_ambiguous", "raw_floor_restored", "raw_floor_deleted",
+  "raw_floor_ambiguous", "raw_floor_restored", "raw_floor_deleted", "format_equivalent", "plausible_retouch",
   "ledger_invariant_restored", "ledger_invariant_deleted", "ledger_invariant_ambiguous", "server_copy_differs_from_sync_head", "local_copy_missing", "local_copy_unreadable",
   "local_copy_order_differs"]);
+
+/** Identity of a proven loss for notifications: its kind, its write and its lines. */
+function provenSignature(f: Finding): string {
+  return `${f.kind}|${f.operationId ?? ""}|${[...f.missingLines].sort().join("\u001e")}`;
+}
 
 /** A loss the bytes prove: not a check that could not judge, not an uncertain reading. */
 function provenLoss(f: Finding): boolean {

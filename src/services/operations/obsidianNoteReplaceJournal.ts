@@ -320,6 +320,10 @@ export type PendingPublication = {
   beforeText: string | null;
   afterText: string | null;
   committedAtMs: number;
+  /** Publication rank, given by the journal when the publication is recorded. */
+  sequence?: number;
+  /** The intent was recorded but its publication on disk was never confirmed (a crash in between). */
+  unconfirmed?: boolean;
 };
 
 export class ObsidianNoteReplaceJournal {
@@ -473,18 +477,22 @@ export class ObsidianNoteReplaceJournal {
             PRIMARY KEY (target_digest, attempt_id)
           )
         `);
-        // Publications not yet inscribed in the Sync reconciler's ledger (kept until it imports them).
+        // Publication intents for the Sync reconciler: written before the note changes on disk, with the
+        // publication rank given at that moment, and kept until the reconciler has inscribed them.
         this.db.exec(`
-          CREATE TABLE IF NOT EXISTS sync_reconciler_pending_publications (
-            operation_id TEXT PRIMARY KEY,
+          CREATE TABLE IF NOT EXISTS sync_reconciler_publications (
+            rank INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL UNIQUE,
             path TEXT NOT NULL,
             before_sha256 TEXT NOT NULL,
             after_sha256 TEXT NOT NULL,
             before_text TEXT,
             after_text TEXT,
-            committed_at_ms INTEGER NOT NULL
+            committed_at_ms INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('intent', 'published'))
           ) STRICT
         `);
+        this.migratePendingPublications();
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -536,23 +544,55 @@ export class ObsidianNoteReplaceJournal {
 
   /** A dispatched FDM preparation is never automatically replayed after an
    * uncertain response, including after restart. The target is stored hashed. */
-  /** Keep a publication for the Sync reconciler until it confirms the inscription (see clearPendingPublication). */
-  recordPendingPublication(write: PendingPublication): void {
-    this.db.prepare(`INSERT OR REPLACE INTO sync_reconciler_pending_publications
-      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs);
+  /** Rows of the first pending table (before ranks existed) move to the ranked table, in their order. */
+  private migratePendingPublications(): void {
+    const old = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_reconciler_pending_publications'").get();
+    if (!old) return;
+    this.db.exec(`INSERT OR IGNORE INTO sync_reconciler_publications
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state)
+      SELECT operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, 'published'
+      FROM sync_reconciler_pending_publications ORDER BY rowid;
+      DROP TABLE sync_reconciler_pending_publications;`);
   }
 
+  private insertPublication(write: PendingPublication, state: "intent" | "published"): number {
+    const row = this.db.prepare(`INSERT INTO sync_reconciler_publications
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(operation_id) DO UPDATE SET state = excluded.state RETURNING rank`)
+      .get(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs, state);
+    return Number(row!.rank);
+  }
+
+  /**
+   * A publication about to change a note on disk, with its publication rank (durable, given now, never
+   * recomputed). It stays until the reconciler confirms its inscription; a crash leaves it for the recovery.
+   */
+  recordPublicationIntent(write: PendingPublication): number {
+    return this.insertPublication(write, "intent");
+  }
+
+  /** The note now holds the publication (its filesystem publication is confirmed). */
+  markPublicationPublished(operationId: string): void {
+    this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
+  }
+
+  /** Keep a confirmed publication for the Sync reconciler until it confirms the inscription; returns its rank. */
+  recordPendingPublication(write: PendingPublication): number {
+    return this.insertPublication(write, "published");
+  }
+
+  /** Publications not inscribed yet, in publication rank; an intent never confirmed is marked `unconfirmed`. */
   pendingPublications(): PendingPublication[] {
-    return this.db.prepare("SELECT * FROM sync_reconciler_pending_publications ORDER BY rowid").all().map(row => ({
+    return this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
-      committedAtMs: Number(row.committed_at_ms),
+      committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
+      ...(row.state === "intent" ? { unconfirmed: true } : {}),
     }));
   }
 
   clearPendingPublication(operationId: string): void {
-    this.db.prepare("DELETE FROM sync_reconciler_pending_publications WHERE operation_id = ?").run(operationId);
+    this.db.prepare("DELETE FROM sync_reconciler_publications WHERE operation_id = ?").run(operationId);
   }
 
   hasDatePreparationFence(targetDigest: string): boolean {

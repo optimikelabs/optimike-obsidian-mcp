@@ -74,6 +74,11 @@ export class SyncReconcilerLedger {
         path TEXT NOT NULL, signature TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (path, signature)
       ) STRICT;
     `);
+    // The publication rank given by the governed journal before the note changed, and whether that publication
+    // was confirmed (a crash between intent and confirmation leaves it unconfirmed).
+    const columns = new Set(this.db.prepare("PRAGMA table_info(sync_reconciler_writes)").all().map(row => String(row.name)));
+    if (!columns.has("publication_rank")) this.db.exec("ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
+    if (!columns.has("unconfirmed")) this.db.exec("ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
     for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
       if (!existsSync(file)) continue;
       try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
@@ -85,17 +90,24 @@ export class SyncReconcilerLedger {
   recordWrite(write: LedgerWrite): void {
     const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
     this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_writes
-      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs);
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
+        write.sequence ?? null, write.unconfirmed ? 1 : 0);
   }
 
   writesFor(notePath: string): LedgerWrite[] {
-    // The rowid is the durable order of the inscriptions (publication order); a clock moved back cannot change it.
-    return this.db.prepare(`SELECT rowid AS sequence, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath).map(row => ({
+    // Publication order: the rank the governed journal gave each publication before it changed the note (kept
+    // through a crash and a late import); for writes recorded without one, the order of inscription. Never the clock.
+    const rows = this.db.prepare(`SELECT rowid AS inscription, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath);
+    const ranked = rows.length > 0 && rows.every(row => row.publication_rank !== null);
+    if (ranked) rows.sort((a, b) => Number(a.publication_rank) - Number(b.publication_rank));
+    return rows.map(row => ({
       operationId: String(row.operation_id), path: String(row.path),
       beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
       beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
-      committedAtMs: Number(row.committed_at_ms), sequence: Number(row.sequence),
+      committedAtMs: Number(row.committed_at_ms), sequence: Number(ranked ? row.publication_rank : row.inscription),
+      ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
     }));
   }
 
@@ -172,6 +184,14 @@ export class SyncReconcilerLedger {
   /** Close a note's loss episode: its proven losses may notify again. */
   clearProven(notePath: string): void {
     this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);
+  }
+
+  /** Close the episodes of the proven losses a check no longer sees (restored): if lost again, they notify again. */
+  keepProven(notePath: string, current: readonly string[]): void {
+    const keep = new Set(current);
+    for (const signature of this.provenNotified(notePath)) {
+      if (!keep.has(signature)) this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ? AND signature = ?`).run(notePath, signature);
+    }
   }
 
   provenNotified(notePath: string): Set<string> {

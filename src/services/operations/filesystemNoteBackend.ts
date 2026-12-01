@@ -22,7 +22,8 @@ import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesyste
 import { materializeFilesystemDates, normalizeDateKey, readFilesystemDatePolicy, renderFilesystemDates, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
-import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal } from "./obsidianNoteReplaceJournal.js";
+import { FILESYSTEM_OPERON_PROJECTION, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan, type ObsidianNoteReplaceJournal,
+  type PendingPublication } from "./obsidianNoteReplaceJournal.js";
 import { filesystemOperationId } from "./headlessJournalWitnesses.js";
 
 export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
@@ -180,9 +181,8 @@ export class PathLocks {
   }
 }
 
-export type PublishedFilesystemWrite = {
-  operationId: string; path: string; beforeSha256: string; afterSha256: string; beforeText: string | null; afterText: string;
-};
+/** A verified publication, with its publication rank (`sequence`) given before the note changed on disk. */
+export type PublishedFilesystemWrite = PendingPublication;
 
 export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBackend {
   private readonly root: string;
@@ -806,7 +806,12 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
 
   private async publish(plan: ObsidianNoteReplacePlan, expectedHash?: string) {
     const relative = plan.path;
-    return this.withWriteLock(plan, async () => {
+    // The publication intent (with its rank) is journaled before the note changes; it is dropped only if the
+    // publication fails before its confirmation, and kept after it until the reconciler has inscribed it.
+    let intent: { rank: number; write: PendingPublication } | undefined;
+    let confirmed = false;
+    try {
+    return await this.withWriteLock(plan, async () => {
       const target = await this.target(relative, true);
       const diskPath = this.relativeDiskPath(target);
       if (!plan.filesystem || plan.bindingFingerprint !== this.bindingFingerprint ||
@@ -854,6 +859,14 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       } finally {
         await file.close();
         if (!journaled) await rm(temp, { force: true });
+      }
+      if (this.publishedListener) {
+        const write: PendingPublication = { operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
+          afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content,
+          committedAtMs: this.now() };
+        try { intent = { rank: this.journal.recordPublicationIntent(write), write }; } catch (error) {
+          logger.error("The publication intent could not be journaled for the Sync reconciler.", { ...this.context, error: String(error) });
+        }
       }
       const recheck = async () => {
         await this.requireDiskTarget(diskPath, false);
@@ -914,18 +927,27 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         await rm(temp);
       }
       this.journal.confirmFilesystemPublication(plan.operationId, attempt);
+      confirmed = true;
+      if (intent) {
+        try { this.journal.markPublicationPublished(plan.operationId); } catch (error) {
+          logger.error("The publication could not be marked published for the Sync reconciler.", { ...this.context, error: String(error) });
+        }
+      }
       await syncDirectory(path.dirname(target));
       this.afterPublish?.();
       if (!await this.verifyPublicationAndSettleRestore(plan)) throw new Error("The headless postflight could not verify the published file.");
       if (this.publishedListener) {
-        const published = { operationId: plan.operationId, path: relative, beforeSha256: expectedHash ?? "absent",
-          afterSha256: sha256, beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content,
-          committedAtMs: this.now() };
         // The governed journal keeps the publication until the listener has it: a failed inscription is recovered
-        // from there (SyncReconciler pending source), never lost.
-        let kept = false;
-        try { this.journal.recordPendingPublication(published); kept = true; } catch (error) {
-          logger.error("The publication could not be kept for the Sync reconciler.", { ...this.context, error: String(error) });
+        // from there (SyncReconciler pending source), with the rank given before publication, never lost.
+        let kept = intent !== undefined;
+        let published: PendingPublication = intent?.write ?? { operationId: plan.operationId, path: relative,
+          beforeSha256: expectedHash ?? "absent", afterSha256: sha256,
+          beforeText: expectedHash === undefined ? "" : plan.filesystem.beforeContent ?? null, afterText: content, committedAtMs: this.now() };
+        if (intent) published = { ...published, sequence: intent.rank };
+        else {
+          try { published = { ...published, sequence: this.journal.recordPendingPublication(published) }; kept = true; } catch (error) {
+            logger.error("The publication could not be kept for the Sync reconciler.", { ...this.context, error: String(error) });
+          }
         }
         try {
           this.publishedListener(published);
@@ -936,6 +958,13 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       }
       return { sha256, size: Buffer.byteLength(content, "utf8") };
     });
+    } catch (error) {
+      // Not published: the intent goes (a publication confirmed before the failure stays pending).
+      if (intent && !confirmed) {
+        try { this.journal.clearPendingPublication(plan.operationId); } catch { /* left for the recovery: it is marked unconfirmed */ }
+      }
+      throw error;
+    }
   }
 
   async replace(request: AtomicWriteCasRequest, plan?: ObsidianNoteReplacePlan) {
