@@ -333,30 +333,27 @@ test("plugin persists real bytes outside the vault without launching any executa
 
   const { create } = pluginFixture(config);
   const plugin = create();
-  // The host unrefs its thread. Keep this standalone fixture alive while
-  // awaiting the receipt and fail explicitly if no worker acknowledges it.
-  const timeout = new AbortController();
-  const watchdog = setTimeout(() => timeout.abort(new Error("No durable test receipt")), 3_000);
+  const bytes = Buffer.from([0xef, 0x0d, 0xff]);
+  let receipt;
   plugin.onload();
   try {
     assert.match(plugin.modeNotice?.noticeEl?.textContent ?? "", /after-the-fact events.*Fast overwrites can escape/);
     assert.ok(plugin.modeNotice.noticeEl.isConnected);
-    const receipt = once(plugin.receipts, "durable", { signal: timeout.signal });
+    plugin.receipts.addEventListener("durable", ({ detail }) => { receipt = detail; }, { once: true });
     plugin.submit({
       path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
-    }, Buffer.from([0xef, 0x0d, 0xff]));
-    const [{ detail }] = await receipt;
-    const reader = openReader(plugin.directory);
-    try { assert.deepEqual(reader.restore(detail.entry.sha256), Buffer.from([0xef, 0x0d, 0xff])); }
-    finally { reader.close(); }
+    }, bytes);
   } finally {
-    try {
-      plugin.onunload();
-      await plugin.stopped;
-    } finally { clearTimeout(watchdog); }
+    // Shutdown drains pending captures and uses the plugin's own worker watchdog.
+    plugin.onunload();
+    await plugin.stopped;
   }
+  assert.ok(receipt, plugin.lastGap ?? "Worker stopped without a durable receipt");
+  const directory = path.join(config.root, receipt.entry.vaultId);
+  const reader = openReader(directory);
+  try { assert.deepEqual(reader.restore(receipt.entry.sha256), bytes); }
+  finally { reader.close(); }
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
-
 });
 
 function fakeWorkerTimers(window) {
