@@ -518,7 +518,8 @@ try {
   assert.deepEqual(await readFile(note), originalBytes);
   const startup = await second.lock.recoverOnStartup();
   assert.ok(["abandoned", "idle"].includes(startup.phase), "restart reconciles a parent death automatically");
-  assert.equal(writes.transaction(tx => tx.read(orphanPlan.id)).phase, "abandoned");
+  assert.equal(writes.transaction(tx => tx.read(orphanPlan.id)).phase, "abandoned",
+    "IPC disconnect must cancel the worker after parent death");
   await assert.rejects(access(orphanStage), { code: "ENOENT" });
   assert.equal(writes.transaction(tx => tx.pending()), undefined);
 
