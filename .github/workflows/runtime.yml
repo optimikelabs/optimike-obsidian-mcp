@@ -75,6 +75,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:audit-suite
       - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-filesystem-authority.mjs
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:backend-supervisor
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-vault-path-identity.mjs
