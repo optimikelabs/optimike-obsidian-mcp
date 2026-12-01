@@ -25,6 +25,20 @@ La [procédure Xvfb sans installation système](native-oracle.md#capture) extrai
 - Frontmatter, tags, liens du corps, embeds, liens de propriétés et résolutions via `MetadataCache` et `getAllTags`. Le plugin attend que le cache soit prêt, que les compteurs internes d’indexation et de résolution de la version épinglée atteignent zéro et que chaque note possède ses deux tables de résolution. Il échoue si ces données manquent.
 - Chemins produits par `BasesView.data.data` au rappel `onDataUpdated`, grâce à [l’API publique des vues Bases](https://docs.obsidian.md/plugins/guides/bases-view). Le corpus définit une vue nommée par fichier. La capture substitue le type de vue sur disque pour lire les lignes du moteur natif et conserve les filtres et le YAML à l’octet près. La capture retient la dernière mise à jour après 250 ms sans nouveau rappel, y compris si elle contient zéro ligne. Un échec d’enregistrement ou d’ouverture, l’absence de rappel ou une vue qui ne se stabilise pas est signalé comme indisponible.
 
+### Essais avec Desktop Windows
+
+La capture Linux utilise son propre écran. Pour un essai séparé qui lance
+Obsidian.exe avec un profil jetable, transmettre le PID et le profil relevés au
+lancement à [`windowsWindowPlacement({ pid, profile })`](../scripts/native-oracle/windows-window.mjs).
+Évaluer l’expression renvoyée par CDP dès que la page est disponible. Réessayer
+pendant l’initialisation ou si l’évaluation renvoie null. En cas de succès,
+elle renvoie les dimensions et la position d’une fenêtre de taille normale,
+hors de tous les écrans. Obsidian recentre les positions hors écran enregistrées
+dans le profil, donc la fenêtre peut apparaître brièvement avant la connexion CDP.
+
+Pour regarder un essai Windows, définir `OBSIDIAN_ORACLE_SHOW_WINDOW=1`.
+La fonction renvoie alors null côté Node. La capture Xvfb garde son écran privé.
+
 ## Relecture
 
 La [campagne générée](native-oracle-fuzz.fr.md) crée de nouveaux cas à partir de graines et réduit les écarts détectés.

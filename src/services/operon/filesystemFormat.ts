@@ -257,18 +257,47 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
 const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const validId = /^[a-z0-9]{7}$/u;
 const tagToken = /#([\p{L}\p{N}\p{M}_/-]+)/gu;
-const wikiBody = /(?:\\[\s\S]|[^\[\]\\]|\[(?!\[)|\](?!\]))*/u.source;
-const simpleLinkLabel = /\[(?:\\[\s\S]|[^\[\]\\])*\]/u.source;
-const simpleLinkTarget = /(?:<[^\s<>\x00-\x1f\x7f]*>|(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+)/u.source;
-const linkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))/u.source;
-const protectedMarkdown = new RegExp([
-  // If a run has no closing match, consume it whole. An escape may have
-  // already consumed its first backtick before this alternative is reached.
-  /(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\x60+/u.source,
-  "\\[\\[" + wikiBody + "\\]\\]",
-  "(?:\\\\!|!)?" + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + linkTitle + ")?\\s*)?\\)",
-  /<[a-z][a-z0-9+.-]{1,31}:(?:\\[^<>\s\x00-\x1f\x7f]|[^<>\\\s\x00-\x1f\x7f])*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
-].join("|"), "giu");
+const wikiCharacter = /(?:\\[\s\S]|[^\[\]\\]|\[(?!\[)|\](?!\]))/u.source;
+const wikiLink = "\\[\\[" + wikiCharacter + "*\\]\\]";
+const nestedWikiLink = "\\[\\[(?:" + wikiCharacter + "|" + wikiLink + ")*\\]\\]";
+const labelCharacter = /(?:\\[\s\S]|[^\[\]\\])/u.source;
+const simpleLinkLabel = "\\[" + labelCharacter + "*\\]";
+const nestedLinkLabel = "\\[(?:" + labelCharacter + "|" + simpleLinkLabel + ")*\\]";
+const bareLinkTarget = /(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+/u.source;
+const simpleLinkTarget = "(?:<[^\\s<>\\x00-\\x1f\\x7f]*>|" + bareLinkTarget + ")";
+const quotedLinkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/u.source;
+const parentheticalLinkTitle = /\((?:\\[\s\S]|[^()\\])*\)/u.source;
+const linkTitle = "(?:" + quotedLinkTitle + "|" + parentheticalLinkTitle + ")";
+const linkTitleInProse = "(?:" + quotedLinkTitle + "|" +
+  /\((?:\\[\s\S]|[^()\\]|\((?:\\[\s\S]|[^()\\])*\))*\)/u.source + ")";
+
+const imagePrefix = "(?:\\\\!|!)?";
+
+function markdownTokens(wiki: string, title: string, extraLink?: string) {
+  return [
+    // If a run has no closing match, consume it whole. An escape may have
+    // already consumed its first backtick before this alternative is reached.
+    /(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\x60+/u.source,
+    wiki,
+    imagePrefix + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + title + ")?\\s*)?\\)",
+    ...(extraLink ? [extraLink] : []),
+    /<[a-z][a-z0-9+.-]{1,31}:(?:\\[^<>\s\x00-\x1f\x7f]|[^<>\\\s\x00-\x1f\x7f])*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
+  ];
+}
+
+const legacyLinkTitle = "(?:" + quotedLinkTitle + "|" + /\((?:\\[\s\S]|[^)\\])*\)/u.source + ")";
+const protectedMarkdown = new RegExp(markdownTokens(wikiLink, legacyLinkTitle).join("|"), "giu");
+// Operon leaves a destination with literal spaces in prose. Markdown inside
+// its title can still protect tags, independently of the surrounding link.
+const nestedBareLink = imagePrefix + nestedLinkLabel + "\\(" + bareLinkTarget + "\\)";
+const angleMarkdownTokens = markdownTokens(nestedWikiLink, linkTitle, nestedBareLink);
+const angleProtectedMarkdown = new RegExp(angleMarkdownTokens.join("|"), "giu");
+const proseAngleTarget = /<[^<>\[\]\\\x00-\x1f\x7f]* [^<>\[\]\\\x00-\x1f\x7f]*>/u.source;
+const proseAngleLink = simpleLinkLabel + "\\(\\s*" + proseAngleTarget +
+  "(?:\\s+(?<proseAngleTitle>" + linkTitleInProse + "))?\\s*\\)";
+const classifiedAngleMarkdown = new RegExp([...angleMarkdownTokens, proseAngleLink].join("|"), "giu");
+const angleLinkStart = /\]\(\s*</u;
+const linkMarker = /\[\[|\]\(/u;
 
 function stripTimePrefix(text: string): string {
   if (/^\d{1,2}:\d{2}\s+-\s+\d{1,2}:\d{2}(?:\s|$)/u.test(text)) return text;
@@ -294,10 +323,10 @@ function readInlineParts(text: string) {
   return { fields, parts };
 }
 
-function transformProse(text: string, transform: (part: string) => string) {
+function transformProse(text: string, markdown: RegExp, transform: (part: string) => string) {
   let output = "";
   let offset = 0;
-  for (const token of text.matchAll(protectedMarkdown)) {
+  for (const token of text.matchAll(markdown)) {
     // A native escaped image has overlapping escape and image ranges.
     const value = token[0].startsWith("\\![") ? "\\!" + token[0].slice(1) : token[0];
     output += transform(text.slice(offset, token.index)) + value;
@@ -306,22 +335,30 @@ function transformProse(text: string, transform: (part: string) => string) {
   return output + transform(text.slice(offset));
 }
 
-const spacedAngleLink = new RegExp(
-  simpleLinkLabel + "\\(\\s*" + /<[^<>\[\]\\\x00-\x1f\x7f]* [^<>\[\]\\\x00-\x1f\x7f]*>/u.source +
-    "(?:\\s+" + linkTitle + ")?\\s*\\)", "gu",
-);
-
-function hasAmbiguousLinks(text: string): boolean {
-  // A nested label or an unexpected destination may change which tags are visible.
-  // Leave these links to Desktop when the bounded Markdown decoder cannot classify them.
-  // Operon leaves a destination with literal spaces in prose. Its whitespace
-  // and tags are processed normally, even though the link is unambiguous here.
-  const unclassified = text.replace(protectedMarkdown, " ").replace(spacedAngleLink, " ");
-  return /\[\[|\]\(/u.test(unclassified);
+function hasAmbiguousLinks(text: string, parts: string[], hasAngleLink: boolean): boolean {
+  if (!hasAngleLink) return linkMarker.test(text.replace(protectedMarkdown, " "));
+  // Classify whole tokens in source order. Removing inner markup first can
+  // make an invalid outer link look as if it had a valid title or label.
+  let boundary = 0;
+  const fieldBoundaries = parts.slice(0, -1).map(part => boundary += part.length);
+  let offset = 0;
+  for (const token of text.matchAll(classifiedAngleMarkdown)) {
+    if (linkMarker.test(text.slice(offset, token.index))) return true;
+    const title = token.groups?.proseAngleTitle;
+    if (title && linkMarker.test(title.replace(angleProtectedMarkdown, " "))) return true;
+    const end = token.index + token[0].length;
+    const angleStart = angleLinkStart.exec(token[0]);
+    // A field can split up an otherwise protected link. The joined prose
+    // cannot qualify its inner markup for the earlier, per-part tag pass.
+    if (angleStart && linkMarker.test(token[0].slice(angleStart.index + angleStart[0].length)) &&
+        fieldBoundaries.some(boundary => boundary > token.index && boundary < end)) return true;
+    offset = end;
+  }
+  return linkMarker.test(text.slice(offset));
 }
 
-function stripProseTags(part: string, tags: string[]): string {
-  const ranges = [...part.matchAll(protectedMarkdown)];
+function stripProseTags(part: string, tags: string[], markdown: RegExp): string {
+  const ranges = [...part.matchAll(markdown)];
   let rangeIndex = 0;
   return part.replace(tagToken, (token, tag: string, start: number) => {
     while (rangeIndex < ranges.length && ranges[rangeIndex].index + ranges[rangeIndex][0].length <= start) rangeIndex++;
@@ -332,11 +369,11 @@ function stripProseTags(part: string, tags: string[]): string {
   });
 }
 
-function taskDescription(parts: string[], tags: string[]) {
+function taskDescription(parts: string[], tags: string[], markdown: RegExp) {
   // After fields and tags are removed, code spans or links may become
   // contiguous again and retain their whitespace.
-  const prose = parts.map(part => stripProseTags(part, tags)).join("");
-  return transformProse(prose, text => text.replace(/\s+/gu, " ")).trim();
+  const prose = parts.map(part => stripProseTags(part, tags, markdown)).join("");
+  return transformProse(prose, markdown, text => text.replace(/\s+/gu, " ")).trim();
 }
 
 const fileCheckbox = (flags?: { isFinished: boolean; isCancelled: boolean }): OperonTask["checkbox"] =>
@@ -347,7 +384,8 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const lines = content.split("\n");
   const tasks: StoredTask[] = [];
   let invalidFrontmatter = false;
-  let unsupportedTaskSyntax = false;
+  let unknownTaskInventory = false;
+  const unsupportedLinkTaskIds: (string | null)[] = [];
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
     try {
@@ -368,7 +406,7 @@ export function parseOperonMarkdown(content: string, path: string, configuration
       const id = directId || Object.entries(raw).find(([key, value]) => typeof value === "string" &&
         (key === "operonId" || configuration.keys.some(mapping =>
           mapping.canonicalKey === "operonId" && mapping.visiblePropertyName === key)))?.[1];
-      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unsupportedTaskSyntax = true;
+      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unknownTaskInventory = true;
       if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
         const known = new Set([...managed, "tags", "cssclasses", "position",
           ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
@@ -399,26 +437,35 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     if (!match) continue;
     const checkbox = match[1] === " " ? "open" : match[1] === "-" ? "cancelled" : "done";
     const { fields: entries, parts } = readInlineParts(line.slice(match[0].length));
+    const prose = parts.join("");
+    const hasAngleLink = angleLinkStart.test(prose);
     if (parts.some(part => part.includes("{{"))) {
       // Unclosed or nested syntax beyond the decoder can hide an identifier.
-      unsupportedTaskSyntax = true;
+      if (hasAngleLink) unsupportedLinkTaskIds.push(null);
+      else unknownTaskInventory = true;
       continue;
     }
     const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
-    if (unsupportedStoredField || hasAmbiguousLinks(parts.join(""))) {
-      unsupportedTaskSyntax = true;
+    if (unsupportedStoredField) {
+      unknownTaskInventory = true;
+      continue;
+    }
+    if (hasAmbiguousLinks(prose, parts, hasAngleLink)) {
+      if (hasAngleLink) unsupportedLinkTaskIds.push(id);
+      else unknownTaskInventory = true;
       continue;
     }
     const tags: string[] = [];
-    const description = taskDescription(parts, tags);
+    const description = taskDescription(parts, tags, hasAngleLink ? angleProtectedMarkdown : protectedMarkdown);
     for (const [key, value] of entries) {
       if (key === "tags") tags.push(...decodeInlineValue(value, false).split(/[;,]/u).map(tag => tag.trim().replace(/^#/u, "")).filter(Boolean));
     }
     tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
   }
-  return { tasks, invalidFrontmatter, unsupportedTaskSyntax };
+  return { tasks, invalidFrontmatter, unknownTaskInventory, unsupportedLinkTaskIds,
+    unsupportedTaskSyntax: unknownTaskInventory || unsupportedLinkTaskIds.length > 0 };
 }
 
 export function formatOperonLocalTime(time: number | Date, timeZone?: string): string {

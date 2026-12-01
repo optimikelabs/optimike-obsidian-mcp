@@ -203,6 +203,9 @@ Queries that depend on task-file dates derived from the synchronized copy are
 refused. Duplicate task IDs require the Desktop Bridge for task listings and
 saved filters. Text search can be refused if its scope includes a file task
 with a filesystem-derived date. Path and source filters narrow that scope.
+An ambiguous inline link with an angle-bracket destination is refused when it can affect the requested tasks
+(`operon_filesystem_task_link_unsupported`). Task IDs, paths and source filters can
+exclude affected tasks. A saved filter can use a path scope that excludes them.
 Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
 disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
 Native ranking, inferred relationships, active timers and Operon writes

@@ -221,7 +221,11 @@ de la copie synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
 limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Les lectures du cache
+Bridge Desktop en cas d’identifiant dupliqué. Un lien Markdown ambigu dont la
+destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
+(`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
+de source peuvent exclure les tâches concernées. Pour un filtre enregistré,
+utiliser un périmètre de chemin qui les exclut. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
 changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
 y compris pour un filtre enregistré.
