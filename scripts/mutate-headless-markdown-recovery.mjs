@@ -28,7 +28,7 @@ const cases = [
   ["resume-after-dispatch", publication, "if (dispatch !== \"unsent\" || !command.resume)", "if (!command.resume)", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["not-published-without-proof", publication, "if (tracked === \"unsent\") {", "if (tracked !== undefined) {", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["confirmation-any-digest", journal, "current.afterSha256 !== observedSha256 || ", "", recovery, "confirmation"],
-  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "confirmation"],
+  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "confirmation", true],
   ["revert-overwrites-external", planner, "if (basis.sha256 !== published) {", "if (false) {", recovery, "external"],
   ["removal-unverified", publication,
     "if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {",
