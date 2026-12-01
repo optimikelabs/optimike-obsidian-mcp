@@ -94,6 +94,7 @@ export async function registerObsidianGlobalSearchTool(
               return noteReadResult(async () => {
                 const response = await processObsidianGlobalSearch(
                   params, handlerContext, obsidianService, vaultCacheService,
+                  handlerInvocationContext?.mcpReq?.signal,
                 );
                 logger.debug("'obsidian_global_search' processed successfully", handlerContext);
                 return response;

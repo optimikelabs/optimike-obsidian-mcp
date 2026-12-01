@@ -153,30 +153,39 @@ option.
 
 - Le mode `mode: "exact"` recherche par défaut une chaîne littérale. Avec
   `useRegex: true`, les expressions JavaScript utilisent les ancres de ligne
-  `^` et `$`. Un saut de ligne explicite ou une classe comme `[\s\S]`
-  permet de traverser plusieurs lignes. Activer `caseSensitive: true` pour
-  respecter la casse. Les résultats sont triés par modification, puis par chemin.
+  `^` et `$`, sans le drapeau `u`. Un saut de ligne explicite ou une classe
+  comme `[\s\S]` permet de traverser plusieurs lignes. Activer
+  `caseSensitive: true` pour respecter la casse. Les résultats sont triés
+  par modification, puis par chemin.
 - Le mode `mode: "ranked"` applique BM25F au texte, au nom de fichier sans
   extension, aux alias YAML et aux titres Markdown. Il normalise la casse et les
-  accents et rapproche certains pluriels. Ce mode refuse les regex et la casse
-  stricte. À score égal, le chemin départage les résultats. Le nombre de
+  accents et rapproche certains pluriels. Ce mode refuse les regex, la casse
+  stricte et les requêtes composées uniquement de mots vides ou de lettres
+  isolées. À score égal, le chemin départage les résultats. Le nombre de
   correspondances inclut les métadonnées indexées et peut dépasser le nombre
   d’extraits.
 - Les opérateurs Obsidian, les expressions entre guillemets et les regex entre
-  barres obliques sont refusés. Passer le motif JavaScript directement avec
-  `useRegex`.
+  barres obliques sont refusés. La ponctuation de chaînes comme `10:30`,
+  `https://…`, `[[Lien]]`, `(note)` et `a/b` l’est également. Pour chercher
+  ces chaînes, passer un motif échappé directement avec `useRegex`.
 - La recherche ignore les chemins masqués ou exclus, ainsi que les liens
   symboliques. `headlessRead.source` indique l’origine filesystem. Si
   l’orthographe physique diffère du chemin normalisé, `diskPath` indique
-  le chemin relatif sur disque. La recherche relit son périmètre à chaque
-  appel. La pagination est stable si les contenus, chemins et filtres de date
-  restent identiques.
-- La recherche inspecte au maximum 5 000 entrées visibles et 8 Mio de Markdown,
-  avec jusqu’à 500 résultats par page. Les motifs utilisateur tournent dans
-  un worker limité à une seconde. Un délai dépassé, un dépassement de taille
-  ou une lecture impossible dans le périmètre renvoie une erreur. Une seule
-  recherche locale s’exécute à la fois. Les notes sont observées
-  individuellement et peuvent être en retard sur Obsidian Sync.
+  le chemin relatif sur disque. À chaque appel, la recherche vérifie sur disque
+  l’inventaire et les versions des fichiers. Le worker réutilise le texte et les
+  termes indexés si l’identité, la taille et les horodatages du fichier
+  concordent. Un changement détecté pendant la recherche renvoie
+  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
+  contenus, chemins et filtres de date restent identiques.
+- Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
+  visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
+  contient jusqu’à 500 résultats et les extraits détaillés sont limités à
+  262 144 caractères. La recherche expire au bout de 15 secondes et
+  l’évaluation des regex a son propre délai d’une seconde. Deux recherches
+  peuvent tourner en parallèle, chacune avec son worker et son cache en
+  mémoire. Les demandes excédentaires reçoivent `headless_search_busy`.
+  L’annulation arrête le worker concerné.
 
 ## Validation
 

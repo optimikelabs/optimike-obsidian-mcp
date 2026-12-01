@@ -1,4 +1,7 @@
-import { constants, type BigIntStats } from "node:fs";
+import {
+  closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync,
+  realpathSync, type BigIntStats, type Dirent,
+} from "node:fs";
 import { lstat, open, opendir, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,7 +15,8 @@ import {
   resolveUniqueVaultDiskPath,
 } from "./vaultPathIdentity.js";
 
-const MAX_NOTE_BYTES = 16 * 1024 * 1024;
+export const MAX_NOTE_BYTES = 16 * 1024 * 1024;
+const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
 type FileSnapshot = {
   path: string;
   content: string;
@@ -26,7 +30,7 @@ type FileSnapshot = {
   observedAt?: number;
 };
 
-function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
+export function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
   return first.dev === second.dev && first.ino === second.ino &&
     first.ctimeNs === second.ctimeNs && first.mtimeNs === second.mtimeNs &&
     first.size === second.size && first.nlink === second.nlink;
@@ -89,15 +93,83 @@ async function retryChangedEntry<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
-  const [canonical, stat] = await Promise.all([realpath(entry), lstat(entry, { bigint: true })]);
+function requireCanonicalPath(root: string, entry: string, canonical: string): void {
   const relative = path.relative(root, canonical);
   if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) ||
-      path.relative(entry, canonical) !== "" || stat.isSymbolicLink()) {
+      path.relative(entry, canonical) !== "") {
+    throw new McpError(BaseErrorCode.FORBIDDEN, "The vault entry could not be confined to its filesystem path.");
+  }
+}
+
+async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
+  const [canonical, stat] = await Promise.all([realpath(entry), lstat(entry, { bigint: true })]);
+  requireCanonicalPath(root, entry, canonical);
+  if (stat.isSymbolicLink()) {
     throw new McpError(BaseErrorCode.FORBIDDEN, "The vault entry could not be confined to its filesystem path.");
   }
   return stat;
 }
+
+function requireSafeNote(stat: BigIntStats): void {
+  if (!stat.isFile()) throw missing();
+  if (stat.nlink > 1n) {
+    throw new McpError(BaseErrorCode.FORBIDDEN, "The note has multiple hard links.", {
+      reasonCode: "headless_note_hard_link",
+    });
+  }
+  if (stat.size > MAX_NOTE_BYTES) {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The note exceeds the direct read size limit.", {
+      reasonCode: "headless_note_too_large",
+    });
+  }
+}
+
+function noteBuffer(stat: BigIntStats): Buffer {
+  // One extra byte detects growth without loading an unbounded file.
+  return Buffer.allocUnsafe(Number(stat.size) + 1);
+}
+
+function noteSnapshot(
+  diskPath: string, opened: BigIntStats, after: BigIntStats, bytes: Buffer, length: number,
+): FileSnapshot {
+  if (!sameVersion(opened, after) || length !== Number(opened.size)) throw changed();
+  let content: string;
+  try {
+    const data = bytes.subarray(0, length);
+    if (data.includes(0)) throw new TypeError("NUL in Markdown");
+    content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Direct note reads require UTF-8 Markdown.", {
+      reasonCode: "headless_note_unsupported_encoding",
+    });
+  }
+  const hasBirthtime = after.birthtimeNs > 0n;
+  const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
+  // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+  const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
+    Number(observedCtimeNs % 1_000_000_000n) / 1_000_000;
+  return {
+    path: "/" + diskPath,
+    content,
+    ctime: Math.round(Number(after.ctimeNs) / 1e6),
+    ctimeObservation: {
+      milliseconds: Math.round(observedCtimeMs),
+      source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+    },
+    mtime: Math.round(Number(after.mtimeNs) / 1e6),
+    size: Number(after.size),
+  };
+}
+
+function checkedDirectorySync({ root, entry }: VaultEntry): BigIntStats {
+  const stat = lstatSync(entry, { bigint: true });
+  if (!stat.isDirectory()) throw changed();
+  requireCanonicalPath(root, entry, realpathSync.native(entry));
+  return stat;
+}
+
+type VaultEntry = { root: string; entry: string; diskPath: string };
+export type VaultFileObservation = VaultEntry & { version: BigIntStats };
 
 export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
@@ -188,23 +260,12 @@ export class HeadlessVaultReader {
   private async readSnapshot(requested: string): Promise<FileSnapshot> {
     const { root, entry, diskPath } = await this.target(requested, false);
     const initial = await checkedStat(root, entry);
-    if (!initial.isFile()) throw missing();
-    if (initial.nlink > 1n) {
-      throw new McpError(BaseErrorCode.FORBIDDEN, "The note has multiple hard links.", {
-        reasonCode: "headless_note_hard_link",
-      });
-    }
-    if (initial.size > MAX_NOTE_BYTES) {
-      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The note exceeds the direct read size limit.", {
-        reasonCode: "headless_note_too_large",
-      });
-    }
-    const handle = await open(entry, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    requireSafeNote(initial);
+    const handle = await open(entry, READ_FLAGS);
     try {
       const opened = await handle.stat({ bigint: true });
       if (!sameVersion(initial, opened)) throw changed();
-      // Allow one extra byte to detect growth without loading an unbounded file.
-      const bytes = Buffer.allocUnsafe(Number(opened.size) + 1);
+      const bytes = noteBuffer(opened);
       let length = 0;
       while (length < bytes.length) {
         const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length);
@@ -214,38 +275,32 @@ export class HeadlessVaultReader {
       const [after, current] = await Promise.all([
         handle.stat({ bigint: true }), checkedStat(root, entry),
       ]);
-      if (!sameVersion(opened, after) || !sameVersion(after, current) || length !== Number(opened.size)) {
-        throw changed();
-      }
-      let content: string;
-      try {
-        const data = bytes.subarray(0, length);
-        if (data.includes(0)) throw new TypeError("NUL in Markdown");
-        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-      } catch {
-        throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Direct note reads require UTF-8 Markdown.", {
-          reasonCode: "headless_note_unsupported_encoding",
-        });
-      }
-      const hasBirthtime = after.birthtimeNs > 0n;
-      const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
-      // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
-      const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
-        Number(observedCtimeNs % 1_000_000_000n) / 1_000_000;
-      return {
-        path: "/" + diskPath,
-        content,
-        ctime: Math.round(Number(after.ctimeNs) / 1e6),
-        ctimeObservation: {
-          milliseconds: Math.round(observedCtimeMs),
-          source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
-        },
-        mtime: Math.round(Number(after.mtimeNs) / 1e6),
-        size: Number(after.size),
-        ...(config.obsidianHeadlessReadProvenance && { observedAt: Date.now() }),
-      };
+      if (!sameVersion(after, current)) throw changed();
+      return noteSnapshot(diskPath, opened, after, bytes, length);
     } finally {
       await handle.close();
+    }
+  }
+
+  // Runs only in the bulk search worker. File I/O here stays off the shared
+  // libuv pool. Its caller verifies the whole inventory again after matching.
+  readObservedNote({ root, entry, diskPath, version }: VaultFileObservation): FileSnapshot {
+    requireSafeNote(version);
+    const descriptor = openSync(entry, READ_FLAGS);
+    try {
+      const opened = fstatSync(descriptor, { bigint: true });
+      if (!sameVersion(version, opened)) throw changed();
+      requireCanonicalPath(root, entry, realpathSync.native(entry));
+      const bytes = noteBuffer(opened);
+      let length = 0;
+      while (length < bytes.length) {
+        const bytesRead = readSync(descriptor, bytes, length, bytes.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+      }
+      return noteSnapshot(diskPath, opened, fstatSync(descriptor, { bigint: true }), bytes, length);
+    } finally {
+      closeSync(descriptor);
     }
   }
 
@@ -266,22 +321,65 @@ export class HeadlessVaultReader {
             previous.isFile() !== child.isFile()) throw changed();
         observed.delete(child.name);
       }
-      const collisions = findSiblingPathCollisions(children.map(child => child.name));
-      let omittedAmbiguousEntries = 0;
-      const entries = children.flatMap(child => {
-        if (invalidSegment(child.name)) return [];
-        const directory = child.isDirectory();
-        if (!directory && !(child.isFile() && /\.md$/iu.test(child.name))) return [];
-        const relative = diskPath ? `${diskPath}/${child.name}` : child.name;
-        if (!this.visible(relative, directory)) return [];
-        if (collisions.has(child.name)) {
-          omittedAmbiguousEntries++;
-          return [];
-        }
-        return [normalizeVaultPathIdentity(child.name) + (directory ? "/" : "")];
-      });
-      return { entries, omittedAmbiguousEntries };
+      const listing = this.visibleChildren({ root, entry, diskPath }, children);
+      return {
+        entries: listing.children.map(child =>
+          normalizeVaultPathIdentity(path.basename(child.entry)) + (child.directory ? "/" : "")),
+        omittedAmbiguousEntries: listing.omittedAmbiguousEntries,
+      };
     });
+  }
+
+  // Bulk consumers resolve the scope once and keep the physical spellings
+  // from the same directory inventory used to detect ambiguous names.
+  searchScope(requested: string): Promise<VaultEntry> {
+    return observe(() => this.target(requested, true));
+  }
+
+  inventoryDirectory(directory: VaultEntry, limit: number) {
+    const before = checkedDirectorySync(directory);
+    const entries = readdirSync(directory.entry, { withFileTypes: true });
+    const after = checkedDirectorySync(directory);
+    if (!sameVersion(before, after)) throw changed();
+    return { ...this.visibleChildren(directory, entries, limit), version: after };
+  }
+
+  observeSearchFile(file: VaultEntry): VaultFileObservation {
+    const version = lstatSync(file.entry, { bigint: true });
+    if (!version.isFile()) throw changed();
+    return { ...file, version };
+  }
+
+  confirmInventoryEntry(observation: VaultFileObservation): void {
+    const { entry, version } = observation;
+    const current = version.isDirectory()
+      ? checkedDirectorySync(observation)
+      : lstatSync(entry, { bigint: true });
+    if (!sameVersion(version, current)) throw changed();
+  }
+
+  private visibleChildren(
+    { root, entry, diskPath }: VaultEntry,
+    entries: Dirent[],
+    limit = Infinity,
+  ) {
+    const children: Array<VaultEntry & { directory: boolean }> = [];
+    let omittedAmbiguousEntries = 0;
+    const collisions = findSiblingPathCollisions(entries.map(child => child.name));
+    for (const child of entries) {
+      if (invalidSegment(child.name)) continue;
+      const directory = child.isDirectory();
+      if (!directory && !(child.isFile() && /\.md$/iu.test(child.name))) continue;
+      const relative = diskPath ? diskPath + "/" + child.name : child.name;
+      if (!this.visible(relative, directory)) continue;
+      if (collisions.has(child.name)) {
+        omittedAmbiguousEntries++;
+        continue;
+      }
+      children.push({ root, entry: path.join(entry, child.name), diskPath: relative, directory });
+      if (children.length > limit) break;
+    }
+    return { children, omittedAmbiguousEntries };
   }
 }
 

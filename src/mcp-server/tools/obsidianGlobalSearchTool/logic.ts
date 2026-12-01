@@ -7,6 +7,7 @@ import {
 } from "../../../services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import type { DirectVaultFreshness } from "../../../services/headlessVaultReader.js";
+import { projectSearchResponse } from "./projection.js";
 import { headlessSearchEnabled, headlessSearchError, searchHeadless } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 // Import formatTimestamp utility
@@ -231,6 +232,7 @@ export const processObsidianGlobalSearch = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService: VaultCacheService | undefined,
+  signal?: AbortSignal,
 ): Promise<ObsidianGlobalSearchResponse> => {
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
@@ -289,9 +291,7 @@ export const processObsidianGlobalSearch = async (
   }
 
   if (local) {
-    const { results, metadata } = await searchHeadless(params, opContext, { sinceDate, untilDate });
-    const matchCount = results.reduce((sum, result) => sum + result.matchCount, 0);
-    return projectSearchResponse(params, results, matchCount, "Searched the local filesystem. ", metadata);
+    return searchHeadless(params, opContext, { sinceDate, untilDate }, signal);
   }
 
   // 2. Attempt API Search with Retries and Timeout
@@ -562,62 +562,3 @@ export const processObsidianGlobalSearch = async (
   logger.info(`Global search processing completed. ${response.message}`, opContext);
   return response;
 };
-
-function projectSearchResponse(
-  params: ObsidianGlobalSearchInput,
-  allFilteredResults: GlobalSearchResult[],
-  totalMatchesCount: number,
-  strategyMessage: string,
-  metadata?: HeadlessSearchMetadata,
-): ObsidianGlobalSearchResponse {
-  const totalFilesFound = allFilteredResults.length;
-  const { pageSize, page: currentPage } = params;
-  const totalPages = Math.ceil(totalFilesFound / pageSize);
-  const startIndex = (currentPage - 1) * pageSize;
-  const endIndex = startIndex + pageSize;
-
-  const paginatedResults = allFilteredResults.slice(startIndex, endIndex);
-  const responseResults =
-    params.responseMode === "compact"
-      ? paginatedResults.map((result) => ({
-          path: result.path,
-          ...(result.diskPath !== undefined && { diskPath: result.diskPath }),
-          ...(result.score !== undefined && { score: result.score }),
-          filename: result.filename,
-          matchCount: result.matchCount,
-          modifiedTime: result.modifiedTime,
-          createdTime: result.createdTime,
-        }))
-      : paginatedResults;
-
-  // 5. Determine alsoFoundInFiles
-  let alsoFoundInFiles: string[] | undefined = undefined;
-  if (totalPages > 1 && params.responseMode !== "compact") {
-    const paginatedFilePaths = new Set(paginatedResults.map((r) => r.path));
-    alsoFoundInFiles = allFilteredResults
-      .filter((r) => !paginatedFilePaths.has(r.path)) // Get files not on the current page
-      .slice(0, 20)
-      .map((r) => r.path); // Stable identity even for same-named notes
-  }
-
-  // 6. Construct Final Response
-  const sortDescription = metadata?.mode === "ranked" ? "relevance (highest first)" : "modification date (newest first)";
-  const finalMessage = `${strategyMessage}Found ${totalMatchesCount} matches across ${totalFilesFound} files matching all criteria. Returning page ${currentPage} of ${totalPages} (${paginatedResults.length} files on this page, page size ${pageSize}, max matches per file ${params.maxMatchesPerFile}). Results sorted by ${sortDescription}.`;
-
-  return {
-    success: true, // Indicate overall tool success, even if fallback was used or results are empty
-    message: finalMessage,
-    results: responseResults,
-    totalFilesFound: totalFilesFound,
-    totalMatchesFound: totalMatchesCount,
-    currentPage: currentPage,
-    pageSize: pageSize,
-    totalPages: totalPages,
-    alsoFoundInFiles,
-    ...(alsoFoundInFiles ? { alsoFoundInFilesTotal: totalFilesFound - paginatedResults.length } : {}),
-    hasMore: currentPage < totalPages,
-    nextPage: currentPage < totalPages ? currentPage + 1 : undefined,
-    responseMode: params.responseMode,
-    ...metadata,
-  };
-}

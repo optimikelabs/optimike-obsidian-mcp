@@ -142,26 +142,34 @@ search remains in place. Live, hybrid and writable headless modes ignore this
 setting.
 
 - Default `mode: "exact"` searches for a literal substring. Set `useRegex: true`
-  for JavaScript regex with line anchors (`^` and `$`). Patterns can span lines
-  with an explicit newline or a class such as `[\s\S]`. Set `caseSensitive:
-  true` to preserve case. Results sort by modification time, then path.
+  for JavaScript regex with line anchors (`^` and `$`) and without the `u` flag.
+  Patterns can span lines with an explicit newline or a class such as `[\s\S]`.
+  Set `caseSensitive: true` to preserve case. Results sort by modification time,
+  then path.
 - `mode: "ranked"` uses BM25F on text, filenames (without extension), YAML
   aliases and Markdown headings. It folds case and accents and applies light
-  stemming. It refuses regex and case-sensitive matching. Equal scores sort by
-  path. A match count includes indexed metadata terms, so a hit may have fewer
-  snippets than matches.
-- Obsidian query operators, quoted phrases and its slash-delimited regex
-  syntax are refused. Pass a JavaScript pattern directly with `useRegex`.
-- Hidden and excluded paths and links are outside the search scope. Responses
-  identify the local filesystem in `headlessRead.source`. Where the physical
-  spelling differs from the normalized result path, `diskPath` gives the
-  vault-relative filesystem spelling. Each call scans its scope again. Stable
-  pagination assumes unchanged content, paths and date filters between calls.
-- A search can inspect up to 5,000 visible entries and 8 MiB of Markdown, with
-  up to 500 hits per page. User patterns run in a worker with a one-second
-  budget. A timeout, exceeded size limit or failed read in scope returns an
-  error. One filesystem search runs at a time. Notes are observed individually
-  and can be behind Obsidian Sync.
+  stemming. It refuses regex, case-sensitive matching and queries with only
+  stop words or single letters. Equal scores sort by path. A match count
+  includes indexed metadata terms, so a hit may have fewer snippets than matches.
+- Obsidian query operators, quoted phrases and slash-delimited regex are
+  refused. The literal parser also refuses punctuation in strings such as
+  `10:30`, `https://…`, `[[Link]]`, `(note)` and `a/b`. Pass an escaped
+  pattern directly with `useRegex` to look for these strings.
+- Hidden and excluded paths and symbolic links are outside the search scope.
+  `headlessRead.source` identifies the local filesystem. Where the physical
+  spelling differs from the normalized result path, `diskPath` carries the
+  vault-relative filesystem spelling. Each call checks inventory and file
+  versions against disk. The worker reuses text and ranked terms for files of
+  the same identity, size and timestamps. A detected change during the search
+  returns `headless_search_snapshot_changed`. Notes are observed individually
+  and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
+  paths and date filters between calls.
+- The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
+  per scope and 16 MiB per note. The page limit is 500 results and detailed
+  snippets are capped at 256 Ki characters. A search has a 15-second deadline
+  and regex evaluation has a separate one-second budget. Two searches can run
+  concurrently, each with a worker and an in-memory cache. Excess requests
+  receive `headless_search_busy`. Cancellation stops the affected worker.
 
 ## Validation
 

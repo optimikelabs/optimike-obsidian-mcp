@@ -1,4 +1,4 @@
-// BM25F weights, tokenization and packed postings ported from PR #246.
+// BM25F weights and tokenization ported from PR #246.
 import path from "node:path/posix";
 import { CORE_SCHEMA, load } from "js-yaml";
 const stopWords = new Set((
@@ -81,55 +81,27 @@ function indexNote(text: string, notePath: string) {
   ];
 }
 
-type LexicalDocument = { path: string; content: string };
 type LexicalHit<T> = { document: T; score: number; matchCount: number };
+type LexicalField = { length: number; frequencies: Map<string, number> };
+export type LexicalIndex = LexicalField[];
+const normalizedTerms = new Map<string, string | undefined>();
 
-// Each term's postings are consecutive (document ID, term frequency) pairs.
-// The offsets and all pairs for a field share two typed arrays.
-type PostingField = { terms: Map<string, number>; offsets: Uint32Array; pairs: Uint32Array };
-const fieldCount = 4;
-
-function packPostings(postings: Map<string, number[]>): PostingField {
-  const terms = new Map<string, number>();
-  const offsets = new Uint32Array(postings.size + 1);
-  let length = 0;
-  for (const [term, pairs] of postings) {
-    offsets[terms.size] = length;
-    terms.set(term, terms.size);
-    length += pairs.length;
-  }
-  offsets[terms.size] = length;
-  const pairs = new Uint32Array(length);
-  for (const [term, rows] of postings) pairs.set(rows, offsets[terms.get(term)!]!);
-  return { terms, offsets, pairs };
-}
-
-function buildPostings(documents: LexicalDocument[]) {
-  const normalizedTerms = new Map<string, string | undefined>();
-  const lengths = new Uint32Array(documents.length * fieldCount);
-  const postings = Array.from({ length: fieldCount }, () => new Map<string, number[]>());
-  for (const [id, document] of documents.entries()) {
-    const fields = indexNote(document.content, document.path);
-    fields.forEach((content, field) => {
-      const terms = new Map<string, number>();
-      for (const raw of content.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []) {
-        let term = normalizedTerms.get(raw);
-        if (term === undefined && !normalizedTerms.has(raw)) {
-          term = termOf(raw);
-          if (normalizedTerms.size < 32768) normalizedTerms.set(raw, term);
-        }
-        if (term === undefined) continue;
-        lengths[id * fieldCount + field]!++;
-        terms.set(term, (terms.get(term) ?? 0) + 1);
+export function indexLexicalNote(text: string, notePath: string): LexicalIndex {
+  return indexNote(text, notePath).map(content => {
+    const frequencies = new Map<string, number>();
+    let length = 0;
+    for (const raw of content.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []) {
+      let term = normalizedTerms.get(raw);
+      if (term === undefined && !normalizedTerms.has(raw)) {
+        term = termOf(raw);
+        if (normalizedTerms.size < 32768 && raw.length < 128) normalizedTerms.set(raw, term);
       }
-      for (const [term, count] of terms) {
-        const rows = postings[field]!.get(term);
-        if (rows) rows.push(id, count);
-        else postings[field]!.set(term, [id, count]);
-      }
-    });
-  }
-  return { lengths, fields: postings.map(packPostings) };
+      if (term === undefined) continue;
+      length++;
+      frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+    }
+    return { length, frequencies };
+  });
 }
 
 export function queryTerms(query: string): Set<string> {
@@ -142,33 +114,28 @@ const weights = [1, 3, 3, 2];
 const lengthNormalization = [0.75, 0.3, 0.3, 0.5];
 const saturation = 1.2;
 
-export function rankLexical<T extends LexicalDocument>(
+export function rankLexical<T extends { path: string }>(
   documents: T[],
+  indexes: LexicalIndex[],
   query: Set<string>,
 ): LexicalHit<T>[] {
   const count = documents.length;
-  if (!query.size || !count) return [];
-  const { lengths, fields } = buildPostings(documents);
-  const totals = weights.map(() => 0);
-  for (let id = 0; id < count; id++) {
-    for (let field = 0; field < fieldCount; field++) totals[field]! += lengths[id * fieldCount + field]!;
-  }
-  const averages = totals.map((total) => total / count || 1);
-  const scores = new Float64Array(documents.length);
-  const matchCounts = new Uint32Array(documents.length);
-  const frequencies = new Float64Array(documents.length);
+  if (!count) return [];
+  const averages = weights.map((_, field) =>
+    indexes.reduce((total, index) => total + index[field]!.length, 0) / count || 1);
+  const scores = new Float64Array(count);
+  const matchCounts = new Uint32Array(count);
+  const frequencies = new Float64Array(count);
   for (const term of query) {
     const touched: number[] = [];
-    for (const [field, { terms, offsets, pairs }] of fields.entries()) {
-      const termId = terms.get(term);
-      if (termId === undefined) continue;
-      const b = lengthNormalization[field]!;
-      for (let row = offsets[termId]!; row < offsets[termId + 1]!; row += 2) {
-        const id = pairs[row]!;
+    for (const [id, index] of indexes.entries()) {
+      for (const [field, { length, frequencies: terms }] of index.entries()) {
+        const raw = terms.get(term);
+        if (raw === undefined) continue;
         if (!frequencies[id]) touched.push(id);
-        const raw = pairs[row + 1]!;
+        const b = lengthNormalization[field]!;
         matchCounts[id]! += raw;
-        frequencies[id]! += raw * weights[field]! / (1 - b + b * lengths[id * fieldCount + field]! / averages[field]!);
+        frequencies[id]! += raw * weights[field]! / (1 - b + b * length / averages[field]!);
       }
     }
     const idf = Math.log1p((count - touched.length + 0.5) / (touched.length + 0.5));
