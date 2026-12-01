@@ -2,6 +2,7 @@ import path from "node:path"; // Using POSIX path functions for vault path manip
 import { load } from "js-yaml";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
+import type { NoteReadObservation } from "../noteReadResult.js";
 import type { ManagedCreationDate } from "../../../services/filesystemCreationDate.js";
 import { formatTimestamp } from "../../../utils/obsidian/obsidianStatUtils.js";
 import {
@@ -10,7 +11,7 @@ import {
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
 import {
-  configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
+  configuredHeadlessVaultReader, directVaultFreshness, HeadlessVaultReader, type DirectVaultFreshness,
 } from "../../../services/headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import {
@@ -115,6 +116,8 @@ type FormattedStat = {
  */
 export interface ObsidianReadNoteResponse {
   headlessRead?: DirectVaultFreshness;
+  observedAt?: number;
+  mtime?: number;
   /**
    * The content of the file in the requested format.
    * If format='markdown', this is a string.
@@ -160,6 +163,7 @@ export const processObsidianReadNote = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService?: VaultCacheService,
+  readObservation?: NoteReadObservation,
 ): Promise<ObsidianReadNoteResponse> => {
   const {
     filePath: originalFilePath,
@@ -235,6 +239,12 @@ export const processObsidianReadNote = async (
       return null;
     }
 
+    if (readObservation && !obsidianService && config.obsidianVaultPath) {
+      // Verify the exact disk identity and version before returning any
+      // note bytes. The cache's rounded mtime/size cannot prove identity.
+      return readFromDisk(new HeadlessVaultReader(config.obsidianVaultPath), requestedPath);
+    }
+
     const matchedPath = vaultCacheService.findMatchingPath(requestedPath);
     if (!matchedPath) {
       return null;
@@ -262,14 +272,23 @@ export const processObsidianReadNote = async (
     return formatLocalRead(matchedPath, observation ?? cacheEntry, observation?.ctimeSource);
   };
 
+  const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string) => {
+    const file = await reader.readNote(requestedPath);
+    const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
+    const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
+    const response = await formatLocalRead(file.path, entry, observation?.source);
+    return {
+      ...response,
+      ...(file.observedAt !== undefined && { observedAt: file.observedAt, mtime: file.mtime }),
+    };
+  };
+
   try {
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     if (directReader) {
-      const file = await directReader.readNote(originalFilePath);
-      const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
-      const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
-      const response = await formatLocalRead(file.path, entry, observation?.source);
-      return { ...response, headlessRead: directVaultFreshness(await readConfiguredHeadlessSync()) };
+      const response = await readFromDisk(directReader, originalFilePath);
+      const sync = readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync();
+      return { ...response, headlessRead: directVaultFreshness(sync) };
     }
     let noteJson: NoteJson;
 

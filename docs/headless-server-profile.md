@@ -47,6 +47,32 @@ Directories are observed separately during traversal.
 This setting is off by default and is ignored by live, hybrid and writable
 headless modes.
 
+## Optional read provenance
+
+Set `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` in a headless mode to add
+`provenance` to `obsidian_read_note`, `obsidian_list_notes` and
+`obsidian_global_search`, including compact responses and cache availability
+errors. Live and hybrid ignore this setting.
+
+- `source: "filesystem"` describes a local disk observation. Exact note reads
+  verify the file identity and version during reading, including requests
+  reached through the cache route once the cache is ready. They report
+  `observedAt` and `mtime` in epoch milliseconds, and keep the existing
+  top-level `sha256` of the returned UTF-8 Markdown. Direct directory listings
+  report a local traversal and flag omitted ambiguous entries.
+- `source: "shared-cache"` describes the inventory or content served from the
+  cache. `lastRefreshAt` is the last successful scan known before the read.
+  `lastSuccessfulRefreshStartedAt` is its start or `null` for older stores.
+  `refreshSource` is `filesystem` or `rest` when known. `refreshOrigin`
+  distinguishes `startup-snapshot` from `process-refresh`. `partial: true`
+  means the read lacks a stable checkpoint, for example if a scan overlapped the
+  request another process changed the shared database, or the scan predates a known Sync pull. `refreshing: true`
+  reports observed refresh activity. Even a complete scan describes a past
+  observation of the local cache.
+- When a Sync receipt is configured, the response ages the receipt sampled
+  **before** the read. `syncRunning: true` marks an observed running pull.
+  A recent pull is upstream evidence independent of the cache checkpoint.
+
 ## Environment
 
 An adaptable example is provided in `.env.server.example`.

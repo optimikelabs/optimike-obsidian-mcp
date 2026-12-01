@@ -161,6 +161,14 @@ export class VaultCacheService {
   );
   private isCacheReady = false;
   private isBuilding = false;
+  private refreshGeneration = 0;
+  private snapshotDataVersion?: number;
+  private refreshCheckpoint?: {
+    at: number;
+    startedAt: number | null;
+    source: CacheRefreshSource | undefined;
+    origin: "startup-snapshot" | "process-refresh";
+  };
   private lastRefreshStartedAt: number | null = null;
   private lastRefreshCompletedAt: number | null = null;
   private lastRefreshDurationMs: number | null = null;
@@ -300,6 +308,26 @@ export class VaultCacheService {
 
   public getCachedFileCount(): number {
     return this.metadataCache.size;
+  }
+
+  public getRefreshEvidence() {
+    // PRAGMA data_version changes only for writes from other connections.
+    // The local inventory and hot entries do not follow those commits.
+    const shared = !this.closed && this.snapshotDataVersion !== this.readDataVersion();
+    return {
+      lastRefreshAt: this.refreshCheckpoint?.at ?? null,
+      lastSuccessfulRefreshStartedAt: this.refreshCheckpoint?.startedAt ?? null,
+      refreshSource: this.refreshCheckpoint?.source,
+      refreshOrigin: this.refreshCheckpoint?.origin,
+      refreshing: Boolean(this.isBuilding || this.refreshRun || this.refreshRequested ||
+        this.eventWorkPending || (shared && this.readMetadataValue("refresh_state") === "building")),
+      ready: !this.closed && !this.closing && !shared && !this.queuedCacheWrites && this.isPubliclyReady(),
+      generation: this.refreshGeneration,
+    };
+  }
+
+  private readDataVersion(): number {
+    return (this.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
   }
 
   public getStats(): Record<string, unknown> {
@@ -446,6 +474,7 @@ export class VaultCacheService {
     if (this.closing || this.closed) throw new Error("cache_closed");
     if (this.queuedCacheWrites >= 1024) throw new Error("cache_queue_full");
     this.queuedCacheWrites++;
+    if (config.obsidianHeadlessReadProvenance) this.refreshGeneration++;
     const run = this.cacheWriteTail.then(work);
     this.cacheWriteTail = run.then(
       () => undefined,
@@ -749,7 +778,8 @@ export class VaultCacheService {
       (previousState !== "complete" && previousState !== "pending-events");
     this.isBuilding = true;
     const uncertaintyAtStart = this.uncertaintyGeneration;
-    this.lastRefreshStartedAt = Date.now();
+    const startedAt = Date.now();
+    this.lastRefreshStartedAt = startedAt;
     this.lastRefreshCompletedAt = null;
     this.lastRefreshDurationMs = null;
     this.lastRefreshError = null;
@@ -898,19 +928,28 @@ export class VaultCacheService {
       this.lastRefreshFileCount = this.metadataCache.size;
       // Commit completeness with its evidence. An interrupted scan retains
       // 'building'; partial work never advances the last successful checkpoint.
+      let successfulAt: number | undefined;
       this.db.exec("BEGIN IMMEDIATE");
       try {
         this.upsertMetadataValue("last_refresh_failed_files", String(this.lastRefreshFailedFiles));
         this.upsertMetadataValue("refresh_state", this.isCacheReady
           ? (this.eventWorkPending ? "pending-events" : "complete") : "incomplete");
         if (this.isCacheReady) {
-          this.upsertMetadataValue("last_refresh_at", String(Date.now()));
+          successfulAt = Date.now();
+          this.upsertMetadataValue("last_refresh_at", String(successfulAt));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
+          if (config.obsidianHeadlessReadProvenance) {
+            this.upsertMetadataValue("last_refresh_window", JSON.stringify([successfulAt, startedAt, refreshSource]));
+          }
         }
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
+      }
+      if (config.obsidianHeadlessReadProvenance && successfulAt !== undefined &&
+          this.snapshotDataVersion === this.readDataVersion()) {
+        this.refreshCheckpoint = { at: successfulAt, startedAt, source: refreshSource, origin: "process-refresh" };
       }
       logger.info(
         `${
@@ -950,14 +989,33 @@ export class VaultCacheService {
   }
 
   private ensureMetadata(): void {
+    if (config.obsidianHeadlessReadProvenance &&
+        this.readMetadataValue("schema_version") === SHARED_CACHE_SCHEMA_VERSION) return;
     this.upsertMetadataValue("schema_version", SHARED_CACHE_SCHEMA_VERSION);
   }
 
   private loadMetadataSnapshot(): void {
-    const stmt = this.db.prepare(
+    const loadRows = () => this.db.prepare(
       "SELECT path, ctime, mtime, size, hash FROM file_cache ORDER BY path ASC",
-    );
-    const rows = stmt.all() as unknown as CacheIndexEntry[];
+    ).all() as unknown as CacheIndexEntry[];
+    let rows: CacheIndexEntry[];
+    let state: string | undefined;
+    if (config.obsidianHeadlessReadProvenance) {
+      // Read the inventory and its checkpoint from the same SQLite view.
+      this.snapshotDataVersion = this.readDataVersion();
+      this.db.exec("BEGIN");
+      try {
+        rows = loadRows();
+        state = this.readMetadataValue("refresh_state");
+        this.loadRefreshCheckpoint();
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    } else {
+      rows = loadRows();
+    }
     this.metadataCache.clear();
     for (const row of rows) {
       if (
@@ -970,7 +1028,7 @@ export class VaultCacheService {
       }
       this.metadataCache.set(row.path, row);
     }
-    const state = this.readMetadataValue("refresh_state");
+    if (!config.obsidianHeadlessReadProvenance) state = this.readMetadataValue("refresh_state");
     this.lastRefreshFailedFiles = Math.max(0, this.readMetadataNumber("last_refresh_failed_files") ?? 0);
     this.lastRefreshError = state && state !== "complete"
       ? "cache_refresh_unverified"
@@ -979,6 +1037,28 @@ export class VaultCacheService {
     // observed uncertainty, a new process cannot silently erase that evidence.
     this.isCacheReady = !this.lastRefreshError &&
       (this.metadataCache.size > 0 || state === "complete");
+  }
+
+  private loadRefreshCheckpoint(): void {
+    const at = this.readMetadataNumber("last_refresh_at");
+    if (at === undefined) return;
+    const source = this.readMetadataValue("last_refresh_source");
+    let startedAt: number | null = null;
+    try {
+      // Older runtimes can advance the completion without updating the window.
+      const window: unknown = JSON.parse(this.readMetadataValue("last_refresh_window") ?? "null");
+      if (Array.isArray(window) && window[0] === at && window[2] === source &&
+          typeof window[1] === "number" && window[1] > 0 && window[1] <= at) {
+        startedAt = window[1];
+      }
+    } catch {
+      // Legacy or invalid window. Only the completion is usable.
+    }
+    this.refreshCheckpoint = {
+      at, startedAt,
+      source: source === "filesystem" || source === "rest" ? source : undefined,
+      origin: "startup-snapshot",
+    };
   }
 
   private touchHotCache(filePath: string, entry: CacheEntry): void {

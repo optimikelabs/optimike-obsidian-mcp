@@ -1,0 +1,312 @@
+import "./test-support/isolated-state.mjs";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
+
+const [mode, optIn] = process.argv.slice(2);
+const modes = ["live", "hybrid", "headless-readonly", "headless-guarded", "headless-filesystem"];
+const listArguments = { dirPath: "/", responseMode: "compact" };
+const searchArguments = { query: "fixture", responseMode: "compact" };
+const initial = "original fixture\r\n";
+const replacement = "replaced fixture\r\n";
+const initialTime = 1_700_000_000_000;
+const sha = text => createHash("sha256").update(text, "utf8").digest("hex");
+
+async function fixture(t, runtimeMode, enabled, run) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "headless-read-provenance-")));
+  const vault = path.join(root, "vault");
+  const dbPath = path.join(root, "cache.sqlite");
+  const receiptPath = path.join(root, "receipt.json");
+  const note = path.join(vault, "Note.md");
+  await fs.mkdir(vault);
+  await fs.writeFile(note, initial);
+  await fs.utimes(note, initialTime / 1000, initialTime / 1000);
+
+  const isDesktop = runtimeMode === "live" || runtimeMode === "hybrid";
+  const rest = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/vault/") response.end(JSON.stringify({ files: ["Note.md"] }));
+    else if (request.url.startsWith("/search/simple/")) {
+      response.end(JSON.stringify([{ filename: "Note.md", matches: [], score: 0 }]));
+    } else if (request.url === "/vault/Note.md") {
+      response.end(JSON.stringify({
+        content: "Desktop fixture",
+        stat: { ctime: initialTime, mtime: initialTime, size: 15 },
+        frontmatter: { title: "Native property" }, tags: [], path: "Note.md",
+      }));
+    } else {
+      response.writeHead(404);
+      response.end();
+    }
+  }).listen(0, "127.0.0.1");
+  await once(rest, "listening");
+  const connections = [];
+  const caches = [];
+  // Close the sockets and SQLite before removing the fixture on Windows.
+  t.after(async () => {
+    for (const [client, server] of connections) {
+      await client.close();
+      await server.close();
+    }
+    for (const cache of caches) await cache.close();
+    await new Promise(resolve => rest.close(resolve));
+    await fs.rm(root, { force: true, recursive: true, maxRetries: 3 });
+  });
+  const logsBase = path.resolve("logs");
+  await fs.mkdir(logsBase, { recursive: true });
+  const logs = await fs.mkdtemp(path.join(logsBase, "read-provenance-"));
+  t.after(() => fs.rm(logs, { force: true, recursive: true, maxRetries: 3 }));
+  delete process.env.OBSIDIAN_HEADLESS_READ_PROVENANCE;
+  if (enabled) process.env.OBSIDIAN_HEADLESS_READ_PROVENANCE = "true";
+  Object.assign(process.env, {
+    OBSIDIAN_RUNTIME_MODE: runtimeMode,
+    OBSIDIAN_VAULT: vault,
+    OBSIDIAN_SHARED_CACHE_DB_PATH: dbPath,
+    OBSIDIAN_CACHE_SOURCE: "filesystem",
+    OBSIDIAN_CACHE_EVENTS_ENABLED: "false",
+    OBSIDIAN_SYNC_HEARTBEAT_FILE: receiptPath,
+    OBSIDIAN_HEADLESS_DIRECT_READS: "false",
+    OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "false",
+    OBSIDIAN_API_KEY: "local-fixture",
+    OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
+    MCP_WRITE_MODE: "readonly",
+    SEMANTIC_SEARCH_PREWARM: "false",
+    MCP_LOG_LEVEL: "error",
+    LOGS_DIR: logs,
+  });
+  const { config } = await import("../dist/config/index.js");
+  const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
+  const { VaultCacheService } = await import("../dist/services/obsidianRestAPI/vaultCache/service.js");
+  const { registerObsidianReadNoteTool } = await import("../dist/mcp-server/tools/obsidianReadNoteTool/registration.js");
+  const { registerObsidianListNotesTool } = await import("../dist/mcp-server/tools/obsidianListNotesTool/registration.js");
+  const { registerObsidianGlobalSearchTool } = await import("../dist/mcp-server/tools/obsidianGlobalSearchTool/registration.js");
+  const { installMcpToolPublicErrorBoundary } = await import("../dist/mcp-server/toolErrorBoundary.js");
+  const service = isDesktop ? new ObsidianRestApiService() : undefined;
+  const newCache = () => {
+    const cache = new VaultCacheService();
+    caches.push(cache);
+    return cache;
+  };
+  const connect = async cache => {
+    const server = new McpServer({ name: "provenance-fixture", version: "1" });
+    installMcpToolPublicErrorBoundary(server);
+    await registerObsidianReadNoteTool(server, service, cache);
+    await registerObsidianListNotesTool(server, service, cache);
+    if (cache) await registerObsidianGlobalSearchTool(server, service, cache);
+    const client = new Client({ name: "fixture-client", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    connections.push([client, server]);
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return {
+      async call(name, args) {
+        const { isError, content } = await client.callTool({ name, arguments: args });
+        return { isError: Boolean(isError), payload: JSON.parse(content[0].text) };
+      },
+      tools: () => client.listTools(),
+    };
+  };
+  await run({ vault, dbPath, note, receiptPath, config, newCache, connect });
+}
+
+if (modes.includes(mode)) {
+  test(`legacy read projection in ${mode}`, async t => {
+    await fixture(t, mode, optIn === "enabled", async ({ newCache, connect }) => {
+      const cache = newCache();
+      await cache.refreshCache(true);
+      const client = await connect(cache);
+      const note = await client.call("obsidian_read_note", { filePath: "Note.md" });
+      const list = await client.call("obsidian_list_notes", listArguments);
+      const search = await client.call("obsidian_global_search", searchArguments);
+      for (const result of [note, list, search]) {
+        assert.equal(result.isError, false);
+        assert.equal("provenance" in result.payload, false, "inert projection");
+        assert.equal("headlessRead" in result.payload, false);
+      }
+      const isDesktop = mode === "live" || mode === "hybrid";
+      assert.equal(note.payload.content, isDesktop ? "Desktop fixture" : initial);
+      assert.equal(note.payload.sha256, sha(note.payload.content));
+      assert.equal(list.payload.entries[0].path, "Note.md");
+      assert.equal(search.payload.results[0].filename, "Note.md");
+      console.log("BASELINE", JSON.stringify({ note, list, search, tools: (await client.tools()).tools }));
+    });
+  });
+} else {
+  test("the opt-in is absent in five profiles and ignored by live and hybrid", () => {
+    for (const runtime of modes) {
+      const flags = runtime === "live" || runtime === "hybrid" ? ["absent", "enabled"] : ["absent"];
+      for (const flag of flags) {
+        execFileSync(process.execPath, [fileURLToPath(import.meta.url), runtime, flag], {
+          stdio: "pipe", timeout: 30_000,
+        });
+      }
+    }
+  });
+
+  test("headless responses bind disk bytes, scan generations and the sampled Sync receipt", async t => {
+    await fixture(t, "headless-readonly", true, async ({ vault, dbPath, note, receiptPath, config, newCache, connect }) => {
+      const { syncVaultBinding } = await import("../dist/services/syncVaultBinding.js");
+      const { noteReadResult } = await import("../dist/mcp-server/tools/noteReadResult.js");
+      const vaultBinding = await syncVaultBinding(vault);
+      const originalNow = Date.now();
+      let now = originalNow;
+      t.mock.method(Date, "now", () => now);
+      const successfulPull = new Date(now - 179_000).toISOString();
+      const lastSuccessfulPull = { startedAt: successfulPull, completedAt: successfulPull };
+      const receipt = { version: 3, vaultBinding, state: "running",
+        lastSuccessfulPull, heartbeatAt: new Date(now).toISOString() };
+      await fs.writeFile(receiptPath, JSON.stringify(receipt));
+
+      const cache = newCache();
+      await cache.refreshCache(true);
+      const client = await connect(cache);
+      const first = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.deepEqual(first, {
+        source: "shared-cache", refreshSource: "filesystem", refreshOrigin: "process-refresh",
+        lastRefreshAt: now, lastSuccessfulRefreshStartedAt: now, partial: false,
+        upstreamSync: "current", lastSuccessfulPullAt: successfulPull,
+        lagSecondsUpperBound: 179, evidenceSource: "heartbeat-file", syncRunning: true,
+      });
+      const restarted = newCache();
+      const reloadedClient = await connect(restarted);
+      const loaded = (await reloadedClient.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.deepEqual(loaded, { ...first, refreshOrigin: "startup-snapshot" });
+
+      // The replacement has the same length and the same mtime. The old
+      // inventory and a recent Sync receipt cannot prove the old bytes.
+      const staged = path.join(vault, "swap.tmp");
+      await fs.writeFile(staged, replacement);
+      await fs.utimes(staged, initialTime / 1000, initialTime / 1000);
+      await fs.rename(staged, note);
+      const disk = await client.call("obsidian_read_note", { filePath: "Note.md", format: "json" });
+      assert.equal(disk.isError, false);
+      assert.equal(disk.payload.content.content, replacement);
+      assert.equal(disk.payload.sha256, sha(replacement));
+      assert.equal(disk.payload.provenance.mtime, disk.payload.content.stat.mtime);
+      assert.equal(disk.payload.provenance.mtime, initialTime);
+      assert.equal(disk.payload.provenance.observedAt, now);
+      assert.equal(disk.payload.provenance.source, "filesystem");
+      assert.equal("lastRefreshAt" in disk.payload.provenance, false);
+      config.obsidianHeadlessDirectReads = true;
+      const direct = await connect(undefined);
+      const directRead = await direct.call("obsidian_read_note", { filePath: "Note.md" });
+      assert.deepEqual(directRead.payload.provenance, disk.payload.provenance);
+      assert.equal(directRead.payload.headlessRead.lastSuccessfulPullAt, successfulPull);
+      const directList = await direct.call("obsidian_list_notes", listArguments);
+      assert.equal(directList.payload.provenance.source, "filesystem");
+      config.obsidianHeadlessDirectReads = false;
+      const unavailable = await direct.call("obsidian_read_note", { filePath: "Note.md" });
+      assert.equal(unavailable.isError, true);
+      assert.equal(unavailable.payload.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(unavailable.payload.provenance.partial, true);
+      assert.equal(unavailable.payload.sha256, undefined);
+
+      const fresh = new Date(now + 1_000).toISOString();
+      const newerReceipt = {
+        ...receipt, state: "ok", heartbeatAt: fresh,
+        lastSuccessfulPull: { startedAt: fresh, completedAt: fresh },
+      };
+      now += 1_000;
+      await fs.writeFile(receiptPath, JSON.stringify(newerReceipt));
+      const olderScan = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(olderScan.upstreamSync, "current");
+      assert.equal(olderScan.partial, true, "the current pull is newer than the existing cache");
+      assert.equal(olderScan.lastRefreshAt, first.lastRefreshAt);
+      await fs.writeFile(receiptPath, JSON.stringify(receipt));
+
+      // Block a real filesystem scan at its inventory boundary. Capture the
+      // receipt first, then replace it while the modeled read is in flight.
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const readdir = fs.readdir;
+      const hook = t.mock.method(fs, "readdir", async (dir, ...args) => {
+        if (dir === vault) {
+          entered.resolve();
+          await release.promise;
+        }
+        return readdir(dir, ...args);
+      });
+      now += 1_000;
+      let scan;
+      try {
+        const result = await noteReadResult(async () => {
+          now += 2_000;
+          const fresh = new Date(now).toISOString();
+          await fs.writeFile(receiptPath, JSON.stringify({
+            ...receipt, state: "ok", heartbeatAt: fresh,
+            lastSuccessfulPull: { startedAt: fresh, completedAt: fresh },
+          }));
+          scan = cache.refreshCache(true);
+          await Promise.race([
+            entered.promise,
+            scan.then(() => assert.fail("the scan did not reach the inventory boundary")),
+          ]);
+          config.obsidianHeadlessDirectReads = true;
+          const duringScan = await client.call("obsidian_read_note", { filePath: "Note.md" });
+          config.obsidianHeadlessDirectReads = false;
+          assert.equal(duringScan.isError, false);
+          assert.equal(duringScan.payload.provenance.refreshing, true);
+          assert.equal(duringScan.payload.provenance.source, "filesystem");
+          assert.equal("lastRefreshAt" in duringScan.payload.provenance, false);
+          release.resolve();
+          await scan;
+          return {};
+        }, cache, { operation: "provenance race", toolName: "obsidian_list_notes", params: {} });
+        const observed = JSON.parse(result.content[0].text).provenance;
+        assert.equal(observed.partial, true);
+        assert.equal(observed.refreshing, true);
+        assert.equal(observed.lastRefreshAt, first.lastRefreshAt);
+        assert.equal(observed.lastSuccessfulPullAt, successfulPull);
+        assert.equal(observed.upstreamSync, "lagging");
+        assert.equal(observed.syncRunning, true);
+      } finally {
+        release.resolve();
+        await scan;
+        hook.mock.restore();
+      }
+
+      const stale = await reloadedClient.call("obsidian_global_search", searchArguments);
+      assert.equal(stale.payload.provenance.lastRefreshAt, loaded.lastRefreshAt);
+      assert.equal(stale.payload.provenance.upstreamSync, "current");
+      assert.equal(stale.payload.provenance.partial, true);
+      assert.equal(stale.payload.results.length, 0, "reject contents from another inventory generation");
+      const refreshed = (await client.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(refreshed.lastRefreshAt, now);
+      assert.equal(refreshed.partial, false);
+
+      // Simulate an older process that advances the completion and leaves a
+      // window from the previous generation behind.
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.prepare("UPDATE shared_cache_metadata SET value = ? WHERE key = 'last_refresh_at'").run(String(now + 1));
+      } finally {
+        db.close();
+      }
+      const legacy = await connect(newCache());
+      const legacyProof = (await legacy.call("obsidian_list_notes", listArguments)).payload.provenance;
+      assert.equal(legacyProof.lastRefreshAt, now + 1);
+      assert.equal(legacyProof.lastSuccessfulRefreshStartedAt, null);
+      assert.equal(legacyProof.refreshOrigin, "startup-snapshot");
+
+      await fs.mkdir(path.join(vault, ".hidden"));
+      const protectedFile = path.join(vault, ".hidden", "Secret.md");
+      await fs.writeFile(protectedFile, "protected fixture");
+      const denied = await client.call("obsidian_read_note", { filePath: ".hidden/Secret.md" });
+      assert.equal(denied.isError, true);
+      assert.equal(denied.payload.sha256, undefined);
+      assert.equal(await fs.readFile(protectedFile, "utf8"), "protected fixture");
+      assert.equal(await fs.readFile(note, "utf8"), replacement);
+      assert.equal((await client.tools()).tools.find(tool => tool.name === "obsidian_read_note").annotations.readOnlyHint, true);
+    });
+  });
+}

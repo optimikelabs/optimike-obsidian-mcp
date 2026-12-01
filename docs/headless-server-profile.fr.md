@@ -53,6 +53,33 @@ observés séparément pendant le parcours.
 Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
 écriture l'ignorent.
 
+## Provenance des lectures en option
+
+Activez `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` dans un mode headless pour
+ajouter `provenance` à `obsidian_read_note`, `obsidian_list_notes` et
+`obsidian_global_search`, y compris aux réponses compactes et aux erreurs
+d’indisponibilité du cache. Les modes live et hybrid ignorent ce réglage.
+
+- `source: "filesystem"` décrit une observation du disque local. La lecture
+  d’une note vérifie l’identité et la version du fichier pendant la lecture,
+  y compris lorsque la demande passe par la voie cache une fois le cache prêt.
+  Elle indique `observedAt` et `mtime` en millisecondes depuis l’époque Unix
+  et conserve le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
+  décrivent un parcours local et signalent les entrées ambiguës omises.
+- `source: "shared-cache"` décrit l’inventaire ou le contenu servi par le
+  cache. `lastRefreshAt` est le dernier scan réussi connu avant la lecture.
+  `lastSuccessfulRefreshStartedAt` indique son début, ou `null` pour les
+  anciennes bases. `refreshSource` vaut `filesystem` ou `rest` si la source
+  est connue. `refreshOrigin` distingue `startup-snapshot` de
+  `process-refresh`. `partial: true` signifie que la lecture manque d’un point
+  de référence stable, par exemple si un scan a chevauché la demande ou si un
+  autre processus a modifié la base partagée ou si le scan a précédé un pull Sync connu. `refreshing: true` signale un
+  rafraîchissement observé. Un scan complet décrit une observation passée du
+  cache local.
+- Si un reçu Sync est configuré, la réponse calcule l’âge du reçu échantillonné
+  **avant** la lecture. `syncRunning: true` indique un pull observé en cours.
+  Un pull récent renseigne sur Sync indépendamment du dernier scan du cache.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.

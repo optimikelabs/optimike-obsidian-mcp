@@ -23,6 +23,7 @@ type FileSnapshot = {
   };
   mtime: number;
   size: number;
+  observedAt?: number;
 };
 
 function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
@@ -98,7 +99,7 @@ async function checkedStat(root: string, entry: string): Promise<BigIntStats> {
   return stat;
 }
 
-class HeadlessVaultReader {
+export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 
@@ -234,6 +235,7 @@ class HeadlessVaultReader {
         },
         mtime: Math.round(Number(after.mtimeNs) / 1e6),
         size: Number(after.size),
+        ...(config.obsidianHeadlessReadProvenance && { observedAt: Date.now() }),
       };
     } finally {
       await handle.close();
