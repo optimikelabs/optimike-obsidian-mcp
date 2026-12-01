@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "path-spaces-v1",
+  "basesApi": "Plugin.registerBasesView/BasesView.data.data",
+  "files": [
+    "Bases/2007-raw.base",
+    "Bases/2007-space.base",
+    "Bases/202F-raw.base",
+    "Bases/202F-space.base",
+    "Bases/3000-raw.base",
+    "Bases/3000-space.base",
+    "Probe.md",
+    "Ready.md",
+    "Spaces/2007A B.md",
+    "Spaces/202FA B.md",
+    "Spaces/3000A　B.md"
+  ],
+  "notes": {
+    "Probe.md": {
+      "contentSha256": "36c046a68db157c1b3d5748d70dd26f63dfab4ea3da4e5cc38ee20684947a2bd",
+      "frontmatter": {},
+      "tags": [],
+      "links": [
+        {
+          "position": {
+            "start": {
+              "line": 0,
+              "col": 0,
+              "offset": 0
+            },
+            "end": {
+              "line": 0,
+              "col": 9,
+              "offset": 9
+            }
+          },
+          "link": "Ready",
+          "original": "[[Ready]]",
+          "displayText": "Ready"
+        }
+      ],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {
+        "Ready.md": 1
+      },
+      "unresolved": {}
+    },
+    "Ready.md": {
+      "contentSha256": "344342493b001a990ab0f3674033ca14edcc969afdbbf3b0dfcca76821948b27",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Spaces/2007A B.md": {
+      "contentSha256": "a03115706643bdfe9fc531efd5b3ac1c70c33dab4c23f5c18b6d22798c310e2a",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Spaces/202FA B.md": {
+      "contentSha256": "56ef9dfa7fee4db3c60ccc7d215006f09712c54ed8f888e14d9f403f2f679cf3",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    },
+    "Spaces/3000A　B.md": {
+      "contentSha256": "2bb4682e70eaacd4ba4d80dd18fb26ff4ab6a508e125db80c67a48e53f3a341b",
+      "frontmatter": {},
+      "tags": [],
+      "links": [],
+      "embeds": [],
+      "frontmatterLinks": [],
+      "resolved": {},
+      "unresolved": {}
+    }
+  },
+  "bases": [
+    {
+      "path": "Bases/202F-raw.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/202F-space.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Spaces/202FA B.md"
+      ]
+    },
+    {
+      "path": "Bases/2007-raw.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Spaces/2007A B.md"
+      ]
+    },
+    {
+      "path": "Bases/2007-space.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    },
+    {
+      "path": "Bases/3000-raw.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": [
+        "Spaces/3000A　B.md"
+      ]
+    },
+    {
+      "path": "Bases/3000-space.base",
+      "view": "Rows",
+      "status": "observed",
+      "paths": []
+    }
+  ],
+  "corpusDigest": "2dce1df0dce4820e9a3661f9a3852f6e7eacae3bebf66fc3f499439cce6565d3",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

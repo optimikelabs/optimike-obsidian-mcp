@@ -7,11 +7,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
+import { requireOracleLab } from "./opt-in.mjs";
 import { pinnedDigest, pinnedVersion, viewType } from "./corpus.mjs";
 import { loadCorpus } from "./fuzz/corpus.mjs";
 import { renameProbe, renamePropertyProbe } from "./rename-probe.mjs";
 import { pathSpacesProbe } from "./path-spaces-probe.mjs";
-import { readSnapshotInput } from "./snapshot-input.mjs";
+import { probe as snapshotProbe, readSnapshotInput, snapshotCorpusId } from "./snapshot-input.mjs";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
@@ -37,7 +38,7 @@ async function getDigest(path) {
   return hash.digest("hex");
 }
 
-async function provision(work, archive, { bases, corpusId, files, probe, rename }) {
+async function provision(work, archive, { bases, corpusId, files, rename }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -47,12 +48,18 @@ async function provision(work, archive, { bases, corpusId, files, probe, rename 
   });
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
+  const probe = corpusId === snapshotCorpusId ? snapshotProbe : undefined;
   await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, probe, rename });
   if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
     await mkdir(dirname(target), { recursive: true });
-    const materialized = path.endsWith(".base") ? content.replace(/^(\s*- type: )table(?=\r?$)/mu, "$1" + viewType) : content;
+    let materialized = content;
+    if (path.endsWith(".base")) {
+      materialized = probe
+        ? content.replace(/^(\s*- type: )table(?=\r?$)/mu, "$1" + viewType)
+        : content.replace("  - type: table\n", "  - type: " + viewType + "\n");
+    }
     await writeFile(target, materialized);
   }
   await mkdir(join(work, "home"));
@@ -113,7 +120,7 @@ async function main() {
   process.once("SIGTERM", cancel);
   try {
     await provision(work, values.deb && resolve(values.deb), corpus);
-    const child = spawn("/usr/bin/bwrap", args, { env: clean, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
+    const child = spawn("/usr/bin/bwrap", args, { env: { ...clean, ...requireOracleLab() }, signal: abort.signal, stdio: ["ignore", "inherit", "inherit"] });
     await finished(child);
     const capture = JSON.parse(await readFile(join(work, "vault", ".obsidian", "native-oracle-capture.json"), "utf8"));
     if (capture.status === "capture-failed") {
@@ -247,6 +254,7 @@ async function runDesktop(portable) {
 }
 
 try {
+  requireOracleLab();
   if (process.argv[2] === "--child") await runDesktop(process.argv[3] === "portable");
   else await main();
 } catch (error) {
