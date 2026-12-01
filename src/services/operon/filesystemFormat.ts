@@ -351,7 +351,8 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
     try {
-      const yaml = parseDocument(frontmatter[1], { logLevel: "silent" });
+      // Suppress warnings without disabling the multiple-document error.
+      const yaml = parseDocument(frontmatter[1], { logLevel: "error" });
       if (yaml.errors.length) {
         const idNames = ["operonId", ...configuration.keys
           .filter(key => key.canonicalKey === "operonId").map(key => key.visiblePropertyName)];

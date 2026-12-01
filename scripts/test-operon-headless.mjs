@@ -565,6 +565,9 @@ try {
     assert.equal(malformedWithInline.invalidFrontmatter, false);
     assert.deepEqual(malformedWithInline.tasks.map(raw => raw.id), ["inline1"]);
     assert.equal(yamlShape(["id: &id alias01", "operonId: *id"]).invalidFrontmatter, true);
+    const multiDocument = yamlShape(["operonId: yaml002", "...", "Another document"]);
+    assert.equal(multiDocument.invalidFrontmatter, true);
+    assert.deepEqual(multiDocument.tasks, []);
 
     const progress = [
       parseOperonMarkdown("- [ ] Parent {{operonId:: parent1}} {{progress:: 50}} {{directSubtaskCount:: 2}}", "Edge.md", cfg),
