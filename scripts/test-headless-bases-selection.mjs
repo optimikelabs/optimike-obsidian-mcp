@@ -165,6 +165,10 @@ test("ambiguity, excluded candidates, and incomplete requests never return parti
   await assert.rejects(service.queryBase("Rows.base", {}), requiresDesktop);
   assert.deepEqual((await service.queryBase("Rows.base", { view: "Second" })).rows.map(row => row.file.path), ["Data/a.md"]);
 
+  const unqualified = base.replace('name: Primary', 'name: Primary\n    filters: \'file.hasTag("x")\'');
+  await writeFile(path.join(root, "Unqualified.base"), unqualified);
+  await assert.rejects(service.queryBase("Unqualified.base", { view: "Second" }), requiresDesktop);
+
   await writeFile(path.join(root, "Data", "a\u00a0note.md"), "NFC identity");
   await writeFile(path.join(root, "Data", "a note.md"), "Second spelling");
   await assert.rejects(service.queryBase("Rows.base", {}), {

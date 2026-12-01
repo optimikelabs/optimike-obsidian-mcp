@@ -107,21 +107,25 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
         view.order.some(item => typeof item !== "string" || !item || item.startsWith("formula.")))))) {
     return requiresDesktop("base_view");
   }
-  const name = viewName ?? views[0]!.name;
-  const matching = views.filter(view => view.name === name);
-  if (matching.length !== 1) return requiresDesktop("base_view");
-  const view = matching[0]!;
-  if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
-  if (Object.hasOwn(view, "sort")) return requiresDesktop("view_sort");
   const properties = Object.hasOwn(parsed, "properties") ? parsed.properties : {};
   if (!record(properties) || Object.entries(properties).some(([key, value]) =>
     key.startsWith("formula.") || !record(value) ||
-    Object.values(value).some(option => typeof option !== "string"))) {
+    Object.entries(value).some(([option, setting]) =>
+      !["displayName", "name", "label"].includes(option) || typeof setting !== "string"))) {
     return requiresDesktop("base_properties");
   }
   const budget = { nodes: 0 };
   const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget) : everyRow;
-  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow;
+  const viewFilters = new Map<string, Predicate>();
+  for (const view of views) {
+    const name = view.name as string;
+    if (viewFilters.has(name)) return requiresDesktop("base_view");
+    if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
+    if (Object.hasOwn(view, "sort")) return requiresDesktop("view_sort");
+    viewFilters.set(name, Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow);
+  }
+  const viewFilter = viewFilters.get(viewName ?? views[0]!.name as string);
+  if (!viewFilter) return requiresDesktop("base_view");
   const matches = (note: string) => rootFilter(note) && viewFilter(note);
   return {
     properties: Object.keys(properties),
