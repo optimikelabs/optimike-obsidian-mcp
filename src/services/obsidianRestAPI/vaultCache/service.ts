@@ -24,6 +24,7 @@ import {
   retryWithDelay,
 } from "../../../utils/index.js";
 import { NoteJson, ObsidianRestApiService } from "../index.js";
+import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../headlessNoteLinks.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import {
   applyWalSizeLimit,
@@ -176,6 +177,7 @@ export class VaultCacheService {
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
   private readonly db: DatabaseSync;
+  private linkIndexer?: HeadlessLinkIndexer;
   private readonly vaultExclusionMatcher = createVaultExclusionMatcher(
     config.obsidianVaultExcludePatterns,
   );
@@ -329,6 +331,62 @@ export class VaultCacheService {
 
   public getCachedFileCount(): number {
     return this.metadataCache.size;
+  }
+
+  public getFilesystemVaultRoot(): string | undefined {
+    return getVaultRoot();
+  }
+
+  private linkIndexSetup() {
+    return {
+      databasePath: config.obsidianSharedCacheDbPath,
+      vaultRoot: this.getFilesystemVaultRoot(),
+      excludePatterns: config.obsidianVaultExcludePatterns,
+    };
+  }
+
+  public enableHeadlessLinkIndex(): void {
+    if (this.linkIndexer) return;
+    this.linkIndexer = new HeadlessLinkIndexer(this.linkIndexSetup());
+    if (this.readMetadataValue("last_refresh_source") === "filesystem") this.scheduleLinkRefresh(true);
+  }
+
+  public readHeadlessLinks(path: string, limit: number) {
+    const index = this.linkIndexer;
+    if (!index) return;
+    return readHeadlessNoteLinks({ ...this.linkIndexSetup(), path, limit }).catch(error => {
+      if (index.lastRefreshFailed && error instanceof McpError && error.details?.reasonCode === "link_index_building") {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The initial link index build failed. Refresh the filesystem cache to try again.",
+          { reasonCode: "link_index_refresh_failed", retryable: false, indexFreshness: { status: "unavailable" } });
+      }
+      throw error;
+    });
+  }
+
+  private async proveLinkIndexVaultIdentity(): Promise<string> {
+    const root = getVaultRoot();
+    if (!root) throw new Error("link_index_vault_unavailable");
+    const stat = await fs.stat(root, { bigint: true });
+    if (!stat.isDirectory()) throw new Error("link_index_vault_unavailable");
+    const identity = stat.dev + ":" + stat.ino;
+    const previous = this.readMetadataValue("link_index_vault_identity");
+    if (previous !== undefined && previous !== identity) throw new Error("link_index_vault_changed");
+    return identity;
+  }
+
+  private newerLinkIndexReported = false;
+
+  private scheduleLinkRefresh(scanFiles: boolean, changedPath?: string): void {
+    if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(error => this.reportLinkIndexFailure(error));
+  }
+
+  private reportLinkIndexFailure(error: unknown): void {
+    if (this.newerLinkIndexReported || !(error instanceof McpError) || error.details?.reasonCode !== "link_index_version_newer") return;
+    this.newerLinkIndexReported = true;
+    logger.warning(
+      "The filesystem link index was written by a newer server version sharing this cache. This server leaves it untouched and refuses link queries; update or restart it.",
+      requestContextService.createRequestContext({ operation: "linkIndexVersion" }),
+    );
   }
 
   public getRefreshEvidence() {
@@ -551,10 +609,14 @@ export class VaultCacheService {
         async (): Promise<CacheUpdateResult> => {
           if (isVaultPathExcluded(normalizedPath, this.vaultExclusionMatcher)) {
             this.deleteRow(normalizedPath);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "excluded" };
           }
+          let vaultIdentity: string | undefined;
           try {
+            vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
             const source = await this.pickRefreshSource();
+            if (vaultIdentity && source !== "filesystem") throw new Error("link_index_vault_unavailable");
             // Local REST can briefly miss a just-written file before indexing.
             // Preserve the legacy bounded retries; never retry arbitrary failures.
             const read = () => this.readCacheRow(normalizedPath, source, context);
@@ -569,15 +631,32 @@ export class VaultCacheService {
                      error.code === BaseErrorCode.SERVICE_UNAVAILABLE),
                 })
               : await read();
+            if (vaultIdentity && (await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) {
+              throw new Error("link_index_vault_changed");
+            }
             this.upsertRow(row);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "updated" };
           } catch (error) {
             const missing =
               (error instanceof McpError &&
                 error.code === BaseErrorCode.NOT_FOUND) ||
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
+            if (missing && this.linkIndexer) {
+              // An individual absence is not evidence while a scan has lost
+              // coverage or the filesystem at this path cannot be proved.
+              const state = this.readMetadataValue("refresh_state");
+              const current = await this.proveLinkIndexVaultIdentity().catch(() => undefined);
+              const verified = this.readMetadataValue("link_index_vault_identity");
+              if (!vaultIdentity || current !== vaultIdentity || verified !== current ||
+                (state !== "complete" && state !== "pending-events")) {
+                this.markFreshnessUncertain();
+                return { ok: false, reason: "read_failed" };
+              }
+            }
             if (missing) {
               this.deleteRow(normalizedPath);
+              this.scheduleLinkRefresh(false, normalizedPath);
               return { ok: true, disposition: "absent" };
             }
             this.incrementalFailures++;
@@ -732,6 +811,10 @@ export class VaultCacheService {
     await this.eventStop;
     await this.refreshRun?.catch(() => undefined);
     await this.cacheWriteTail;
+    if (this.linkIndexer) {
+      await this.linkIndexer.close();
+      await closeHeadlessLinkQueries(config.obsidianSharedCacheDbPath);
+    }
     if (!this.closed) {
       this.db.close();
       this.closed = true;
@@ -819,11 +902,17 @@ export class VaultCacheService {
       isInitialBuild ||= foreignPaths !== undefined;
       if (foreignPaths !== undefined) this.isCacheReady = false;
       const startTime = Date.now();
+      const vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
       const refreshSource = await this.pickRefreshSource();
+      if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       const remoteFiles =
         refreshSource === "filesystem"
           ? await this.listAllMarkdownFilesFromFilesystem(context)
           : await this.listAllMarkdownFiles("/", context);
+      if (vaultIdentity && remoteFiles.length === 0 && this.metadataCache.size > 0
+        && this.readMetadataValue("link_index_vault_identity") === undefined) {
+        throw new Error("link_index_empty_inventory_unverified");
+      }
       const remoteFileSet = new Set(remoteFiles);
       const cachedFileSet = new Set(this.metadataCache.keys());
       for (const foreignPath of foreignPaths ?? []) cachedFileSet.add(foreignPath);
@@ -832,12 +921,15 @@ export class VaultCacheService {
       let filesUpdated = 0;
       let filesRemoved = 0;
 
-      for (const cachedFile of cachedFileSet) {
-        if (!remoteFileSet.has(cachedFile)) {
-          this.deleteRow(cachedFile);
-          filesRemoved++;
+      const pruneAbsent = () => {
+        for (const cachedFile of cachedFileSet) {
+          if (!remoteFileSet.has(cachedFile)) {
+            this.deleteRow(cachedFile);
+            filesRemoved++;
+          }
         }
-      }
+      };
+      if (!vaultIdentity) pruneAbsent();
 
       const processFile = async (
         filePath: string,
@@ -949,6 +1041,11 @@ export class VaultCacheService {
         : this.uncertaintyGeneration !== uncertaintyAtStart
           ? "cache_freshness_uncertain"
           : null;
+      if (vaultIdentity && this.lastRefreshError === null) {
+        if ((await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) throw new Error("link_index_vault_changed");
+        if (this.uncertaintyGeneration !== uncertaintyAtStart) this.lastRefreshError = "cache_freshness_uncertain";
+        else pruneAbsent();
+      }
       this.isCacheReady = this.lastRefreshError === null;
       this.lastRefreshCompletedAt = Date.now();
       this.lastRefreshDurationMs = Math.round(duration * 1000);
@@ -971,6 +1068,7 @@ export class VaultCacheService {
           successfulAt = Date.now();
           this.upsertMetadataValue("last_refresh_at", String(successfulAt));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
+          if (vaultIdentity) this.upsertMetadataValue("link_index_vault_identity", vaultIdentity);
           if (config.obsidianHeadlessReadProvenance) {
             this.upsertMetadataValue("last_refresh_window", JSON.stringify([successfulAt, startedAt, refreshSource]));
             completedGeneration = this.readInventoryGeneration();
@@ -981,6 +1079,7 @@ export class VaultCacheService {
         this.db.exec("ROLLBACK");
         throw error;
       }
+      if (this.isCacheReady && refreshSource === "filesystem") this.scheduleLinkRefresh(true);
       if (successfulAt !== undefined && completedGeneration !== undefined) {
         this.snapshotInventoryGeneration = completedGeneration;
         this.refreshCheckpoint = { at: successfulAt, startedAt, source: refreshSource, origin: "process-refresh" };
