@@ -1944,6 +1944,10 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
+    if (!obsidianService && isHeadlessReadonly && config.obsidianHeadlessLinkIndex && config.obsidianCacheSource !== "rest" && vaultCacheService) {
+      vaultCacheService.enableHeadlessLinkIndex();
+      await registerObsidianNoteLinksTool(server, undefined, vaultCacheService);
+    }
     await registerListAllTasksTool(server, vaultCacheService);
     await registerQueryTasksTool(server, vaultCacheService);
     await registerRuntimeTools(
