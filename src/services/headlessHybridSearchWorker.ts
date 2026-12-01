@@ -42,6 +42,11 @@ async function prepare({ query, scope, port, rejected }: SemanticJob): Promise<S
       return { reason: "No external semantic index is configured." };
     }
     const { id, directory, cacheKey, manifest, manifestDigest, manifestVersion } = generation;
+    if (env.MCP_SHADOW_INTERNAL_WORKER === "1" && process.permission &&
+        !process.permission.has("fs.write") && (!env.MCP_SHADOW_MODEL_ROOT ||
+          !["transformers", "xenova"].includes(manifest.model.provider_key))) {
+      return { reason: "The shadow worker requires an offline Transformers model." };
+    }
     observed = { id, directory, cacheKey, manifest, manifestDigest, manifestVersion };
     if (loaded?.generation.cacheKey !== generation.cacheKey) {
       loaded = undefined;
