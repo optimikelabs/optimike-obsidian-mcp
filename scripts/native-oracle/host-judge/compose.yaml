@@ -1,0 +1,62 @@
+name: optimike-banc-juge
+
+x-judge: &judge
+  image: "${JUDGE_IMAGE:?deployed server image required}"
+  pull_policy: never
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 1g
+  cpus: 2
+  tmpfs: [/tmp:mode=1777]
+  entrypoint: [node]
+  working_dir: /tmp
+
+services:
+  snapshot:
+    <<: *judge
+    command: [/oracle/host-judge/snapshot.mjs]
+    environment:
+      JUDGE_SNAPSHOT_MAX_ENTRIES: "${JUDGE_SNAPSHOT_MAX_ENTRIES:-}"
+    volumes:
+      - "${JUDGE_ORACLE:?oracle path required}:/oracle:ro"
+      - type: volume
+        source: test-data
+        target: /source
+        read_only: true
+        volume:
+          subpath: vault
+          nocopy: true
+
+  replay:
+    <<: *judge
+    command: [/oracle/host-judge/replay-mcp.mjs]
+    volumes:
+      - "${JUDGE_ORACLE:?oracle path required}:/oracle:ro"
+      - "${JUDGE_INPUT:?input path required}:/input:ro"
+
+  publish:
+    <<: *judge
+    command: [/oracle/host-judge/publish.mjs]
+    volumes:
+      - type: volume
+        source: test-data
+        target: /source
+        read_only: true
+        volume:
+          subpath: vault
+          nocopy: true
+      - "${JUDGE_ORACLE:?oracle path required}:/oracle:ro"
+      - "${JUDGE_INPUT:?input path required}:/input:ro"
+      - type: volume
+        source: test-data
+        target: /state
+        volume:
+          subpath: state
+          nocopy: true
+
+volumes:
+  test-data:
+    external: true
+    name: "${JUDGE_TEST_VOLUME:?test volume required}"
