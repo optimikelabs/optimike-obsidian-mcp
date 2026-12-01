@@ -96,7 +96,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, pre
         MCP_TRANSPORT_TYPE: "stdio",
         MCP_PROTOCOL_MODE: "legacy",
         MCP_WRITE_MODE: "readonly",
-        MCP_TOOL_PROFILE: "full",
+        MCP_TOOL_PROFILE: env.MCP_TOOL_PROFILE ?? "full",
         MCP_LOG_LEVEL: "error",
         ...(enabled && { OBSIDIAN_HEADLESS_SEARCH: "true" }),
       },
@@ -713,3 +713,37 @@ test("two searches can run at once, excess work is refused and cancellation stop
       SEARCH_HOLD_FIXTURE: file, SEARCH_ENTER_LOG: entered, SEARCH_EXIT_URL: restUrl + "/search-worker-exited",
     } });
   }));
+
+test("ranked search requires explicit hybrid opt-in and reports semantic fallback", {
+  skip: process.env.HEADLESS_SEARCH_BASELINE_ONLY === "true",
+}, async () => {
+  const args = { query: "eclair", mode: "ranked", searchInPath: "Rank", freshRead: true };
+  const lexical = await withClient(client => good(client, args));
+  assert.equal(lexical.hybridSearch, undefined);
+  const optedIn = await withClient(async client => {
+    let result;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      result = await good(client, args);
+      if (result.hybridSearch?.semanticStatus === "unavailable") break;
+      await delay(50);
+    }
+    const exact = await good(client, { query: "eclair", searchInPath: "Rank" });
+    assert.equal(exact.hybridSearch, undefined);
+    return result;
+  }, { env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true", ENABLE_QUERY_EMBEDDING: "false" } });
+  assert.equal(optedIn.hybridSearch.mode, "lexical");
+  assert.equal(optedIn.hybridSearch.semanticStatus, "unavailable");
+  assert.match(optedIn.hybridSearch.reason, /disabled/i);
+  assert.deepEqual(optedIn.results, lexical.results);
+  assert.equal(optedIn.headlessRead.freshness, lexical.headlessRead.freshness);
+});
+
+test("hybrid ranking is absent from all five tool profiles without a positive setting", async () => {
+  for (const profile of ["standard", "authoring", "tasks", "operational", "full"]) {
+    await withClient(async client => {
+      const result = await good(client, { query: "eclair", mode: "ranked", searchInPath: "Rank" });
+      assert.equal(result.hybridSearch, undefined, profile);
+      assert.deepEqual(result.results.map(hit => hit.path), ["Rank/A.md", "Rank/Heading.md", "Rank/Body.md"], profile);
+    }, { env: { MCP_TOOL_PROFILE: profile, OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false" } });
+  }
+});

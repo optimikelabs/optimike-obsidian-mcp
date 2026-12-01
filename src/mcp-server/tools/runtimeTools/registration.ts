@@ -38,6 +38,7 @@ import { registerGovernedBaseConfigTools } from "../governedBaseConfigTools/regi
 import type { GovernedBaseFormulaRuntime } from "../../../services/baseFormulaProjectionRuntime.js";
 import type { GovernedCanvasRuntime } from "../../../services/canvasProjectionRuntime.js";
 import { registerGovernedCanvasTools } from "../governedCanvasTools/index.js";
+import { configuredFilesystemOperonReads, filesystemOperonService } from "../../../services/operon/filesystemService.js";
 import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
@@ -85,6 +86,7 @@ export async function registerRuntimeTools(
 ): Promise<void> {
   const profile = resolveToolProfile();
   const registrationMode = resolveToolRegistrationMode(obsidianService);
+  const filesystemOperon = configuredFilesystemOperonReads() ? filesystemOperonService(vaultCacheService) : undefined;
   server.registerTool(
     "obsidian_runtime_status",
     {
@@ -117,6 +119,7 @@ export async function registerRuntimeTools(
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
         directVaultReadAvailable,
+        filesystemOperonRead: filesystemOperon ? () => filesystemOperon.configurationReadiness() : undefined,
         directVaultSearchAvailable: searchEnabled && Boolean(searchAvailable),
         probes: capabilityProbes,
         governedRuntimes: {
@@ -215,5 +218,5 @@ export async function registerRuntimeTools(
   await registerGovernedBaseFormulaTools(server, governedBaseFormulaRuntime);
   registerGovernedBaseConfigTools(server, governedBaseFormulaRuntime?.configPatch);
   await registerGovernedCanvasTools(server, governedCanvasRuntime);
-  await registerOperonTools(server);
+  await registerOperonTools(server, vaultCacheService);
 }

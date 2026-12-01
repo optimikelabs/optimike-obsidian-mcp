@@ -138,6 +138,8 @@ certification périodique complète n’est revendiquée.
 Voir le [contrat MCP Operon](operon-mcp-contract.fr.md) et
 l’[audit CLI/API](operon-cli-audit.fr.md).
 
+La [lecture Operon locale](headless-server-profile.fr.md#lecture-operon-depuis-le-coffre-local) est disponible en mode headless lorsqu’elle est activée explicitement. Elle ne donne aucun droit d’écriture Operon.
+
 Les quartets de remplacement gouverné et de patch texte du corps sont
 enregistrés uniquement en `live`, ou en `hybrid` avec API disponible. Leur
 présence n’ouvre aucune écriture. `obsidian_note_replace_plan`,

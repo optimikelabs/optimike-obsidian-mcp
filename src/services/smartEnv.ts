@@ -12,6 +12,7 @@ export type SmartVec = {
   tags?: string[];
   model?: string;
   vec: number[];
+  readHash?: string;
 };
 
 // ---- Scan config ----

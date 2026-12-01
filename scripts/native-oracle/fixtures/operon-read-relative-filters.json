@@ -1,0 +1,1028 @@
+[
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "isToday"
+          },
+          {
+            "field": "status",
+            "fieldType": "text",
+            "operator": "notContains",
+            "value": "log"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "asc"
+        },
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "dateScheduled",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0002",
+      "day0000",
+      "day0001"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isOpen"
+          },
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "happensOn",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0003",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": []
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "desc"
+        }
+      ],
+      "groupBy": "status",
+      "subgroupBy": "priority"
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0001",
+      "day0000",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006",
+      "day0007",
+      "day0008",
+      "day0009",
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0007",
+      "day0008"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0003"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0008"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0003",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0007",
+      "day0008"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0004",
+      "day0009"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-30T22:30:00Z",
+    "ids": [
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "isToday"
+          },
+          {
+            "field": "status",
+            "fieldType": "text",
+            "operator": "notContains",
+            "value": "log"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "asc"
+        },
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "dateScheduled",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isOpen"
+          },
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "happensOn",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0003",
+      "day0004",
+      "day0005"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": []
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "desc"
+        }
+      ],
+      "groupBy": "status",
+      "subgroupBy": "priority"
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0001",
+      "day0000",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006",
+      "day0007",
+      "day0008",
+      "day0009",
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0007",
+      "day0008"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0003",
+      "day0004",
+      "day0005"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0009"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-03-28T23:30:00Z",
+    "ids": [
+      "day0007",
+      "day0008",
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "isToday"
+          },
+          {
+            "field": "status",
+            "fieldType": "text",
+            "operator": "notContains",
+            "value": "log"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "asc"
+        },
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "dateScheduled",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "checkbox",
+            "fieldType": "checkbox",
+            "operator": "isOpen"
+          },
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": [
+        {
+          "field": "priority",
+          "order": "asc"
+        }
+      ],
+      "groupBy": "happensOn",
+      "groupOrder": "desc"
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": []
+      },
+      "sorts": [
+        {
+          "field": "checkbox",
+          "order": "desc"
+        }
+      ],
+      "groupBy": "status",
+      "subgroupBy": "priority"
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": [
+      "day0001",
+      "day0000",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006",
+      "day0007",
+      "day0008",
+      "day0009",
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextWeek"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "thisMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "lastMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "nextMonth"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "exactlyDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "underDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAgo",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": [
+      "day0000",
+      "day0001",
+      "day0002",
+      "day0003",
+      "day0004",
+      "day0005",
+      "day0006",
+      "day0007",
+      "day0008",
+      "day0009",
+      "day0010"
+    ]
+  },
+  {
+    "filter": {
+      "rootGroup": {
+        "logic": "all",
+        "children": [
+          {
+            "field": "dateScheduled",
+            "fieldType": "date",
+            "operator": "overDaysAway",
+            "value": "7"
+          }
+        ]
+      },
+      "sorts": []
+    },
+    "instant": "2026-10-24T22:30:00Z",
+    "ids": []
+  }
+]

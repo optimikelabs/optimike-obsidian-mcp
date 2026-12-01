@@ -73,8 +73,10 @@ export type SmartBlockIndex = {
   tagsByNote: Map<string, string[]>;
 };
 
-export type SmartEnvV3Index = {
-  notes: SmartVec[];
+type CompactSmartVec = Omit<SmartVec, "vec"> & { vec: number[] | Float32Array };
+
+export type SmartEnvV3Index<T extends CompactSmartVec = SmartVec> = {
+  notes: T[];
   /** Present only when blocks were requested and a model is active. */
   blocks?: SmartBlockIndex;
 };
@@ -118,7 +120,7 @@ function hash32(value: string): number {
 /**
  * The content hash Smart Connections records as `last_read.hash`. For a block
  * it covers the note lines `[start, end]` joined with "\n"; for a source, the
- * whole note. Comparing it with the current file proves the text is unchanged.
+ * whole note. This 32-bit hash can detect changes but a match is only approximate evidence.
  */
 export function smartTextHash(text: string): string {
   return hash32(text).toString(36);
@@ -373,19 +375,26 @@ export async function readSmartEnvV3References(
   return latest;
 }
 
+type ReadOptions = {
+  blocks: boolean;
+  notes?: boolean;
+  expected?: {
+    fingerprint: string;
+    model: { provider_key: string; model_key: string; dimensions: number; max_tokens?: number };
+    noteCount: number;
+    sectionCount: number;
+  };
+};
+
+export function readSmartEnvV3(
+  baseDir: string, options: ReadOptions & { compactNotes: true },
+): Promise<SmartEnvV3Index<CompactSmartVec> | null>;
+export function readSmartEnvV3(
+  baseDir: string, options: ReadOptions & { compactNotes?: false },
+): Promise<SmartEnvV3Index | null>;
 export async function readSmartEnvV3(
-  baseDir: string,
-  options: {
-    blocks: boolean;
-    notes?: boolean;
-    expected?: {
-      fingerprint: string;
-      model: { provider_key: string; model_key: string; dimensions: number; max_tokens?: number };
-      noteCount: number;
-      sectionCount: number;
-    };
-  },
-): Promise<SmartEnvV3Index | null> {
+  baseDir: string, options: ReadOptions & { compactNotes?: boolean },
+): Promise<SmartEnvV3Index<CompactSmartVec> | null> {
   const expected = options.expected;
   const files = await smartEnvV3SourceFiles(baseDir);
   if (!files.length) return null;
@@ -414,6 +423,7 @@ export async function readSmartEnvV3(
           dimensions,
           model.model_key,
           expected?.noteCount,
+          options.compactNotes,
         );
   if (!options.blocks) return { notes: vectors };
 
@@ -458,7 +468,8 @@ async function readNoteVectors(
   dimensions: number,
   modelKey: string,
   expectedCount?: number,
-): Promise<SmartVec[]> {
+  compact = false,
+): Promise<CompactSmartVec[]> {
   let binary: Buffer;
   try {
     binary = await fs.readFile(vectorFile);
@@ -466,7 +477,10 @@ async function readNoteVectors(
     if (expectedCount !== undefined) throw new Error("Cannot read semantic generation note vectors");
     return [];
   }
-  const vectors: SmartVec[] = [];
+  const packed = compact && LITTLE_ENDIAN && binary.byteOffset % 4 === 0 && binary.length % 4 === 0
+    ? new Float32Array(binary.buffer, binary.byteOffset, binary.length / 4)
+    : undefined;
+  const vectors: CompactSmartVec[] = [];
   const fileIndices = expectedCount === undefined ? undefined : new Set<number>();
   for (const source of latest.values()) {
     const reference = source.reference;
@@ -481,7 +495,9 @@ async function readNoteVectors(
     ) continue;
     const offset = index * dimensions * 4;
     if (offset + dimensions * 4 > binary.length) continue;
-    const vec = Array.from({ length: dimensions }, (_, i) => binary.readFloatLE(offset + i * 4));
+    const vec = packed
+      ? packed.subarray(offset / 4, offset / 4 + dimensions)
+      : Array.from({ length: dimensions }, (_, i) => binary.readFloatLE(offset + i * 4));
     if (vec.some((number) => !Number.isFinite(number))) continue;
     fileIndices?.add(index);
     const notePath = source.path!;
@@ -491,6 +507,7 @@ async function readNoteVectors(
       title: path.basename(notePath, path.extname(notePath)),
       tags: source.tags,
       model: modelKey,
+      ...(expectedCount !== undefined && { readHash: reference.read_hash }),
       vec,
     });
   }
