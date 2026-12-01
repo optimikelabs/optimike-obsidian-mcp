@@ -1,6 +1,6 @@
-import "./test-support/isolated-state.mjs";
+import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -16,6 +16,7 @@ let logs;
 try {
   await mkdir(vault);
   delete process.env.OBSIDIAN_RUNTIME_MODE;
+  delete process.env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
   process.env.OBSIDIAN_SYNC_HEARTBEAT_FILE = receiptPath;
   process.env.OBSIDIAN_VAULT = vault;
   process.env.OBSIDIAN_API_KEY = "local-fixture-key";
@@ -85,6 +86,8 @@ try {
   }
 
   await writeFile(receiptPath, JSON.stringify({ ...receipt, vaultBinding: "0".repeat(64) }), "utf8");
+  await assert.rejects(stat(path.join(isolatedStateDirectory, "optimike-mcp", "headless")), { code: "ENOENT" },
+    "status in all five modes leaves filesystem write authority dormant without opt-in");
   const unknown = {
     upstreamSync: "unknown", lastSuccessfulPullAt: null, lagSecondsUpperBound: null, evidenceSource: "heartbeat-file",
   };

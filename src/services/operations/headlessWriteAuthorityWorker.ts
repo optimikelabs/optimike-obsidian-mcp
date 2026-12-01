@@ -72,8 +72,18 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
     writeFileSync(ownerPath, JSON.stringify({ until: Date.now() + request.holdMs }), { flag: "wx", mode: 0o600 });
     ownerPublished = true;
     process.send?.({ kind: "locked" } satisfies FilesystemWriteWorkerMessage);
-    return await executeFilesystemWrite(request.context, request.command, {
-      cancelled: () => cancelled() || performance.now() >= until,
+    const isCancelled = () => cancelled() || performance.now() >= until;
+    const { command } = request;
+    if (command.kind === "sync-admission") {
+      assertVaultBinding(context.root, context.binding);
+      const { readHeadlessSyncWriteVerdict } = await import("../upstreamSyncEvidence.js");
+      const verdict = await readHeadlessSyncWriteVerdict(context.root, command.file, command.maximumAge);
+      assertVaultBinding(context.root, context.binding);
+      if (isCancelled()) throw overdue();
+      return verdict;
+    }
+    return await executeFilesystemWrite(context, command, {
+      cancelled: isCancelled,
       prepared: () => { if (process.connected) process.send?.({ kind: "prepared" }, () => {}); },
     });
   } finally {

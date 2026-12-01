@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import type { SyncWriteVerdict } from "../upstreamSyncEvidence.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
@@ -49,8 +50,10 @@ export type FilesystemWriteCommand =
   | { kind: "replace"; operationId: string } & Replacement
   | { kind: "recover"; operationId: string; expectedCurrent: string | null; disposition: "abandon" | "finish"; plan?: Replacement };
 export type FilesystemWriteResult = { operationId: string; phase: "committed" | "abandoned" | "conflict" | "idle"; reason?: string };
+type SyncAdmissionCommand = { kind: "sync-admission"; file?: string; maximumAge: number };
+export type FilesystemWriteDeadlines = { waitMs?: number; holdMs?: number; forceAfterMs?: number };
 export type FilesystemWriteWorkerRequest = {
-  command: FilesystemWriteCommand;
+  command: FilesystemWriteCommand | SyncAdmissionCommand;
   context: FilesystemWriteWorkerContext;
   lockDirectory: string;
   waitMs: number;
@@ -59,7 +62,7 @@ export type FilesystemWriteWorkerRequest = {
 export type FilesystemWriteWorkerMessage =
   | { kind: "locked" }
   | { kind: "prepared" }
-  | { kind: "ok"; value: FilesystemWriteResult }
+  | { kind: "ok"; value: FilesystemWriteResult | SyncWriteVerdict }
   | { kind: "failure"; code: BaseErrorCode; message: string; details?: Record<string, unknown> };
 
 const MAX_HOLD_MS = 60_000;
@@ -76,7 +79,19 @@ class VaultWriteLock {
     return this.run({ kind: "startup-recover", operationId: "0".repeat(64) });
   }
 
-  run(command: FilesystemWriteCommand, options: { waitMs?: number; holdMs?: number; forceAfterMs?: number } = {}): Promise<FilesystemWriteResult> {
+  async run(command: FilesystemWriteCommand, options?: FilesystemWriteDeadlines): Promise<FilesystemWriteResult> {
+    const result = await this.dispatch(command, options);
+    if ("phase" in result) return result;
+    throw new McpError(BaseErrorCode.INTERNAL_ERROR, "Unexpected filesystem write worker result.");
+  }
+
+  async checkSyncAdmission(file: string | undefined, maximumAge: number, options?: FilesystemWriteDeadlines): Promise<SyncWriteVerdict> {
+    const result = await this.dispatch({ kind: "sync-admission", file, maximumAge }, options);
+    if ("evidence" in result) return result;
+    throw new McpError(BaseErrorCode.INTERNAL_ERROR, "Unexpected Sync admission worker result.");
+  }
+
+  private dispatch(command: FilesystemWriteWorkerRequest["command"], options: FilesystemWriteDeadlines = {}) {
     const { waitMs = 15_000, holdMs = MAX_HOLD_MS, forceAfterMs } = options;
     if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 15_000
       || !Number.isSafeInteger(holdMs) || holdMs < 1 || holdMs > MAX_HOLD_MS
@@ -94,7 +109,7 @@ class VaultWriteLock {
 /** Internal supervisor, separated from process creation so IPC ordering can be tested. */
 export function superviseFilesystemWrite(
   child: ChildProcess, request: FilesystemWriteWorkerRequest, forceAfterMs?: number,
-): Promise<FilesystemWriteResult> {
+): Promise<FilesystemWriteResult | SyncWriteVerdict> {
   return new Promise((resolve, reject) => {
     let result: Extract<FilesystemWriteWorkerMessage, { kind: "ok" | "failure" }> | undefined;
     let cooperativeTimer: ReturnType<typeof setTimeout>;
@@ -133,10 +148,13 @@ export function superviseFilesystemWrite(
         // A worker can exit after the durable commit but before the IPC result.
         try {
           if (prepared) {
-            const row = new HeadlessOperationJournal(request.context).transaction(tx => tx.read(request.command.operationId));
-            if (row?.phase === "committed" || row?.phase === "abandoned" || row?.phase === "conflict") {
-              resolve({ operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) });
-              return;
+            const { command } = request;
+            if (command.kind !== "sync-admission") {
+              const row = new HeadlessOperationJournal(request.context).transaction(tx => tx.read(command.operationId));
+              if (row?.phase === "committed" || row?.phase === "abandoned" || row?.phase === "conflict") {
+                resolve({ operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) });
+                return;
+              }
             }
           }
         } catch { /* The public result below explicitly requires reconciliation. */ }
