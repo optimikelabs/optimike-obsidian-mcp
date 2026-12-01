@@ -4,7 +4,7 @@
  * Persists vault content on disk and keeps only a bounded hot cache in RAM.
  */
 
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import type { Dirent } from "node:fs";
@@ -24,6 +24,7 @@ import {
   retryWithDelay,
 } from "../../../utils/index.js";
 import { NoteJson, ObsidianRestApiService } from "../index.js";
+import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../headlessNoteLinks.js";
 import { CacheEventSupervisor } from "./eventSupervisor.js";
 import {
   applyWalSizeLimit,
@@ -101,6 +102,26 @@ CREATE TABLE IF NOT EXISTS shared_cache_metadata (
 
 const SHARED_CACHE_SCHEMA_VERSION = "2026-03-18.1";
 
+// Durable triggers also see inventory writes from processes that don't
+// request provenance. Writes to derived caches never change this counter.
+const TRACK_INVENTORY_SQL = ["INSERT", "UPDATE", "DELETE"].map(event => {
+  const stateChanged = event === "UPDATE"
+    ? "OLD.key = 'refresh_state' OR NEW.key = 'refresh_state'"
+    : `${event === "INSERT" ? "NEW" : "OLD"}.key = 'refresh_state'`;
+  const bump = `
+    INSERT INTO shared_cache_metadata (key, value, updated_at)
+    VALUES ('inventory_generation', '1', unixepoch() * 1000)
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at;
+  `;
+  return `
+    CREATE TRIGGER IF NOT EXISTS inventory_file_${event} AFTER ${event} ON file_cache
+    BEGIN ${bump} END;
+    CREATE TRIGGER IF NOT EXISTS inventory_state_${event} AFTER ${event} ON shared_cache_metadata
+    WHEN ${stateChanged}
+    BEGIN ${bump} END;
+  `;
+}).join("\n");
+
 function computeContentHash(content: string): string {
   return createHash("sha1").update(content).digest("hex");
 }
@@ -156,11 +177,21 @@ export class VaultCacheService {
   private readonly hotCacheLimit = config.obsidianContentHotCacheLimit;
   private readonly obsidianService: ObsidianRestApiService | undefined;
   private readonly db: DatabaseSync;
+  private linkIndexer?: HeadlessLinkIndexer;
   private readonly vaultExclusionMatcher = createVaultExclusionMatcher(
     config.obsidianVaultExcludePatterns,
   );
   private isCacheReady = false;
   private isBuilding = false;
+  private refreshGeneration = 0;
+  private snapshotInventoryGeneration?: number;
+  private inventoryGenerationQuery?: StatementSync;
+  private refreshCheckpoint?: {
+    at: number;
+    startedAt: number | null;
+    source: CacheRefreshSource | undefined;
+    origin: "startup-snapshot" | "process-refresh";
+  };
   private lastRefreshStartedAt: number | null = null;
   private lastRefreshCompletedAt: number | null = null;
   private lastRefreshDurationMs: number | null = null;
@@ -300,6 +331,85 @@ export class VaultCacheService {
 
   public getCachedFileCount(): number {
     return this.metadataCache.size;
+  }
+
+  public getFilesystemVaultRoot(): string | undefined {
+    return getVaultRoot();
+  }
+
+  private linkIndexSetup() {
+    return {
+      databasePath: config.obsidianSharedCacheDbPath,
+      vaultRoot: this.getFilesystemVaultRoot(),
+      excludePatterns: config.obsidianVaultExcludePatterns,
+    };
+  }
+
+  public enableHeadlessLinkIndex(): void {
+    if (this.linkIndexer) return;
+    this.linkIndexer = new HeadlessLinkIndexer(this.linkIndexSetup());
+    if (this.readMetadataValue("last_refresh_source") === "filesystem") this.scheduleLinkRefresh(true);
+  }
+
+  public readHeadlessLinks(path: string, limit: number) {
+    const index = this.linkIndexer;
+    if (!index) return;
+    return readHeadlessNoteLinks({ ...this.linkIndexSetup(), path, limit }).catch(error => {
+      if (index.lastRefreshFailed && error instanceof McpError && error.details?.reasonCode === "link_index_building") {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "The initial link index build failed. Refresh the filesystem cache to try again.",
+          { reasonCode: "link_index_refresh_failed", retryable: false, indexFreshness: { status: "unavailable" } });
+      }
+      throw error;
+    });
+  }
+
+  private async proveLinkIndexVaultIdentity(): Promise<string> {
+    const root = getVaultRoot();
+    if (!root) throw new Error("link_index_vault_unavailable");
+    const stat = await fs.stat(root, { bigint: true });
+    if (!stat.isDirectory()) throw new Error("link_index_vault_unavailable");
+    const identity = stat.dev + ":" + stat.ino;
+    const previous = this.readMetadataValue("link_index_vault_identity");
+    if (previous !== undefined && previous !== identity) throw new Error("link_index_vault_changed");
+    return identity;
+  }
+
+  private newerLinkIndexReported = false;
+
+  private scheduleLinkRefresh(scanFiles: boolean, changedPath?: string): void {
+    if (!this.closing) void this.linkIndexer?.refresh(scanFiles, changedPath).catch(error => this.reportLinkIndexFailure(error));
+  }
+
+  private reportLinkIndexFailure(error: unknown): void {
+    if (this.newerLinkIndexReported || !(error instanceof McpError) || error.details?.reasonCode !== "link_index_version_newer") return;
+    this.newerLinkIndexReported = true;
+    logger.warning(
+      "The filesystem link index was written by a newer server version sharing this cache. This server leaves it untouched and refuses link queries; update or restart it.",
+      requestContextService.createRequestContext({ operation: "linkIndexVersion" }),
+    );
+  }
+
+  public getRefreshEvidence() {
+    // The local inventory and hot entries do not follow foreign commits.
+    const shared = !this.closed && this.snapshotInventoryGeneration !== this.readInventoryGeneration();
+    return {
+      lastRefreshAt: this.refreshCheckpoint?.at ?? null,
+      lastSuccessfulRefreshStartedAt: this.refreshCheckpoint?.startedAt ?? null,
+      refreshSource: this.refreshCheckpoint?.source,
+      refreshOrigin: this.refreshCheckpoint?.origin,
+      refreshing: Boolean(this.isBuilding || this.refreshRun || this.refreshRequested ||
+        this.eventWorkPending || (shared && this.readMetadataValue("refresh_state") === "building")),
+      ready: !this.closed && !this.closing && !shared && !this.queuedCacheWrites && this.isPubliclyReady(),
+      generation: this.refreshGeneration,
+    };
+  }
+
+  private readInventoryGeneration(): number {
+    this.inventoryGenerationQuery ??= this.db.prepare(
+      "SELECT CAST(value AS INTEGER) AS generation FROM shared_cache_metadata WHERE key = 'inventory_generation'",
+    );
+    const row = this.inventoryGenerationQuery.get() as { generation: number } | undefined;
+    return row?.generation ?? 0;
   }
 
   public getStats(): Record<string, unknown> {
@@ -446,6 +556,7 @@ export class VaultCacheService {
     if (this.closing || this.closed) throw new Error("cache_closed");
     if (this.queuedCacheWrites >= 1024) throw new Error("cache_queue_full");
     this.queuedCacheWrites++;
+    if (config.obsidianHeadlessReadProvenance) this.refreshGeneration++;
     const run = this.cacheWriteTail.then(work);
     this.cacheWriteTail = run.then(
       () => undefined,
@@ -462,14 +573,14 @@ export class VaultCacheService {
   public markFreshnessUncertain(): void {
     this.uncertaintyGeneration++;
     this.lastRefreshError = "cache_freshness_uncertain";
-    if (!this.closed) this.upsertMetadataValue("refresh_state", "uncertain");
+    if (!this.closed) this.writeRefreshState("uncertain");
   }
 
   public markEventWorkPending(): void {
     // Repeated hints share a durable pending epoch; no full scan per event.
     if (this.closed || this.closing) return;
     if (!this.eventWorkPending) {
-      this.upsertMetadataValue("refresh_state", "pending-events");
+      this.writeRefreshState("pending-events");
       this.eventWorkPending = true;
     }
   }
@@ -478,7 +589,7 @@ export class VaultCacheService {
     this.eventWorkPending = false;
     if (!this.closed && !this.closing && !this.isBuilding && !this.refreshRun &&
         this.isCacheReady && this.lastRefreshError === null) {
-      this.upsertMetadataValue("refresh_state", "complete");
+      this.writeRefreshState("complete");
     }
   }
 
@@ -498,10 +609,14 @@ export class VaultCacheService {
         async (): Promise<CacheUpdateResult> => {
           if (isVaultPathExcluded(normalizedPath, this.vaultExclusionMatcher)) {
             this.deleteRow(normalizedPath);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "excluded" };
           }
+          let vaultIdentity: string | undefined;
           try {
+            vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
             const source = await this.pickRefreshSource();
+            if (vaultIdentity && source !== "filesystem") throw new Error("link_index_vault_unavailable");
             // Local REST can briefly miss a just-written file before indexing.
             // Preserve the legacy bounded retries; never retry arbitrary failures.
             const read = () => this.readCacheRow(normalizedPath, source, context);
@@ -516,15 +631,32 @@ export class VaultCacheService {
                      error.code === BaseErrorCode.SERVICE_UNAVAILABLE),
                 })
               : await read();
+            if (vaultIdentity && (await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) {
+              throw new Error("link_index_vault_changed");
+            }
             this.upsertRow(row);
+            this.scheduleLinkRefresh(false, normalizedPath);
             return { ok: true, disposition: "updated" };
           } catch (error) {
             const missing =
               (error instanceof McpError &&
                 error.code === BaseErrorCode.NOT_FOUND) ||
               (error as NodeJS.ErrnoException)?.code === "ENOENT";
+            if (missing && this.linkIndexer) {
+              // An individual absence is not evidence while a scan has lost
+              // coverage or the filesystem at this path cannot be proved.
+              const state = this.readMetadataValue("refresh_state");
+              const current = await this.proveLinkIndexVaultIdentity().catch(() => undefined);
+              const verified = this.readMetadataValue("link_index_vault_identity");
+              if (!vaultIdentity || current !== vaultIdentity || verified !== current ||
+                (state !== "complete" && state !== "pending-events")) {
+                this.markFreshnessUncertain();
+                return { ok: false, reason: "read_failed" };
+              }
+            }
             if (missing) {
               this.deleteRow(normalizedPath);
+              this.scheduleLinkRefresh(false, normalizedPath);
               return { ok: true, disposition: "absent" };
             }
             this.incrementalFailures++;
@@ -679,6 +811,10 @@ export class VaultCacheService {
     await this.eventStop;
     await this.refreshRun?.catch(() => undefined);
     await this.cacheWriteTail;
+    if (this.linkIndexer) {
+      await this.linkIndexer.close();
+      await closeHeadlessLinkQueries(config.obsidianSharedCacheDbPath);
+    }
     if (!this.closed) {
       this.db.close();
       this.closed = true;
@@ -749,7 +885,8 @@ export class VaultCacheService {
       (previousState !== "complete" && previousState !== "pending-events");
     this.isBuilding = true;
     const uncertaintyAtStart = this.uncertaintyGeneration;
-    this.lastRefreshStartedAt = Date.now();
+    const startedAt = Date.now();
+    this.lastRefreshStartedAt = startedAt;
     this.lastRefreshCompletedAt = null;
     this.lastRefreshDurationMs = null;
     this.lastRefreshError = null;
@@ -761,26 +898,38 @@ export class VaultCacheService {
     logger.info("Starting persistent vault cache refresh process...", context);
 
     try {
-      this.upsertMetadataValue("refresh_state", "building");
+      const foreignPaths = this.beginInventoryRefresh();
+      isInitialBuild ||= foreignPaths !== undefined;
+      if (foreignPaths !== undefined) this.isCacheReady = false;
       const startTime = Date.now();
+      const vaultIdentity = this.linkIndexer ? await this.proveLinkIndexVaultIdentity() : undefined;
       const refreshSource = await this.pickRefreshSource();
+      if (vaultIdentity && refreshSource !== "filesystem") throw new Error("link_index_vault_unavailable");
       const remoteFiles =
         refreshSource === "filesystem"
           ? await this.listAllMarkdownFilesFromFilesystem(context)
           : await this.listAllMarkdownFiles("/", context);
+      if (vaultIdentity && remoteFiles.length === 0 && this.metadataCache.size > 0
+        && this.readMetadataValue("link_index_vault_identity") === undefined) {
+        throw new Error("link_index_empty_inventory_unverified");
+      }
       const remoteFileSet = new Set(remoteFiles);
       const cachedFileSet = new Set(this.metadataCache.keys());
+      for (const foreignPath of foreignPaths ?? []) cachedFileSet.add(foreignPath);
 
       let filesAdded = 0;
       let filesUpdated = 0;
       let filesRemoved = 0;
 
-      for (const cachedFile of cachedFileSet) {
-        if (!remoteFileSet.has(cachedFile)) {
-          this.deleteRow(cachedFile);
-          filesRemoved++;
+      const pruneAbsent = () => {
+        for (const cachedFile of cachedFileSet) {
+          if (!remoteFileSet.has(cachedFile)) {
+            this.deleteRow(cachedFile);
+            filesRemoved++;
+          }
         }
-      }
+      };
+      if (!vaultIdentity) pruneAbsent();
 
       const processFile = async (
         filePath: string,
@@ -892,25 +1041,48 @@ export class VaultCacheService {
         : this.uncertaintyGeneration !== uncertaintyAtStart
           ? "cache_freshness_uncertain"
           : null;
+      if (vaultIdentity && this.lastRefreshError === null) {
+        if ((await this.proveLinkIndexVaultIdentity()) !== vaultIdentity) throw new Error("link_index_vault_changed");
+        if (this.uncertaintyGeneration !== uncertaintyAtStart) this.lastRefreshError = "cache_freshness_uncertain";
+        else pruneAbsent();
+      }
       this.isCacheReady = this.lastRefreshError === null;
       this.lastRefreshCompletedAt = Date.now();
       this.lastRefreshDurationMs = Math.round(duration * 1000);
       this.lastRefreshFileCount = this.metadataCache.size;
       // Commit completeness with its evidence. An interrupted scan retains
       // 'building'; partial work never advances the last successful checkpoint.
+      let successfulAt: number | undefined;
+      let completedGeneration: number | undefined;
       this.db.exec("BEGIN IMMEDIATE");
       try {
+        if (config.obsidianHeadlessReadProvenance &&
+            this.snapshotInventoryGeneration !== this.readInventoryGeneration()) {
+          this.lastRefreshError = "cache_freshness_uncertain";
+          this.isCacheReady = false;
+        }
         this.upsertMetadataValue("last_refresh_failed_files", String(this.lastRefreshFailedFiles));
         this.upsertMetadataValue("refresh_state", this.isCacheReady
           ? (this.eventWorkPending ? "pending-events" : "complete") : "incomplete");
         if (this.isCacheReady) {
-          this.upsertMetadataValue("last_refresh_at", String(Date.now()));
+          successfulAt = Date.now();
+          this.upsertMetadataValue("last_refresh_at", String(successfulAt));
           this.upsertMetadataValue("last_refresh_source", refreshSource);
+          if (vaultIdentity) this.upsertMetadataValue("link_index_vault_identity", vaultIdentity);
+          if (config.obsidianHeadlessReadProvenance) {
+            this.upsertMetadataValue("last_refresh_window", JSON.stringify([successfulAt, startedAt, refreshSource]));
+            completedGeneration = this.readInventoryGeneration();
+          }
         }
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
+      }
+      if (this.isCacheReady && refreshSource === "filesystem") this.scheduleLinkRefresh(true);
+      if (successfulAt !== undefined && completedGeneration !== undefined) {
+        this.snapshotInventoryGeneration = completedGeneration;
+        this.refreshCheckpoint = { at: successfulAt, startedAt, source: refreshSource, origin: "process-refresh" };
       }
       logger.info(
         `${
@@ -921,7 +1093,7 @@ export class VaultCacheService {
     } catch (error) {
       this.lastRefreshError = "cache_refresh_failed";
       this.isCacheReady = false;
-      this.upsertMetadataValue("refresh_state", "incomplete");
+      this.writeRefreshState("incomplete");
       logger.error(
         `Critical error during vault cache refresh. Cache may be incomplete. Error: ${error instanceof Error ? error.message : String(error)}`,
         context,
@@ -946,18 +1118,38 @@ export class VaultCacheService {
     db.exec("PRAGMA synchronous = NORMAL;");
     applyWalSizeLimit(db);
     db.exec(CREATE_SCHEMA_SQL);
+    if (config.obsidianHeadlessReadProvenance) db.exec(TRACK_INVENTORY_SQL);
     return db;
   }
 
   private ensureMetadata(): void {
+    if (config.obsidianHeadlessReadProvenance &&
+        this.readMetadataValue("schema_version") === SHARED_CACHE_SCHEMA_VERSION) return;
     this.upsertMetadataValue("schema_version", SHARED_CACHE_SCHEMA_VERSION);
   }
 
   private loadMetadataSnapshot(): void {
-    const stmt = this.db.prepare(
+    const loadRows = () => this.db.prepare(
       "SELECT path, ctime, mtime, size, hash FROM file_cache ORDER BY path ASC",
-    );
-    const rows = stmt.all() as unknown as CacheIndexEntry[];
+    ).all() as unknown as CacheIndexEntry[];
+    let rows: CacheIndexEntry[];
+    let state: string | undefined;
+    if (config.obsidianHeadlessReadProvenance) {
+      // Read the inventory and its checkpoint from the same SQLite view.
+      this.db.exec("BEGIN");
+      try {
+        rows = loadRows();
+        this.snapshotInventoryGeneration = this.readInventoryGeneration();
+        state = this.readMetadataValue("refresh_state");
+        this.loadRefreshCheckpoint();
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    } else {
+      rows = loadRows();
+    }
     this.metadataCache.clear();
     for (const row of rows) {
       if (
@@ -970,7 +1162,7 @@ export class VaultCacheService {
       }
       this.metadataCache.set(row.path, row);
     }
-    const state = this.readMetadataValue("refresh_state");
+    if (!config.obsidianHeadlessReadProvenance) state = this.readMetadataValue("refresh_state");
     this.lastRefreshFailedFiles = Math.max(0, this.readMetadataNumber("last_refresh_failed_files") ?? 0);
     this.lastRefreshError = state && state !== "complete"
       ? "cache_refresh_unverified"
@@ -979,6 +1171,28 @@ export class VaultCacheService {
     // observed uncertainty, a new process cannot silently erase that evidence.
     this.isCacheReady = !this.lastRefreshError &&
       (this.metadataCache.size > 0 || state === "complete");
+  }
+
+  private loadRefreshCheckpoint(): void {
+    const at = this.readMetadataNumber("last_refresh_at");
+    if (at === undefined) return;
+    const source = this.readMetadataValue("last_refresh_source");
+    let startedAt: number | null = null;
+    try {
+      // Older runtimes can advance the completion without updating the window.
+      const window: unknown = JSON.parse(this.readMetadataValue("last_refresh_window") ?? "null");
+      if (Array.isArray(window) && window[0] === at && window[2] === source &&
+          typeof window[1] === "number" && window[1] > 0 && window[1] <= at) {
+        startedAt = window[1];
+      }
+    } catch {
+      // Legacy or invalid window. Only the completion is usable.
+    }
+    this.refreshCheckpoint = {
+      at, startedAt,
+      source: source === "filesystem" || source === "rest" ? source : undefined,
+      origin: "startup-snapshot",
+    };
   }
 
   private touchHotCache(filePath: string, entry: CacheEntry): void {
@@ -1007,7 +1221,7 @@ export class VaultCacheService {
         content = excluded.content,
         updated_at = excluded.updated_at
     `);
-    stmt.run(
+    this.writeInventory(() => stmt.run(
       row.path,
       row.ctime,
       row.mtime,
@@ -1015,7 +1229,7 @@ export class VaultCacheService {
       row.hash,
       row.content,
       now,
-    );
+    ));
 
     const indexEntry: CacheIndexEntry = {
       path: row.path,
@@ -1064,9 +1278,58 @@ export class VaultCacheService {
 
   private deleteRow(filePath: string): void {
     const stmt = this.db.prepare("DELETE FROM file_cache WHERE path = ?");
-    stmt.run(filePath);
+    this.writeInventory(() => stmt.run(filePath));
     this.metadataCache.delete(filePath);
     this.contentHotCache.delete(filePath);
+  }
+
+  private writeRefreshState(state: string): void {
+    this.writeInventory(() => this.upsertMetadataValue("refresh_state", state));
+  }
+
+  private writeInventory(write: () => void): void {
+    if (!config.obsidianHeadlessReadProvenance) {
+      write();
+      return;
+    }
+
+    // Check and advance under the same lock as the write. A local change must
+    // never make an already stale in-memory inventory appear current.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const ownsSnapshot = this.snapshotInventoryGeneration === this.readInventoryGeneration();
+      write();
+      const generation = ownsSnapshot ? this.readInventoryGeneration() : undefined;
+      this.db.exec("COMMIT");
+      if (generation !== undefined) this.snapshotInventoryGeneration = generation;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private beginInventoryRefresh(): string[] | undefined {
+    if (!config.obsidianHeadlessReadProvenance) {
+      this.upsertMetadataValue("refresh_state", "building");
+      return undefined;
+    }
+
+    // A foreign generation requires a full reproof, including rows the local
+    // inventory has never seen. A write after this baseline invalidates the scan.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const foreignPaths = this.snapshotInventoryGeneration === this.readInventoryGeneration()
+        ? undefined
+        : (this.db.prepare("SELECT path FROM file_cache").all() as { path: string }[]).map(row => row.path);
+      this.upsertMetadataValue("refresh_state", "building");
+      const generation = this.readInventoryGeneration();
+      this.db.exec("COMMIT");
+      this.snapshotInventoryGeneration = generation;
+      return foreignPaths;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   private async listAllMarkdownFiles(

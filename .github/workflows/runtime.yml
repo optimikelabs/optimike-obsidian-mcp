@@ -75,9 +75,19 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:audit-suite
       - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-filesystem-authority.mjs
+      - if: env.RUN_SUITE == 'true'
         run: npm run test:backend-supervisor
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-vault-path-identity.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-note-links.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node --test scripts/test-headless-link-refresh.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-direct-read.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-read-provenance.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-governed-frontmatter-model.mjs
       - if: env.RUN_SUITE == 'true'
@@ -86,6 +96,14 @@ jobs:
         run: node --test plugins/optimike-save-journal/test/journal.test.cjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node --test scripts/test-headless-lexical-search.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-sync-admission.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: node scripts/test-headless-markdown-plans.mjs
+      - if: env.RUN_SUITE == 'true'
+        run: npm run test:semantic-index-producer
       - if: env.RUN_SUITE == 'true'
         run: npm run test:external-roots
       - if: env.RUN_SUITE == 'true'

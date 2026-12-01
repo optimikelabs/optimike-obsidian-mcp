@@ -13,12 +13,12 @@ import {
 // Import necessary types, schema, and logic function from the logic file
 import type {
   ObsidianReadNoteInput,
-  ObsidianReadNoteResponse,
 } from "./logic.js";
 import {
   ObsidianReadNoteInputSchema,
   processObsidianReadNote,
 } from "./logic.js";
+import { noteReadResult } from "../noteReadResult.js";
 import { mcpSchema } from "../../mcpSchema.js";
 
 /**
@@ -92,31 +92,17 @@ export const registerObsidianReadNoteTool = async (
               // Delegate the actual file reading logic to the dedicated processing function.
               // Pass the (already shape-validated) parameters, context, and the Obsidian service.
               // The process function handles the refined validation internally if needed, but here shape = refined.
-              const response: ObsidianReadNoteResponse =
-                await processObsidianReadNote(
-                  params, // Pass params directly as shape matches refined schema
-                  handlerContext,
-                  obsidianService,
-                  vaultCacheService,
+              return noteReadResult(async observation => {
+                const response = await processObsidianReadNote(
+                  params, handlerContext, obsidianService, vaultCacheService, observation,
                 );
-              logger.debug(
-                `'${toolName}' processed successfully`,
-                handlerContext,
-              );
-
-              const markdown = typeof response.content === "string"
-                ? response.content
-                : response.content.content;
-              const sha256 = createHash("sha256").update(markdown, "utf8").digest("hex");
-              return {
-                content: [
-                  {
-                    type: "text", // Standard content type for structured JSON data
-                    text: JSON.stringify({ ...response, sha256 }, null, 2),
-                  },
-                ],
-                isError: false, // Indicate successful execution
-              };
+                logger.debug("'obsidian_read_note' processed successfully", handlerContext);
+                const markdown = typeof response.content === "string"
+                  ? response.content
+                  : response.content.content;
+                const sha256 = createHash("sha256").update(markdown, "utf8").digest("hex");
+                return { ...response, sha256 };
+              }, vaultCacheService, { operation: "processing obsidian_read_note handler", toolName, params });
             },
             {
               // Configuration for the inner error handler (processing logic).
@@ -124,14 +110,21 @@ export const registerObsidianReadNoteTool = async (
               context: handlerContext,
               input: params, // Log the full input parameters if an error occurs.
               // Custom error mapping for consistent error reporting.
-              errorMapper: (error: unknown) =>
-                new McpError(
+              errorMapper: (error: unknown) => {
+                const reasonCode = error instanceof McpError ? error.details?.reasonCode : undefined;
+                const includesPublicReadReason = typeof reasonCode === "string" &&
+                  (reasonCode === "path_normalization_collision" || reasonCode.startsWith("headless_"));
+                return new McpError(
                   error instanceof McpError
                     ? error.code
                     : BaseErrorCode.INTERNAL_ERROR,
                   `Error processing ${toolName} tool: ${error instanceof Error ? error.message : "Unknown error"}`,
-                  { ...handlerContext }, // Include context
-                ),
+                  {
+                    ...handlerContext,
+                    ...(includesPublicReadReason && { reasonCode }),
+                  },
+                );
+              },
             },
           ); // End of inner ErrorHandler.tryCatch
         },

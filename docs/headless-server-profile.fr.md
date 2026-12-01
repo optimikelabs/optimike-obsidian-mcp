@@ -8,6 +8,70 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
+## Liens filesystem facultatifs
+
+Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`
+avec le cache filesystem partagé pour exposer `obsidian_note_links`. Le cache
+conserve l'index dans sa base SQLite locale. Un worker le construit après le
+premier rafraîchissement filesystem. Le reste du serveur continue de répondre.
+Les rafraîchissements suivants analysent les notes nouvelles ou modifiées et
+retirent les sources supprimées. Un redémarrage avec le même cache réutilise
+l'index. Le réglage est désactivé par défaut. Il n'affecte ni l'outil Desktop
+ni l'admission des écritures.
+
+L'outil renvoie `link_index_building` pendant la construction de l'index au
+schéma courant. En cas d'échec, `link_index_refresh_failed` invite à rafraîchir
+le cache filesystem. `link_snapshot_corrupt` demande une nouvelle base de cache.
+Des serveurs de versions différentes peuvent partager un cache. Un serveur ne
+supprime jamais un index écrit sous un schéma plus récent : il le laisse
+intact, écrit un avertissement et répond `link_index_version_newer` (non
+réessayable) jusqu'à sa mise à jour ou son redémarrage sur la version courante.
+Le serveur plus récent reconstruit une fois l'index plus ancien qu'il trouve.
+Ensuite, `indexFreshness` indique `current` ou `lagging` avec `lagNotes`.
+Cette fraîcheur est relative au cache, dont l'état est indiqué séparément.
+La fraîcheur sur disque et la validation des ancres restent inconnues.
+`incompleteSources` indique jusqu'à 100 chemins et leurs motifs.
+`incompleteSourcesTotal` donne le total. Si une note épuise la mémoire du
+parseur, l'index la marque `parse_failed` et poursuit avec les autres notes.
+Une modification de la note permet de réessayer au prochain rafraîchissement.
+Éviter les réparations de liens à partir d'une source incomplète.
+
+`backlinksComplete` est prouvé pour la note interrogée, jamais estimé. Il vaut
+`true` quand aucune source incomplète ne peut contenir un lien vers elle : les
+lettres et chiffres ASCII de son nom de fichier, et de ses alias, sont absents de
+chaque source incomplète, y compris après annulation du codage en pourcentage,
+des références de caractères et des échappements YAML. Un nom plus long qui les
+contient reste non prouvé. Il vaut `false` quand la preuve est impossible :
+index `degraded`, nom sans lettre ni chiffre ASCII, source incomplète de plus de
+4 Mio ou dont le texte en cache n'est pas le fichier entier, ou plus de 128
+sources incomplètes.
+
+L'index indique `degraded` si un scan est incomplet ou si le montage du coffre
+ne peut pas être vérifié. Les liens en cache restent visibles comme observations
+antérieures. Le cache attend un scan vérifié avant de retirer les notes absentes.
+Si le coffre a été déplacé volontairement vers un autre répertoire, utiliser
+une nouvelle base de cache pour ce coffre.
+
+Une note Markdown du dossier source l'emporte sur les homonymes. La recherche
+de pièces jointes par nom privilégie le dossier source, puis la racine et le
+chemin le plus court. L'inventaire des pièces jointes suit le rafraîchissement
+complet du cache. Il exclut les liens symboliques, les dossiers à point et les
+exclusions configurées. Un point dans un nom ne suffit pas à en faire une
+pièce jointe. Les liens ambigus, les recherches de pièces jointes incomplètes
+et les liens cassés ont des états distincts.
+
+L'inventaire des requêtes accepte 50 000 notes et 8 Mio de chemins. Au-delà,
+réduire le périmètre du cache après `link_snapshot_capacity`. Le nombre total
+de références n'est pas plafonné. Chaque note est limitée à 2 Mio de texte
+UTF-8 et à 8 192 références. L'inventaire des pièces jointes lit jusqu'à 32 768
+entrées et conserve jusqu'à 2 Mio de chemins. Chaque requête vérifie jusqu'à
+256 pièces jointes. Le délai des requêtes est de huit secondes, sans nouvel
+essai au même périmètre. Les requêtes identiques partagent leur résultat.
+Huit requêtes distinctes peuvent être en cours ou en attente. Chaque worker
+limite l'ancienne génération V8 à 96 Mio. Conserver le cache partagé dans un
+dossier privé. L'index contient aussi les chemins relatifs et le texte des
+liens extraits.
+
 ## Contrat
 
 - Utiliser un vault dédié ou copié, pas le vault Desktop vivant.
@@ -16,6 +80,77 @@ Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une pos
 - Garder le cache MCP hors du vault synchronisé.
 - Utiliser les exclusions pour le bruit opérationnel, sans prétendre qu’elles bloquent les téléchargements Obsidian Sync.
 - Ne pas promettre la parité Desktop. Move/delete, tags frontmatter ou inline, batch frontmatter, écritures Bases minimales, validation de format et helpers Canvas minimaux existent comme fonctions filesystem/locales bornées, pas comme comportement Obsidian Desktop.
+
+## Lecture directe facultative des notes
+
+Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
+que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
+les dossiers sur le disque, même avant que le cache partagé soit prêt. La
+recherche, Tasks et Bases gardent leurs sources actuelles.
+
+La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
+ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
+puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
+un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
+partagé choisit silencieusement la première correspondance dans son index.
+Les listes incluent les dossiers vides et ignorent les liens symboliques,
+les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
+collision de normalisation dans les dossiers parcourus, avant les filtres de
+réponse et la pagination.
+
+Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
+être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
+dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
+`unknown`.
+
+La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
+et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
+qui ont plusieurs liens physiques. Ces fichiers peuvent apparaître dans les
+listes. Si la note change pendant la lecture, le lecteur réessaie une fois et
+renvoie un conflit si le changement persiste. Un fichier partiellement écrit
+peut sembler stable si l'écriture marque une pause. Les listes récursives
+réessaient aussi une fois par dossier qui change. Un deuxième changement
+détecté fait échouer toute la liste avec un conflit. Les dossiers sont
+observés séparément pendant le parcours.
+
+Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
+écriture l'ignorent.
+
+## Provenance des lectures en option
+
+Activez `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` dans un mode headless pour
+ajouter `provenance` à `obsidian_read_note`, `obsidian_list_notes` et
+`obsidian_global_search`, y compris aux réponses compactes, aux erreurs
+d’indisponibilité du cache et aux collisions de normalisation des chemins.
+Les modes live et hybrid ignorent ce réglage.
+
+- `source: "filesystem"` décrit une observation du disque local. La lecture
+  d’une note vérifie l’identité et la version du fichier. Avec ce réglage, la
+  voie cache lit le fichier sur disque sans attendre le scan de l’inventaire.
+  Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
+  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide ou des octets
+  nuls, et les chemins ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
+  sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
+  `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
+  le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
+  décrivent un parcours local et signalent les entrées ambiguës omises.
+- `source: "shared-cache"` décrit l’inventaire ou le contenu servi par le
+  cache. `lastRefreshAt` est le dernier scan réussi connu avant la lecture.
+  `lastSuccessfulRefreshStartedAt` indique son début, ou `null` pour les
+  anciennes bases. `refreshSource` vaut `filesystem` ou `rest` si la source
+  est connue. `refreshOrigin` distingue `startup-snapshot` de
+  `process-refresh`. `partial: true` signifie que la lecture en cours manque
+  d’un point de référence stable, par exemple si un scan a chevauché la demande,
+  si une autre connexion a modifié l’inventaire partagé des notes ou si le scan
+  a précédé un pull Sync connu. Les écritures limitées à un cache dérivé, comme
+  celui des tâches, laissent cette preuve intacte. Un scan local réussi
+  rétablit la preuve après une modification de l’inventaire. `refreshing: true`
+  signale un rafraîchissement observé. Un scan complet décrit une observation
+  passée du cache local.
+- Si un reçu Sync est configuré, la réponse calcule l’âge du reçu échantillonné
+  **avant** la lecture. `syncRunning: true` indique un pull observé en cours.
+  Un pull récent renseigne sur Sync indépendamment du dernier scan du cache.
 
 ## Environnement
 
@@ -47,6 +182,44 @@ l'ignorent. Ce réglage ajoute uniquement un diagnostic au statut du serveur.
 La politique d'écriture, la disponibilité des outils et les réponses HTTP
 de santé gardent leur fonctionnement actuel.
 
+### Seuil d'admission des écritures Sync
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` fixe l'âge maximal pour le contrôle
+interne d'admission des écritures Sync, mesuré depuis le début du dernier pull
+réussi. Il n'a pas de valeur par défaut et n'est lu qu'avec
+`OBSIDIAN_RUNTIME_MODE=headless-filesystem` et une politique d'écriture
+différente de `MCP_WRITE_MODE=readonly`. Indiquer un nombre entier de secondes
+de 1 à 600 (par exemple 60). Toute autre valeur, y compris une valeur vide,
+empêche le démarrage du serveur dans ce mode. Dans les autres modes, la
+variable est ignorée, même invalide. L'admission exige aussi un reçu v3 avec
+les deux liaisons, stocké comme fichier ordinaire hors du coffre. Un lien
+symbolique, une jonction Windows, un lien dans un dossier parent et un fichier à
+plusieurs liens physiques sont refusés. Le planificateur Markdown vérifie ce
+reçu avant de sceller chaque nouveau plan.
+
+### Plans Markdown scellés en option
+
+En mode `headless-filesystem` avec `MCP_WRITE_MODE=guarded`, renseignez
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` avec une liste séparée par des virgules
+parmi `note-replace`, `text-patch`, `frontmatter-patch` et `note-create`.
+Renseignez aussi `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` avec les chemins
+relatifs des fichiers ou dossiers autorisés, séparés par des virgules. Une
+permission de dossier couvre ses descendants. Un plan combinant texte et
+frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
+le disque.
+
+Les familles activées exposent le plan et son statut. Le plan enregistre son
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
+réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
+les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
+reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
+aucune référence. Un reçu de plan existant reste consultable par sa référence.
+Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
+laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
+reçu Sync qu’il a enregistré.
+L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
+coffre et la version de base d'une proposition de patch préparée hors ligne.
+
 ## Provenance des horodatages sur activation
 
 Définir `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` sur le serveur pour
@@ -70,6 +243,73 @@ L’option couvre la lecture complète de note avec statistiques. La recherche
 du chemin passe par le cache existant. La représentation du frontmatter et des
 étiquettes est identique avec ou sans l’option. La lecture d’une clé seule, la recherche
 de notes, Bases et les écritures conservent leur contrat.
+
+## Recherche locale optionnelle
+
+Définir `OBSIDIAN_HEADLESS_SEARCH=true` en mode `headless-readonly` pour
+rechercher dans les notes Markdown UTF-8 du disque avec
+`obsidian_global_search`. Le cache partagé et l’option de lecture directe
+des notes sont facultatifs. Sans cette option, la recherche historique
+s’applique. Les modes live, hybrid et headless en écriture ignorent cette
+option.
+
+- Le mode `mode: "exact"` recherche par défaut une chaîne littérale. Avec
+  `useRegex: true`, les expressions JavaScript utilisent les ancres de ligne
+  `^` et `$`, sans le drapeau `u`. Un saut de ligne explicite ou une classe
+  comme `[\s\S]` permet de traverser plusieurs lignes. Activer
+  `caseSensitive: true` pour respecter la casse. Les résultats sont triés
+  par modification, puis par chemin.
+- Le mode `mode: "ranked"` applique BM25F au texte, au nom de fichier sans
+  extension, aux alias YAML et aux titres Markdown. Il normalise la casse et les
+  accents et rapproche certains pluriels. Ce mode refuse les regex, la casse
+  stricte et les requêtes composées uniquement de mots vides ou de lettres
+  isolées. À score égal, le chemin départage les résultats. Le nombre de
+  correspondances inclut les métadonnées indexées et peut dépasser le nombre
+  d’extraits.
+- Les opérateurs Obsidian, les expressions entre guillemets et les regex entre
+  barres obliques sont refusés. La ponctuation de chaînes comme `10:30`,
+  `https://…`, `[[Lien]]`, `(note)` et `a/b` l’est également. Pour chercher
+  ces chaînes, passer un motif échappé directement avec `useRegex`.
+- La recherche ignore les chemins masqués ou exclus, ainsi que les liens
+  symboliques. `headlessRead.source` indique l’origine filesystem. Si
+  l’orthographe physique diffère du chemin normalisé, `diskPath` indique
+  le chemin relatif sur disque. À chaque appel, la recherche vérifie sur disque
+  l’inventaire et les versions des fichiers. Une version identique peut
+  réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
+  modification ou de changement était à moins de deux secondes de la lecture,
+  le fichier est relu et son contenu est comparé. Un outil qui conserve la
+  taille et les deux dates d’une version plus ancienne (c’est possible sous
+  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
+  sa lecture. Si une nouvelle vérification
+  échoue après un changement, la recherche renvoie
+  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
+  contenus, chemins et filtres de date restent identiques.
+- Quand la recherche réutilise du texte en cache, même pour les totaux ou
+  un résultat vide, `headlessRead.freshness` vaut `"cached"`.
+  `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
+  arrondi à la seconde supérieure. Avec
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` indique
+  la plus ancienne lecture réutilisée en millisecondes depuis l’époque Unix
+  et `provenance.partial` vaut `true`. Une recherche qui lit toutes les
+  notes sélectionnées pendant la requête garde
+  `headlessRead.freshness: "local-disk"`. Passer `freshRead: true` pour
+  relire les notes sélectionnées sur le disque local en mode exact ou classé.
+- Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
+  visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
+  contient jusqu’à 500 résultats et les extraits détaillés sont limités à
+  262 144 caractères. La recherche expire au bout de 30 secondes et
+  l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
+  contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
+  seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
+  jusqu’à 128 Mio de Markdown (taille sur disque) et 16 Mio estimés d’index
+  réutilisables pour la recherche classée. Les recherches en cours et les
+  regex utilisent aussi de la mémoire de travail. Les demandes excédentaires
+  reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
+  déconnexion HTTP arrête la recherche et conserve les lectures terminées
+  pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
+  il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
+  son cache.
 
 ## Validation
 
@@ -120,6 +360,73 @@ HEADLESS_SERVER_VAULT=/chemin/vers/vault-dedie-ou-copie npm run snapshot:vault
 ```
 
 Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local rapide pour les tests serveur.
+
+### Primitives d'écriture filesystem
+
+Le planificateur Markdown utilise cette bibliothèque pour l'admission Sync. Pour chaque coffre
+physique, le verrou et le journal utilisent un dossier d'état local commun aux
+profils et extérieur au coffre. Le dossier par défaut est
+`optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou
+`~/.local/state`. Tous les processus qui gouvernent un même coffre doivent
+utiliser le même dossier d'autorité physique, même si leurs profils ont des
+dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
+Un consommateur qui fournit un dossier explicite doit le partager entre profils.
+
+Un processus dédié détient le verrou. Après 60 secondes par défaut, le
+superviseur demande une annulation coopérative. Le worker s'arrête entre deux
+étapes. Les nouvelles écritures reçoivent `headless_vault_lock_overdue` tant que
+le détenteur en retard conserve le verrou. Un changement vérifié reste annoncé
+comme validé si l'échéance survient pendant sa validation. Le journal permet
+de retrouver l'état en cas de réponse perdue.
+
+Par défaut, aucun processus n'est arrêté de force à l'échéance. Un consommateur
+peut définir `forceAfterMs` après l'échéance coopérative, jusqu'à 30 minutes
+après la prise du verrou. L'arrêt forcé exige un reçu préalable durable. Le
+verrou reste détenu jusqu'à l'arrêt effectif du processus. Les commandes du
+worker couvrent le remplacement d'une note Markdown et sa reprise. Elles
+n'exécutent aucun handler, plugin ni sous-processus. Après vérification de
+l'empreinte observée, la reprise peut terminer ou abandonner une opération en
+cours. Une édition externe est préservée et l'opération se termine en conflit.
+Si elle est détectée avant le renommage, le worker retire le fichier temporaire
+et enregistre `aborted_external_change`. Le bref intervalle entre vérification
+et renommage reste sujet aux écritures externes. Sous Windows, la sortie du
+serveur peut arrêter le worker de force. À l'activation, l'adaptateur appelle
+`recoverOnStartup()` sous verrou. Un nouveau remplacement traite aussi une
+réservation héritée. La reprise conserve le fichier publié et vérifié,
+abandonne si l'original est intact ou clôt en conflit après une édition externe.
+
+Si l'image privée a disparu ou échoue à la vérification, la reprise libère
+le coffre avec l'état `conflict` et le motif `recovery_image_unavailable`.
+Elle ne touche à aucun fichier du coffre. Un temporaire peut rester, faute
+de chemin vérifié. Inspecter les fichiers `.optimike-*.tmp` puis reprendre
+les écritures. En cas de lien physique, de dossier ou de jonction bloquante,
+`headless_recovery_path_blocked` indique le chemin relatif et la correction à
+appliquer avant de relancer la reprise.
+
+Si `images.sqlite` est corrompu et qu'aucune réservation n'est en attente, la
+prochaine écriture vérifie que SQLite signale une corruption dans la sauvegarde
+elle-même. Sous verrou, elle supprime le fichier privé et ses fichiers annexes
+ordinaires, date la dernière suppression dans le journal de métadonnées et
+relance la préparation une fois. Une sauvegarde verrouillée ou temporairement
+inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreur
+indique le fichier concerné et la correction à apporter.
+
+Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
+après 30 jours et conserve les réservations en attente. Il exclut les chemins
+et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
+et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
+fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
+les images sont enregistrées avant la préparation du fichier temporaire ou
+le remplacement. La validation ou l'abandon vérifié efface les images.
+Le dossier sauvegarde doit rester privé et hors synchronisation. Les chemins
+connus de OneDrive, Dropbox, Google Drive et iCloud sont refusés. Les racines
+personnalisées d'autres clients de synchronisation doivent être vérifiées par
+l'opérateur.
+
+L'exclusion s'applique à un seul utilisateur et espace d'état OS. Elle ne
+couvre pas deux écritures depuis Windows et WSL. WSL refuse les montages
+Windows habituels sous `/mnt/<lecteur>`. Avec un autre montage, un conteneur
+ou plusieurs comptes OS, désigner un seul processus d'écriture.
 
 ## Fonctions filesystem
 

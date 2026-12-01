@@ -6,6 +6,67 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
+## Optional filesystem links
+
+Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
+shared filesystem cache enabled to expose `obsidian_note_links`. The cache
+stores the link index in its local SQLite database. A worker builds it after
+the first filesystem cache refresh. The rest of the server can answer while
+it builds. Later refreshes parse only new or changed notes and remove deleted
+sources. Restarting with the same cache reuses the saved index. The setting is
+off by default and has no effect on the Desktop tool or write admission.
+
+The tool returns `link_index_building` while it builds the index for the
+current schema. If the build fails, `link_index_refresh_failed` asks the
+operator to refresh the filesystem cache. `link_snapshot_corrupt` calls for a
+fresh cache database.
+Servers of different versions can share one cache. A server never drops an
+index written under a newer schema version: it leaves that index untouched,
+logs a warning and answers `link_index_version_newer` (not retryable) until it
+is updated or restarted on the current version. The newer server rebuilds once
+when it finds an older index. After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
+Freshness is relative to the cache, whose own refresh state is reported
+separately. Disk freshness and anchor validation remain unknown.
+`incompleteSources` lists up to 100 paths and their reasons. The total is in
+`incompleteSourcesTotal`. If a note exhausts the parser's memory, the index
+records it as `parse_failed` and continues indexing the other notes. Editing
+the note allows the next refresh to try it again. Treat sources marked
+incomplete as unsuitable for link repair.
+
+`backlinksComplete` is proven for the queried note, never estimated. It is
+`true` when no incomplete source can hold a link to the note: the ASCII letters
+and digits of its file name, and of its aliases, are absent from each incomplete
+source, also after reversing percent encoding, character references and YAML
+escapes. A longer name that contains them stays unproven. It is `false` when
+the proof is impossible: the index is degraded, a name has no ASCII letter or
+digit, an incomplete source exceeds 4 MiB or its cached text is not the whole
+file, or more than 128 sources are incomplete.
+
+The index reports `degraded` while a scan is incomplete or the configured vault
+mount cannot be verified. Cached links remain visible as historical evidence.
+The cache waits for a verified scan before pruning absent notes. If the vault
+has intentionally moved to a different directory identity, use a fresh cache
+database for that vault.
+
+An ordinary Markdown note in the source directory outranks other basenames.
+Attachments resolve by filename across the vault, preferring the source
+directory and then the root and shortest matching path. The attachment
+inventory refreshes with the full cache scan. It ignores symbolic links,
+dot directories and configured cache exclusions. A dotted name alone does
+not identify an attachment. Ambiguous links, incomplete attachment lookups and
+broken links have separate statuses.
+
+The query inventory supports 50,000 notes and 8 MiB of paths. Beyond those
+limits, narrow the cache scope after `link_snapshot_capacity`. There is no
+vault-wide reference count limit. Each note is bounded to 2 MiB of UTF-8 and
+8,192 references. The attachment inventory scans at most 32,768 entries and
+keeps up to 2 MiB of paths. There are at most 256 attachment lookups per query.
+The query worker has an eight-second deadline and a timeout is non-retryable
+at the same scope. Identical concurrent queries share a result and at most
+eight distinct queries can be active or queued. Each worker limits the V8 old
+generation to 96 MiB. Keep the shared cache private since the index also stores
+vault-relative paths and extracted link text.
+
 ## Contract
 
 - Use a dedicated or copied vault, not the live desktop vault.
@@ -14,6 +75,71 @@ This profile is for a dedicated server or copied Sync vault. It keeps the stable
 - Keep MCP cache outside the synchronized vault.
 - Use vault exclusions for operational noise, but do not rely on them to stop Obsidian Sync downloads.
 - Do not claim Desktop parity. Move/delete, frontmatter or inline tags, batch frontmatter, minimal Bases writes, format validation, and minimal Canvas helpers exist as bounded filesystem/local features, not as Obsidian Desktop behavior.
+
+## Optional direct note reads
+
+Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
+`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
+from the local filesystem. They work before the shared cache is ready. This
+setting leaves search, Tasks and Bases on their existing backends.
+
+Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
+case-sensitive path first, then accept a unique case-insensitive match. Multiple
+matches return a conflict asking for the exact path. The shared cache silently
+uses the first matching entry in its index. Directory lists include empty
+folders and omit symbolic links, hidden entries and exclusions.
+`omittedAmbiguousEntries` counts entries omitted for normalization collisions
+across the directories visited, before response filters and pagination.
+
+Direct reads, listings and runtime status report `headlessRead.source` as
+`filesystem-direct` and `freshness` as `local-disk`. The local disk can be
+behind Sync. The optional Sync receipt described below supplies the last observed
+pull. With no valid evidence, `upstreamSync` is `unknown`.
+
+Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
+and line endings, and refuse notes over 16 MiB or with multiple hard links.
+A hard-linked file may still appear in a directory listing. If a change is
+detected during the read, the reader retries once and returns a conflict if
+the change persists. A writer that pauses on a partial file can leave an
+apparently stable snapshot. Recursive listings also retry each changed directory
+once. A second detected change fails the entire listing with a conflict.
+Directories are observed separately during traversal.
+
+This setting is off by default and is ignored by live, hybrid and writable
+headless modes.
+
+## Optional read provenance
+
+Set `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` in a headless mode to add
+`provenance` to `obsidian_read_note`, `obsidian_list_notes` and
+`obsidian_global_search`, including compact responses, cache availability errors
+and path normalization collisions. Live and hybrid ignore this setting.
+
+- `source: "filesystem"` describes a local disk observation. Exact note reads
+  verify the file identity and version during reading. With this setting, the
+  cache route reads the file on disk without waiting for the inventory scan.
+  The bounded reader rejects multiple hard links, files larger than 16 MiB,
+  Markdown with invalid UTF-8 or NUL bytes, and ambiguous paths. A missing note
+  still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
+  direct reads. Successful reads report `observedAt` and `mtime` in epoch
+  milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
+  Direct directory listings
+  report a local traversal and flag omitted ambiguous entries.
+- `source: "shared-cache"` describes the inventory or content served from the
+  cache. `lastRefreshAt` is the last successful scan known before the read.
+  `lastSuccessfulRefreshStartedAt` is its start or `null` for older stores.
+  `refreshSource` is `filesystem` or `rest` when known. `refreshOrigin`
+  distinguishes `startup-snapshot` from `process-refresh`. `partial: true`
+  means the current read lacks a stable checkpoint, for example if a scan
+  overlapped the request, another connection changed the shared note inventory,
+  or the scan predates a known Sync pull. Writes only to derived caches, such as
+  Tasks, leave the inventory proof intact. A successful local scan restores
+  that proof after an inventory change. `refreshing: true` reports observed
+  refresh activity. Even a complete scan describes a past observation of the
+  local cache.
+- When a Sync receipt is configured, the response ages the receipt sampled
+  **before** the read. `syncRunning: true` marks an observed running pull.
+  A recent pull is upstream evidence independent of the cache checkpoint.
 
 ## Environment
 
@@ -44,6 +170,41 @@ Leaving the variable unset omits the observation. Live and hybrid modes ignore
 it. This setting only adds diagnostic fields to runtime status. Existing write
 policy, tool availability and HTTP readiness keep their current contracts.
 
+### Sync write admission threshold
+
+`OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` is the age bound for the internal Sync
+write admission check, measured from the start of the last successful pull. It
+has no default and is read only with `OBSIDIAN_RUNTIME_MODE=headless-filesystem`
+and a write policy other than `MCP_WRITE_MODE=readonly`. Set a whole number of
+seconds from 1 to 600 (for example 60). Any other value, including an empty
+one, stops the server from starting in that mode. In every other mode the
+variable is ignored, even when invalid. Admission also requires a version 3
+receipt with both bindings, stored as a regular file outside the vault. A
+symbolic link, a Windows junction, a link in a parent directory and a file with
+several hard links are refused. The Markdown planner uses this check before
+sealing each new plan.
+
+### Optional sealed Markdown plans
+
+In `headless-filesystem` with `MCP_WRITE_MODE=guarded`, set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` to a comma-separated selection of
+`note-replace`, `text-patch`, `frontmatter-patch`, and `note-create`. Set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` to case-sensitive vault-relative
+files or directory prefixes, also comma-separated. A directory grant matches
+only its descendants. Combined text and frontmatter plans require both families.
+Using the exact on-disk spelling is required.
+
+The selected families expose plan and status. A plan writes its seal to a private
+journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+Frontmatter Date Manager settings and vault timezone are used to prepare dates
+in the sealed content. The planner leaves every vault file unchanged. A missing,
+expired or running Sync receipt refuses a new plan without a reference. A
+previous receipt can still be consulted by reference. Each new Sync receipt
+invalidates all pending plans, even when the pull leaves the vault unchanged.
+This is intentional. A seal is valid only for the Sync receipt it recorded.
+Offline body proposals can also bind the original vault fingerprint and base
+SHA-256 through the text plan tool's `proposal` argument.
+
 ## Opt-in note timestamp provenance
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
@@ -67,6 +228,64 @@ The option applies to complete note reads with stats. The same cache path
 matching and the same frontmatter and tag representation are used with or without
 the option. Frontmatter key reads, search, Bases and writes retain their
 existing contracts.
+
+## Optional filesystem search
+
+Set `OBSIDIAN_HEADLESS_SEARCH=true` in `headless-readonly` to use
+`obsidian_global_search` on local UTF-8 Markdown. It works without the shared
+cache or the direct note-read setting. With the opt-in unset, the historical
+search remains in place. Live, hybrid and writable headless modes ignore this
+setting.
+
+- Default `mode: "exact"` searches for a literal substring. Set `useRegex: true`
+  for JavaScript regex with line anchors (`^` and `$`) and without the `u` flag.
+  Patterns can span lines with an explicit newline or a class such as `[\s\S]`.
+  Set `caseSensitive: true` to preserve case. Results sort by modification time,
+  then path.
+- `mode: "ranked"` uses BM25F on text, filenames (without extension), YAML
+  aliases and Markdown headings. It folds case and accents and applies light
+  stemming. It refuses regex, case-sensitive matching and queries with only
+  stop words or single letters. Equal scores sort by path. A match count
+  includes indexed metadata terms, so a hit may have fewer snippets than matches.
+- Obsidian query operators, quoted phrases and slash-delimited regex are
+  refused. The literal parser also refuses punctuation in strings such as
+  `10:30`, `https://…`, `[[Link]]`, `(note)` and `a/b`. Pass an escaped
+  pattern directly with `useRegex` to look for these strings.
+- Hidden and excluded paths and symbolic links are outside the search scope.
+  `headlessRead.source` identifies the local filesystem. Where the physical
+  spelling differs from the normalized result path, `diskPath` carries the
+  vault-relative filesystem spelling. Each call checks inventory and file
+  versions against disk. A matching version can reuse text for at most 60
+  seconds from the read. Files whose modification or change time was within two
+  seconds of the read are re-read and compared by content. A writer that
+  preserves an older version's size and both timestamps (possible on Windows)
+  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  A detected change during the search
+  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  Notes are observed individually
+  and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
+  paths and date filters between calls.
+- When a request uses cached text, including for counts and empty results,
+  `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
+  greatest age at reuse, rounded up to seconds. With
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` reports
+  the oldest reused observation in epoch milliseconds and
+  `provenance.partial` is `true`. Searches that read all selected notes in
+  the current request retain `headlessRead.freshness: "local-disk"`. Pass
+  `freshRead: true` to reread the selected notes from local disk in either
+  exact or ranked mode.
+- The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
+  per scope and 16 MiB per note. The page limit is 500 results and detailed
+  snippets are capped at 256 Ki characters. A search has a 30-second deadline
+  and regex evaluation has a separate one-second budget across batches of up
+  to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
+  concurrently. Each worker caches up to 128 MiB of Markdown file bytes plus
+  a 16 MiB estimated budget for reusable ranked indexes. Active scans and
+  regex evaluation also need working memory. Excess requests receive
+  `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
+  the scan and preserves completed reads for an immediate retry. A worker that
+  fails to stop within 1.5 seconds is terminated. Idle workers release their
+  caches after 10 seconds.
 
 ## Validation
 
@@ -117,6 +336,69 @@ HEADLESS_SERVER_VAULT=/path/to/dedicated-or-copied-vault npm run snapshot:vault
 ```
 
 The snapshot is not a full backup strategy, but it gives a fast local rollback point for server tests.
+
+### Filesystem authority
+
+The Markdown planner uses the filesystem authority to sample Sync admission. For
+each physical vault, it uses one local directory for the lock and the journal,
+shared across profiles and outside the vault. The default root is
+`optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or
+`~/.local/state`. All processes allowed to govern the same vault need the same
+physical authority root, including profiles that have separate application
+state. Use a private local, nonsynchronized directory. A consumer supplying an
+explicit root must give the same one to all profiles using that vault.
+
+A dedicated process owns the lock. After 60 seconds by default, the supervisor
+requests cooperative cancellation. The worker stops at a clean boundary.
+Contending writes receive `headless_vault_lock_overdue` while the overdue worker
+still owns the lock. A verified commit is reported as committed even if the
+deadline passed during its completion. A lost response can be reconciled via
+the durable operation state.
+
+By default no process is killed at the deadline. A consumer can explicitly
+configure `forceAfterMs` after the cooperative deadline, up to 30 minutes from
+acquisition. This only applies after a durable before-write record exists. The
+lock stays held until the OS stops the worker. Commands are fixed, single-file
+Markdown replacement and recovery. They cannot run handlers, subprocesses or
+plugins. Recovery can explicitly finish or abandon a non-terminal operation after
+checking the observed digest. A divergent file is preserved and the operation
+closes in conflict. A detected edit before rename removes the stage and
+records `aborted_external_change`. The comparison is best effort across the
+filesystem boundary between verification and rename. On Windows, host exit
+can stop the worker as a forced interruption. When an adapter activates this
+authority it runs `recoverOnStartup()` under the lock. A new replacement also
+reconciles an inherited reservation. Recovery keeps a verified published file,
+abandons an intact original, or closes an external edit in conflict.
+
+If the private image is missing or fails verification, recovery releases the
+vault with phase `conflict` and reason `recovery_image_unavailable`. It leaves
+every vault file untouched. A staging file can remain because its path could
+not be verified. Inspect any `.optimike-*.tmp` entries before resuming writes.
+When a hard link, directory or junction blocks verified recovery,
+`headless_recovery_path_blocked` names the vault-relative path and explains
+what to fix before running recovery again.
+
+If `images.sqlite` is corrupt with no pending reservation, the next write checks
+that SQLite reports corruption in the image database itself. Under the vault
+lock it discards the private file and its ordinary sidecars, records the last
+discard time in the metadata journal, and retries preparation once. A locked or
+temporarily inaccessible database is preserved. If the private state still
+blocks recovery, the error names the affected file and the action to take.
+
+The 8 MiB metadata journal purges terminal records after 30 days and retains
+pending reservations. It excludes paths and bodies. A separate local SQLite
+file holds the pending vault-relative path and before/after images, capped at
+2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
+The reservation and images are committed before staging or replacing the note.
+Settlement clears the images. Pending evidence is retained until verified
+recovery. Keep the directory private and outside synchronization. Known OneDrive,
+Dropbox, Google Drive and iCloud locations are refused. Operators must check
+custom roots used by other sync clients.
+
+Exclusion covers one OS user and state namespace. Windows and WSL cannot
+coordinate writes to the same vault with this primitive. WSL refuses standard
+Windows drive mounts under `/mnt/<drive>`. Other mount layouts, containers, and
+different OS accounts require a single designated writer.
 
 ## Filesystem Features
 

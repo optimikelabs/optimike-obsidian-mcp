@@ -7,6 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService type
+import { headlessSearchEnabled } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
   ErrorHandler,
@@ -17,13 +18,15 @@ import {
 // Import types, schema shape, and the core processing logic from logic.ts
 import type {
   ObsidianGlobalSearchInput,
-  ObsidianGlobalSearchResponse,
 } from "./logic.js"; // Ensure '.js' extension
 import {
+  HeadlessGlobalSearchInputSchemaShape,
   ObsidianGlobalSearchInputSchemaShape,
   processObsidianGlobalSearch,
 } from "./logic.js";
+import { noteReadResult } from "../noteReadResult.js";
 import { mcpSchema } from "../../mcpSchema.js";
+import { activeHttpRequestSignal } from "../../transports/httpRequestState.js";
 
 /**
  * Registers the 'obsidian_global_search' tool with the MCP server instance.
@@ -37,10 +40,15 @@ import { mcpSchema } from "../../mcpSchema.js";
 export async function registerObsidianGlobalSearchTool(
   server: McpServer,
   obsidianService: ObsidianRestApiService | undefined,
-  vaultCacheService: VaultCacheService, // Now required
+  vaultCacheService: VaultCacheService | undefined,
 ): Promise<void> {
   const toolName = "obsidian_global_search";
   const toolDescription = `Performs search across the Obsidian vault using text or regex, using live Markdown content with a shared-cache fallback. Supports filtering by modification date, optionally restricting search to a specific directory path (recursively), pagination (page, pageSize), and limiting matches shown per file (maxMatchesPerFile). Returns a JSON object containing success status, a message, pagination details (currentPage, pageSize, totalPages), total file/match counts (before pagination), and an array of results. Each result includes the file path, filename, creation timestamp (ctime), modification timestamp (mtime), and an array of match context snippets (limited by maxMatchesPerFile). matchCount reports all content occurrences per file independently of the snippet limit; returnedMatchCount reports detailed snippets. hasMore/nextPage provide pagination. Compact mode omits off-page identities. Detailed mode includes at most 20 off-page vault-relative paths in alsoFoundInFiles, with alsoFoundInFilesTotal.`;
+
+  const local = headlessSearchEnabled();
+  const description = local
+    ? "Searches visible local Markdown in headless-readonly. Exact mode supports literal text and JavaScript regex with multiline anchors. Set mode to ranked for BM25F relevance. Obsidian query operators are refused. Supports date and directory filters, pagination, and optional snippets. Reports the filesystem source."
+    : toolDescription;
 
   const registrationContext: RequestContext =
     requestContextService.createRequestContext({
@@ -56,8 +64,8 @@ export async function registerObsidianGlobalSearchTool(
       server.registerTool(
         toolName,
         {
-          description: toolDescription,
-          inputSchema: mcpSchema(ObsidianGlobalSearchInputSchemaShape),
+          description,
+          inputSchema: mcpSchema(local ? HeadlessGlobalSearchInputSchemaShape : ObsidianGlobalSearchInputSchemaShape),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,
         },
         async (
@@ -84,27 +92,16 @@ export async function registerObsidianGlobalSearchTool(
 
           return await ErrorHandler.tryCatch(
             async () => {
-              const response: ObsidianGlobalSearchResponse =
-                await processObsidianGlobalSearch(
-                  params,
-                  handlerContext,
-                  obsidianService,
-                  vaultCacheService,
+              return noteReadResult(async () => {
+                const mcpSignal: AbortSignal | undefined = handlerInvocationContext?.mcpReq?.signal;
+                const httpSignal = local ? activeHttpRequestSignal() : undefined;
+                const signal = mcpSignal && httpSignal ? AbortSignal.any([mcpSignal, httpSignal]) : mcpSignal ?? httpSignal;
+                const response = await processObsidianGlobalSearch(
+                  params, handlerContext, obsidianService, vaultCacheService, signal,
                 );
-              logger.debug(
-                `'${toolName}' processed successfully`,
-                handlerContext,
-              );
-
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: JSON.stringify(response, null, 2),
-                  },
-                ],
-                isError: false,
-              };
+                logger.debug("'obsidian_global_search' processed successfully", handlerContext);
+                return response;
+              }, vaultCacheService, { operation: "processing obsidian_global_search handler", toolName, params });
             },
             {
               operation: `executing tool ${toolName}`,

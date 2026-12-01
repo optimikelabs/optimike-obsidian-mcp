@@ -2,6 +2,7 @@ import path from "node:path"; // Using POSIX path functions for vault path manip
 import { load } from "js-yaml";
 import { z } from "zod/v3";
 import { config } from "../../../config/index.js";
+import type { NoteReadObservation } from "../noteReadResult.js";
 import type { ManagedCreationDate } from "../../../services/filesystemCreationDate.js";
 import { formatTimestamp } from "../../../utils/obsidian/obsidianStatUtils.js";
 import {
@@ -9,6 +10,11 @@ import {
   ObsidianRestApiService,
 } from "../../../services/obsidianRestAPI/index.js";
 import { extractInlineTags } from "../../../services/markdownTags.js";
+import {
+  configuredHeadlessVaultReader, directVaultFreshness, provenanceVaultReader,
+  type DirectVaultFreshness, type HeadlessVaultReader,
+} from "../../../services/headlessVaultReader.js";
+import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import {
   type FrontmatterReadSignal,
   parseContentFrontmatter,
@@ -110,6 +116,9 @@ type FormattedStat = {
  * This object is typically serialized to JSON and sent back to the client.
  */
 export interface ObsidianReadNoteResponse {
+  headlessRead?: DirectVaultFreshness;
+  observedAt?: number;
+  mtime?: number;
   /**
    * The content of the file in the requested format.
    * If format='markdown', this is a string.
@@ -155,6 +164,7 @@ export const processObsidianReadNote = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService?: VaultCacheService,
+  readObservation?: NoteReadObservation,
 ): Promise<ObsidianReadNoteResponse> => {
   const {
     filePath: originalFilePath,
@@ -162,6 +172,7 @@ export const processObsidianReadNote = async (
     includeStat,
   } = params;
   const needsFormattedStat = requestedFormat === "json" || includeStat;
+  const needsVerifiedStat = needsFormattedStat && config.obsidianHeadlessNoteStatProvenance;
   let effectiveFilePath = originalFilePath; // Track the actual path used (might change during fallback)
 
   logger.debug(
@@ -171,6 +182,51 @@ export const processObsidianReadNote = async (
 
   const shouldRetryNotFound = (err: unknown) =>
     err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
+
+  const formatLocalRead = async (
+    matchedPath: string,
+    entry: { content: string; ctime: number; mtime: number; size: number },
+    ctimeSource?: NonNullable<ObsidianReadNoteResponse["statProvenance"]>["ctime"]["source"],
+  ): Promise<ObsidianReadNoteResponse> => {
+    effectiveFilePath = matchedPath;
+    const noteJson = buildLocalNoteJson(matchedPath, entry);
+    const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
+      noteJson.stat,
+      noteJson.content ?? "",
+      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
+    ) : undefined;
+    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
+    if (ctimeSource && formattedStat) {
+      const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
+      const creation = await readManagedFilesystemCreationDate(
+        config.obsidianVaultPath, matchedPath, noteJson.content,
+        parseContentFrontmatter(noteJson.content, true) ?? {},
+      );
+      formattedStat.createdTime = creation.status === "recorded"
+        ? formatTimestamp(creation.epochMs, context) : "N/A";
+      statProvenance = {
+        source: "filesystem",
+        ctime: { source: ctimeSource, reliability: "local-only" },
+        createdTime: creation.status === "recorded"
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
+          : { source: "unavailable", reason: creation.status },
+        modifiedTime: { source: "filesystem", reliability: "observed" },
+      };
+    }
+    if (requestedFormat === "json") {
+      return {
+        content: noteJson,
+        ...(statProvenance && { statProvenance }),
+        stats: formattedStat ?? undefined,
+      };
+    }
+
+    return {
+      content: noteJson.content ?? "",
+      stats: includeStat ? formattedStat ?? undefined : undefined,
+      ...(statProvenance && { statProvenance }),
+    };
+  };
 
   const readFromSharedCache = async (
     requestedPath: string,
@@ -195,18 +251,12 @@ export const processObsidianReadNote = async (
     }
 
     effectiveFilePath = matchedPath;
-    const observation = needsFormattedStat && config.obsidianHeadlessNoteStatProvenance
+    const observation = needsVerifiedStat
       ? await vaultCacheService.observeCachedFilesystemNote(matchedPath, context)
       : undefined;
-    if (needsFormattedStat && config.obsidianHeadlessNoteStatProvenance && !observation) {
+    if (needsVerifiedStat && !observation) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Could not verify note statistics on disk.", context);
     }
-    const noteJson = buildNoteJsonFromCache(matchedPath, observation ?? cacheEntry);
-    const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
-      noteJson.stat,
-      noteJson.content ?? "",
-      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
-    ) : undefined;
 
     const fallbackMode = observation ? "filesystem" : "shared-cache";
     logger.info(`Serving ${matchedPath} from ${observation ? "filesystem" : "shared cache fallback"}.`, {
@@ -214,55 +264,57 @@ export const processObsidianReadNote = async (
       fallbackMode,
     });
 
-    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
-    if (observation && formattedStat) {
-      const { readManagedFilesystemCreationDate } = await import("../../../services/filesystemCreationDate.js");
-      const creation = await readManagedFilesystemCreationDate(
-        config.obsidianVaultPath, matchedPath, noteJson.content,
-        parseContentFrontmatter(noteJson.content, true) ?? {},
-      );
-      formattedStat.createdTime = creation.status === "recorded"
-        ? formatTimestamp(creation.epochMs, context) : "N/A";
-      statProvenance = {
-        source: "filesystem",
-        ctime: { source: observation.ctimeSource, reliability: "local-only" },
-        createdTime: creation.status === "recorded"
-          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
-          : { source: "unavailable", reason: creation.status },
-        modifiedTime: { source: "filesystem", reliability: "observed" },
-      };
-    }
-    if (requestedFormat === "json") {
-      return {
-        content: noteJson,
-        ...(statProvenance && { statProvenance }),
-        stats: formattedStat ?? undefined,
-      };
-    }
+    return formatLocalRead(matchedPath, observation ?? cacheEntry, observation?.ctimeSource);
+  };
 
+  const readFromDisk = async (reader: HeadlessVaultReader, requestedPath: string) => {
+    const file = await reader.readNote(requestedPath);
+    const observation = needsVerifiedStat ? file.ctimeObservation : undefined;
+    const entry = observation ? { ...file, ctime: observation.milliseconds } : file;
+    const response = await formatLocalRead(file.path, entry, observation?.source);
     return {
-      content: noteJson.content ?? "",
-      stats: includeStat ? formattedStat ?? undefined : undefined,
-      ...(statProvenance && { statProvenance }),
+      ...response,
+      ...(file.observedAt !== undefined && { observedAt: file.observedAt, mtime: file.mtime }),
     };
   };
 
+  const sharedCacheUnavailable = (readContext: RequestContext) => {
+    const cacheStats = vaultCacheService?.getStats();
+    return new McpError(
+      BaseErrorCode.SERVICE_UNAVAILABLE,
+      `Obsidian REST API is unavailable and shared cache is ${String(cacheStats?.status ?? "not ready")} or does not contain the requested file.`,
+      { ...readContext, cacheStats },
+    );
+  };
+
   try {
+    const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
+    if (directReader) {
+      const response = await readFromDisk(directReader, originalFilePath);
+      const sync = readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync();
+      return { ...response, headlessRead: directVaultFreshness(sync) };
+    }
     let noteJson: NoteJson;
 
     // --- Step 1: Read File Content (always fetch JSON internally) ---
     const readContext = { ...context, operation: "readFileAsJson" };
+    if (readObservation && !obsidianService && vaultCacheService && config.obsidianVaultPath) {
+      // Verify the disk version without waiting for the inventory scan.
+      try {
+        return await readFromDisk(provenanceVaultReader(config.obsidianVaultPath), originalFilePath);
+      } catch (error) {
+        if (shouldRetryNotFound(error)) throw sharedCacheUnavailable(readContext);
+        throw error;
+      }
+    }
+
     try {
       if (!obsidianService) {
         const cached = await readFromSharedCache(originalFilePath);
         if (cached) {
           return cached;
         }
-        throw new McpError(
-          BaseErrorCode.SERVICE_UNAVAILABLE,
-          `Obsidian REST API is unavailable and shared cache is ${String(vaultCacheService?.getStats().status ?? "not ready")} or does not contain the requested file.`,
-          { ...readContext, cacheStats: vaultCacheService?.getStats() },
-        );
+        throw sharedCacheUnavailable(readContext);
       }
 
       // Attempt 1: Read using the provided path (case-sensitive)
@@ -518,7 +570,7 @@ export const processObsidianReadNote = async (
   }
 };
 
-function buildNoteJsonFromCache(
+function buildLocalNoteJson(
   filePath: string,
   entry: {
     content: string;

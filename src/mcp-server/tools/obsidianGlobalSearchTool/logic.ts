@@ -6,6 +6,9 @@ import {
   SimpleSearchResult,
 } from "../../../services/obsidianRestAPI/index.js";
 import { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
+import type { DirectVaultFreshness } from "../../../services/headlessVaultReader.js";
+import { projectSearchResponse } from "./projection.js";
+import { headlessSearchEnabled, headlessSearchError, searchHeadless } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 // Import formatTimestamp utility
 import { config } from "../../../config/index.js";
@@ -97,9 +100,18 @@ const ObsidianGlobalSearchInputSchema = z
 
 export const ObsidianGlobalSearchInputSchemaShape =
   ObsidianGlobalSearchInputSchema.shape;
-export type ObsidianGlobalSearchInput = z.infer<
-  typeof ObsidianGlobalSearchInputSchema
->;
+export const HeadlessGlobalSearchInputSchemaShape = {
+  ...ObsidianGlobalSearchInputSchemaShape,
+  mode: z.enum(["exact", "ranked"]).optional().describe(
+    "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode cannot combine with useRegex or caseSensitive.",
+  ),
+  freshRead: z.boolean().optional().describe("Read all selected note contents from disk for this search instead of reusing cached text."),
+};
+
+export type ObsidianGlobalSearchInput = z.infer<typeof ObsidianGlobalSearchInputSchema> & {
+  mode?: "exact" | "ranked";
+  freshRead?: boolean;
+};
 
 // ====================================================================================
 // Response Structure Definition (Updated)
@@ -113,6 +125,8 @@ export interface MatchContext {
 
 // Updated GlobalSearchResult to use formatted time strings and include numeric mtime for sorting
 export interface GlobalSearchResult {
+  diskPath?: string;
+  score?: number;
   path: string;
   filename: string;
   matches: MatchContext[];
@@ -124,6 +138,8 @@ export interface GlobalSearchResult {
 }
 
 export interface CompactGlobalSearchResult {
+  diskPath?: string;
+  score?: number;
   path: string;
   filename: string;
   matchCount: number;
@@ -131,8 +147,13 @@ export interface CompactGlobalSearchResult {
   createdTime: string;
 }
 
-// Added alsoFoundInFiles
-export interface ObsidianGlobalSearchResponse {
+export interface HeadlessSearchMetadata {
+  headlessRead: DirectVaultFreshness;
+  scanStartedAt: number;
+  mode?: "ranked";
+}
+
+export interface ObsidianGlobalSearchResponse extends Partial<HeadlessSearchMetadata> {
   success: boolean;
   message: string;
   results: Array<GlobalSearchResult | CompactGlobalSearchResult>;
@@ -213,16 +234,20 @@ export const processObsidianGlobalSearch = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService: VaultCacheService | undefined,
+  signal?: AbortSignal,
 ): Promise<ObsidianGlobalSearchResponse> => {
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
-  logger.info("Processing obsidian_global_search request (API-first).", {
-    ...opContext,
-    params: sanitizeInputForLogging(params),
-  });
+  const local = headlessSearchEnabled();
+  if (!local) {
+    logger.info("Processing obsidian_global_search request (API-first).", {
+      ...opContext,
+      params: sanitizeInputForLogging(params),
+    });
 
-  // Validate before touching either backend: invalid regex must not become an empty success.
-  findMatchesInContent("", params.query, params.useRegex, params.caseSensitive, params.contextLength, opContext);
+    // Validate before touching either backend: invalid regex must not become an empty success.
+    findMatchesInContent("", params.query, params.useRegex, params.caseSensitive, params.contextLength, opContext);
+  }
   let sinceDate: Date | null = null;
   let untilDate: Date | null = null;
   let strategyMessage = "";
@@ -236,6 +261,9 @@ export const processObsidianGlobalSearch = async (
     : ""; // Empty string means search entire vault
 
   // 1. Parse Date Filters
+  if (local && ((params.modified_since?.length ?? 0) > 200 || (params.modified_until?.length ?? 0) > 200)) {
+    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+  }
   const dateParseContext = { ...opContext, subOperation: "parseDates" };
   try {
     if (params.modified_since)
@@ -248,7 +276,13 @@ export const processObsidianGlobalSearch = async (
         params.modified_until,
         dateParseContext,
       );
+    if (local && ((params.modified_since !== undefined && !sinceDate) ||
+        (params.modified_until !== undefined && !untilDate) ||
+        (sinceDate && untilDate && sinceDate > untilDate))) {
+      throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+    }
   } catch (error) {
+    if (local) throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
     const errMsg = `Invalid date format provided`;
     logger.error(errMsg, dateParseContext);
     throw new McpError(
@@ -256,6 +290,10 @@ export const processObsidianGlobalSearch = async (
       errMsg,
       dateParseContext,
     );
+  }
+
+  if (local) {
+    return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
 
   // 2. Attempt API Search with Retries and Timeout
@@ -453,7 +491,11 @@ export const processObsidianGlobalSearch = async (
 
         try {
           const cacheEntry = await vaultCacheService.getEntry(entry.path);
-          if (!cacheEntry) {
+          if (!cacheEntry || (config.obsidianHeadlessReadProvenance &&
+              (cacheEntry.hash !== entry.hash || cacheEntry.mtime !== entry.mtime ||
+                cacheEntry.ctime !== entry.ctime || cacheEntry.size !== entry.size))) {
+            // Search filters and timestamps belong to the inventory row.
+            // A concurrent SQLite writer can supply a different content row.
             continue;
           }
           const matches = findMatchesInContent(
@@ -515,60 +557,10 @@ export const processObsidianGlobalSearch = async (
     }
   }
 
-  // 4. Apply Pagination and Sorting
-  const totalFilesFound = allFilteredResults.length;
-  const pageSize = params.pageSize!;
-  const currentPage = params.page!;
-  const totalPages = Math.ceil(totalFilesFound / pageSize);
-  const startIndex = (currentPage - 1) * pageSize;
-  const endIndex = startIndex + pageSize;
-
-  // Sort results by numeric modified time (descending) *before* pagination
   allFilteredResults.sort((a, b) => {
-    return b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0); // Descending
+    return b.numericMtime - a.numericMtime || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   });
-
-  const paginatedResults = allFilteredResults.slice(startIndex, endIndex);
-  const responseResults =
-    params.responseMode === "compact"
-      ? paginatedResults.map((result) => ({
-          path: result.path,
-          filename: result.filename,
-          matchCount: result.matchCount,
-          modifiedTime: result.modifiedTime,
-          createdTime: result.createdTime,
-        }))
-      : paginatedResults;
-
-  // 5. Determine alsoFoundInFiles
-  let alsoFoundInFiles: string[] | undefined = undefined;
-  if (totalPages > 1 && params.responseMode !== "compact") {
-    const paginatedFilePaths = new Set(paginatedResults.map((r) => r.path));
-    alsoFoundInFiles = allFilteredResults
-      .filter((r) => !paginatedFilePaths.has(r.path)) // Get files not on the current page
-      .slice(0, 20)
-      .map((r) => r.path); // Stable identity even for same-named notes
-  }
-
-  // 6. Construct Final Response
-  const finalMessage = `${strategyMessage}Found ${totalMatchesCount} matches across ${totalFilesFound} files matching all criteria. Returning page ${currentPage} of ${totalPages} (${paginatedResults.length} files on this page, page size ${pageSize}, max matches per file ${params.maxMatchesPerFile}). Results sorted by modification date (newest first).`;
-
-  const response: ObsidianGlobalSearchResponse = {
-    success: true, // Indicate overall tool success, even if fallback was used or results are empty
-    message: finalMessage,
-    results: responseResults,
-    totalFilesFound: totalFilesFound,
-    totalMatchesFound: totalMatchesCount,
-    currentPage: currentPage,
-    pageSize: pageSize,
-    totalPages: totalPages,
-    alsoFoundInFiles,
-    ...(alsoFoundInFiles ? { alsoFoundInFilesTotal: totalFilesFound - paginatedResults.length } : {}),
-    hasMore: currentPage < totalPages,
-    nextPage: currentPage < totalPages ? currentPage + 1 : undefined,
-    responseMode: params.responseMode,
-  };
-
-  logger.info(`Global search processing completed. ${finalMessage}`, opContext);
+  const response = projectSearchResponse(params, allFilteredResults, totalMatchesCount, strategyMessage);
+  logger.info(`Global search processing completed. ${response.message}`, opContext);
   return response;
 };

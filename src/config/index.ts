@@ -6,6 +6,7 @@ import os from "node:os";
 import path, { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { z } from "zod/v3";
+import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 
@@ -125,6 +126,8 @@ const EnvSchema = z
     OAUTH_JWKS_URI: z.string().url().optional(),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
+    OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -146,6 +149,7 @@ const EnvSchema = z
       .string()
       .transform((val) => val.toLowerCase() === "true")
       .default("true"),
+    OBSIDIAN_HEADLESS_SEARCH: z.string().optional(),
     OBSIDIAN_API_SEARCH_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -156,6 +160,9 @@ const EnvSchema = z
       .default("auto"),
     OBSIDIAN_CACHE_CONCURRENCY: z.coerce.number().int().positive().default(8),
     OBSIDIAN_VAULT_EXCLUDE_PATTERNS: z.string().optional(),
+    OBSIDIAN_HEADLESS_LINK_INDEX: z.string().optional(),
+    OBSIDIAN_HEADLESS_DIRECT_READS: z.string().optional(),
+    OBSIDIAN_HEADLESS_READ_PROVENANCE: z.string().optional(),
     OBSIDIAN_SHARED_CACHE_DB_PATH: z.string().optional(),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
@@ -330,6 +337,7 @@ const EnvSchema = z
       .default("optimike semantic search warmup"),
     OBSIDIAN_VAULT: z.string().optional(),
     OBSIDIAN_SYNC_HEARTBEAT_FILE: z.string().optional(),
+    OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     if (env.OBSIDIAN_RUNTIME_MODE === "live" && !env.OBSIDIAN_API_KEY) {
@@ -425,6 +433,22 @@ const EnvSchema = z
         });
       }
     }
+  })
+  .transform((env, ctx) => {
+    const raw = env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS;
+    let maximumAge: number | undefined;
+    if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" && env.MCP_WRITE_MODE !== "readonly" && raw !== undefined) {
+      maximumAge = Number(raw);
+      if (!Number.isInteger(maximumAge) || maximumAge < 1 || maximumAge > STALL_SECONDS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS"],
+          message: "Expected a whole number of seconds between 1 and " + STALL_SECONDS,
+        });
+        return z.NEVER;
+      }
+    }
+    return { ...env, OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: maximumAge };
   });
 
 const parsedEnv = EnvSchema.safeParse(process.env);
@@ -548,6 +572,10 @@ export const config = {
   oauthJwksUri: env.OAUTH_JWKS_URI,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
+  headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
+    .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
+      part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),
   obsidianHeadlessNoteStatProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
     env.OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE,
   obsidianBaseUrl: env.OBSIDIAN_BASE_URL,
@@ -555,8 +583,13 @@ export const config = {
   obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,
   obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
+  obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
+  obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
+  obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
+  obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
+    env.OBSIDIAN_HEADLESS_READ_PROVENANCE === "true",
   obsidianCacheConcurrency: env.OBSIDIAN_CACHE_CONCURRENCY,
   obsidianVaultExcludePatterns: parseVaultExcludePatterns(
     env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
@@ -682,6 +715,7 @@ export const config = {
   semanticSearchPrewarmText: env.SEMANTIC_SEARCH_PREWARM_TEXT,
   obsidianVaultPath: env.OBSIDIAN_VAULT,
   upstreamSyncHeartbeatFile: env.OBSIDIAN_SYNC_HEARTBEAT_FILE,
+  upstreamSyncWriteMaxAgeSeconds: env.OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS,
 };
 
 /**

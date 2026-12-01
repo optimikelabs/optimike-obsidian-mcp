@@ -147,6 +147,7 @@ export async function registerGovernedFrontmatterTools(
     "obsidian_frontmatter_patch_plan",
     {
       description:
+        noteRuntime.planningOnly ? "Seal a top-level Markdown frontmatter patch against the exact path and base. Dates are prepared in the sealed bytes. The vault is unchanged." :
         "Plan a patch of top-level frontmatter keys in one existing Markdown note. Values use Obsidian's native format. Existing noncanonical frontmatter is normalized in the sealed plan and announced in frontmatterFormat.normalization; type issues are warnings. After that normalization only authorized ranges change. It returns an opaque planRef without applying the requested patch. Missing creation dates may first be prepared by the active vault date manager, with normalization reported in datePreparation. A Bridge that cannot prove the added creation date refuses with date_preparation_bridge_upgrade_required before any change (ask the vault owner to update the Atomic Write Bridge); date_preparation_unverified names the failed check in preparationCheck.",
       inputSchema: mcpSchema(PlanSchema.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
@@ -156,23 +157,25 @@ export async function registerGovernedFrontmatterTools(
         runtime.plan(params),
       ),
   );
-  server.registerTool(
-    "obsidian_frontmatter_patch_apply",
-    {
-      description:
-        "Apply only the exact sealed frontmatter plan. The target, operations, compiled Markdown, hashes, and projection proof cannot be replaced after planning. After a lost response call status, not a new mutation.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>) =>
-      runTool("obsidian_frontmatter_patch_apply", params, () =>
-        runtime.apply(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
+  if (!noteRuntime.planningOnly) {
+    server.registerTool(
+      "obsidian_frontmatter_patch_apply",
+      {
+        description:
+          "Apply only the exact sealed frontmatter plan. The target, operations, compiled Markdown, hashes, and projection proof cannot be replaced after planning. After a lost response call status, not a new mutation.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>) =>
+        runTool("obsidian_frontmatter_patch_apply", params, () =>
+          runtime.apply(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          ),
         ),
-      ),
-  );
+    );
+  }
   server.registerTool(
     "obsidian_frontmatter_patch_status",
     {
@@ -186,21 +189,23 @@ export async function registerGovernedFrontmatterTools(
         runtime.status(params.planRef),
       ),
   );
-  server.registerTool(
-    "obsidian_frontmatter_patch_recover",
-    {
-      description:
-        "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
-      inputSchema: mcpSchema(ApplySchema.shape),
-      annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-    },
-    async (params: z.infer<typeof ApplySchema>) =>
-      runTool("obsidian_frontmatter_patch_recover", params, () =>
-        runtime.recover(
-          params.planRef,
-          params.idempotencyKey,
-          params.completionMode,
+  if (!noteRuntime.planningOnly) {
+    server.registerTool(
+      "obsidian_frontmatter_patch_recover",
+      {
+        description:
+          "Recover the exact same sealed frontmatter plan after an uncertain outcome. Recovery inherits P0 fencing and reconciliation; it is not undo and accepts no new patch intent.",
+        inputSchema: mcpSchema(ApplySchema.shape),
+        annotations: GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+      },
+      async (params: z.infer<typeof ApplySchema>) =>
+        runTool("obsidian_frontmatter_patch_recover", params, () =>
+          runtime.recover(
+            params.planRef,
+            params.idempotencyKey,
+            params.completionMode,
+          ),
         ),
-      ),
-  );
+    );
+  }
 }

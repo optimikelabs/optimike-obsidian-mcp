@@ -260,6 +260,7 @@ export class GovernedFrontmatterRuntime {
   async plan(
     input: GovernedFrontmatterPlanInput,
   ): Promise<FrontmatterProjectionReceipt> {
+    this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const publicKey = normalizedPublicKey(input.idempotencyKey);
     const { operations, intentDigest } = canonicalIntent(
       input.path,

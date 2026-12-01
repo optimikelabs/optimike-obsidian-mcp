@@ -87,6 +87,8 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
+export const HEADLESS_VAULT_LOCK_BUSY = "headless_vault_lock_busy";
+
 export function operationDigest(value: unknown): string {
   return createHash("sha256")
     .update(JSON.stringify(canonicalize(value)), "utf8")

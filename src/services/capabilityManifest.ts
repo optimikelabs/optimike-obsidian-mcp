@@ -110,6 +110,7 @@ export type CapabilityNextAction =
   | "configure_local_rest"
   | "start_obsidian_and_retry"
   | "verify_local_rest_credentials"
+  | "check_vault_filesystem"
   | "refresh_vault_cache"
   | "enable_semantic_search"
   | "enable_query_embedding"
@@ -205,6 +206,8 @@ export interface CapabilityManifestProjectionInput {
   visibleToolNames: readonly string[];
   transport: "stdio" | "http";
   cacheReady: boolean;
+  directVaultReadAvailable?: boolean;
+  directVaultSearchAvailable?: boolean;
   semanticEnabled: boolean;
   queryEmbeddingEnabled: boolean;
   semanticIndex: NormalizedProbe<{
@@ -517,6 +520,22 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.directVaultSearchAvailable) {
+    const preferredTools = [
+      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      "obsidian_global_search",
+    ];
+    return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
+  }
+  if (input.directVaultReadAvailable !== undefined) {
+    const available = input.directVaultReadAvailable;
+    return {
+      ...entry(input, "vault-read", available, available,
+        available ? "ready" : "vault_backend_unavailable",
+        available ? "none" : "check_vault_filesystem"),
+      preferredTools: ["obsidian_read_note", "obsidian_list_notes"],
+    };
+  }
   const restReady =
     input.localRest.state === "ready" &&
     input.localRest.value.authenticated === true;
@@ -1459,11 +1478,14 @@ async function queryProviderHealth(
 }
 
 export async function collectCapabilityManifest(options: {
+  headlessMarkdownPlanFamilies?: readonly string[];
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
   obsidianService: ObsidianRestApiService | undefined;
   vaultCacheAvailable: boolean;
+  directVaultReadAvailable?: boolean;
+  directVaultSearchAvailable?: boolean;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
@@ -1483,6 +1505,7 @@ export async function collectCapabilityManifest(options: {
     profile: options.profile,
     registrationMode: options.registrationMode,
     availableStaticRequirements: staticRequirements,
+    planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
@@ -1615,7 +1638,9 @@ export async function collectCapabilityManifest(options: {
       : []),
   ]);
   const visibleToolNames = modeToolNames.filter(
-    (name) => !unavailableGovernedNames.has(name),
+    (name) => !unavailableGovernedNames.has(name) ||
+      (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
+        /_(?:plan|status)$/u.test(name)),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({
@@ -1626,6 +1651,8 @@ export async function collectCapabilityManifest(options: {
     visibleToolNames,
     transport: config.mcpTransportType,
     cacheReady: runtimeBoolean(options.runtimeStatus, "sharedCache", "ready"),
+    directVaultReadAvailable: options.directVaultReadAvailable,
+    directVaultSearchAvailable: options.directVaultSearchAvailable,
     semanticEnabled,
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,

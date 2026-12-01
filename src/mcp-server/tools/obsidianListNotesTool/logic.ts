@@ -7,6 +7,11 @@
 
 import path from "node:path";
 import { z } from "zod/v3";
+import {
+  configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
+} from "../../../services/headlessVaultReader.js";
+import type { NoteReadObservation } from "../noteReadResult.js";
+import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
@@ -121,6 +126,8 @@ interface CompactFileEntry {
  * Defines the structure of the successful response returned by the core logic function.
  */
 export interface ObsidianListNotesResponse {
+  headlessRead?: DirectVaultFreshness;
+  omittedAmbiguousEntries?: number;
   directoryPath: string;
   tree?: string;
   entries?: CompactFileEntry[];
@@ -210,7 +217,8 @@ function flattenTree(
  * @param {number} currentDepth - The current recursion depth.
  * @param {ObsidianListNotesInput} params - The original validated input parameters, including filters and max depth.
  * @param {RequestContext} context - The request context for logging.
- * @param {ObsidianRestApiService} obsidianService - The Obsidian API service instance.
+ * @param listDirectory - Provides names with trailing slashes for directories.
+ * @param skipMissingDirectories - Keeps the existing REST behavior when a directory disappears.
  * @returns {Promise<FileTreeNode[]>} A promise that resolves to an array of file tree nodes.
  */
 async function buildFileTree(
@@ -218,7 +226,8 @@ async function buildFileTree(
   currentDepth: number,
   params: ObsidianListNotesInput,
   context: RequestContext,
-  obsidianService: ObsidianRestApiService,
+  listDirectory: (path: string, context: RequestContext) => Promise<string[]>,
+  skipMissingDirectories = true,
 ): Promise<FileTreeNode[]> {
   const { recursionDepth, fileExtensionFilter, nameRegexFilter } = params;
 
@@ -229,9 +238,9 @@ async function buildFileTree(
 
   let fileNames;
   try {
-    fileNames = await obsidianService.listFiles(dirPath, context);
+    fileNames = await listDirectory(dirPath, context);
   } catch (error) {
-    if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
+    if (skipMissingDirectories && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
         `Directory not found during recursive list: ${dirPath}. Skipping.`,
         context,
@@ -277,7 +286,8 @@ async function buildFileTree(
         currentDepth + 1,
         params,
         context,
-        obsidianService,
+        listDirectory,
+        skipMissingDirectories,
       );
     }
 
@@ -314,6 +324,7 @@ export const processObsidianListNotes = async (
   context: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService?: VaultCacheService,
+  readObservation?: NoteReadObservation,
 ): Promise<ObsidianListNotesResponse> => {
   const { dirPath } = params;
   const dirPathForLog = dirPath === "" || dirPath === "/" ? "/" : dirPath;
@@ -335,8 +346,19 @@ export const processObsidianListNotes = async (
       err instanceof McpError && err.code === BaseErrorCode.NOT_FOUND;
 
     let fileTree: FileTreeNode[];
+    let omittedAmbiguousEntries = 0;
+    const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
-      if (!obsidianService) {
+      if (directReader) {
+        fileTree = await buildFileTree(
+          effectiveDirPath, 0, params, buildTreeContext, async directory => {
+            const result = await directReader.listDirectory(directory);
+            omittedAmbiguousEntries += result.omittedAmbiguousEntries;
+            return result.entries;
+          },
+          false,
+        );
+      } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
           await vaultCacheService?.buildVaultCache();
           await vaultCacheService?.waitUntilReady();
@@ -362,7 +384,7 @@ export const processObsidianListNotes = async (
               0, // Start at depth 0
               params,
               buildTreeContext,
-              obsidianService,
+              (directory, context) => obsidianService.listFiles(directory, context),
             ),
           {
             operationName: "buildFileTreeWithRetry",
@@ -377,6 +399,7 @@ export const processObsidianListNotes = async (
       if (
         error instanceof McpError &&
         error.code === BaseErrorCode.SERVICE_UNAVAILABLE &&
+        !directReader &&
         vaultCacheService?.isReady()
       ) {
         logger.info(
@@ -393,6 +416,11 @@ export const processObsidianListNotes = async (
       }
     }
 
+    const directMetadata = directReader ? {
+      headlessRead: directVaultFreshness(readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync()),
+      omittedAmbiguousEntries,
+    } : undefined;
+
     // --- Step 2: Format the tree and count entries ---
     const formatContext = { ...context, operation: "formatResponse" };
     if (fileTree.length === 0) {
@@ -402,6 +430,7 @@ export const processObsidianListNotes = async (
       );
       return {
         directoryPath: dirPathForLog,
+        ...directMetadata,
         tree: "(empty or all items filtered)",
         totalEntries: 0,
         count: 0,
@@ -420,6 +449,7 @@ export const processObsidianListNotes = async (
       const hasMore = nextOffset < allEntries.length;
       return {
         directoryPath: dirPathForLog,
+        ...directMetadata,
         entries,
         totalEntries: allEntries.length,
         count: entries.length,
@@ -433,6 +463,7 @@ export const processObsidianListNotes = async (
     // --- Step 3: Construct and return the response ---
     const response: ObsidianListNotesResponse = {
       directoryPath: dirPathForLog,
+      ...directMetadata,
       tree: tree.trimEnd(), // Remove trailing newline
       totalEntries: count,
       responseMode: "tree",

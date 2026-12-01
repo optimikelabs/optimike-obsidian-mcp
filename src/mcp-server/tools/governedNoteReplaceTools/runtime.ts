@@ -1,3 +1,7 @@
+import { lstatSync } from "node:fs";
+import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
+import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
+import { configuredHeadlessMarkdownPlans, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
@@ -389,6 +393,8 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
 
   constructor(private readonly delegate: AtomicWriteBackend, private readonly journal: ObsidianNoteReplaceJournal) {}
 
+  get headlessPlanner() { return this.delegate instanceof HeadlessMarkdownPlanner ? this.delegate : undefined; }
+
   withContext<T>(
     context: CallContext,
     operation: () => Promise<T>,
@@ -399,7 +405,7 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
   async status() {
     let status = await measureGovernedPhase("bridgeStatus", () => this.delegate.status());
     const context = this.callContext.getStore();
-    if (context) {
+    if (context && !this.headlessPlanner) {
       if (context.requireNativeFormat) requireNoteBomBridgeVersion(status);
       const scope = await this.delegate.read({ contractVersion: 1, path: context.path });
       if (scope.dateManagement?.managed === false) status = { ...status, protection: undefined, settlement: undefined };
@@ -479,6 +485,11 @@ class GovernedAtomicWriteBackend implements AtomicWriteBackend {
     }
     const strictBase = callerExpectedBeforeSha256 !== undefined;
     if (strictBase) assertCallerBase(callerExpectedBeforeSha256, source.sha256);
+    if (this.headlessPlanner) {
+      if (expectedSource && (source.sha256 !== expectedSource.sha256 || source.bindingFingerprint !== expectedSource.bindingFingerprint))
+        throw new McpError(BaseErrorCode.CONFLICT, "The note changed before headless planning.");
+      return source;
+    }
     const fenceKey = operationDigest({ domain: "obsidian-date-preparation-v1", path, bindingFingerprint: source.bindingFingerprint });
     const unverified = (check?: DatePreparationCheck) => new McpError(BaseErrorCode.CONFLICT,
       "La préparation des dates a pu modifier ou normaliser la note. Une revue administrative est nécessaire avant reprise : obsidian_operation_close avec datePreparationPaths.",
@@ -775,6 +786,7 @@ export type GovernedNoteReplacePlanView = {
   path: string;
   beforeSha256: string;
   afterSha256: string;
+  projectedSha256?: string;
   bindingFingerprint: string;
   status: ObsidianNoteReplacePlan["status"];
   projection?: ObsidianNoteReplacePlan["projection"];
@@ -782,6 +794,11 @@ export type GovernedNoteReplacePlanView = {
 };
 
 export class GovernedNoteReplaceRuntime {
+  get planningOnly() { return Boolean(this.backend.headlessPlanner); }
+
+  authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
+    if (this.planningOnly) headlessMarkdownPolicy(family, path);
+  }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly baseCreate: VaultFileCreateOperationAdapter | undefined;
   readonly canvasCreate: VaultFileCreateOperationAdapter | undefined;
@@ -807,7 +824,7 @@ export class GovernedNoteReplaceRuntime {
     noteDeleteBackend?: NoteDeleteBackend,
     fileCreateBackends: readonly VaultFileCreateBackend[] = [],
   ) {
-    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal) : undefined;
+    this.noteCreate = noteCreateBackend ? new NoteCreateOperationAdapter(noteCreateBackend, journal, undefined, undefined, backend.headlessPlanner) : undefined;
     const fileCreate = (kind: "base" | "canvas") => {
       const found = fileCreateBackends.find((item) => item.kind === kind);
       return found ? new VaultFileCreateOperationAdapter(found, journal) : undefined;
@@ -819,7 +836,7 @@ export class GovernedNoteReplaceRuntime {
     this.closure = new AdministrativeClosureService(journal, backend, this.closureProfiles(noteCreateBackend, fileCreateBackends),
       ["obsidian-canvas-patch:v1:", "obsidian-base-formula-patch:v1:", "obsidian-base-config-patch:v1:", "oasset:"]);
     if (
-      config.assetImportEnabled &&
+      !backend.headlessPlanner && config.assetImportEnabled &&
       config.assetFolder &&
       config.obsidianVaultPath
     ) {
@@ -972,6 +989,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   }
 
   async renderFrontmatterEntries(content: string, operations: FrontmatterPatchOperation[], bindingFingerprint: string) {
+    if (this.planningOnly) return undefined;
     const result: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const entry of nativeFrontmatterPatchKeys(content, operations)) {
       const json = JSON.stringify({ [entry.key]: entry.value });
@@ -1029,6 +1047,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
    */
   async applyPreflightMatches(reference: string): Promise<boolean> {
     const plan = this.required(reference);
+    if (this.backend.headlessPlanner) return this.backend.headlessPlanner.matchesSeal(plan);
     assertCurrentWritePolicy("apply", plan.path, plan.nextContent);
     if (plan.frontmatterFormat) requireNoteBomBridgeVersion(await this.backend.status());
     const read = await this.backend.read({ contractVersion: 1, path: plan.path });
@@ -1074,6 +1093,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
+    this.authorizeHeadlessPlan("note-replace", input.path);
     if (input.idempotencyKey.startsWith(PROJECTED_IDEMPOTENCY_KEY_PREFIX)) {
       throw new McpError(
         BaseErrorCode.VALIDATION_ERROR,
@@ -1164,6 +1184,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference);
+    if (this.planningOnly || plan.headlessMarkdown) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
@@ -1224,6 +1245,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
       path: plan.path,
       beforeSha256: plan.beforeSha256,
       afterSha256: plan.afterSha256,
+      ...(plan.headlessMarkdown ? { projectedSha256: plan.headlessMarkdown.projectedSha256 } : {}),
       bindingFingerprint: plan.bindingFingerprint,
       status: plan.status,
       ...(plan.projection
@@ -1273,21 +1295,40 @@ export function createGovernedNoteReplaceRuntime(
   obsidianService: ObsidianRestApiService | undefined,
   vaultCacheService?: VaultCacheService,
 ): GovernedNoteReplaceRuntime | undefined {
-  if (!obsidianService) return undefined;
+  const families = configuredHeadlessMarkdownPlans();
+  const authority = !obsidianService && families.length
+    ? createFilesystemWriteAuthority(config.obsidianVaultPath!) : undefined;
+  if (!obsidianService && !authority) return undefined;
+  const planner = authority && new HeadlessMarkdownPlanner(authority);
+  // Keep plan-only rows separate from a journal served by Desktop.
+  const planJournal = authority && authority.journal + ".markdown-plans";
+  const journalPath = planJournal ?? config.obsidianNoteReplaceJournalPath;
+  if (authority) {
+    if (filesystemJournalPath(authority.root, journalPath) !== journalPath) {
+      throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "The headless Markdown journal path must be canonical.");
+    }
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      const file = journalPath + suffix;
+      const entry = lstatSync(file, { throwIfNoEntry: false });
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) {
+        throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "The headless Markdown journal requires ordinary, single-link state files.");
+      }
+    }
+  }
 
   const journal = new ObsidianNoteReplaceJournal(
-    config.obsidianNoteReplaceJournalPath,
+    journalPath,
     { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs },
   );
   const backend = new GovernedAtomicWriteBackend(
-    new RestAtomicWriteBackend(obsidianService),
+    planner ?? new RestAtomicWriteBackend(obsidianService!),
     journal,
   );
   const adapter = new ObsidianNoteReplaceOperationAdapter(
     backend,
     journal,
     undefined,
-    { modifiedTimeProtectedKeys: config.mcpProtectedFrontmatterKeys },
+    { modifiedTimeProtectedKeys: config.mcpProtectedFrontmatterKeys, headlessPlanner: planner },
   );
   const runtime = new GovernedNoteReplaceRuntime(
     backend,
@@ -1300,11 +1341,11 @@ export function createGovernedNoteReplaceRuntime(
         Math.floor(config.obsidianNoteReplaceExecutionLeaseMs / 4),
       ),
     ),
-    vaultCacheService,
-    new RestNativeNoteMoveBackend(obsidianService),
-    new RestNoteCreateBackend(obsidianService),
-    new RestNoteDeleteBackend(obsidianService),
-    [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")],
+    planner ? undefined : vaultCacheService,
+    obsidianService ? new RestNativeNoteMoveBackend(obsidianService) : undefined,
+    obsidianService ? new RestNoteCreateBackend(obsidianService) : families.includes("note-create") ? planner : undefined,
+    obsidianService ? new RestNoteDeleteBackend(obsidianService) : undefined,
+    obsidianService ? [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")] : [],
   );
 
   // The application lifecycle closes the runtime explicitly. This synchronous
