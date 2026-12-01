@@ -69,7 +69,7 @@ const singleMutations = [
     "project, replica", permissions],
   ["earlier idle expiry restored", runner, "const workerIdleMs = 5 * 60_000;", "const workerIdleMs = 30_000;", lifetime],
   ["idle worker never reaped", runner, "void this.stopWorker(); }, workerIdleMs", "}, workerIdleMs", lifetime],
-  ["changed sync receipt accepted", runner, "before?.receiptFingerprint !== after?.receiptFingerprint || ", "", "a changed Sync receipt"],
+  ["changed sync receipt accepted", runner, "before?.receiptFingerprint !== after?.receiptFingerprint ||\n            ", "", "a changed Sync receipt"],
   ["read-only sync evidence never fingerprinted", receipt, 'receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),',
     "", "a changed Sync receipt"],
 ];
@@ -78,7 +78,7 @@ cases.push(["journal accepted in vault", "shadow state is refused inside the vau
   [journal, "    check(expected);\n", ""],
   [journal, "    check(actual);\n", ""],
 ]]);
-cases.push(["worker reuses the live cache database", wire, [
+cases.push(["worker reuses the live cache database", "public parity covers properties", [
   [runner, 'OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",', "OBSIDIAN_SHARED_CACHE_DB_PATH: config.obsidianSharedCacheDbPath,"],
   [worker, 'config.obsidianSharedCacheDbPath !== ":memory:" || ', ""],
   [guard, 'location !== ":memory:" || ', ""],
