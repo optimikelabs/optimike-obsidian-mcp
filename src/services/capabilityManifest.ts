@@ -208,6 +208,7 @@ export interface CapabilityManifestProjectionInput {
   cacheReady: boolean;
   directVaultReadAvailable?: boolean;
   filesystemOperonRead?: NormalizedProbe<Record<string, unknown>>;
+  directVaultSearchAvailable?: boolean;
   semanticEnabled: boolean;
   queryEmbeddingEnabled: boolean;
   semanticIndex: NormalizedProbe<{
@@ -520,6 +521,13 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  if (input.directVaultSearchAvailable) {
+    const preferredTools = [
+      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      "obsidian_global_search",
+    ];
+    return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
+  }
   if (input.directVaultReadAvailable !== undefined) {
     const available = input.directVaultReadAvailable;
     return {
@@ -1482,6 +1490,7 @@ async function queryProviderHealth(
 }
 
 export async function collectCapabilityManifest(options: {
+  headlessMarkdownPlanFamilies?: readonly string[];
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1489,6 +1498,7 @@ export async function collectCapabilityManifest(options: {
   vaultCacheAvailable: boolean;
   directVaultReadAvailable?: boolean;
   filesystemOperonRead?: () => Promise<Record<string, unknown>>;
+  directVaultSearchAvailable?: boolean;
   probes?: CapabilityProbeDependencies;
   governedRuntimes: GovernedRuntimeAvailability;
 }): Promise<CapabilityManifest> {
@@ -1509,6 +1519,7 @@ export async function collectCapabilityManifest(options: {
     registrationMode: options.registrationMode,
     operonFilesystemReads: options.filesystemOperonRead !== undefined,
     availableStaticRequirements: staticRequirements,
+    planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
@@ -1642,7 +1653,9 @@ export async function collectCapabilityManifest(options: {
       : []),
   ]);
   const visibleToolNames = modeToolNames.filter(
-    (name) => !unavailableGovernedNames.has(name),
+    (name) => !unavailableGovernedNames.has(name) ||
+      (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
+        /_(?:plan|status)$/u.test(name)),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({
@@ -1655,6 +1668,7 @@ export async function collectCapabilityManifest(options: {
     cacheReady: runtimeBoolean(options.runtimeStatus, "sharedCache", "ready"),
     directVaultReadAvailable: options.directVaultReadAvailable,
     filesystemOperonRead,
+    directVaultSearchAvailable: options.directVaultSearchAvailable,
     semanticEnabled,
     queryEmbeddingEnabled: config.enableQueryEmbedding,
     semanticIndex,

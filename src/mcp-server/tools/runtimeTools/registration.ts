@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
+import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
+import { configuredHeadlessMarkdownPlans } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -41,7 +43,8 @@ import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
-import { configuredHeadlessVaultReader, directVaultFreshness } from "../../../services/headlessVaultReader.js";
+import { headlessSearchEnabled } from "../../../services/headlessVaultSearch.js";
+import { configuredHeadlessVaultReader, directVaultFreshness, HeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 
 const MaintenanceInputSchema = z.object({
@@ -94,10 +97,16 @@ export async function registerRuntimeTools(
     },
     async (params: z.infer<typeof RuntimeStatusInputSchema>) => {
       const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
-      const [runtimeStatus, upstreamSync, directVaultReadAvailable] = await Promise.all([
+      const searchEnabled = headlessSearchEnabled();
+      const searchReader = searchEnabled && config.obsidianVaultPath
+        ? directReader ?? new HeadlessVaultReader(config.obsidianVaultPath)
+        : undefined;
+      const directAvailability = directReader?.isAvailable();
+      const [runtimeStatus, upstreamSync, directVaultReadAvailable, searchAvailable] = await Promise.all([
         collectRuntimeStatus(vaultCacheService),
         readConfiguredHeadlessSync(),
-        directReader?.isAvailable(),
+        directAvailability,
+        searchReader === directReader ? directAvailability : searchReader?.isAvailable(),
       ]);
       const headlessRead = directReader
         ? { ...directVaultFreshness(upstreamSync), available: directVaultReadAvailable }
@@ -105,14 +114,16 @@ export async function registerRuntimeTools(
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
+        headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
         directVaultReadAvailable,
         filesystemOperonRead: filesystemOperon ? () => filesystemOperon.configurationReadiness() : undefined,
+        directVaultSearchAvailable: searchEnabled && Boolean(searchAvailable),
         probes: capabilityProbes,
         governedRuntimes: {
-          note: Boolean(governedNoteReplaceRuntime),
+          note: Boolean(governedNoteReplaceRuntime && !governedNoteReplaceRuntime.planningOnly),
           base: Boolean(governedBaseFormulaRuntime),
           canvas: Boolean(governedCanvasRuntime),
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
@@ -129,6 +140,12 @@ export async function registerRuntimeTools(
                     params.expectedDestructiveVaultAttestation,
                 }),
                 ...(headlessRead && { headlessRead }),
+                ...(searchEnabled && {
+                  headlessSearch: { source: "filesystem-direct", available: Boolean(searchAvailable) },
+                }),
+                ...(governedNoteReplaceRuntime?.planningOnly && {
+                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(), publicationAvailable: false },
+                }),
                 capabilityManifest,
               },
               null,
@@ -167,7 +184,7 @@ export async function registerRuntimeTools(
   );
 
   const pendingOperationSources: PendingOperationSource[] = [];
-  if (governedNoteReplaceRuntime) {
+  if (governedNoteReplaceRuntime && !governedNoteReplaceRuntime.planningOnly) {
     pendingOperationSources.push(governedNoteReplaceRuntime);
   }
   if (governedBaseFormulaRuntime) {
@@ -177,9 +194,12 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
-  registerOperationCloseTool(server, governedNoteReplaceRuntime);
+  registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
-  await registerGovernedNoteReplaceTools(server, governedNoteReplaceRuntime);
+  const headlessFamilies = configuredHeadlessMarkdownPlans();
+  const familyRuntime = (family: typeof headlessFamilies[number]) =>
+    governedNoteReplaceRuntime?.planningOnly && !headlessFamilies.includes(family) ? undefined : governedNoteReplaceRuntime;
+  await registerGovernedNoteReplaceTools(server, familyRuntime("note-replace"));
   registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
@@ -193,8 +213,8 @@ export async function registerRuntimeTools(
         )
       : undefined,
   );
-  await registerGovernedTextPatchTools(server, governedNoteReplaceRuntime);
-  await registerGovernedFrontmatterTools(server, governedNoteReplaceRuntime);
+  await registerGovernedTextPatchTools(server, familyRuntime("text-patch"));
+  await registerGovernedFrontmatterTools(server, familyRuntime("frontmatter-patch"));
   await registerGovernedBaseFormulaTools(server, governedBaseFormulaRuntime);
   registerGovernedBaseConfigTools(server, governedBaseFormulaRuntime?.configPatch);
   await registerGovernedCanvasTools(server, governedCanvasRuntime);

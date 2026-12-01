@@ -126,6 +126,8 @@ const EnvSchema = z
     OAUTH_JWKS_URI: z.string().url().optional(),
     // --- Obsidian Specific Config ---
     OBSIDIAN_RUNTIME_MODE: RuntimeModeSchema,
+    OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -147,6 +149,7 @@ const EnvSchema = z
       .string()
       .transform((val) => val.toLowerCase() === "true")
       .default("true"),
+    OBSIDIAN_HEADLESS_SEARCH: z.string().optional(),
     OBSIDIAN_API_SEARCH_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -571,6 +574,10 @@ export const config = {
   oauthJwksUri: env.OAUTH_JWKS_URI,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
+  headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
+    .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
+      part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),
   obsidianHeadlessNoteStatProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
     env.OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE,
   obsidianBaseUrl: env.OBSIDIAN_BASE_URL,
@@ -578,6 +585,7 @@ export const config = {
   obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,
   obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
   obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
+  obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
   obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
   obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
   obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",

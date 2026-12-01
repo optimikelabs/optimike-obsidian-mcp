@@ -210,8 +210,29 @@ one, stops the server from starting in that mode. In every other mode the
 variable is ignored, even when invalid. Admission also requires a version 3
 receipt with both bindings, stored as a regular file outside the vault. A
 symbolic link, a Windows junction, a link in a parent directory and a file with
-several hard links are refused. This check prepares later governed writes and
-changes no tool, route or permission.
+several hard links are refused. The Markdown planner uses this check before
+sealing each new plan.
+
+### Optional sealed Markdown plans
+
+In `headless-filesystem` with `MCP_WRITE_MODE=guarded`, set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` to a comma-separated selection of
+`note-replace`, `text-patch`, `frontmatter-patch`, and `note-create`. Set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` to case-sensitive vault-relative
+files or directory prefixes, also comma-separated. A directory grant matches
+only its descendants. Combined text and frontmatter plans require both families.
+Using the exact on-disk spelling is required.
+
+The selected families expose plan and status. A plan writes its seal to a private
+journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+Frontmatter Date Manager settings and vault timezone are used to prepare dates
+in the sealed content. The planner leaves every vault file unchanged. A missing,
+expired or running Sync receipt refuses a new plan without a reference. A
+previous receipt can still be consulted by reference. Each new Sync receipt
+invalidates all pending plans, even when the pull leaves the vault unchanged.
+This is intentional. A seal is valid only for the Sync receipt it recorded.
+Offline body proposals can also bind the original vault fingerprint and base
+SHA-256 through the text plan tool's `proposal` argument.
 
 ## Opt-in note timestamp provenance
 
@@ -236,6 +257,64 @@ The option applies to complete note reads with stats. The same cache path
 matching and the same frontmatter and tag representation are used with or without
 the option. Frontmatter key reads, search, Bases and writes retain their
 existing contracts.
+
+## Optional filesystem search
+
+Set `OBSIDIAN_HEADLESS_SEARCH=true` in `headless-readonly` to use
+`obsidian_global_search` on local UTF-8 Markdown. It works without the shared
+cache or the direct note-read setting. With the opt-in unset, the historical
+search remains in place. Live, hybrid and writable headless modes ignore this
+setting.
+
+- Default `mode: "exact"` searches for a literal substring. Set `useRegex: true`
+  for JavaScript regex with line anchors (`^` and `$`) and without the `u` flag.
+  Patterns can span lines with an explicit newline or a class such as `[\s\S]`.
+  Set `caseSensitive: true` to preserve case. Results sort by modification time,
+  then path.
+- `mode: "ranked"` uses BM25F on text, filenames (without extension), YAML
+  aliases and Markdown headings. It folds case and accents and applies light
+  stemming. It refuses regex, case-sensitive matching and queries with only
+  stop words or single letters. Equal scores sort by path. A match count
+  includes indexed metadata terms, so a hit may have fewer snippets than matches.
+- Obsidian query operators, quoted phrases and slash-delimited regex are
+  refused. The literal parser also refuses punctuation in strings such as
+  `10:30`, `https://…`, `[[Link]]`, `(note)` and `a/b`. Pass an escaped
+  pattern directly with `useRegex` to look for these strings.
+- Hidden and excluded paths and symbolic links are outside the search scope.
+  `headlessRead.source` identifies the local filesystem. Where the physical
+  spelling differs from the normalized result path, `diskPath` carries the
+  vault-relative filesystem spelling. Each call checks inventory and file
+  versions against disk. A matching version can reuse text for at most 60
+  seconds from the read. Files whose modification or change time was within two
+  seconds of the read are re-read and compared by content. A writer that
+  preserves an older version's size and both timestamps (possible on Windows)
+  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  A detected change during the search
+  returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
+  Notes are observed individually
+  and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
+  paths and date filters between calls.
+- When a request uses cached text, including for counts and empty results,
+  `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
+  greatest age at reuse, rounded up to seconds. With
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` reports
+  the oldest reused observation in epoch milliseconds and
+  `provenance.partial` is `true`. Searches that read all selected notes in
+  the current request retain `headlessRead.freshness: "local-disk"`. Pass
+  `freshRead: true` to reread the selected notes from local disk in either
+  exact or ranked mode.
+- The size preflight allows up to 12,000 visible entries, 128 MiB of Markdown
+  per scope and 16 MiB per note. The page limit is 500 results and detailed
+  snippets are capped at 256 Ki characters. A search has a 30-second deadline
+  and regex evaluation has a separate one-second budget across batches of up
+  to 4 Mi UTF-16 code units, or one whole note if larger. Two searches can run
+  concurrently. Each worker caches up to 128 MiB of Markdown file bytes plus
+  a 16 MiB estimated budget for reusable ranked indexes. Active scans and
+  regex evaluation also need working memory. Excess requests receive
+  `headless_search_busy`. A deadline, MCP cancellation or HTTP disconnect stops
+  the scan and preserves completed reads for an immediate retry. A worker that
+  fails to stop within 1.5 seconds is terminated. Idle workers release their
+  caches after 10 seconds.
 
 ## Validation
 
@@ -287,9 +366,9 @@ HEADLESS_SERVER_VAULT=/path/to/dedicated-or-copied-vault npm run snapshot:vault
 
 The snapshot is not a full backup strategy, but it gives a fast local rollback point for server tests.
 
-### Dormant filesystem authority
+### Filesystem authority
 
-The filesystem write authority is a library awaiting a governed consumer. For
+The Markdown planner uses the filesystem authority to sample Sync admission. For
 each physical vault, it uses one local directory for the lock and the journal,
 shared across profiles and outside the vault. The default root is
 `optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or

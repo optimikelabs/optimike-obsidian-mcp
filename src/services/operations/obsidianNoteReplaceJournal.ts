@@ -66,6 +66,7 @@ export type ObsidianNoteReplacePlan = {
   operationId: string;
   idempotencyKey: string;
   requestDigest: string;
+  headlessMarkdown?: import("./headlessMarkdownPlanner.js").HeadlessMarkdownSeal;
   datePreparation?: import("./contract.js").OperationReceipt["datePreparation"];
   frontmatterFormat?: import("./contract.js").OperationReceipt["frontmatterFormat"];
   idempotencyIdentity?: string;

@@ -1,0 +1,715 @@
+import "./test-support/isolated-state.mjs";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFileSync, watch } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { after, before, test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+let scratch, vault, rest, restUrl;
+const fixtures = new Map([
+  ["Regex/Team\u00a0Note.md", "prefix\r\nMarker\r\nfirst\r\nsecond\r\nmarker\r\nsuffix"],
+  ["Rank/A.md", "---\naliases: [Éclair]\n---\nNeutral text."],
+  ["Rank/Body.md", "Éclair neutral context."],
+  ["Rank/Unicode.md", "# E\u0301cole\nπορτοκάλι　漢字"],
+  ["Rank/Heading.md", "# Éclair\nNeutral text."],
+  ["Page/A.md", "tiephrase"],
+  ["Page/Z.md", "tiephrase"],
+  ["Path/Note.md", "scopeword"],
+  ["Path/Deep/Nested.md", "nestedword"],
+  ["PathSibling/Note.md", "scopeword"],
+  ["Budget/Backtrack.md", "preface\n" + "a".repeat(128) + "!\nafter"],
+  ["Search.md", "sourceword own vault marker"],
+  [".hidden/Hidden.md", "sourceword hidden marker"],
+  ["Excluded/Hidden.md", "sourceword excluded marker"],
+]);
+
+before(async () => {
+  scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-search-")));
+  vault = path.join(scratch, "vault");
+  for (const [file, text] of fixtures) {
+    await mkdir(path.dirname(path.join(vault, file)), { recursive: true });
+    await writeFile(path.join(vault, file), text, "utf8");
+    const day = file === "Rank/Body.md" ? "2025-02-01" : "2025-01-01";
+    await utimes(path.join(vault, file), new Date(day), new Date(day));
+  }
+  await writeFile(path.join(scratch, "Outside.md"), "sourceword outside marker", "utf8");
+  await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
+  rest = createServer((request, response) => {
+    const reply = (data) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(data));
+    };
+    if (request.url === "/") {
+      return reply({ service: "Obsidian Local REST API", authenticated: true, versions: { obsidian: "fixture", self: "3.5.1" } });
+    }
+    if (request.url?.startsWith("/search/simple/")) {
+      return reply([{ filename: "Desktop.md", matches: [{ context: "sourceword" }] }]);
+    }
+    if (request.url === "/vault/Desktop.md") {
+      return reply({ content: "sourceword from simulated Desktop", frontmatter: {}, path: "Desktop.md",
+        stat: { ctime: 1735689600000, mtime: 1735689600000, size: 33 }, tags: [] });
+    }
+    if (request.url === "/search-worker-exited") {
+      rest.emit("search-worker-exited");
+      return reply({});
+    }
+    response.writeHead(404).end();
+  });
+  rest.listen(0, "127.0.0.1");
+  await once(rest, "listening");
+  restUrl = `http://127.0.0.1:${rest.address().port}`;
+});
+
+after(async () => {
+  if (rest) await new Promise(resolve => rest.close(resolve));
+  if (scratch) await rm(scratch, { recursive: true, force: true });
+});
+
+async function withClient(run, { mode = "headless-readonly", enabled = true, preload, env = {}, vaultPath = vault } = {}) {
+  const client = new Client({ name: "headless-search-fixture", version: "1" });
+  const usingRest = mode === "live" || mode === "hybrid";
+  const { OBSIDIAN_HEADLESS_SEARCH: _search, OBSIDIAN_HEADLESS_DIRECT_READS: _reader, ...environment } = process.env;
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [...(preload ? ["--import", pathToFileURL(preload).href] : []), "dist/index.js"],
+      env: {
+        ...environment,
+        ...env,
+        OBSIDIAN_RUNTIME_MODE: mode,
+        OBSIDIAN_VAULT: vaultPath,
+        OBSIDIAN_API_KEY: usingRest ? "fixture" : "",
+        OBSIDIAN_BASE_URL: usingRest ? restUrl : "http://127.0.0.1:1",
+        OBSIDIAN_ENABLE_CACHE: usingRest ? "true" : "false",
+        OBSIDIAN_CACHE_SOURCE: "filesystem",
+        OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(scratch, "cache.sqlite"),
+        OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Excluded/",
+        OBSIDIAN_SYNC_HEARTBEAT_FILE: path.join(scratch, "missing-receipt.json"),
+        SEMANTIC_SEARCH_PREWARM: "false",
+        MCP_TRANSPORT_TYPE: "stdio",
+        MCP_PROTOCOL_MODE: "legacy",
+        MCP_WRITE_MODE: "readonly",
+        MCP_TOOL_PROFILE: "full",
+        MCP_LOG_LEVEL: "error",
+        ...(enabled && { OBSIDIAN_HEADLESS_SEARCH: "true" }),
+      },
+    }));
+    return await run(client);
+  } finally {
+    await client.close();
+  }
+}
+
+async function search(client, args, signal) {
+  const result = await client.callTool({ name: "obsidian_global_search", arguments: args }, undefined, { timeout: 20_000, signal });
+  return { failed: Boolean(result.isError), payload: JSON.parse(result.content[0].text) };
+}
+
+async function good(client, args) {
+  const { failed, payload } = await search(client, args);
+  assert.equal(failed, false, JSON.stringify(payload));
+  return payload;
+}
+
+async function refused(client, args, code, reasonCode) {
+  const { failed, payload } = await search(client, args);
+  assert.equal(failed, true, "Expected a refusal, found " + payload.totalFilesFound + " files");
+  assert.equal(payload.error.code, code, JSON.stringify(payload.error));
+  assert.equal(payload.error.details.reasonCode, reasonCode);
+  assert.match(payload.error.message, /local filesystem search/i);
+  assert.equal(payload.results, undefined);
+}
+
+test("opt-in is inert by default in five modes and ignored outside headless-readonly", async () => {
+  const modes = ["live", "hybrid", "headless-readonly", "headless-guarded", "headless-filesystem"];
+  const observe = (mode, enabled) => withClient(async client => {
+    const searchTool = (await client.listTools()).tools.find(tool => tool.name === "obsidian_global_search");
+    if (mode.startsWith("headless")) {
+      assert.equal(searchTool, undefined, mode);
+      return;
+    }
+    assert.ok(searchTool);
+    assert.equal(searchTool.inputSchema.properties.mode, undefined, mode);
+    const response = await search(client, { query: "sourceword" });
+    assert.equal(response.payload.headlessRead, undefined, mode);
+    assert.equal(response.failed, false, JSON.stringify(response));
+    assert.deepEqual(response.payload.results.map(hit => hit.path), ["Desktop.md"]);
+    return { searchTool, response };
+  }, { mode, enabled });
+  for (const mode of modes) {
+    const baseline = await observe(mode, false);
+    if (mode !== "headless-readonly") assert.deepEqual(await observe(mode, true), baseline);
+  }
+  if (process.env.HEADLESS_SEARCH_BASELINE_ONLY !== "true") {
+    await withClient(async client => {
+      const searchTool = (await client.listTools()).tools.find(tool => tool.name === "obsidian_global_search");
+      assert.deepEqual(searchTool.inputSchema.properties.mode.enum, ["exact", "ranked"]);
+      assert.equal(searchTool.annotations.readOnlyHint, true);
+      const status = await client.callTool({ name: "obsidian_runtime_status", arguments: {} });
+      assert.equal(Boolean(status.isError), false);
+      const diagnostics = JSON.parse(status.content[0].text);
+      assert.deepEqual(diagnostics.headlessSearch, { source: "filesystem-direct", available: true });
+      const readCapability = diagnostics.capabilityManifest.capabilities.find(({ id }) => id === "vault-read");
+      assert.equal(readCapability.available, true);
+      assert.deepEqual(readCapability.preferredTools, ["obsidian_global_search"]);
+    });
+  }
+});
+
+test("regex anchors match each line and explicit patterns can span lines", () => withClient(async client => {
+  const options = { searchInPath: "Regex", useRegex: true, responseMode: "detailed", maxMatchesPerFile: 1 };
+  const perLine = await good(client, { ...options, query: "^Marker$" });
+  assert.equal(perLine.totalMatchesFound, 2);
+  assert.equal(perLine.results[0].returnedMatchCount, 1);
+  assert.equal(perLine.results[0].matches[0].matchText, "Marker");
+  assert.equal(perLine.results[0].diskPath, "Regex/Team\u00a0Note.md");
+  assert.equal(perLine.results[0].path, "Regex/Team Note.md");
+  const crossLine = await good(client, { ...options, query: "^first\\r?\\nsecond$" });
+  assert.equal(crossLine.results[0].matches[0].matchText, "first\r\nsecond");
+  assert.equal((await good(client, { ...options, query: "^" })).totalMatchesFound, 11);
+}));
+
+test("exact search respects case for regex and literal input", () => withClient(async client => {
+  for (const useRegex of [false, true]) {
+    const query = useRegex ? "^Marker$" : "Marker";
+    const args = { query, useRegex, searchInPath: "Regex" };
+    assert.equal((await good(client, args)).totalMatchesFound, 2);
+    assert.equal((await good(client, { ...args, caseSensitive: true })).totalMatchesFound, 1);
+  }
+}));
+
+test("BM25F ranks aliases and headings, folds accents, and applies date filters", () => withClient(async client => {
+  const args = { query: "ECLAIR", mode: "ranked", searchInPath: "Rank" };
+  const ranked = await good(client, args);
+  assert.deepEqual(ranked.results.map(hit => hit.path), ["Rank/A.md", "Rank/Heading.md", "Rank/Body.md"]);
+  assert.ok(ranked.results[0].score > ranked.results[1].score && ranked.results[1].score > ranked.results[2].score);
+  assert.equal(ranked.mode, "ranked");
+  for (const query of ["ECOLE", "πορτοκάλι", "漢字"]) {
+    assert.deepEqual((await good(client, { ...args, query })).results.map(hit => hit.path), ["Rank/Unicode.md"]);
+  }
+  assert.deepEqual((await good(client, { ...args, modified_since: "2025-01-15" })).results.map(hit => hit.path), ["Rank/Body.md"]);
+  assert.deepEqual((await good(client, { ...args, modified_until: "2025-01-15" })).results.map(hit => hit.path),
+    ["Rank/A.md", "Rank/Heading.md"]);
+  await refused(client, { ...args, modified_since: "not a date" }, "VALIDATION_ERROR", "headless_search_invalid_input");
+  await refused(client, { ...args, caseSensitive: true }, "VALIDATION_ERROR", "headless_search_invalid_input");
+}));
+
+test("ties use stable paths across pages for exact and ranked results", () => withClient(async client => {
+  for (const mode of ["exact", "ranked"]) {
+    const args = { query: "tiephrase", mode, searchInPath: "Page", pageSize: 1, responseMode: "detailed" };
+    const first = await good(client, args);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.results[0].path, "Page/A.md");
+    assert.deepEqual(first.alsoFoundInFiles, ["Page/Z.md"]);
+    assert.equal(first.totalMatchesFound, 2);
+    const second = await good(client, { ...args, page: first.nextPage });
+    assert.equal(second.results[0].path, "Page/Z.md");
+    assert.equal(second.hasMore, false);
+    assert.equal(second.totalMatchesFound, first.totalMatchesFound);
+    assert.equal((await good(client, { ...args, page: 3 })).results.length, 0);
+  }
+}));
+
+test("directory scope cannot leak siblings, hidden notes, exclusions or links", () => withClient(async client => {
+  assert.deepEqual((await good(client, { query: "scopeword", searchInPath: "Path" })).results.map(hit => hit.path), ["Path/Note.md"]);
+  const visible = await good(client, { query: "sourceword", responseMode: "detailed" });
+  assert.deepEqual(visible.results.map(hit => hit.path), ["Search.md"]);
+  const nested = await good(client, { query: "nestedword", mode: "ranked" });
+  assert.deepEqual(nested.results.map(hit => hit.path), ["Path/Deep/Nested.md"]);
+  for (const searchInPath of [".hidden", "Excluded"]) {
+    await refused(client, { query: "sourceword", searchInPath }, "NOT_FOUND", "headless_search_scope_unavailable");
+  }
+  await refused(client, { query: "sourceword", searchInPath: ".." }, "VALIDATION_ERROR", "headless_search_invalid_input");
+  for (const [file, content] of fixtures) assert.equal(await readFile(path.join(vault, file), "utf8"), content);
+}));
+
+test("unknown operators and unsupported query syntax are refused", () => withClient(async client => {
+  for (const query of ["invented:sourceword", "tag:#topic", "sourceword OR own", '"sourceword"', "/sourceword/", "[prop:sourceword]"]) {
+    await refused(client, { query }, "VALIDATION_ERROR", "headless_search_unsupported_query");
+  }
+  await refused(client, { query: "[" , useRegex: true }, "VALIDATION_ERROR", "headless_search_invalid_regex");
+  await refused(client, { query: "x".repeat(1025), useRegex: true }, "VALIDATION_ERROR", "headless_search_budget");
+  await refused(client, { query: "sourceword", pageSize: 501 }, "VALIDATION_ERROR", "headless_search_budget");
+  const terms = Array.from({ length: 65 }, (_, i) => "term" + i).join(" ");
+  await refused(client, { query: terms, mode: "ranked" }, "VALIDATION_ERROR", "headless_search_budget");
+  for (const query of ["le la les", "a b c"]) {
+    await refused(client, { query, mode: "ranked" }, "VALIDATION_ERROR", "headless_search_no_indexable_terms");
+  }
+}));
+
+test("filesystem source is reported on both hits and empty results", () => withClient(async client => {
+  for (const query of ["sourceword", "nohitkeyword"]) {
+    const response = await good(client, { query, freshRead: true });
+    assert.equal(response.headlessRead.source, "filesystem-direct");
+    assert.equal(response.headlessRead.freshness, "local-disk");
+    assert.equal(response.headlessRead.upstreamSync, "unknown");
+    assert.ok(Number.isFinite(response.scanStartedAt));
+  }
+}));
+
+test("catastrophic multiline expression times out and releases the server", () => withClient(async client => {
+  await refused(client, { query: "^(a+)+$", useRegex: true, searchInPath: "Budget" }, "TIMEOUT", "headless_search_regex_timeout");
+  assert.equal((await good(client, { query: "^after$", useRegex: true, searchInPath: "Budget" })).totalMatchesFound, 1);
+}));
+
+async function withScope(name, run) {
+  const directory = path.join(vault, name);
+  await mkdir(directory);
+  try {
+    await run(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("scope size is refused before a Markdown file is read", () => withScope("TooLarge", async directory => {
+  // If the aggregate preflight is removed, invalid UTF-8/NUL exposes the read.
+  for (let i = 0; i < 9; i++) {
+    const file = path.join(directory, i + ".md");
+    await writeFile(file, "");
+    await truncate(file, 16 * 1024 * 1024);
+  }
+  await withClient(client => refused(client, { query: "needle", searchInPath: "TooLarge" },
+    "VALIDATION_ERROR", "headless_search_budget"));
+}));
+
+test("too many empty Markdown notes exceed the entry budget", () => withScope("TooMany", async directory => {
+  for (let offset = 0; offset < 12_001; offset += 64) {
+    await Promise.all(Array.from({ length: Math.min(64, 12_001 - offset) }, (_, index) =>
+      writeFile(path.join(directory, (offset + index) + ".md"), "")));
+  }
+  await withClient(client => refused(client, { query: "needle", searchInPath: "TooMany" },
+    "VALIDATION_ERROR", "headless_search_budget"));
+}));
+
+test("detailed responses refuse excessive combined snippet text", () => withScope("Snippets", async directory => {
+  for (let i = 0; i < 16; i++) {
+    await writeFile(path.join(directory, i + ".md"), "needle ".repeat(600));
+  }
+  await withClient(async client => {
+    const args = { query: "needle", searchInPath: "Snippets", maxMatchesPerFile: 20, contextLength: 1000 };
+    assert.equal((await good(client, args)).totalFilesFound, 16);
+    await refused(client, { ...args, responseMode: "detailed" }, "VALIDATION_ERROR", "headless_search_budget");
+  });
+}));
+
+test("ambiguous note names and unreadable notes identify the failure without a path", async () => {
+  await withScope("Ambiguous", async directory => {
+    await writeFile(path.join(directory, "Team Note.md"), "needle");
+    await writeFile(path.join(directory, "Team\u00a0Note.md"), "needle");
+    await withClient(client => refused(client, { query: "needle", searchInPath: "Ambiguous" },
+      "CONFLICT", "headless_search_scope_ambiguous"));
+  });
+  await withScope("Unreadable", async directory => {
+    const file = path.join(directory, "invalid.md");
+    await writeFile(file, Buffer.from([255, 254]));
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "Unreadable" };
+      await refused(client, args, "SERVICE_UNAVAILABLE", "headless_search_scope_unreadable_note");
+      await writeFile(file, "needle");
+      const copy = path.join(directory, "hardlink.md");
+      await link(file, copy);
+      await refused(client, args, "SERVICE_UNAVAILABLE", "headless_search_scope_unreadable_note");
+    });
+  });
+});
+
+async function preloadScript(name, code) {
+  const file = path.join(scratch, name + ".mjs");
+  await writeFile(file, code);
+  return file;
+}
+
+const stableClock = `
+  const now = Date.now;
+  Date.now = () => now() + 10_000;
+`;
+
+test("warm ranked and exact search observe edits, replacements and new names", () => withScope("Changes", async directory => {
+  const file = path.join(directory, "Version.md");
+  const fixedTime = new Date("2025-01-01");
+  const update = async (target, content) => {
+    await writeFile(target, content);
+    await utimes(target, fixedTime, fixedTime);
+  };
+  await update(file, "before");
+  const preload = await preloadScript("stable-clock", `
+    import { isMainThread } from "node:worker_threads";
+    if (!isMainThread) { ${stableClock} }
+  `);
+  await withClient(async client => {
+    const args = { query: "before", searchInPath: "Changes" };
+    assert.equal((await good(client, { ...args, mode: "ranked" })).totalFilesFound, 1);
+    await update(file, "middle");
+    assert.equal((await good(client, { ...args, mode: "ranked" })).totalFilesFound, 0);
+    assert.equal((await good(client, { ...args, query: "middle" })).totalFilesFound, 1);
+    const replacement = path.join(directory, "Replacement.md");
+    await update(replacement, "latest");
+    await rename(replacement, file);
+    assert.equal((await good(client, { ...args, query: "latest", mode: "ranked" })).totalFilesFound, 1);
+    await rename(file, path.join(directory, "Renamed.md"));
+    assert.deepEqual((await good(client, { ...args, query: "latest", mode: "ranked" })).results.map(hit => hit.path),
+      ["Changes/Renamed.md"]);
+    assert.equal((await good(client, { ...args, query: "middle" })).totalFilesFound, 0);
+  }, { preload });
+}));
+
+test("a change after reading aborts the result instead of returning stale text", () =>
+  withScope("DuringSearch", async directory => {
+    const file = path.join(directory, "Changing.md");
+    const preload = path.join(scratch, "change-during-search.mjs");
+    await writeFile(file, "earlier");
+    await writeFile(preload, [
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'import { isMainThread } from "node:worker_threads";',
+      'if (!isMainThread) {',
+      stableClock,
+      '  const original = fs.lstatSync;',
+      '  let observations = 0;',
+      '  fs.lstatSync = (entry, options) => {',
+      '    if (entry === process.env.SEARCH_CHANGE_FIXTURE && ++observations === 2) {',
+      '      fs.writeFileSync(entry, "updated text");',
+      '    }',
+      '    return original(entry, options);',
+      '  };',
+      '  syncBuiltinESMExports();',
+      '}',
+    ].join("\n"));
+    await withClient(async client => {
+      const args = { query: "earlier", searchInPath: "DuringSearch" };
+      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
+      assert.equal((await good(client, { ...args, query: "updated" })).totalFilesFound, 1);
+    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file } });
+  }));
+
+test("a new note during a warm search invalidates the directory inventory", () =>
+  withScope("Growing", async directory => {
+    const file = path.join(directory, "First.md");
+    const newcomer = path.join(directory, "Second.md");
+    await writeFile(file, "growing needle");
+    const preload = await preloadScript("grow-inventory", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, parentPort } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let request = 0;
+        parentPort.on("message", () => { request++; });
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (request === 2 && entry === process.env.SEARCH_CHANGE_FIXTURE &&
+              !fs.existsSync(process.env.SEARCH_SECOND_FIXTURE)) {
+            fs.writeFileSync(process.env.SEARCH_SECOND_FIXTURE, "growing needle");
+            const changed = new Date("2020-01-01");
+            fs.utimesSync(process.env.SEARCH_SCOPE_FIXTURE, changed, changed);
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "Growing", responseMode: "compact" };
+      assert.equal((await good(client, args)).totalFilesFound, 1);
+      const during = await search(client, args);
+      if (during.failed) assert.equal(during.payload.error.details.reasonCode, "headless_search_snapshot_changed");
+      else assert.equal(during.payload.totalFilesFound, 2);
+      assert.equal((await good(client, args)).totalFilesFound, 2);
+    }, { preload, env: { SEARCH_CHANGE_FIXTURE: file, SEARCH_SECOND_FIXTURE: newcomer, SEARCH_SCOPE_FIXTURE: directory } });
+  }));
+
+test("retargeting the vault alias during a read invalidates the old scope", () =>
+  withScope("OldRoot", async directory => withScope("NewRoot", async replacement => {
+    const alias = path.join(scratch, "vault-alias");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await symlink(directory, alias, linkType);
+    const file = path.join(directory, "Before.md");
+    await writeFile(file, "pivot needle");
+    await writeFile(path.join(replacement, "After.md"), "pivot needle");
+    const preload = await preloadScript("retarget-scope", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let calls = 0;
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (entry === process.env.SEARCH_CHANGE_FIXTURE && ++calls === 2) {
+            fs.unlinkSync(process.env.SEARCH_ALIAS_FIXTURE);
+            fs.symlinkSync(process.env.SEARCH_NEW_ROOT, process.env.SEARCH_ALIAS_FIXTURE, ${JSON.stringify(linkType)});
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", responseMode: "detailed" };
+      await refused(client, args, "CONFLICT", "headless_search_snapshot_changed");
+      const next = await good(client, args);
+      assert.deepEqual(next.results.map(hit => hit.path), ["After.md"]);
+    }, { vaultPath: alias, preload, env: {
+      SEARCH_ALIAS_FIXTURE: alias, SEARCH_NEW_ROOT: replacement, SEARCH_CHANGE_FIXTURE: file,
+    } });
+  })));
+
+test("the link count invalidates a snapshot even when its dates do not change", async () => {
+  const { sameVersion } = await import("../dist/services/headlessVaultFilesystem.js");
+  const { lstat } = await import("node:fs/promises");
+  const file = path.join(scratch, "original.md");
+  const alias = path.join(scratch, "extra-link.md");
+  await writeFile(file, "needle");
+  const before = await lstat(file, { bigint: true });
+  await link(file, alias);
+  const linked = await lstat(file, { bigint: true });
+  // Isolate nlink from the independent ctime defense. An ordinary link()
+  // updates both on some systems, making a filesystem-only test ambiguous.
+  assert.equal(sameVersion(before, { ...linked, ctimeNs: before.ctimeNs }), false);
+  await rm(alias);
+  const unlinked = await lstat(file, { bigint: true });
+  assert.equal(sameVersion(before, { ...unlinked, ctimeNs: before.ctimeNs }), true);
+});
+
+test("recent and expired cache entries re-read text when the fingerprint is unchanged", () =>
+  withScope("Frozen", async directory => {
+    const file = path.join(directory, "Note.md");
+    const clock = path.join(scratch, "cache-clock.txt");
+    const preload = await preloadScript("freeze-fingerprint", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        const file = process.env.SEARCH_CHANGE_FIXTURE;
+        const lstat = fs.lstatSync;
+        const before = lstat(file, { bigint: true });
+        function freeze(stat) {
+          stat.mtimeNs = before.mtimeNs;
+          stat.ctimeNs = before.ctimeNs;
+          return stat;
+        }
+        Date.now = () => Number(before.ctimeNs / 1_000_000n) +
+          Number(fs.readFileSync(process.env.SEARCH_CLOCK_FIXTURE, "utf8"));
+        fs.lstatSync = (entry, options) => {
+          const stat = lstat(entry, options);
+          return entry === file && options?.bigint ? freeze(stat) : stat;
+        };
+        const open = fs.promises.open;
+        fs.promises.open = async (entry, ...args) => {
+          const handle = await open(entry, ...args);
+          if (entry === file) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = async options => freeze(await stat(options));
+          }
+          return handle;
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    for (const provenance of [false, true]) {
+      await writeFile(file, "alpha");
+      await writeFile(clock, "0");
+      const readTime = Number((await lstat(file, { bigint: true })).ctimeNs / 1_000_000n);
+      await withClient(async client => {
+        const hits = async (query, expected, options = {}) => {
+          const result = await good(client, {
+            query, searchInPath: "Frozen", mode: "ranked", responseMode: "compact", ...options,
+          });
+          assert.equal(result.totalFilesFound, expected);
+          return result;
+        };
+        const assertReread = result => {
+          assert.equal(result.headlessRead.freshness, "local-disk");
+          assert.equal(result.headlessRead.maxCacheAgeSeconds, undefined);
+          if (provenance) {
+            assert.equal(result.provenance.source, "filesystem");
+            assert.equal(result.provenance.partial, false);
+            assert.equal(result.provenance.observedAt, undefined);
+          }
+        };
+        assertReread(await hits("alpha", 1));
+        await writeFile(file, "omega");
+        assertReread(await hits("omega", 1));
+        await hits("alpha", 0);
+        await writeFile(clock, "10000");
+        assertReread(await hits("omega", 1));
+        await writeFile(clock, "13000");
+        await writeFile(file, "sigma");
+        const cached = await hits("omega", 1);
+        assert.equal(cached.headlessRead.freshness, "cached");
+        assert.equal(cached.headlessRead.maxCacheAgeSeconds, 3);
+        if (provenance) {
+          assert.equal(cached.provenance.source, "filesystem");
+          assert.equal(cached.provenance.partial, true);
+          assert.equal(cached.provenance.observedAt, readTime + 10_000);
+        } else {
+          assert.equal(cached.provenance, undefined);
+        }
+        assert.equal((await hits("sigma", 0)).headlessRead.freshness, "cached");
+        assertReread(await hits("sigma", 1, { mode: "exact", freshRead: true }));
+        await writeFile(file, "delta");
+        await writeFile(clock, "74000");
+        assertReread(await hits("delta", 1));
+      }, { preload, env: {
+        SEARCH_CHANGE_FIXTURE: file, SEARCH_CLOCK_FIXTURE: clock,
+        OBSIDIAN_HEADLESS_READ_PROVENANCE: String(provenance),
+      } });
+    }
+  }));
+
+test("a timed-out build retains completed reads for an immediate retry", () =>
+  withScope("Progress", async directory => {
+    await Promise.all(Array.from({ length: 49 }, (_, i) => writeFile(path.join(directory, i + ".md"), "needle")));
+    const log = path.join(scratch, "progress-reads.log");
+    const preload = await preloadScript("limit-cold-reads", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, parentPort } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        let stop, opens;
+        parentPort.on("message", job => { stop = job.stop; opens = 0; });
+        const original = fs.promises.open;
+        fs.promises.open = async (...args) => {
+          const handle = await original(...args);
+          fs.appendFileSync(process.env.SEARCH_READ_LOG, ".");
+          // Trigger the same deadline signal as the parent after an I/O quota,
+          // without relying on the speed of a particular CI runner.
+          if (++opens === 12) Atomics.store(stop, 0, 2);
+          return handle;
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const args = { query: "needle", searchInPath: "Progress" };
+      await refused(client, args, "TIMEOUT", "headless_search_scan_timeout");
+      const partial = (await readFile(log, "utf8")).length;
+      assert.ok(partial > 0 && partial < 49, "deadline should stop additional I/O");
+      for (let attempts = 0; attempts < 5; attempts++) {
+        const { failed, payload } = await search(client, args);
+        if (!failed) {
+          assert.equal(payload.totalFilesFound, 49);
+          return;
+        }
+        assert.equal(payload.error.details.reasonCode, "headless_search_scan_timeout");
+      }
+      assert.fail("Retries did not finish building the cache");
+    }, { preload, env: { SEARCH_READ_LOG: log } });
+  }));
+
+test("cache text is evicted across scopes when their total exceeds the budget", () =>
+  withScope("EvictA", async first => withScope("EvictB", async second => {
+    // Each search is within its own corpus limit. Their combined size is not.
+    const size = 14 * 1024 * 1024;
+    const text = "needle " + "x".repeat(size - 7);
+    for (const dir of [first, second]) {
+      for (let i = 0; i < 5; i++) await writeFile(path.join(dir, i + ".md"), text);
+    }
+    const log = path.join(scratch, "opened-notes.log");
+    const preload = await preloadScript("count-cache-reads", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread } from "node:worker_threads";
+      if (!isMainThread) {
+        ${stableClock}
+        const original = fs.promises.open;
+        fs.promises.open = (file, ...args) => {
+          if (typeof file === "string" && file.endsWith(".md"))
+            fs.appendFileSync(process.env.SEARCH_READ_LOG, file + "\\n");
+          return original(file, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const check = async searchInPath => assert.equal(
+        (await good(client, { query: "needle", searchInPath })).totalFilesFound, 5);
+      await check("EvictA");
+      await check("EvictA");
+      assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 5);
+      await check("EvictB");
+      await check("EvictA");
+      assert.ok((await readFile(log, "utf8")).trim().split("\n").length > 10, "Evicted text should be re-read");
+    }, { preload, env: { SEARCH_READ_LOG: log } });
+  })));
+
+test("two searches can run at once, excess work is refused and cancellation stops a blocked worker", () =>
+  withScope("Held", async directory => {
+    const file = path.join(directory, "Slow.md");
+    const entered = path.join(scratch, "blocked-workers.log");
+    await writeFile(entered, "");
+    await writeFile(file, "held needle");
+    const preload = await preloadScript("hold-search-worker", `
+      import fs from "node:fs";
+      import { get } from "node:http";
+      import { syncBuiltinESMExports } from "node:module";
+      import { isMainThread, Worker } from "node:worker_threads";
+      if (isMainThread) {
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function(job, ...args) {
+          if (job?.scope === "Held") this.once("exit", () => {
+            get(process.env.SEARCH_EXIT_URL, response => response.resume()).on("error", () => {});
+          });
+          return post.call(this, job, ...args);
+        };
+      } else {
+        const original = fs.lstatSync;
+        fs.lstatSync = (entry, options) => {
+          if (entry === process.env.SEARCH_HOLD_FIXTURE) {
+            fs.appendFileSync(process.env.SEARCH_ENTER_LOG, ".");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);
+          }
+          return original(entry, options);
+        };
+        syncBuiltinESMExports();
+      }
+    `);
+    await withClient(async client => {
+      const fast = { query: "scopeword", searchInPath: "Path" };
+      await Promise.all([good(client, fast), good(client, fast)]);
+      const slow = { query: "needle", searchInPath: "Held" };
+      const firstCancel = new AbortController();
+      const secondCancel = new AbortController();
+      const watchdog = new AbortController();
+      const enteredBoth = new Promise((resolve, reject) => {
+        watch(entered, { signal: watchdog.signal }, () => {
+          if (readFileSync(entered).length >= 2) resolve();
+        }).on("error", reject);
+      });
+      const first = search(client, slow, firstCancel.signal);
+      let secondSettled = false;
+      const second = search(client, slow, secondCancel.signal).finally(() => { secondSettled = true; });
+      const outcomes = Promise.allSettled([first, second]);
+      try {
+        await Promise.race([
+          enteredBoth,
+          delay(7000, undefined, { signal: watchdog.signal }).then(() => assert.fail("Workers did not reach the blocked read")),
+        ]);
+        await refused(client, fast, "RATE_LIMITED", "headless_search_busy");
+        const exited = once(rest, "search-worker-exited", { signal: watchdog.signal });
+        firstCancel.abort();
+        await Promise.race([
+          exited,
+          delay(7000, undefined, { signal: watchdog.signal }).then(() => assert.fail("Blocked worker did not exit")),
+        ]);
+        assert.equal(secondSettled, false, "cancellation must release a slot while the other search is active");
+        assert.equal((await good(client, fast)).totalFilesFound, 1);
+      } finally {
+        watchdog.abort();
+        firstCancel.abort();
+        secondCancel.abort();
+        await outcomes;
+      }
+    }, { preload, env: {
+      SEARCH_HOLD_FIXTURE: file, SEARCH_ENTER_LOG: entered, SEARCH_EXIT_URL: restUrl + "/search-worker-exited",
+    } });
+  }));
