@@ -38,6 +38,8 @@ export const OPERON_REFUSAL_MESSAGES = {
     "Operon data.json is absent from this vault copy.",
   operon_filesystem_filter_unsupported:
     "This filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge.",
+  operon_filesystem_task_link_unsupported:
+    "This read can include tasks with ambiguous Markdown links. Use the Desktop Bridge or narrow the request to unaffected tasks.",
   operon_filesystem_duplicate_id:
     "Multiple filesystem sources declare this Operon ID. Use operon_validate to inspect the duplicate.",
   [OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]:
