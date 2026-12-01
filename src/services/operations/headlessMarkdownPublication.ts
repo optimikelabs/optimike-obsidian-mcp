@@ -473,9 +473,11 @@ export async function resolvePublication(
   const witness = await inspect(stage, image.relativePath);
   const keep = retain(tracked !== undefined, row.id, image.stageName, witness, "displaced_external_change");
   const untouchedSettle = (untouched: boolean) => {
-    if (untouched && tracked === "unsent") {
-      if (hold) return { operationId: row.id, phase: "idle" as const };
-      return settle(journal, row, "abandoned", "not_published", unsentReason);
+    // No dispatch was recorded: whatever the note holds now, this run never changed it.
+    if (tracked === "unsent") {
+      if (untouched && hold) return { operationId: row.id, phase: "idle" as const };
+      return settle(journal, row, untouched ? "abandoned" : "conflict", "not_published",
+        untouched || unsentReason !== "publication_not_started" ? unsentReason : "aborted_external_change");
     }
     return settle(journal, row, untouched ? "abandoned" : "conflict", "unconfirmed",
       untouched ? PUBLICATION_UNCONFIRMED : "aborted_external_change");
@@ -495,7 +497,7 @@ export async function resolvePublication(
       }
       return settle(journal, row, "conflict", "unconfirmed", MATCHING_BYTES_UNATTRIBUTED, keep);
     }
-    if (current.nlink === 1n && current.digest === publication.beforeSha256 && !witness) return untouchedSettle(true);
+    if (!witness) return untouchedSettle(current.nlink === 1n && current.digest === publication.beforeSha256);
     return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change", keep);
   }
   if (witness) {

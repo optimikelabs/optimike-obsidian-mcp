@@ -551,9 +551,9 @@ try {
     // again under the lock. Windows uses the revert of a creation (a removal).
     const kind = replaceable ? "replace" : "revert";
     for (const [name, change, reason, point] of [
-      ["receipt-renewed", async () => { await delay(5); await freshReceipt(); }, "headless_markdown_seal_sync_receipt"],
+      ["receipt-running", () => freshReceipt({ state: "running" }), "headless_markdown_seal_sync_receipt"],
       ["external-edit", relative => writeFile(path.join(vault, relative), "External edit.\n"), "headless_markdown_seal_basis"],
-      ["receipt-renewed-under-lock", async () => { await delay(5); await freshReceipt(); }, "upstream_sync_write_blocked", "before_resume"],
+      ["receipt-running-under-lock", () => freshReceipt({ state: "running" }), "upstream_sync_write_blocked", "before_resume"],
     ]) {
       const setup = await server();
       let relative, planned, idempotencyKey;
