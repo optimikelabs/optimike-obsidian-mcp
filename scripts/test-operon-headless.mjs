@@ -442,6 +442,7 @@ try {
         } finally {
           await rm(ambiguousMarkdown);
         }
+        await writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8");
         const anglePath = "Angle links.md";
         const angleFile = path.join(vault, anglePath);
         const qualifiedDescription = 'Read [Guide](<Weekly notes.md> "[draft [v2]](draft.md#section)")';
@@ -455,7 +456,8 @@ try {
             [qualifiedDescription, ["outside"], false, false]);
           const scoped = await read("query_tasks", { pathExcludes: [anglePath], forceRefresh: true });
           assert.equal(scoped.partial, false);
-          assert.ok(scoped.tasks.some(task => task.operonId === "child01"));
+          assert.deepEqual(scoped.tasks.map(task => task.operonId).sort(),
+            ["child01", "child02", "child03", "child04", "root001"]);
           const scopedFilter = await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath: notesPath });
           assert.deepEqual(scopedFilter.tasks.map(task => task.operonId), ["child01"]);
           const fileTasks = await read("list_tasks", { sources: ["file"] });
@@ -465,6 +467,7 @@ try {
             ["get_task", { operonId: "link003" }],
             ["query_tasks", { pathIncludes: [anglePath] }],
             ["query_saved_filter", { filterSetId: dueFilter.id }],
+            ["query_saved_filter", { filterSetId: dueFilter.id, scopePath: anglePath }],
             ["get_relationships", { operonId: "child01" }],
             ["status", {}],
             ["validate", {}],
@@ -476,7 +479,6 @@ try {
           await rm(angleFile);
         }
         await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
-        await writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8");
       });
     }
   });
