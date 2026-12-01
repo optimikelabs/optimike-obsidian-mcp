@@ -1,0 +1,597 @@
+{
+  "schemaVersion": 2,
+  "status": "captured",
+  "obsidianVersion": "1.15.1",
+  "corpus": "operon-schedule-v1",
+  "bases": [],
+  "notes": {},
+  "operon": {
+    "version": "4.6.0",
+    "timeZone": "Europe/Paris",
+    "instant": "2026-03-29T03:05:06.000Z",
+    "pipelines": [
+      {
+        "id": "pl_project",
+        "name": "Project",
+        "statuses": [
+          {
+            "id": "st_project_brainstorming",
+            "label": "Brainstorming",
+            "color": "#239eaf",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_planned",
+            "label": "Planned",
+            "color": "#ff7b0f",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": true,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_in_progress",
+            "label": "InProgress",
+            "color": "#f31212",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": true,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_finished",
+            "label": "Finished",
+            "color": "#787878",
+            "isFinished": true,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_paused",
+            "label": "Paused",
+            "color": "#1a7ebc",
+            "isFinished": false,
+            "isCancelled": false,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          },
+          {
+            "id": "st_project_dropped",
+            "label": "Dropped",
+            "color": "#1f1f1f",
+            "isFinished": false,
+            "isCancelled": true,
+            "isScheduledTarget": false,
+            "isTrackingTarget": false,
+            "propertyMapping": null
+          }
+        ],
+        "description": "Use this pipeline for outcome-based work with a clear deliverable. Brainstorming is for shaping rough ideas, Planned is for committed work, InProgress is for active execution, Paused is for blocked or intentionally deferred work, Finished is for completed deliverables, and Dropped is for work that was intentionally abandoned."
+      }
+    ],
+    "priorities": [
+      {
+        "id": "pr_s",
+        "label": "S",
+        "color": "#e41a1b",
+        "description": "Highest-impact or urgent work. Use when delay creates meaningful cost, blocks a release, or affects users now."
+      },
+      {
+        "id": "pr_a",
+        "label": "A",
+        "color": "#ff7124",
+        "description": "Important committed work. Use when humans and agents should plan or execute it soon."
+      },
+      {
+        "id": "pr_b",
+        "label": "B",
+        "color": "#a1b752",
+        "description": "Valuable planned work. Use when it matters, but can follow S and A priorities."
+      },
+      {
+        "id": "pr_c",
+        "label": "C",
+        "color": "#3f84a8",
+        "description": "Normal operational work. Use for useful tasks without urgent timing or high leverage."
+      },
+      {
+        "id": "pr_d",
+        "label": "D",
+        "color": "#0e6175",
+        "description": "Low-priority maintenance or cleanup. Use when helpful, but easy to defer."
+      },
+      {
+        "id": "pr_e",
+        "label": "E",
+        "color": "#024959",
+        "description": "Backlog or someday work. Use when worth keeping, but not actively planned."
+      },
+      {
+        "id": "pr_f",
+        "label": "F",
+        "color": "#504e4e",
+        "description": "Lowest-priority or reference work. Use for parked, optional, or administrative tasks with no current pressure."
+      }
+    ],
+    "defaultPriority": "C",
+    "defaultPipelineName": "Project",
+    "cases": [
+      {
+        "name": "r-minutes-desc",
+        "before": "# r-minutes-desc\n\n- [ ] Fixture {{operonId:: task000}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T09:00}} {{estimate:: 3600}}\n",
+        "outcome": "committed",
+        "after": "# r-minutes-desc\n\n- [ ] Renamed {{operonId:: task000}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T09:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-minutes-estimate",
+        "before": "# r-minutes-estimate\n\n- [ ] Fixture {{operonId:: task001}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T09:00}} {{estimate:: 3600}}\n",
+        "outcome": "committed",
+        "after": "# r-minutes-estimate\n\n- [ ] Fixture {{operonId:: task001}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T09:00}} {{datetimeEnd:: 2026-03-29T10:30:00}} {{estimate:: 5400}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-sched-only-desc",
+        "before": "# r-sched-only-desc\n\n- [ ] Fixture {{operonId:: task002}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}}\n",
+        "outcome": "committed",
+        "after": "# r-sched-only-desc\n\n- [ ] Renamed {{operonId:: task002}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-sched-only-due",
+        "before": "# r-sched-only-due\n\n- [ ] Fixture {{operonId:: task003}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}}\n",
+        "outcome": "committed",
+        "after": "# r-sched-only-due\n\n- [ ] Fixture {{operonId:: task003}} {{status:: Project.Planned}} {{dateDue:: 2026-04-01}} {{dateScheduled:: 2026-03-29}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-file-sched-only-due",
+        "before": "---\noperonId: task004\nstatus: Project.Planned\ndateScheduled: 2026-03-29\n---\n\n# r-file-sched-only-due\n",
+        "outcome": "committed",
+        "after": "---\noperonId: task004\nstatus: Project.Planned\ndateScheduled: 2026-03-29\ndateDue: 2026-04-01\ndatetimeModified: 2026-03-29T05:05:06\n---\n\n# r-file-sched-only-due\n"
+      },
+      {
+        "name": "r-file-sched-only-prio",
+        "before": "---\noperonId: task005\nstatus: Project.Planned\ndateScheduled: 2026-03-29\nestimate: 3600\n---\n\n# r-file-sched-only-prio\n",
+        "outcome": "committed",
+        "after": "---\noperonId: task005\nstatus: Project.Planned\ndateScheduled: 2026-03-29\nestimate: 3600\ndateDue: 2026-04-02\ndatetimeModified: 2026-03-29T05:05:06\n---\n\n# r-file-sched-only-prio\n"
+      },
+      {
+        "name": "r-date-to-time",
+        "before": "# r-date-to-time\n\n- [ ] Fixture {{operonId:: task006}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-28}}\n",
+        "outcome": "committed",
+        "after": "# r-date-to-time\n\n- [ ] Fixture {{operonId:: task006}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-time-to-date",
+        "before": "# r-time-to-date\n\n- [ ] Fixture {{operonId:: task007}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-time-to-date\n\n- [ ] Fixture {{operonId:: task007}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-start-end-desc",
+        "before": "# r-start-end-desc\n\n- [ ] Fixture {{operonId:: task008}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}}\n",
+        "outcome": "committed",
+        "after": "# r-start-end-desc\n\n- [ ] Renamed {{operonId:: task008}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-start-est-desc",
+        "before": "# r-start-est-desc\n\n- [ ] Fixture {{operonId:: task009}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{estimate:: 3600}}\n",
+        "outcome": "committed",
+        "after": "# r-start-est-desc\n\n- [ ] Renamed {{operonId:: task009}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-inconsistent-desc",
+        "before": "# r-inconsistent-desc\n\n- [ ] Fixture {{operonId:: task010}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-inconsistent-desc\n\n- [ ] Renamed {{operonId:: task010}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-end-before-start",
+        "before": "# r-end-before-start\n\n- [ ] Fixture {{operonId:: task011}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-end-before-start\n\n- [ ] Fixture {{operonId:: task011}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T00:30:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-end-equals-start",
+        "before": "# r-end-equals-start\n\n- [ ] Fixture {{operonId:: task012}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-end-equals-start\n\n- [ ] Fixture {{operonId:: task012}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T01:30:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-midnight-end",
+        "before": "# r-midnight-end\n\n- [ ] Fixture {{operonId:: task013}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-midnight-end\n\n- [ ] Fixture {{operonId:: task013}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T22:00:00}} {{datetimeEnd:: 2026-03-30T00:00:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-multi-day",
+        "before": "# r-multi-day\n\n- [ ] Fixture {{operonId:: task014}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-multi-day\n\n- [ ] Fixture {{operonId:: task014}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-28}} {{datetimeStart:: 2026-03-28T20:00:00}} {{datetimeEnd:: 2026-03-30T21:00:00}} {{estimate:: 172800}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-gap-start",
+        "before": "# r-gap-start\n\n- [ ] Fixture {{operonId:: task015}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-gap-start\n\n- [ ] Fixture {{operonId:: task015}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T02:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-gap-end",
+        "before": "# r-gap-end\n\n- [ ] Fixture {{operonId:: task016}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-gap-end\n\n- [ ] Fixture {{operonId:: task016}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T02:30:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-fall-end",
+        "before": "# r-fall-end\n\n- [ ] Fixture {{operonId:: task017}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-fall-end\n\n- [ ] Fixture {{operonId:: task017}} {{status:: Project.Planned}} {{dateScheduled:: 2026-10-25}} {{datetimeStart:: 2026-10-25T01:30:00}} {{datetimeEnd:: 2026-10-25T02:30:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-fall-start-est",
+        "before": "# r-fall-start-est\n\n- [ ] Fixture {{operonId:: task018}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-fall-start-est\n\n- [ ] Fixture {{operonId:: task018}} {{status:: Project.Planned}} {{dateScheduled:: 2026-10-25}} {{datetimeStart:: 2026-10-25T02:15:00}} {{datetimeEnd:: 2026-10-25T02:15:00}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-three-est-last",
+        "before": "# r-three-est-last\n\n- [ ] Fixture {{operonId:: task019}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-three-est-last\n\n- [ ] Fixture {{operonId:: task019}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeEnd:: 2026-03-29T10:15:00}} {{estimate:: 900}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-three-end-last",
+        "before": "# r-three-end-last\n\n- [ ] Fixture {{operonId:: task020}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-three-end-last\n\n- [ ] Fixture {{operonId:: task020}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeEnd:: 2026-03-29T12:00:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-estimate-no-start",
+        "before": "# r-estimate-no-start\n\n- [ ] Fixture {{operonId:: task021}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-estimate-no-start\n\n- [ ] Fixture {{operonId:: task021}} {{status:: Project.Planned}} {{estimate:: 3600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-unicode",
+        "before": "# r-unicode\n\n- [ ] Réunion café 🚀 – ﬁn {{operonId:: task022}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-unicode\n\n- [ ] Réunion déplacée 🚀 – ﬁn {{operonId:: task022}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-unicode-time",
+        "before": "# r-unicode-time\n\n- [ ] Réunion café 🚀 – ﬁn {{operonId:: task023}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\n",
+        "outcome": "committed",
+        "after": "# r-unicode-time\n\n- [ ] Réunion café 🚀 – ﬁn {{operonId:: task023}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T08:00:00}} {{datetimeEnd:: 2026-03-29T10:00:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-crlf-time",
+        "before": "# r-crlf-time\r\n\r\n- [ ] Fixture {{operonId:: task024}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\r\n",
+        "outcome": "committed",
+        "after": "# r-crlf-time\r\n\r\n- [ ] Fixture {{operonId:: task024}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T08:00:00}} {{datetimeEnd:: 2026-03-29T10:00:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-crlf-desc",
+        "before": "# r-crlf-desc\r\n\r\n- [ ] Fixture {{operonId:: task025}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}}\r\n",
+        "outcome": "committed",
+        "after": "# r-crlf-desc\r\n\r\n- [ ] Renamed {{operonId:: task025}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeEnd:: 2026-03-29T04:30:00}} {{estimate:: 7200}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-one-digit-stored",
+        "before": "# r-one-digit-stored\n\n- [ ] Fixture {{operonId:: task026}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}}\n",
+        "outcome": "committed",
+        "after": "# r-one-digit-stored\n\n- [ ] Renamed {{operonId:: task026}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-24h",
+        "before": "# r-24h\n\n- [ ] Fixture {{operonId:: task027}} {{status:: Project.Planned}}\n",
+        "outcome": "committed",
+        "after": "# r-24h\n\n- [ ] Fixture {{operonId:: task027}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T24:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-bad-start-end-desc",
+        "before": "# r-bad-start-end-desc\n\n- [ ] Fixture {{operonId:: task028}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}}\n",
+        "outcome": "committed",
+        "after": "# r-bad-start-end-desc\n\n- [ ] Renamed {{operonId:: task028}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-bad-start-set-end",
+        "before": "# r-bad-start-set-end\n\n- [ ] Fixture {{operonId:: task029}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}} {{estimate:: 3600}}\n",
+        "outcome": "committed",
+        "after": "# r-bad-start-set-end\n\n- [ ] Fixture {{operonId:: task029}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T9:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-24-start-end-desc",
+        "before": "# r-24-start-end-desc\n\n- [ ] Fixture {{operonId:: task030}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T24:00:00}} {{datetimeEnd:: 2026-03-30T01:00:00}}\n",
+        "outcome": "committed",
+        "after": "# r-24-start-end-desc\n\n- [ ] Renamed {{operonId:: task030}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T24:00:00}} {{datetimeEnd:: 2026-03-30T01:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-sec60-start-est",
+        "before": "# r-sec60-start-est\n\n- [ ] Fixture {{operonId:: task031}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T09:00:60}} {{estimate:: 3600}}\n",
+        "outcome": "committed",
+        "after": "# r-sec60-start-est\n\n- [ ] Fixture {{operonId:: task031}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T09:00:60}} {{datetimeEnd:: 2026-03-29T09:11:00}} {{estimate:: 600}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-file-bad-start-end",
+        "before": "---\noperonId: task032\nstatus: Project.Planned\ndatetimeStart: 2026-03-29T9:00:00\ndatetimeEnd: 2026-03-29T11:00:00\n---\n\n# r-file-bad-start-end\n",
+        "outcome": "committed",
+        "after": "---\noperonId: task032\nstatus: Project.Planned\ndatetimeStart: 2026-03-29T9:00:00\ndatetimeEnd: 2026-03-29T11:00:00\ndateDue: 2026-04-01\ndatetimeModified: 2026-03-29T05:05:06\n---\n\n# r-file-bad-start-end\n"
+      },
+      {
+        "name": "r-complete-missing-day",
+        "before": "# r-complete-missing-day\n\n- [ ] Fixture {{operonId:: task033}} {{status:: Project.Planned}} {{datetimeStart:: 2026-03-29T01:30:00}}\n",
+        "outcome": "committed",
+        "after": "# r-complete-missing-day\n\n- [x] Fixture {{operonId:: task033}} {{status:: Project.Finished}} {{dateCompleted:: 2026-03-29}} {{datetimeStart:: 2026-03-29T01:30:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-brainstorm-start",
+        "before": "# r-brainstorm-start\n\n- [ ] Fixture {{operonId:: task034}} {{status:: Project.Brainstorming}}\n",
+        "outcome": "committed",
+        "after": "# r-brainstorm-start\n\n- [ ] Fixture {{operonId:: task034}} {{status:: Project.Planned}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "name": "r-brainstorm-sched-exists",
+        "before": "# r-brainstorm-sched-exists\n\n- [ ] Fixture {{operonId:: task035}} {{status:: Project.Brainstorming}} {{dateScheduled:: 2026-03-28}}\n",
+        "outcome": "committed",
+        "after": "# r-brainstorm-sched-exists\n\n- [ ] Fixture {{operonId:: task035}} {{status:: Project.Brainstorming}} {{dateScheduled:: 2026-03-29}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      }
+    ],
+    "filters": [
+      {
+        "id": "start-asc",
+        "ids": [
+          "blank01",
+          "task002",
+          "task003",
+          "task004",
+          "task005",
+          "task007",
+          "task021",
+          "crea000",
+          "task014",
+          "task010",
+          "task011",
+          "task012",
+          "task016",
+          "task022",
+          "task025",
+          "task033",
+          "task015",
+          "crea004",
+          "task023",
+          "task024",
+          "task000",
+          "task001",
+          "task031",
+          "task006",
+          "task008",
+          "task009",
+          "task019",
+          "task020",
+          "task034",
+          "task035",
+          "crea001",
+          "crea002",
+          "crea003",
+          "task013",
+          "task027",
+          "task030",
+          "task026",
+          "task028",
+          "task029",
+          "task032",
+          "task017",
+          "task018"
+        ],
+        "ok": true
+      },
+      {
+        "id": "end-desc",
+        "ids": [
+          "task017",
+          "task018",
+          "task014",
+          "task030",
+          "task013",
+          "task020",
+          "task008",
+          "task028",
+          "task029",
+          "task032",
+          "crea000",
+          "crea001",
+          "task001",
+          "task019",
+          "task023",
+          "task024",
+          "task031",
+          "task010",
+          "task015",
+          "task022",
+          "task025",
+          "task016",
+          "task012",
+          "task011",
+          "blank01",
+          "task000",
+          "task002",
+          "task003",
+          "task004",
+          "task005",
+          "task006",
+          "task007",
+          "task009",
+          "task021",
+          "task026",
+          "task027",
+          "task033",
+          "task034",
+          "task035",
+          "crea002",
+          "crea003",
+          "crea004"
+        ],
+        "ok": true
+      },
+      {
+        "id": "condition-0",
+        "ids": [
+          "task010",
+          "task011",
+          "task012",
+          "task016",
+          "task022",
+          "task025",
+          "task033"
+        ],
+        "ok": true
+      },
+      {
+        "id": "condition-1",
+        "ids": [],
+        "ok": true
+      },
+      {
+        "id": "condition-2",
+        "ids": [
+          "task010",
+          "task011",
+          "task012",
+          "task014",
+          "task015",
+          "task016",
+          "task022",
+          "task025",
+          "task033",
+          "crea004"
+        ],
+        "ok": true
+      },
+      {
+        "id": "condition-3",
+        "ids": [
+          "task000",
+          "task001",
+          "task006",
+          "task008",
+          "task009",
+          "task013",
+          "task017",
+          "task018",
+          "task019",
+          "task020",
+          "task023",
+          "task024",
+          "task026",
+          "task027",
+          "task028",
+          "task029",
+          "task030",
+          "task031",
+          "task032",
+          "task034",
+          "task035",
+          "crea001",
+          "crea002",
+          "crea003"
+        ],
+        "ok": true
+      },
+      {
+        "id": "condition-4",
+        "ids": [
+          "task000",
+          "task001",
+          "task006",
+          "task008",
+          "task009",
+          "task010",
+          "task011",
+          "task012",
+          "task013",
+          "task014",
+          "task015",
+          "task016",
+          "task017",
+          "task018",
+          "task019",
+          "task020",
+          "task022",
+          "task023",
+          "task024",
+          "task025",
+          "task026",
+          "task027",
+          "task028",
+          "task029",
+          "task030",
+          "task031",
+          "task032",
+          "task033",
+          "task034",
+          "task035",
+          "crea001",
+          "crea002",
+          "crea003",
+          "crea004"
+        ],
+        "ok": true
+      },
+      {
+        "id": "condition-5",
+        "ids": [
+          "blank01",
+          "task002",
+          "task003",
+          "task004",
+          "task005",
+          "task007",
+          "task021",
+          "crea000"
+        ],
+        "ok": true
+      }
+    ],
+    "creates": [
+      {
+        "id": "c-end-only",
+        "outcome": "committed",
+        "after": "# Creation fixture\n- [ ] Created slot {{operonId:: crea000}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeEnd:: 2026-03-29T11:00:00}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "id": "c-start-end",
+        "outcome": "committed",
+        "after": "# Creation fixture\n- [ ] Created slot {{operonId:: crea001}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeEnd:: 2026-03-29T11:00:00}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "id": "c-no-status",
+        "outcome": "committed",
+        "after": "# Creation fixture\n- [ ] Created slot {{operonId:: crea002}} {{status:: Project.Brainstorming}} {{priority:: C}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "id": "c-minutes",
+        "outcome": "committed",
+        "after": "# Creation fixture\n- [ ] Created slot {{operonId:: crea003}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeStart:: 2026-03-29T10:00:00}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      },
+      {
+        "id": "c-unicode",
+        "outcome": "committed",
+        "after": "# Creation fixture\n- [ ] Café 🚀 réunion {{operonId:: crea004}} {{status:: Project.Planned}} {{priority:: C}} {{datetimeStart:: 2026-03-29T02:30:00}} {{estimate:: 3600}} {{datetimeCreated:: 2026-03-29T05:05:06}} {{datetimeModified:: 2026-03-29T05:05:06}}\n"
+      }
+    ],
+    "artifactDigest": "6cad50fbad44e56c67f21f4fc0d22f945e89d7f6465ee229d4faa0ec87a55dcc"
+  },
+  "corpusDigest": "0bc88d7e0ff342303f4db141ee395e3f23c9cc412d6e16ddfec11a4ef2210927",
+  "filesystem": "ext4",
+  "artifact": {
+    "platform": "linux-x64",
+    "package": "obsidian_1.15.1_amd64.deb",
+    "sha256": "f77b6dfc8c040214f2febad2b1b9b051b6a838a47b0f4fb90a31cfcb79b8fcec"
+  }
+}

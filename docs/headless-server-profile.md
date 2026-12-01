@@ -91,11 +91,16 @@ incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
 
-Saved filters reject unsupported fields, operators, grouping, sorts and
+Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, grouping, sorts and
 runtime-only expressions. Ties use NFC path, source line and ID, so results
 can differ from Desktop's order within a tied group. Stored appointment values
-are local wall times. `OPERON_TIMEZONE` overrides the stored time zone. The
-response identifies the server fallback when no configured zone is available.
+are local wall times. Relative saved filters require an explicit `OPERON_TIMEZONE`.
+The response identifies the fallback zone used for other reads. A malformed
+appointment stays visible as stored and filters depending on it are refused.
+Queries that depend on task-file dates derived from the synchronized copy are
+refused. Duplicate task IDs require the Desktop Bridge for task listings and
+saved filters. Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
+disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
 Native ranking, inferred relationships, active timers and Operon writes
 require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
 

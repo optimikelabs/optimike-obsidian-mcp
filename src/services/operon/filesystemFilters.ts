@@ -1,6 +1,6 @@
 
 import type { OperonTask } from "./contract.js";
-import { formatOperonLocalTime, object, splitOperonList, supportsFilesystemField, type FilesystemConfiguration } from "./filesystemFormat.js";
+import { formatOperonLocalTime, object, splitOperonList, storedPriorities, supportsFilesystemField, type FilesystemConfiguration } from "./filesystemFormat.js";
 
 type Predicate = (task: OperonTask) => boolean;
 const logic = {
@@ -33,11 +33,12 @@ const listOperators: Record<string, (items: string[], target: string) => boolean
 };
 const numberOperators: Record<string, (actual: number, target: number) => boolean> = {
   eq: (a, b) => a === b, neq: (a, b) => a !== b, lt: (a, b) => a < b, gt: (a, b) => a > b,
-  lte: (a, b) => a <= b, gte: (a, b) => a >= b,
+  // Operon 4.6 persisted these operator names with inverted comparisons.
+  lte: (a, b) => a >= b, gte: (a, b) => a <= b,
   divisible: (a, b) => b !== 0 && a % b === 0, notDivisible: (a, b) => b !== 0 && a % b !== 0,
 };
 const timeSlotFields = new Set(["datetimeStart", "datetimeEnd"]);
-const sortFields = new Set(["description", "status", "priority", "checkbox", "dateDue", "dateScheduled", "datetimeModified", "folders", ...timeSlotFields]);
+const sortFields = new Set(["description", "status", "priority", "dateDue", "dateScheduled", "datetimeModified", "folders", ...timeSlotFields]);
 export function localDate(now: Date, timeZone?: string): string {
   return formatOperonLocalTime(now, timeZone).slice(0, 10);
 }
@@ -48,7 +49,7 @@ function folderPath(path: string): string {
   return index < 0 ? "" : normalized.slice(0, index).toLowerCase();
 }
 
-function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: string, dateTimeFields: Set<string>, configuration: FilesystemConfiguration, depth = 0): Predicate {
+function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: string | undefined, dateTimeFields: Set<string>, configuration: FilesystemConfiguration, depth = 0): Predicate {
   const node = object(input);
   if (depth > 32) throw new Error("filter depth");
   if (Array.isArray(node.children)) {
@@ -67,7 +68,7 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   }
   if (typeof field !== "string" || typeof operator !== "string") throw new Error("filter condition");
   if (field.startsWith("file.property:") || field.startsWith("__")) throw new Error("unsupported property projection");
-  if (timeSlotFields.has(field)) dateTimeFields.add(field);
+  if (timeSlotFields.has(field) || field === "datetimeCreated" || field === "datetimeModified") dateTimeFields.add(field);
   if (value !== undefined && value !== null && typeof value !== "string") throw new Error("unsupported filter value");
   const target = typeof value === "string" ? value : "";
   if (["contains", "notContains", "is", "isNot", "startsWith", "endsWith", "dateIs", "before", "after",
@@ -77,7 +78,9 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
     const folder = target.replace(/\\/gu, "/").trim().replace(/^\/+|\/+$/gu, "").toLowerCase();
     return task => Boolean(folder) && ("/" + folderPath(task.path) + "/").includes("/" + folder + "/");
   }
+  // The DTO exposes a stable priority id; the native text condition sees the stored label.
   const read = (task: OperonTask) => field === "description" ? task.description :
+    field === "priority" ? storedPriorities.get(task.fields) :
     field === "tags" ? task.tags : (Object.hasOwn(task.fields, field) ? task.fields[field] :
     task.properties && Object.hasOwn(task.properties, field) ? task.properties[field] : undefined);
   if (fieldType === "checkbox" && field === "checkbox") {
@@ -96,18 +99,21 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
     field === "estimate" ? "number" :
     ["blocking", "blockedBy", "assignees", "contexts", "related", "links", "trackers", "taskGallery"].includes(field) ? "list" :
     mapping?.type ?? "text";
-  if (fieldType !== knownType && !(field === "tags" && fieldType === "list")) throw new Error("unsupported field type");
+  if (fieldType !== knownType || field === "taskGallery" || (mapping && !mapping.isSystem)) {
+    throw new Error("unsupported field type");
+  }
   if (fieldType === "text" && Object.hasOwn(textOperators, operator)) {
     return task => textOperators[operator](String(read(task) ?? "").toLowerCase(), target.toLowerCase());
   }
-  if (fieldType === "number") {
+  if (fieldType === "number" && field === "estimate") {
     const num = (task: OperonTask) => {
       const raw = read(task);
       return typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
     };
     if (operator === "hasAnyValue") return task => Number.isFinite(num(task));
     if (operator === "hasNoValue") return task => !Number.isFinite(num(task));
-    if (Object.hasOwn(numberOperators, operator) && target.trim() && Number.isFinite(Number(target))) {
+    if (Object.hasOwn(numberOperators, operator) &&
+        /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu.test(target.trim()) && Number.isFinite(Number(target))) {
       return task => Number.isFinite(num(task)) && numberOperators[operator](num(task), Number(target));
     }
   }
@@ -123,12 +129,13 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
     throw new Error("unsupported time-slot condition");
   }
   if (fieldType === "date" || fieldType === "datetime") {
-    const date = (task: OperonTask) => String(read(task) ?? "").slice(0, 10);
+    const date = (task: OperonTask) => String(read(task) ?? "");
     if (operator === "hasAnyValue") return task => Boolean(date(task));
     if (operator === "hasNoValue") return task => !date(task);
     if (operator === "dateIs") return task => date(task) === target;
     if (operator === "before") return task => !!date(task) && date(task) < target;
     if (operator === "after") return task => !!date(task) && date(task) > target;
+    if (!today) throw new Error("relative date requires an Operon time zone");
     if (operator === "isToday") return task => date(task) === today;
     if (operator === "notToday") return task => !!date(task) && date(task) !== today;
     if (operator === "beforeToday") return task => !!date(task) && date(task) < today;
@@ -140,19 +147,15 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
       const start = monday.toISOString().slice(0, 10);
       monday.setUTCDate(monday.getUTCDate() + 6);
       const end = monday.toISOString().slice(0, 10);
-      return task => date(task) >= start && date(task) <= end;
-    }
-    if (operator === "underDaysAgo" || operator === "underDaysAway") {
-      const days = Number(target);
-      if (!Number.isInteger(days) || days < 0) throw new Error("invalid day count");
       return task => {
-        const difference = (Date.parse(today) - Date.parse(date(task))) / 86_400_000;
-        const distance = operator === "underDaysAgo" ? difference : -difference;
-        return distance > 0 && distance <= days;
+        const day = date(task).slice(0, 10);
+        return day >= start && day <= end;
       };
     }
+
   }
   if ((fieldType === "list" || fieldType === "tags") && Object.hasOwn(listOperators, operator)) {
+    if (operator.startsWith("count") && !/^(?:0|[1-9]\d*)$/u.test(target)) throw new Error("invalid list count");
     return task => listOperators[operator](splitOperonList(read(task)).map(item => item.toLowerCase()), target.toLowerCase());
   }
   throw new Error("unsupported condition");
@@ -160,8 +163,8 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
 
 function sortSpecs(definition: Record<string, unknown>) {
   if (definition.sorts !== undefined && !Array.isArray(definition.sorts)) throw new Error("unsupported sorting");
-  return Array.isArray(definition.sorts) ? definition.sorts :
-    definition.sortBy ? [{ field: definition.sortBy, order: definition.sortOrder }] : [];
+  return Array.isArray(definition.sorts) && definition.sorts.length ? definition.sorts :
+    definition.sortBy ? [{ field: definition.sortBy, order: definition.sortOrder ?? "asc" }] : [];
 }
 
 export function compileSavedFilterOrder(
@@ -169,13 +172,17 @@ export function compileSavedFilterOrder(
 ) {
   const specs = sortSpecs(definition);
   const normalizePriority = (value: string) => value.trim().toLowerCase();
-  const priorityRanks = new Map(configuration.priorities.items.flatMap(({ id, label }, index) =>
-    (id ? [id, label] : [label]).map(key => [normalizePriority(key), index] as const)));
+  const priorityRanks = new Map(configuration.priorities.items.map(({ label }, index) => [normalizePriority(label), index]));
+  // The parity client can also pass Bridge DTOs, which expose the priority ID.
+  const priorityLabels = new Map(configuration.priorities.items.flatMap(({ id, label }) => id ? [[id, label] as const] : []));
+  const statuses = configuration.workflow.pipelines.flatMap(pipeline => pipeline.statuses);
   const statusRanks = new Map<string, number>();
-  for (const status of configuration.workflow.pipelines.flatMap(pipeline => pipeline.statuses)) {
-    if (!statusRanks.has(status.value)) statusRanks.set(status.value, statusRanks.size);
+  const ambiguous = new Set<string>();
+  for (const [index, { value }] of statuses.entries()) {
+    if (statusRanks.has(value)) ambiguous.add(value);
+    else statusRanks.set(value, index);
   }
-  const checkboxRanks = { open: 0, done: 1, cancelled: 2 };
+  for (const value of ambiguous) statusRanks.delete(value);
   const comparators = specs.map(raw => {
     const spec = object(raw);
     if (Object.keys(spec).some(key => !["field", "order", "id"].includes(key))) throw new Error("unsupported sort option");
@@ -185,11 +192,12 @@ export function compileSavedFilterOrder(
     const order = spec.order === "desc" ? -1 : 1;
     // Folder conditions use the path. Operon 4.6 has no directory sort value.
     if (field === "folders") return () => 0;
-    if (field === "checkbox") return (left: OperonTask, right: OperonTask) =>
-      order * (checkboxRanks[left.checkbox] - checkboxRanks[right.checkbox]);
     if (field === "description") return (left: OperonTask, right: OperonTask) =>
       order * left.description.localeCompare(right.description, undefined, { sensitivity: "base" });
-    const value = (task: OperonTask) => String(task.fields[field] ?? "");
+    const value = (task: OperonTask) => {
+      const fieldValue = String(task.fields[field] ?? "");
+      return field === "priority" ? storedPriorities.get(task.fields) ?? priorityLabels.get(fieldValue) ?? fieldValue : fieldValue;
+    };
     if (field === "status") return (left: OperonTask, right: OperonTask) => {
       const a = value(left).trim();
       const b = value(right).trim();
@@ -234,10 +242,10 @@ export function compileSavedFilter(
   const dateTimeFields = new Set<string>();
   for (const spec of sortSpecs(definition)) {
     const { field } = object(spec);
-    if (typeof field === "string" && timeSlotFields.has(field)) dateTimeFields.add(field);
+    if (typeof field === "string" && (timeSlotFields.has(field) || field === "datetimeModified")) dateTimeFields.add(field);
   }
   const predicate = compileNode(definition.rootGroup ?? {
     logic: definition.matchLogic, children: definition.conditions,
-  }, pinned, localDate(now, timeZone), dateTimeFields, configuration);
+  }, pinned, timeZone ? localDate(now, timeZone) : undefined, dateTimeFields, configuration);
   return { predicate, compare: compileSavedFilterOrder(definition, configuration), dateTimeFields };
 }

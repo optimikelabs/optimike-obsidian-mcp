@@ -9,6 +9,7 @@ import {
   OperonCreateTaskSchema,
   OperonCreateTaskInputSchema,
   OperonFilterQuerySchema,
+  FilesystemOperonFilterQuerySchema,
   OperonRelocateTaskSchema,
   OperonRecoverMutationInputSchema,
   OperonRecoverMutationSchema,
@@ -210,12 +211,12 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
         ? "Evaluate a saved filter from the local Operon settings by exact ID. Unsupported conditions and sorts are refused."
         : "Evaluate one saved Operon filter through Operon's native filter engine. filterSetId must be an exact ID obtained from Operon's UI/configuration or an operator workflow; Operon 3.2 can execute a filter but does not expose the saved-filter catalog through its official Developer API. optional scopePath limits results to one note or folder. This capability is live-only because headless snapshots cannot reproduce plugin filter semantics.",
       inputSchema: filesystem
-        ? filesystemReadInput(OperonFilterQuerySchema.shape)
+        ? filesystemReadInput(FilesystemOperonFilterQuerySchema.shape)
         : mcpSchema(OperonFilterQuerySchema.shape),
       ...(filesystem && { _meta: { [OPERON_FILESYSTEM_READ_META]: true } }),
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async (params: z.infer<typeof OperonFilterQuerySchema>) =>
+    async (params: z.infer<typeof OperonFilterQuerySchema> & { forceRefresh?: boolean }) =>
       runRead("operon_query_saved_filter", params, () =>
         reader.querySavedFilter(params),
       ),

@@ -943,6 +943,10 @@ export const OperonFilterQuerySchema = z.object({
   limit: z.number().int().positive().max(500).optional().default(100),
 });
 
+export const FilesystemOperonFilterQuerySchema = OperonFilterQuerySchema.extend({
+  forceRefresh: z.boolean().optional().default(false),
+}).strict();
+
 const OperonIdSchema = z.string().regex(/^[a-z0-9]{7}$/u, {
   message: "Operon ids must contain exactly seven lowercase letters or digits.",
 });

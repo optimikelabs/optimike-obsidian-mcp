@@ -12,11 +12,12 @@ import { compileSavedFilterOrder } from "../dist/services/operon/filesystemFilte
 
 const server = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 export async function withOperonClient({ vault, cache, mode, url, token, profile = "tasks",
-  localReads = mode.startsWith("headless-"), cacheEnabled = true, timeZone = "", processTimeZone = process.env.TZ }, run) {
+  localReads = mode.startsWith("headless-"), cacheEnabled = true, timeZone = "", processTimeZone = process.env.TZ,
+  serverPath = server }, run) {
   const client = new Client({ name: "operon-headless-parity", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [server],
+    args: [serverPath],
     cwd: cache,
     env: {
       ...isolatedStateEnv(),
@@ -67,7 +68,7 @@ async function allTasks(client, expectedSource, forceRefresh, name = "operon_lis
   let total;
   do {
     const page = await callOperon(client, name, {
-      includeProperties: true, limit: 100, ...query, cursor, forceRefresh: forceRefresh && cursor === undefined,
+      includeProperties: true, limit: 100, ...query, cursor, forceRefresh: forceRefresh && (expectedSource === "filesystem" || cursor === undefined),
     });
     total ??= page.total;
     if (page.source !== expectedSource || page.partial || page.stale ||
@@ -243,7 +244,7 @@ export async function compareSurfaces(live, filesystem, tasks) {
       const query = { fieldIncludes: { assignees: selector } };
       const pairs = await Promise.allSettled([
         allTasks(live, "operon-live", false, name, query),
-        allTasks(filesystem, "filesystem", false, name, query),
+        allTasks(filesystem, "filesystem", true, name, query),
       ]);
       if (pairs.some(result => result.status === "rejected")) {
         record(surface, pairs.every(result => result.status === "rejected") ? "unavailable" : "different");
@@ -275,10 +276,14 @@ export async function compareSurfaces(live, filesystem, tasks) {
   }
   for (const [filterSetId, definition] of filters) {
     const args = { filterSetId, limit: 100 };
-    const [a, b] = await pair(savedFilterTool, args);
+    const localArgs = { ...args, forceRefresh: true };
+    const [a, b] = await Promise.all([
+      callOperon(live, savedFilterTool, args, true),
+      callOperon(filesystem, savedFilterTool, localArgs, true),
+    ]);
     if (availableFilterPage(b)) {
-      const filesystemTasks = await collectSavedFilter(filesystem, args, b);
-      const alternate = { ...args, limit: 17 };
+      const filesystemTasks = await collectSavedFilter(filesystem, localArgs, b);
+      const alternate = { ...localArgs, limit: 17 };
       const repeated = await collectSavedFilter(filesystem, alternate, await callOperon(filesystem, savedFilterTool, alternate));
       record(determinism, isDeepStrictEqual(filesystemTasks.map(identity), repeated.map(identity)) ? "equal" : "different");
       if (availableFilterPage(a) && configuration && definition) {
