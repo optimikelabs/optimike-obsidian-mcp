@@ -206,6 +206,73 @@ HEADLESS_SERVER_VAULT=/chemin/vers/vault-dedie-ou-copie npm run snapshot:vault
 
 Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local rapide pour les tests serveur.
 
+### Primitives d'écriture filesystem
+
+La bibliothèque attend son premier consommateur gouverné. Pour chaque coffre
+physique, le verrou et le journal utilisent un dossier d'état local commun aux
+profils et extérieur au coffre. Le dossier par défaut est
+`optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou
+`~/.local/state`. Tous les processus qui gouvernent un même coffre doivent
+utiliser le même dossier d'autorité physique, même si leurs profils ont des
+dossiers d'état distincts. Utiliser un dossier local privé et non synchronisé.
+Un consommateur qui fournit un dossier explicite doit le partager entre profils.
+
+Un processus dédié détient le verrou. Après 60 secondes par défaut, le
+superviseur demande une annulation coopérative. Le worker s'arrête entre deux
+étapes. Les nouvelles écritures reçoivent `headless_vault_lock_overdue` tant que
+le détenteur en retard conserve le verrou. Un changement vérifié reste annoncé
+comme validé si l'échéance survient pendant sa validation. Le journal permet
+de retrouver l'état en cas de réponse perdue.
+
+Par défaut, aucun processus n'est arrêté de force à l'échéance. Un consommateur
+peut définir `forceAfterMs` après l'échéance coopérative, jusqu'à 30 minutes
+après la prise du verrou. L'arrêt forcé exige un reçu préalable durable. Le
+verrou reste détenu jusqu'à l'arrêt effectif du processus. Les commandes du
+worker couvrent le remplacement d'une note Markdown et sa reprise. Elles
+n'exécutent aucun handler, plugin ni sous-processus. Après vérification de
+l'empreinte observée, la reprise peut terminer ou abandonner une opération en
+cours. Une édition externe est préservée et l'opération se termine en conflit.
+Si elle est détectée avant le renommage, le worker retire le fichier temporaire
+et enregistre `aborted_external_change`. Le bref intervalle entre vérification
+et renommage reste sujet aux écritures externes. Sous Windows, la sortie du
+serveur peut arrêter le worker de force. À l'activation, l'adaptateur appelle
+`recoverOnStartup()` sous verrou. Un nouveau remplacement traite aussi une
+réservation héritée. La reprise conserve le fichier publié et vérifié,
+abandonne si l'original est intact ou clôt en conflit après une édition externe.
+
+Si l'image privée a disparu ou échoue à la vérification, la reprise libère
+le coffre avec l'état `conflict` et le motif `recovery_image_unavailable`.
+Elle ne touche à aucun fichier du coffre. Un temporaire peut rester, faute
+de chemin vérifié. Inspecter les fichiers `.optimike-*.tmp` puis reprendre
+les écritures. En cas de lien physique, de dossier ou de jonction bloquante,
+`headless_recovery_path_blocked` indique le chemin relatif et la correction à
+appliquer avant de relancer la reprise.
+
+Si `images.sqlite` est corrompu et qu'aucune réservation n'est en attente, la
+prochaine écriture vérifie que SQLite signale une corruption dans la sauvegarde
+elle-même. Sous verrou, elle supprime le fichier privé et ses fichiers annexes
+ordinaires, date la dernière suppression dans le journal de métadonnées et
+relance la préparation une fois. Une sauvegarde verrouillée ou temporairement
+inaccessible est conservée. Si l'état privé bloque encore la reprise, l'erreur
+indique le fichier concerné et la correction à apporter.
+
+Le journal de métadonnées est limité à 8 Mio. Il purge les résultats définitifs
+après 30 jours et conserve les réservations en attente. Il exclut les chemins
+et le texte des notes. Un fichier SQLite local distinct garde le chemin relatif
+et les images avant/après, dans la limite de 2 Mio par image et 5 Mio pour le
+fichier, plus les fichiers temporaires de rollback SQLite. La réservation et
+les images sont enregistrées avant la préparation du fichier temporaire ou
+le remplacement. La validation ou l'abandon vérifié efface les images.
+Le dossier sauvegarde doit rester privé et hors synchronisation. Les chemins
+connus de OneDrive, Dropbox, Google Drive et iCloud sont refusés. Les racines
+personnalisées d'autres clients de synchronisation doivent être vérifiées par
+l'opérateur.
+
+L'exclusion s'applique à un seul utilisateur et espace d'état OS. Elle ne
+couvre pas deux écritures depuis Windows et WSL. WSL refuse les montages
+Windows habituels sous `/mnt/<lecteur>`. Avec un autre montage, un conteneur
+ou plusieurs comptes OS, désigner un seul processus d'écriture.
+
 ## Fonctions filesystem
 
 Seulement après le palier `headless-guarded`, passer une copie ou un vault dédié en `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.

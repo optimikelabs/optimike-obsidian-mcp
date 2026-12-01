@@ -198,6 +198,69 @@ HEADLESS_SERVER_VAULT=/path/to/dedicated-or-copied-vault npm run snapshot:vault
 
 The snapshot is not a full backup strategy, but it gives a fast local rollback point for server tests.
 
+### Dormant filesystem authority
+
+The filesystem write authority is a library awaiting a governed consumer. For
+each physical vault, it uses one local directory for the lock and the journal,
+shared across profiles and outside the vault. The default root is
+`optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or
+`~/.local/state`. All processes allowed to govern the same vault need the same
+physical authority root, including profiles that have separate application
+state. Use a private local, nonsynchronized directory. A consumer supplying an
+explicit root must give the same one to all profiles using that vault.
+
+A dedicated process owns the lock. After 60 seconds by default, the supervisor
+requests cooperative cancellation. The worker stops at a clean boundary.
+Contending writes receive `headless_vault_lock_overdue` while the overdue worker
+still owns the lock. A verified commit is reported as committed even if the
+deadline passed during its completion. A lost response can be reconciled via
+the durable operation state.
+
+By default no process is killed at the deadline. A consumer can explicitly
+configure `forceAfterMs` after the cooperative deadline, up to 30 minutes from
+acquisition. This only applies after a durable before-write record exists. The
+lock stays held until the OS stops the worker. Commands are fixed, single-file
+Markdown replacement and recovery. They cannot run handlers, subprocesses or
+plugins. Recovery can explicitly finish or abandon a non-terminal operation after
+checking the observed digest. A divergent file is preserved and the operation
+closes in conflict. A detected edit before rename removes the stage and
+records `aborted_external_change`. The comparison is best effort across the
+filesystem boundary between verification and rename. On Windows, host exit
+can stop the worker as a forced interruption. When an adapter activates this
+authority it runs `recoverOnStartup()` under the lock. A new replacement also
+reconciles an inherited reservation. Recovery keeps a verified published file,
+abandons an intact original, or closes an external edit in conflict.
+
+If the private image is missing or fails verification, recovery releases the
+vault with phase `conflict` and reason `recovery_image_unavailable`. It leaves
+every vault file untouched. A staging file can remain because its path could
+not be verified. Inspect any `.optimike-*.tmp` entries before resuming writes.
+When a hard link, directory or junction blocks verified recovery,
+`headless_recovery_path_blocked` names the vault-relative path and explains
+what to fix before running recovery again.
+
+If `images.sqlite` is corrupt with no pending reservation, the next write checks
+that SQLite reports corruption in the image database itself. Under the vault
+lock it discards the private file and its ordinary sidecars, records the last
+discard time in the metadata journal, and retries preparation once. A locked or
+temporarily inaccessible database is preserved. If the private state still
+blocks recovery, the error names the affected file and the action to take.
+
+The 8 MiB metadata journal purges terminal records after 30 days and retains
+pending reservations. It excludes paths and bodies. A separate local SQLite
+file holds the pending vault-relative path and before/after images, capped at
+2 MiB per image and 5 MiB for the file, plus transient SQLite rollback files.
+The reservation and images are committed before staging or replacing the note.
+Settlement clears the images. Pending evidence is retained until verified
+recovery. Keep the directory private and outside synchronization. Known OneDrive,
+Dropbox, Google Drive and iCloud locations are refused. Operators must check
+custom roots used by other sync clients.
+
+Exclusion covers one OS user and state namespace. Windows and WSL cannot
+coordinate writes to the same vault with this primitive. WSL refuses standard
+Windows drive mounts under `/mnt/<drive>`. Other mount layouts, containers, and
+different OS accounts require a single designated writer.
+
 ## Filesystem Features
 
 Only after the `headless-guarded` step, switch a copied or dedicated vault to `OBSIDIAN_RUNTIME_MODE=headless-filesystem`.
