@@ -27,7 +27,17 @@ async function execute(request: FilesystemWriteWorkerRequest, cancelled: () => b
     throw new McpError(BaseErrorCode.CONFLICT, "The headless lock is not an ordinary file.");
   }
   const ownerPath = path.join(lockDirectory, "owner.json");
-  const db = new DatabaseSync(lockPath);
+  let db: DatabaseSync;
+  try { db = new DatabaseSync(lockPath); }
+  catch (error) {
+    if (process.platform === "win32" && lockPath.length >= 260
+      && ((error as { errcode?: number })?.errcode ?? 0) % 256 === 14) {
+      throw new McpError(BaseErrorCode.CONFLICT,
+        `SQLite could not open the headless lock at the long Windows path "${lockPath}". Use a shorter private state directory.`,
+        { reasonCode: "headless_vault_lock_path_too_long", filePath: lockPath, retryable: false });
+    }
+    throw error;
+  }
   let ownerPublished = false;
   try {
     const deadline = performance.now() + waitMs;

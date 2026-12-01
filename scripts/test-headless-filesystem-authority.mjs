@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { access, link, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,52 @@ import { operationDigest } from "../dist/services/operations/contract.js";
 import { HeadlessOperationJournal } from "../dist/services/operations/headlessOperationJournal.js";
 import { readFilesystemDatePolicy, sealFilesystemDates } from "../dist/services/operations/filesystemDatePolicy.js";
 import { vaultTimeZone } from "../dist/services/vaultTimeZone.js";
+
+async function overwritePage(file, pageSize, page, length = pageSize) {
+  const handle = await open(file, "r+");
+  try { await handle.write(Buffer.alloc(length, 0xff), 0, length, (page - 1) * pageSize); }
+  finally { await handle.close(); }
+}
+
+async function damageFreePage(file) {
+  const db = new DatabaseSync(file);
+  let pageSize;
+  try {
+    pageSize = db.prepare("PRAGMA page_size").get().page_size;
+    db.exec("CREATE TABLE fixture_freelist (payload BLOB); INSERT INTO fixture_freelist VALUES (zeroblob(262144)); DELETE FROM fixture_freelist;");
+  } finally { db.close(); }
+  const bytes = await readFile(file);
+  const trunk = bytes.readUInt32BE(32);
+  assert.ok(trunk > 1, "the fixture needs a freelist page outside the SQLite header");
+  await overwritePage(file, pageSize, trunk, 16);
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.notEqual(reader.prepare("PRAGMA integrity_check(1)").get().integrity_check, "ok",
+      "SQLite must detect a partially corrupted image database");
+  } finally { reader.close(); }
+}
+
+async function withTransientSqliteError(directory, sql, errcode, effect) {
+  const preload = path.join(directory, "sqlite-fault.mjs");
+  await writeFile(preload, [
+    'import { DatabaseSync } from "node:sqlite";',
+    "const prepare = DatabaseSync.prototype.prepare;",
+    "DatabaseSync.prototype.prepare = function (sql) {",
+    "  if (sql === " + JSON.stringify(sql) + ") {",
+    "    DatabaseSync.prototype.prepare = prepare;",
+    '    throw Object.assign(new Error("synthetic transient SQLite failure"), { errcode: ' + errcode + " });",
+    "  }",
+    "  return prepare.call(this, sql);",
+    "};",
+  ].join("\n"));
+  const old = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [old, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
+  try { return await effect(); }
+  finally {
+    if (old === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = old;
+  }
+}
 
 const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-filesystem-authority-"));
 try {
@@ -186,9 +232,9 @@ try {
   await assert.rejects(access(staleStage), { code: "ENOENT" }, "abandonment removes the operation's staged file");
   assert.equal(writes.transaction(tx => tx.beforeWrite(plan.id), true), undefined, "terminal backup is purged");
 
-  const planOnly = (label, relativePath = "Original.md") => {
+  const planOnly = (label, relativePath = "Original.md", after = replacement) => {
     const row = { ...plan, id: hash(label), key: hash(label + " key"),
-      payload: { planDigest: operationDigest(["replace", relativePath, hash(originalBytes), hash(replacement)]) } };
+      payload: { planDigest: operationDigest(["replace", relativePath, hash(originalBytes), hash(after)]) } };
     writes.transaction(tx => tx.insert(row));
     return row;
   };
@@ -279,6 +325,8 @@ try {
   });
   assert.equal(writes.discardCorruptRecovery(protectedImage.id, metadataFailure), false,
     "metadata corruption must not discard a healthy image database");
+  assert.equal(writes.discardCorruptRecovery(hash("absent image id"), metadataFailure), false,
+    "metadata corruption must not discard a healthy image database even when the requested image is absent");
   assert.deepEqual(await readFile(backupPath), healthyBytes);
 
   const locker = new DatabaseSync(backupPath);
@@ -320,6 +368,97 @@ try {
   assert.equal(writes.discardCorruptRecovery(protectedImage.id, metadataFailure), true,
     "a confirmed-corrupt private database can be discarded after its path is safe");
   await assert.rejects(access(backupPath), { code: "ENOENT" });
+
+  const guarded = await prepareOnly("readable pending image with damaged free page");
+  await damageFreePage(backupPath);
+  const guardedBytes = await readFile(backupPath);
+  const guardedReader = new DatabaseSync(backupPath, { readOnly: true });
+  try {
+    const row = guardedReader.prepare("SELECT before FROM before_write WHERE id=?").get(guarded.id);
+    assert.deepEqual(Buffer.from(row.before), originalBytes);
+  } finally { guardedReader.close(); }
+  assert.equal(writes.discardCorruptRecovery(guarded.id, metadataFailure), false,
+    "a readable pending image vetoes discard even when another page is corrupt");
+  assert.deepEqual(await readFile(backupPath), guardedBytes);
+
+  await writeFile(note, replacement); // Publication completed before the original worker stopped.
+  const abandonGuarded = { kind: "recover", operationId: guarded.id, disposition: "abandon",
+    expectedCurrent: hash(replacement) };
+  await withTransientSqliteError(scratch, "SELECT * FROM recovery.before_write WHERE id=?", 11, async () => {
+    await assert.rejects(second.lock.run(abandonGuarded), error =>
+      error.details?.reasonCode === "headless_recovery_database_blocked" && error.details.filePath === backupPath,
+    "a transient corruption result must preserve the readable pending image for retry");
+  });
+  assert.deepEqual(await readFile(backupPath), guardedBytes);
+  assert.equal(writes.transaction(tx => tx.pending()), guarded.id);
+  assert.deepEqual(await readFile(note), replacement);
+  assert.equal((await second.lock.run(abandonGuarded)).phase, "abandoned");
+  assert.deepEqual(await readFile(note), originalBytes, "the retry restores the original note from the retained image");
+
+  const largeBytes = Buffer.alloc(12 * 1024, 97);
+  const partialPlan = planOnly("partially damaged idle images", command.relativePath, largeBytes);
+  const readDiscardDate = () => {
+    const db = new DatabaseSync(authority.journal, { readOnly: true });
+    try { return db.prepare("SELECT last_discarded_at FROM headless_recovery_maintenance").get()?.last_discarded_at; }
+    finally { db.close(); }
+  };
+  const lastDiscard = readDiscardDate();
+  assert.equal((await second.lock.run({ ...command, operationId: partialPlan.id, bytes: largeBytes })).phase, "committed",
+    "a write that reaches a partially corrupt idle page must discard and rebuild the image database");
+  assert.deepEqual(await readFile(note), largeBytes);
+  assert.ok(readDiscardDate() > lastDiscard, "partial corruption must leave a new discard record");
+
+  const ioRetry = planOnly("transient I/O failure before attaching recovery");
+  await writeFile(note, originalBytes);
+  const badBytes = Buffer.from("synthetic corrupt idle images behind a transient IOERR");
+  await writeFile(backupPath, badBytes);
+  await withTransientSqliteError(scratch, "ATTACH DATABASE ? AS recovery", 10, async () => {
+    await assert.rejects(second.lock.run({ ...command, operationId: ioRetry.id }), error =>
+      error.details?.reasonCode === "headless_recovery_database_blocked" && error.details.filePath === backupPath,
+    "SQLITE_IOERR must refuse the write before attempting any discard");
+  });
+  assert.deepEqual(await readFile(backupPath), badBytes);
+  assert.deepEqual(await readFile(note), originalBytes);
+  assert.equal(writes.transaction(tx => tx.read(ioRetry.id)).phase, "planned");
+  assert.equal((await second.lock.run({ ...command, operationId: ioRetry.id })).phase, "committed",
+    "a later genuine corruption error can establish the evidence for discard");
+
+  const reserved = await prepareOnly("unreadable image still reserved");
+  const recoverOther = planOnly("recover distinct planned operation");
+  await writeFile(backupPath, badBytes);
+  await assert.rejects(second.lock.run({ kind: "recover", operationId: recoverOther.id,
+    expectedCurrent: hash(originalBytes), disposition: "finish", plan: command }), error =>
+    error.details?.reasonCode === "headless_operation_pending");
+  assert.deepEqual(await readFile(backupPath), badBytes, "a different reservation prevents idle discard");
+  assert.equal(writes.transaction(tx => tx.pending()), reserved.id);
+  assert.equal((await second.lock.recoverOnStartup()).reason, "recovery_image_unavailable");
+  assert.equal((await second.lock.run({ ...command, operationId: recoverOther.id })).phase, "committed");
+
+  const metadataPlan = planOnly("damaged settlement metadata during prepare");
+  await writeFile(note, originalBytes);
+  const metadataDb = new DatabaseSync(authority.journal, { readOnly: true });
+  let metadataPage, metadataPageSize;
+  try {
+    metadataPage = metadataDb.prepare("SELECT rootpage FROM sqlite_schema WHERE name='headless_file_settlement_reserve'").get().rootpage;
+    metadataPageSize = metadataDb.prepare("PRAGMA page_size").get().page_size;
+  } finally { metadataDb.close(); }
+  const metadataBytes = await readFile(authority.journal);
+  const imagesBeforeMetadataFailure = await readFile(backupPath);
+  try {
+    await overwritePage(authority.journal, metadataPageSize, metadataPage);
+    let metadataError;
+    await assert.rejects(second.lock.run({ ...command, operationId: metadataPlan.id }), error => {
+      metadataError = error;
+      return error.code === "CONFLICT";
+    });
+    assert.deepEqual(await readFile(backupPath), imagesBeforeMetadataFailure,
+      "metadata corruption through the real prepare path must preserve images byte-for-byte");
+    assert.equal(metadataError.details?.reasonCode, "headless_metadata_journal_blocked");
+    assert.equal(metadataError.details.filePath, authority.journal);
+    assert.ok(metadataError.message.includes(authority.journal));
+    assert.deepEqual(await readFile(note), originalBytes);
+    assert.equal(writes.transaction(tx => tx.read(metadataPlan.id)).phase, "planned");
+  } finally { await writeFile(authority.journal, metadataBytes); }
 
   const publication = await prepareOnly("already published");
   await writeFile(note, replacement);

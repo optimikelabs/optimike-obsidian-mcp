@@ -13,9 +13,14 @@ export type BeforeWrite = { id: string; relativePath: string; stageName: string;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 type HeadlessProof = { planDigest: string; beforeHash?: string; afterHash?: string };
 
-function journalFull() {
-  return new McpError(BaseErrorCode.CONFLICT, "The headless operation journal reached its 8 MiB limit.",
+function journalFull(cause?: unknown) {
+  const message = cause
+    ? "SQLite could not allocate journal space. Check available disk space and the size limits (8 MiB for metadata, 5 MiB for recovery images)."
+    : "The headless operation journal reached its 8 MiB limit.";
+  const error = new McpError(BaseErrorCode.CONFLICT, message,
     { reasonCode: "headless_operation_journal_full", retryable: false });
+  error.cause = cause;
+  return error;
 }
 
 function sqliteCorruption(error: unknown): boolean {
@@ -23,6 +28,11 @@ function sqliteCorruption(error: unknown): boolean {
 }
 
 function databaseBlocked(filePath: string, reasonCode: string, action: string, cause?: unknown) {
+  const sqliteCode = ((cause as { errcode?: number })?.errcode ?? 0) % 256;
+  if (process.platform === "win32" && filePath.length >= 260
+    && (sqliteCode === 14 || (cause as NodeJS.ErrnoException)?.code === "ENAMETOOLONG")) {
+    action = "SQLite could not open this long Windows path. Use a shorter private state directory.";
+  }
   const error = new McpError(BaseErrorCode.CONFLICT, `The headless journal is blocked at "${filePath}". ${action}`,
     { reasonCode, filePath, retryable: false });
   error.cause = cause;
@@ -72,8 +82,9 @@ export class HeadlessOperationJournal {
       try {
         const recovery = new DatabaseSync(requested, { readOnly: true });
         try {
-          recovery.prepare("SELECT * FROM before_write WHERE id=?").get(id);
-          // A write can discover damaged pages that a single image lookup did not read.
+          if (recovery.prepare("SELECT * FROM before_write WHERE id=?").get(id)) return false;
+          // With no readable image to protect, a write may have discovered damage
+          // elsewhere that the lookup did not encounter.
           const check = recovery.prepare("PRAGMA integrity_check(1)").get()?.integrity_check;
           if (typeof check !== "string" || check === "ok") return false;
         } finally { recovery.close(); }
@@ -115,12 +126,30 @@ export class HeadlessOperationJournal {
     } catch (error) {
       if (error instanceof McpError || !(error instanceof Error)
         || (!("errcode" in error) && !/^E[A-Z]+$/u.test((error as NodeJS.ErrnoException).code ?? ""))) throw error;
-      if (withRecovery) {
+      if (((error as { errcode?: number }).errcode ?? 0) % 256 === 13) throw journalFull(error);
+      if (withRecovery && !(sqliteCorruption(error) && this.metadataIsCorrupt())) {
         throw recoveryBlocked(this.recoveryPath(),
           "Close processes using the database and check its permissions. If it is damaged, preserve it and check the operation journal before running recovery again.", error);
       }
       throw databaseBlocked(this.authority.journal, "headless_metadata_journal_blocked",
         "Close processes using the journal and check its permissions. If it is damaged, preserve it and restore a verified copy before attempting another write.", error);
+    }
+  }
+
+  /** An attached transaction can report corruption from either database. */
+  private metadataIsCorrupt(): boolean {
+    const { journal, root } = this.authority;
+    try {
+      if (filesystemJournalPath(root, journal) !== journal) return false;
+      const entry = lstatSync(journal, { throwIfNoEntry: false });
+      if (!entry?.isFile() || entry.nlink !== 1) return false;
+      const metadata = new DatabaseSync(journal, { readOnly: true });
+      try {
+        const check = metadata.prepare("PRAGMA quick_check(1)").get()?.quick_check;
+        return typeof check === "string" && check !== "ok";
+      } finally { metadata.close(); }
+    } catch (error) {
+      return sqliteCorruption(error);
     }
   }
 
@@ -170,9 +199,13 @@ export class HeadlessOperationJournal {
         if (!entry) closeSync(openSync(requested, "wx", 0o600));
         // SQLite atomically commits across attached databases in rollback-journal mode.
         db.prepare("ATTACH DATABASE ? AS recovery").run(requested);
-        if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete"
-          || db.prepare("PRAGMA recovery.journal_mode").get()?.journal_mode !== "delete") {
-          throw recoveryBlocked(requested, "Restore SQLite rollback-journal mode before running recovery again.");
+        if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete") {
+          throw databaseBlocked(journal, "headless_metadata_journal_blocked",
+            "Close other SQLite connections and retry. If it persists, restore rollback-journal mode.");
+        }
+        if (db.prepare("PRAGMA recovery.journal_mode").get()?.journal_mode !== "delete") {
+          throw recoveryBlocked(requested,
+            "Close other SQLite connections and retry. A remaining WAL sidecar can affect the detected journal mode. If it persists, restore rollback-journal mode.");
         }
         const recoveryPageSize = Number(db.prepare("PRAGMA recovery.page_size").get()?.page_size);
         db.exec(`PRAGMA recovery.synchronous = FULL; PRAGMA recovery.secure_delete = ON;
@@ -234,7 +267,6 @@ export class HeadlessOperationJournal {
         return result;
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
-        if (((error as { errcode?: number }).errcode ?? 0) % 256 === 13) throw journalFull();
         throw error;
       }
     } finally {
