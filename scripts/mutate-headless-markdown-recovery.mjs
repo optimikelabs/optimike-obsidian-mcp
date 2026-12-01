@@ -21,14 +21,14 @@ const exchangeOnly = process.platform === "win32";
 // [name, file(s), search(es), replacement(s), test, sections, needs an atomic exchange]
 const cases = [
   ["status-resumes-publication", planner, "            return this.outcome(await this.authority.lock.run({\n                kind: \"reconcile-publication\"",
-    "            if (hold) return this.recover(plan);\n            return this.outcome(await this.authority.lock.run({\n                kind: \"reconcile-publication\"", recovery, "crashes"],
+    "            if (hold) return this.recover(plan);\n            return this.outcome(await this.authority.lock.run({\n                kind: \"reconcile-publication\"", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["status-abandons-resumable", planner, "abandonUnstarted: abandonUnstarted && !hold,\n                ...(hold ? { hold } : {}),",
-    "abandonUnstarted: abandonUnstarted,", recovery, "crashes"],
-  ["dispatch-not-recorded", publication, "journal.transaction(tx => tx.markDispatched(applying.id));", "void 0;", recovery, "crashes"],
-  ["resume-after-dispatch", publication, "if (dispatch !== \"unsent\" || !command.resume)", "if (!command.resume)", recovery, "crashes"],
-  ["not-published-without-proof", publication, "if (tracked === \"unsent\") {", "if (tracked !== undefined) {", recovery, "crashes"],
+    "abandonUnstarted: abandonUnstarted,", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
+  ["dispatch-not-recorded", publication, "journal.transaction(tx => tx.markDispatched(applying.id));", "void 0;", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
+  ["resume-after-dispatch", publication, "if (dispatch !== \"unsent\" || !command.resume)", "if (!command.resume)", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
+  ["not-published-without-proof", publication, "if (tracked === \"unsent\") {", "if (tracked !== undefined) {", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["confirmation-any-digest", journal, "current.afterSha256 !== observedSha256 || ", "", recovery, "confirmation"],
-  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "crashes"],
+  ["recover-confirms-without-bytes", publication, "tx.confirmPublication(row.id, observed)", "tx.confirmPublication(row.id, publication.afterSha256)", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
   ["revert-overwrites-external", planner, "if (basis.sha256 !== published) {", "if (false) {", recovery, "external"],
   ["removal-unverified", publication,
     "if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {",
@@ -59,7 +59,7 @@ for (const [name, file, search, replacement, test, sections, needsExchange] of c
   try {
     if (!original.includes(search)) throw new Error(`${name}: anchor not found in ${file}`);
     writeFileSync(target, original.replace(search, replacement));
-    const args = [test, ...(sections ? [`--only=${sections}`] : [])];
+    const args = [test, ...(sections ? [`--only=${sections}`.split(" ")].flat() : [])];
     const run = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;
     results.push([name, run.status === 0 ? "SURVIVED" : "killed: " + failure.slice(0, 200)]);

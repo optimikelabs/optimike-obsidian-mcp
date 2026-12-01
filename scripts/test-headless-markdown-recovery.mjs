@@ -18,7 +18,7 @@ import {
 
 // Tranche 14: explicit recovery, governed reversion and witnesses of headless
 // Markdown publications. Synthetic vaults and receipts only. Usage:
-//   node scripts/test-headless-markdown-recovery.mjs [--only=inert,surface,...] [--baseline=<tranche 13 checkout>] [--trials=N]
+//   node scripts/test-headless-markdown-recovery.mjs [--only=inert,surface,...] [--baseline=<tranche 13 checkout>] [--trials=N] [--points=a,b]
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
 const section = name => !only || only.includes(name);
@@ -460,7 +460,7 @@ try {
   if (section("crashes")) {
     // Real stops of the server and its lock worker at each point, then status
     // and explicit recovery from a new server.
-    const points = ["after_intent", "after_stage", "before_exchange", "after_dispatch", "after_exchange", "after_check"];
+    const points = argument("points")?.split(",") ?? ["after_intent", "after_stage", "before_exchange", "after_dispatch", "after_exchange", "after_check"];
     const unsent = new Set(["after_intent", "after_stage", "before_exchange"]);
     const scenarios = [
       ...(replaceable ? [{ kind: "replace", recoverable: true }] : []),
