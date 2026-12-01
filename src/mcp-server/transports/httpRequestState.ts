@@ -86,7 +86,7 @@ function clientHints(
 }
 
 const requestStates = new WeakMap<Request, HttpRequestState>();
-const activeHttpRequestState = new AsyncLocalStorage<HttpRequestState>();
+const activeHttpRequest = new AsyncLocalStorage<{ state: HttpRequestState; request: Request }>();
 
 export function getHttpRequestState(request: Request): HttpRequestState {
   const existing = requestStates.get(request);
@@ -115,7 +115,7 @@ export function withActiveHttpRequestState<T>(
   operation: () => T,
 ): T {
   const state = getHttpRequestState(request);
-  return activeHttpRequestState.run(state, () =>
+  return activeHttpRequest.run({ state, request }, () =>
     withRequestCorrelationId(state.requestId, operation),
   );
 }
@@ -126,7 +126,11 @@ export function withActiveHttpRequestState<T>(
  * HTTP request state and intentionally receive a fresh bounded UUID instead.
  */
 export function activeHttpRequestId(): string | undefined {
-  return activeHttpRequestState.getStore()?.requestId;
+  return activeHttpRequest.getStore()?.state.requestId;
+}
+
+export function activeHttpRequestSignal(): AbortSignal | undefined {
+  return activeHttpRequest.getStore()?.request.signal;
 }
 
 /**
@@ -141,7 +145,7 @@ export function activeHttpVaultInstructionsHints():
       readerContext?: string;
     }
   | undefined {
-  const state = activeHttpRequestState.getStore();
+  const state = activeHttpRequest.getStore()?.state;
   if (!state) return undefined;
   return {
     identityKey: state.identity?.key,

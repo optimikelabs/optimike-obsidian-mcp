@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -56,6 +57,7 @@ async function readReceipt(filename: string, requireClientBinding: boolean): Pro
 export type UpstreamSyncSample = {
   (now?: number): UpstreamSyncEvidence;
   readonly running?: boolean;
+  readonly receiptFingerprint?: string;
 };
 
 export async function captureUpstreamSync(
@@ -104,12 +106,17 @@ export async function captureUpstreamSync(
       evidenceSource: "heartbeat-file",
     };
   };
-  return Object.assign(evaluate, { running: state === "running" });
+  return Object.assign(evaluate, {
+    running: state === "running",
+    ...(requireClientBinding ? {
+      receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
+    } : {}),
+  });
 }
 
 type SyncWriteRefusal = "disabled" | "stalled" | "error" | "running" | "evidence_unavailable" | "pull_too_old";
 
-export type SyncWriteVerdict = { evidence: UpstreamSyncEvidence; refusal?: SyncWriteRefusal };
+export type SyncWriteVerdict = { evidence: UpstreamSyncEvidence; refusal?: SyncWriteRefusal; receiptFingerprint?: string };
 
 function evaluateHeadlessSyncWrite(sample: UpstreamSyncSample, maximumAge: number): SyncWriteVerdict {
   const evidence = sample();
@@ -119,7 +126,7 @@ function evaluateHeadlessSyncWrite(sample: UpstreamSyncSample, maximumAge: numbe
     : state === "unknown" || evidence.lagSecondsUpperBound === null ? "evidence_unavailable"
     : evidence.lagSecondsUpperBound > maximumAge ? "pull_too_old"
     : undefined;
-  return { evidence, refusal };
+  return refusal ? { evidence, refusal } : { evidence, receiptFingerprint: sample.receiptFingerprint };
 }
 
 /** For callers already holding the vault write lock. Observe afresh at each admission point. */

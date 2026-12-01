@@ -229,8 +229,31 @@ empêche le démarrage du serveur dans ce mode. Dans les autres modes, la
 variable est ignorée, même invalide. L'admission exige aussi un reçu v3 avec
 les deux liaisons, stocké comme fichier ordinaire hors du coffre. Un lien
 symbolique, une jonction Windows, un lien dans un dossier parent et un fichier à
-plusieurs liens physiques sont refusés. Ce contrôle prépare les futures
-écritures gouvernées et ne change aucun outil, route ni permission.
+plusieurs liens physiques sont refusés. Le planificateur Markdown vérifie ce
+reçu avant de sceller chaque nouveau plan.
+
+### Plans Markdown scellés en option
+
+En mode `headless-filesystem` avec `MCP_WRITE_MODE=guarded`, renseignez
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` avec une liste séparée par des virgules
+parmi `note-replace`, `text-patch`, `frontmatter-patch` et `note-create`.
+Renseignez aussi `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` avec les chemins
+relatifs des fichiers ou dossiers autorisés, séparés par des virgules. Une
+permission de dossier couvre ses descendants. Un plan combinant texte et
+frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
+le disque.
+
+Les familles activées exposent le plan et son statut. Le plan enregistre son
+sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
+réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
+les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
+reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
+aucune référence. Un reçu de plan existant reste consultable par sa référence.
+Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
+laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
+reçu Sync qu’il a enregistré.
+L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
+coffre et la version de base d'une proposition de patch préparée hors ligne.
 
 ## Provenance des horodatages sur activation
 
@@ -255,6 +278,73 @@ L’option couvre la lecture complète de note avec statistiques. La recherche
 du chemin passe par le cache existant. La représentation du frontmatter et des
 étiquettes est identique avec ou sans l’option. La lecture d’une clé seule, la recherche
 de notes, Bases et les écritures conservent leur contrat.
+
+## Recherche locale optionnelle
+
+Définir `OBSIDIAN_HEADLESS_SEARCH=true` en mode `headless-readonly` pour
+rechercher dans les notes Markdown UTF-8 du disque avec
+`obsidian_global_search`. Le cache partagé et l’option de lecture directe
+des notes sont facultatifs. Sans cette option, la recherche historique
+s’applique. Les modes live, hybrid et headless en écriture ignorent cette
+option.
+
+- Le mode `mode: "exact"` recherche par défaut une chaîne littérale. Avec
+  `useRegex: true`, les expressions JavaScript utilisent les ancres de ligne
+  `^` et `$`, sans le drapeau `u`. Un saut de ligne explicite ou une classe
+  comme `[\s\S]` permet de traverser plusieurs lignes. Activer
+  `caseSensitive: true` pour respecter la casse. Les résultats sont triés
+  par modification, puis par chemin.
+- Le mode `mode: "ranked"` applique BM25F au texte, au nom de fichier sans
+  extension, aux alias YAML et aux titres Markdown. Il normalise la casse et les
+  accents et rapproche certains pluriels. Ce mode refuse les regex, la casse
+  stricte et les requêtes composées uniquement de mots vides ou de lettres
+  isolées. À score égal, le chemin départage les résultats. Le nombre de
+  correspondances inclut les métadonnées indexées et peut dépasser le nombre
+  d’extraits.
+- Les opérateurs Obsidian, les expressions entre guillemets et les regex entre
+  barres obliques sont refusés. La ponctuation de chaînes comme `10:30`,
+  `https://…`, `[[Lien]]`, `(note)` et `a/b` l’est également. Pour chercher
+  ces chaînes, passer un motif échappé directement avec `useRegex`.
+- La recherche ignore les chemins masqués ou exclus, ainsi que les liens
+  symboliques. `headlessRead.source` indique l’origine filesystem. Si
+  l’orthographe physique diffère du chemin normalisé, `diskPath` indique
+  le chemin relatif sur disque. À chaque appel, la recherche vérifie sur disque
+  l’inventaire et les versions des fichiers. Une version identique peut
+  réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
+  modification ou de changement était à moins de deux secondes de la lecture,
+  le fichier est relu et son contenu est comparé. Un outil qui conserve la
+  taille et les deux dates d’une version plus ancienne (c’est possible sous
+  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
+  sa lecture. Si une nouvelle vérification
+  échoue après un changement, la recherche renvoie
+  `headless_search_snapshot_changed`. Les notes sont observées individuellement
+  et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
+  contenus, chemins et filtres de date restent identiques.
+- Quand la recherche réutilise du texte en cache, même pour les totaux ou
+  un résultat vide, `headlessRead.freshness` vaut `"cached"`.
+  `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
+  arrondi à la seconde supérieure. Avec
+  `OBSIDIAN_HEADLESS_READ_PROVENANCE=true`, `provenance.observedAt` indique
+  la plus ancienne lecture réutilisée en millisecondes depuis l’époque Unix
+  et `provenance.partial` vaut `true`. Une recherche qui lit toutes les
+  notes sélectionnées pendant la requête garde
+  `headlessRead.freshness: "local-disk"`. Passer `freshRead: true` pour
+  relire les notes sélectionnées sur le disque local en mode exact ou classé.
+- Avant toute lecture, la recherche vérifie les limites de 12 000 entrées
+  visibles, 128 Mio de Markdown par périmètre et 16 Mio par note. Une page
+  contient jusqu’à 500 résultats et les extraits détaillés sont limités à
+  262 144 caractères. La recherche expire au bout de 30 secondes et
+  l’évaluation des regex dispose d’une seconde pour tous les lots. Un lot
+  contient jusqu’à 4 M d’unités UTF-16, ou une note entière si elle dépasse ce
+  seuil. Deux recherches peuvent tourner en parallèle. Chaque worker conserve
+  jusqu’à 128 Mio de Markdown (taille sur disque) et 16 Mio estimés d’index
+  réutilisables pour la recherche classée. Les recherches en cours et les
+  regex utilisent aussi de la mémoire de travail. Les demandes excédentaires
+  reçoivent `headless_search_busy`. Un délai dépassé, une annulation MCP ou une
+  déconnexion HTTP arrête la recherche et conserve les lectures terminées
+  pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
+  il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
+  son cache.
 
 ## Validation
 
@@ -308,7 +398,7 @@ Le snapshot ne remplace pas une vraie sauvegarde, mais donne un rollback local r
 
 ### Primitives d'écriture filesystem
 
-La bibliothèque attend son premier consommateur gouverné. Pour chaque coffre
+Le planificateur Markdown utilise cette bibliothèque pour l'admission Sync. Pour chaque coffre
 physique, le verrou et le journal utilisent un dossier d'état local commun aux
 profils et extérieur au coffre. Le dossier par défaut est
 `optimike-mcp/headless` sous `LOCALAPPDATA`, `XDG_STATE_HOME` ou

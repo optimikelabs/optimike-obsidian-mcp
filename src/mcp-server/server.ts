@@ -73,6 +73,7 @@ import {
 } from "../services/vaultFormatCheck.js";
 // Import registration functions for specific resources and tools.
 import { registerObsidianDeleteNoteTool } from "./tools/obsidianDeleteNoteTool/index.js";
+import { headlessSearchEnabled } from "../services/headlessVaultSearch.js";
 import { registerObsidianGlobalSearchTool } from "./tools/obsidianGlobalSearchTool/index.js";
 import { registerObsidianListNotesTool } from "./tools/obsidianListNotesTool/index.js";
 import { registerObsidianNoteLinksTool } from "./tools/obsidianNoteLinksTool/index.js";
@@ -93,6 +94,7 @@ import { registerBasesUpsertConfigTool } from "./tools/basesUpsertConfigTool/ind
 import { registerListAllTasksTool } from "./tools/listAllTasksTool/index.js";
 import { registerQueryTasksTool } from "./tools/queryTasksTool/index.js";
 import { registerRuntimeTools } from "./tools/runtimeTools/index.js";
+import { configuredHeadlessMarkdownPlans } from "../services/operations/headlessMarkdownPlanPolicy.js";
 import type { GovernedNoteReplaceRuntime } from "./tools/governedNoteReplaceTools/index.js";
 import { registerExternalRootsTools } from "./tools/externalRootsTools/index.js";
 import {
@@ -1917,7 +1919,7 @@ async function createMcpServerInstance(
       const registry = await configuredSkillRegistry(externalRootsService, resolveToolProfile(), servingContext);
       if (registry) installSkillsExtension(server.server, registry, { deferResourceRead: true });
     }
-    registerToolRoutingResource(server);
+    registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined);
 
     // Register read/cache-friendly tools first. In headless-readonly, the REST
     // service is intentionally absent and these tools must use the shared cache.
@@ -1931,7 +1933,7 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
-    if (vaultCacheService) {
+    if (vaultCacheService || headlessSearchEnabled()) {
       await registerObsidianGlobalSearchTool(
         server,
         obsidianService,

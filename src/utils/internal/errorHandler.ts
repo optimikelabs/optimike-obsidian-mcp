@@ -243,6 +243,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "observedSha256",
   // Closed, content-free sub-cause of date_preparation_unverified.
   "preparationCheck",
+  "syncWriteRefusal",
   "httpStatus",
   "planDigest",
   "phase",
@@ -253,7 +254,26 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
+const HEADLESS_SEARCH_MESSAGES = new Map([
+  ["headless_search_invalid_input", "Invalid input for local filesystem search. Check the directory, dates and matching mode."],
+  ["headless_search_unsupported_query", "Local filesystem search cannot interpret Obsidian query syntax. Use plain text, or set useRegex for a JavaScript pattern."],
+  ["headless_search_no_indexable_terms", "The ranked local filesystem search has no indexable terms. Use exact mode for stop words or single letters."],
+  ["headless_search_invalid_regex", "Invalid JavaScript pattern for local filesystem search."],
+  ["headless_search_budget", "Local filesystem search exceeded a size limit. Narrow the scope or request fewer results or snippets."],
+  ["headless_search_regex_timeout", "Pattern matching in local filesystem search exceeded its time budget."],
+  ["headless_search_regex_failed", "Pattern matching in local filesystem search failed."],
+  ["headless_search_scan_timeout", "Local filesystem search exceeded its time budget. Narrow the scope or retry."],
+  ["headless_search_scope_unavailable", "The requested directory is unavailable to local filesystem search."],
+  ["headless_search_scope_ambiguous", "Local filesystem search found ambiguous file or directory names in its scope."],
+  ["headless_search_scope_unreadable_note", "Local filesystem search could not read a note. Search requires readable, single-link UTF-8 Markdown."],
+  ["headless_search_snapshot_changed", "The scope changed during local filesystem search. Retry the request."],
+  ["headless_search_snapshot_unavailable", "Local filesystem search could not read its complete scope."],
+  ["headless_search_busy", "Local filesystem search has reached its concurrent request limit."],
+  ["headless_search_cancelled", "Local filesystem search was cancelled."],
+]);
+
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  ...HEADLESS_SEARCH_MESSAGES.keys(),
   "link_index_building",
   "link_index_refresh_failed",
   "link_index_version_newer",
@@ -266,6 +286,16 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_tool_arguments",
   "path_normalization_collision",
   "headless_entry_changed",
+  "headless_markdown_plan_changed",
+  "headless_markdown_plan_forbidden",
+  "headless_markdown_plan_non_ordinary_path",
+  "headless_markdown_plan_protected_key",
+  "headless_note_path_spelling",
+  "headless_date_policy_unavailable",
+  "upstream_sync_write_blocked",
+  "proposal_input_invalid",
+  "proposal_authority_mismatch",
+  "proposal_base_changed",
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
   "headless_note_too_large",
@@ -655,6 +685,9 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "planDigest" || field === "observedSha256") return /^[a-f0-9]{64}$/u.test(value);
   if (field === "preparationCheck") return isDatePreparationCheck(value);
   if (field === "reasonCode") return SAFE_PUBLIC_REASON_CODES.has(value);
+  if (field === "syncWriteRefusal") {
+    return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
+  }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
@@ -734,6 +767,8 @@ function safeDiagnosticFields(
 }
 
 function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
+  const searchMessage = typeof reasonCode === "string" ? HEADLESS_SEARCH_MESSAGES.get(reasonCode) : undefined;
+  if (searchMessage) return searchMessage;
   if (reasonCode === "link_snapshot_capacity")
     return "The filesystem link inventory exceeds 50,000 notes or 8 MiB of paths. Reduce the indexed scope before retrying.";
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "link_index_building")

@@ -79,7 +79,7 @@ export type EffectFenceResolveResponse = {
   legacy?: { requireFence: boolean; strictForMs: number | null; unfencedInFlight: number; quiescent: boolean };
 };
 
-export type AtomicWriteStatusResponse = {
+export type AtomicWriteStatusResponse<Backend extends "obsidian-vault-process" | "headless-filesystem" = "obsidian-vault-process"> = {
   frontmatterFormat?: { contractVersion: 1; supported: boolean };
   datePreparation?: { contractVersion: 1; supported: true; fileStatProvenance?: { contractVersion: 1 } };
   effectFence?: { contractVersion: 1; supported: true; epoch: string; requireFence: boolean; legacyQuiescent: boolean };
@@ -90,13 +90,12 @@ export type AtomicWriteStatusResponse = {
   plugin: { id: string; version: string };
   lifecycle?: BridgeLifecycleStatus;
   backend: {
-    kind: "obsidian-vault-process";
     bindingFingerprint: string;
-    atomicCas: true;
-    writeEnabled: boolean;
     canvasAtomicCas?: true;
     canvasWriteEnabled?: boolean;
-  };
+  } & (Backend extends "headless-filesystem"
+    ? { kind: "headless-filesystem"; atomicCas: false; writeEnabled: false }
+    : { kind: "obsidian-vault-process"; atomicCas: true; writeEnabled: boolean });
   limits: { markdownOnly: true };
   settlement?: {
     contractVersion: 1;

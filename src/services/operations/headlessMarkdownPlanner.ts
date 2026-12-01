@@ -1,0 +1,271 @@
+import { createHash } from "node:crypto";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { JSON_SCHEMA, load } from "js-yaml";
+import { config } from "../../config/index.js";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { nativeNotePath } from "../nativeNoteMoveContract.js";
+import { assertNoFoldedSibling } from "../noteNameMcp.js";
+import { createPolicyDigest, type NoteCreatePolicy } from "../noteCreateContract.js";
+import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
+import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
+import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
+import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { operationDigest } from "./contract.js";
+import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
+import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
+import type { FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
+import { headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
+import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
+import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
+
+const MAX_NOTE_BYTES = 5 * 1024 * 1024;
+const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, fields: [] };
+
+type PlanBasis = { path: string; identity: string; sha256: string | null };
+export type HeadlessMarkdownSeal = {
+  family: HeadlessMarkdownFamily;
+  composedFrontmatter: boolean;
+  intentDigest: string;
+  basis: PlanBasis;
+  policyDigest: string;
+  syncReceiptFingerprint: string;
+  projectedSha256: string;
+  digest: string;
+};
+
+function changed(): never {
+  throw new McpError(BaseErrorCode.CONFLICT, "The Markdown plan target or base changed.",
+    { reasonCode: "headless_markdown_plan_changed" });
+}
+
+function unavailable(): never {
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+}
+
+function parseMapping(yaml: string): Record<string, unknown> {
+  try {
+    const value = load(yaml, { schema: JSON_SCHEMA });
+    if (value === undefined || (value === null && yaml.split(/\r?\n/u).every(line => {
+      const trimmed = line.trim();
+      return !trimmed || trimmed.startsWith("#");
+    }))) return {};
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return value as Record<string, unknown>;
+  } catch {
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The frontmatter must be a valid YAML mapping.",
+      { reasonCode: "invalid_frontmatter" });
+  }
+}
+
+function frontmatter(content: string) {
+  return parseMapping(frontmatterEnvelope(content)?.yaml ?? "");
+}
+
+/** Read-only subset of the experimental filesystem backend. */
+export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBackend {
+  constructor(private readonly authority: FilesystemWriteAuthority) {}
+
+  private assertVault() {
+    assertVaultBinding(this.authority.root, this.authority.binding);
+  }
+
+  private async target(relative: string, allowAbsent = false) {
+    this.assertVault();
+    const parts = relative.split("/");
+    let directory = this.authority.root;
+    for (const [index, segment] of parts.entries()) {
+      const names = await readdir(directory);
+      const name = uniqueVaultDiskName(names, segment);
+      const last = index === parts.length - 1;
+      if (last && allowAbsent) {
+        if (name !== undefined) {
+          if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "A sibling uses this vault path identity.",
+            { reasonCode: PATH_NORMALIZATION_COLLISION });
+          changed();
+        }
+        assertNoFoldedSibling(segment, names);
+        return { directory, filename: path.join(directory, segment) };
+      }
+      if (name === undefined) throw new McpError(BaseErrorCode.NOT_FOUND, "The Markdown plan target does not exist.");
+      if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "Use the exact spelling of the existing vault path.",
+        { reasonCode: "headless_note_path_spelling" });
+      const filename = path.join(directory, name);
+      const entry = await lstat(filename, { bigint: true });
+      if (last) {
+        if (!entry.isFile() || entry.nlink !== 1n) this.rejectNonOrdinary();
+        return { directory, filename, entry };
+      }
+      if (!entry.isDirectory()) this.rejectNonOrdinary();
+      directory = filename;
+    }
+    return changed();
+  }
+
+  private rejectNonOrdinary(): never {
+    throw new McpError(BaseErrorCode.FORBIDDEN, "Governed filesystem paths require ordinary directories and single-link regular files.",
+      { reasonCode: "headless_markdown_plan_non_ordinary_path" });
+  }
+
+  private async snapshot(relative: string, maxBytes = MAX_NOTE_BYTES) {
+    const { filename, entry } = await this.target(relative);
+    if (!entry || entry.size > maxBytes || await realpath(filename) !== filename) changed();
+    const handle = await open(filename, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || !sameSnapshot(entry, stat)) changed();
+      const buffer = Buffer.alloc(Number(stat.size) + 1);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const after = await handle.stat({ bigint: true });
+      const current = await this.target(relative);
+      if (bytesRead !== Number(stat.size) || !sameSnapshot(stat, after) ||
+          !current.entry || !sameSnapshot(stat, current.entry) || await realpath(filename) !== filename) changed();
+      this.assertVault();
+      const bytes = buffer.subarray(0, bytesRead);
+      return { stat, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+        size: bytesRead, sha256: hash(bytes) };
+    } finally { await handle.close(); }
+  }
+
+  private datePolicy() {
+    return readFilesystemDatePolicy(async (relative, optional) => {
+      try { return (await this.snapshot(relative, 1024 * 1024)).content; }
+      catch (error) {
+        if (optional && (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) return undefined;
+        throw error;
+      }
+    });
+  }
+
+  async status(): Promise<AtomicWriteStatusResponse<"headless-filesystem">> {
+    this.assertVault();
+    return {
+      ok: true, contractVersion: 1, plugin: { id: "headless-markdown-planner", version: "1.0.0" },
+      backend: { kind: "headless-filesystem", bindingFingerprint: this.authority.binding, atomicCas: false, writeEnabled: false },
+      limits: { markdownOnly: true },
+      noteCreate: { supported: true, enabled: false, bindingFingerprint: this.authority.binding },
+      frontmatterFormat: { contractVersion: 1, supported: true },
+    };
+  }
+
+  async inspectFrontmatterFormat(yaml: string) {
+    parseMapping(yaml);
+    return { ok: true, contractVersion: 1, bindingFingerprint: this.authority.binding, canonicalYaml: yaml, warnings: [] };
+  }
+
+  async read({ path: relative }: AtomicWriteReadRequest) {
+    nativeNotePath(relative);
+    const { content, size, sha256 } = await this.snapshot(relative);
+    return { ok: true as const, contractVersion: 1 as const, path: relative, bindingFingerprint: this.authority.binding,
+      content, size, sha256 };
+  }
+
+  async preflight(relative: string) {
+    await this.absentBasis(relative);
+    return { contractVersion: 1, path: relative, bindingFingerprint: this.authority.binding,
+      absent: true, enabled: true, policy: emptyCreatePolicy, policyDigest: createPolicyDigest(emptyCreatePolicy) };
+  }
+
+  private async absentBasis(relative: string): Promise<PlanBasis> {
+    const { directory } = await this.target(relative, true);
+    const parent = await lstat(directory, { bigint: true });
+    if (!parent.isDirectory() || await realpath(directory) !== directory) changed();
+    this.assertVault();
+    return { path: relative, identity: filesystemIdentity(parent), sha256: null };
+  }
+
+  private async requireFreshSync() {
+    const verdict = await checkConfiguredHeadlessSyncWrite(this.authority);
+    if (verdict.refusal || !verdict.receiptFingerprint) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh, bound Sync evidence is required to seal a headless Markdown plan.",
+        { reasonCode: "upstream_sync_write_blocked", syncWriteRefusal: verdict.refusal ?? "evidence_unavailable",
+          mutationMayHaveApplied: false });
+    }
+    return verdict.receiptFingerprint;
+  }
+
+  private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
+    return {
+      family: headlessMarkdownPolicy(family, relative),
+      ...(composedFrontmatter ? { frontmatter: headlessMarkdownPolicy("frontmatter-patch", relative) } : {}),
+    };
+  }
+
+  async seal(family: HeadlessMarkdownFamily, relative: string, proposed: string, expected: string | null,
+    intentDigest: string, composedFrontmatter = false) {
+    const permissions = this.permissions(family, relative, composedFrontmatter);
+    const datePolicy = await this.datePolicy();
+    const source = expected === null ? undefined : await this.snapshot(relative);
+    const basis = source
+      ? { path: relative, identity: filesystemIdentity(source.stat), sha256: source.sha256 }
+      : await this.absentBasis(relative);
+    if (basis.sha256 !== expected) changed();
+    const before = source ? frontmatter(source.content) : {};
+    const after = frontmatter(proposed);
+    for (const key of new Set([...datePolicy.keys, ...config.mcpProtectedFrontmatterKeys].map(normalizeDateKey))) {
+      const entries = (value: Record<string, unknown>) => Object.entries(value).filter(([name]) => normalizeDateKey(name) === key);
+      const old = entries(before);
+      if (old.length > 1 || !isDeepStrictEqual(old, entries(after))) {
+        throw new McpError(BaseErrorCode.FORBIDDEN, "A protected frontmatter property would change.",
+          { reasonCode: "headless_markdown_plan_protected_key" });
+      }
+    }
+    const content = sealFilesystemDates(datePolicy, relative, proposed, Date.now(),
+      source && { content: source.content, birthtimeMs: Number(source.stat.birthtimeMs) });
+    if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
+    if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
+        datePolicy.digest !== (await this.datePolicy()).digest) changed();
+    const seal = {
+      family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
+      syncReceiptFingerprint: await this.requireFreshSync(), projectedSha256: hash(proposed),
+    };
+    return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
+  }
+
+  private async observeBasis(basis: PlanBasis): Promise<PlanBasis> {
+    if (basis.sha256 === null) return this.absentBasis(basis.path);
+    const { stat, sha256 } = await this.snapshot(basis.path);
+    return { path: basis.path, identity: filesystemIdentity(stat), sha256 };
+  }
+
+  private sealDigest(seal: Omit<HeadlessMarkdownSeal, "digest">, result: string) {
+    return operationDigest({ version: 1, ...seal, binding: this.authority.binding, result });
+  }
+
+  /** Observation only. A future executor must repeat the checks under its effect lock. */
+  async matchesSeal(plan: ObsidianNoteReplacePlan): Promise<boolean> {
+    if (!plan.headlessMarkdown || plan.bindingFingerprint !== this.authority.binding) return false;
+    const { digest, ...seal } = plan.headlessMarkdown;
+    const beforeSha256 = seal.basis.sha256 ?? operationDigest({
+      kind: "observed-absence", path: plan.path, bindingFingerprint: plan.bindingFingerprint,
+    });
+    if (seal.basis.path !== plan.path || beforeSha256 !== plan.beforeSha256
+        || seal.intentDigest !== (plan.idempotencyIdentity ?? seal.projectedSha256)
+        || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
+        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return false;
+    try {
+      const permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter);
+      const datePolicy = await this.datePolicy();
+      return seal.policyDigest === operationDigest({ permissions, datePolicy: datePolicy.digest })
+        && seal.syncReceiptFingerprint === await this.requireFreshSync()
+        && isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis));
+    } catch { return false; }
+  }
+
+  async inspect(relative: string) {
+    const { content, sha256 } = await this.snapshot(relative);
+    return { contractVersion: 1, path: relative, bindingFingerprint: this.authority.binding, exists: true, content, sha256 };
+  }
+
+  async replace(): Promise<never> { return unavailable(); }
+  async create(): Promise<never> { return unavailable(); }
+}
+
+function sameSnapshot(left: BigIntStats, right: BigIntStats) {
+  return filesystemIdentity(left) === filesystemIdentity(right) && left.nlink === right.nlink
+    && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
