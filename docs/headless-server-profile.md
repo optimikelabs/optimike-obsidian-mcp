@@ -200,9 +200,14 @@ has `applyAllowed: false`. The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
-previous receipt can still be consulted by reference. Each new Sync receipt
-invalidates all pending plans, even when the pull leaves the vault unchanged.
-This is intentional. A seal is valid only for the Sync receipt it recorded.
+previous receipt can still be consulted by reference. The seal records the
+Sync receipt and its vault binding, client binding and pull start. A newer
+receipt keeps a pending plan valid only when all of these hold at apply time:
+same vault and same Sync client, state `ok` (never `running` or `error`), a last
+successful pull within `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` that started no
+earlier than the sealed one, and an unchanged base note, policy, permissions
+and vault root. Any other receipt refuses the plan with
+`headless_markdown_seal_sync_receipt`.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
 
@@ -217,18 +222,31 @@ published there. A selected family exposes apply. Recover stays unavailable.
 
 Apply first checks the seal and names the first reason it no longer holds, as
 `headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.
-It checks the vault root, rereads the Sync receipt recorded by the seal, the
+It checks the vault root, rereads the Sync receipt with the rule above, the
 date policy, the note identity and its SHA-256. It records a ranked publication
-intent in the private journal before writing the new bytes next to the note.
-It repeats the root, receipt and note checks, then exchanges the two names. A
-creation uses a link, which never overwrites. The worker reads the note back.
-The receipt says `committed` only when the bytes and identity are verified.
+intent in the private journal before it creates a stage file next to the note,
+and records that file's identity before writing its first byte. It repeats the
+root, receipt, date policy and note checks and records the admitted receipt. It
+reads the receipt once more right before exchanging the two names. A creation
+uses a link, which never overwrites. The worker reads the note back. The
+receipt says `committed` only when the bytes and identity are verified. Its
+proof names the Sync receipt used and whether it was newer than the sealed one.
+
+The Sync heartbeat writes its receipt without the vault lock. A pull that
+starts after that last read and before the exchange or link system call is
+not seen. The exchange still checks that the displaced note is the verified
+base, and a link never replaces an existing note.
 
 Status settles an interrupted publication from the journal and the files,
-without writing again. A publication that cannot be confirmed ends as `failed`
+without writing again. It confirms a publication only when the note is the very
+file the worker staged. The sealed bytes written by another writer, such as
+Sync, end as `failed` with reason `matching_bytes_unattributed`. Status removes
+the worker's own stage file, even partial, and keeps any other file found
+under the stage name. A publication that cannot be confirmed ends as `failed`
 with `mutationMayHaveApplied: true`. The intents stay readable in rank order for
-a later Sync reconciler. `not_published` is recorded only when the worker
-stopped before its exchange or link.
+a later Sync reconciler, with the stage identity, the admitted receipt and the
+settlement reason. `not_published` is recorded only when the worker stopped
+before its exchange or link.
 
 ## Opt-in note timestamp provenance
 

@@ -215,9 +215,14 @@ réglages de Frontmatter Date Manager et le fuseau du coffre servent à prépare
 les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
 reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
 aucune référence. Un reçu de plan existant reste consultable par sa référence.
-Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
-laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
-reçu Sync qu’il a enregistré.
+Le sceau enregistre le reçu Sync, sa liaison au coffre, sa liaison au client
+et le début de son pull. Un reçu plus récent garde un plan valide seulement si
+tout ceci tient au moment de l’application : même coffre et même client Sync,
+état `ok` (jamais `running` ni `error`), un dernier pull réussi dans la limite
+de `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` et commencé au plus tôt avec celui du
+sceau, et une note de base, une politique, des permissions et une racine du
+coffre inchangées. Tout autre reçu refuse le plan avec
+`headless_markdown_seal_sync_receipt`.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
 
@@ -234,19 +239,33 @@ La reprise reste indisponible.
 L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
 processus dédié prend ensuite le verrou du coffre. Il vérifie la racine du
-coffre, relit le reçu Sync enregistré par le sceau, la politique de dates,
+coffre, relit le reçu Sync selon la règle ci-dessus, la politique de dates,
 l'identité de la note et son SHA-256. Il inscrit une intention de publication
-numérotée dans le journal privé avant d'écrire les nouveaux octets à côté de la
-note. Il refait les contrôles de racine, de reçu et de note, puis échange les
-deux noms. Une création passe par un lien, qui n'écrase jamais rien. Le
-processus relit la note. Le reçu dit `committed` seulement si les octets et
-l'identité sont vérifiés.
+numérotée dans le journal privé avant de créer un fichier temporaire à côté de
+la note, puis inscrit l'identité de ce fichier avant d'y écrire le premier
+octet. Il refait les contrôles de racine, de reçu, de politique de dates et de
+note, et inscrit le reçu admis. Il relit le reçu une dernière fois juste avant
+d'échanger les deux noms. Une création passe par un lien, qui n'écrase jamais
+rien. Le processus relit la note. Le reçu dit `committed` seulement si les
+octets et l'identité sont vérifiés. Sa preuve nomme le reçu Sync utilisé et
+indique s'il était plus récent que celui du sceau.
+
+Le battement Sync écrit son reçu sans le verrou du coffre. Un pull qui
+commence après cette dernière lecture et avant l'appel système d'échange ou de
+lien n'est pas vu. L'échange vérifie quand même que la note déplacée est la base
+vérifiée, et un lien ne remplace jamais une note existante.
 
 Le statut règle une publication interrompue à partir du journal et des
-fichiers, sans réécrire. Une publication impossible à confirmer se termine en
-`failed` avec `mutationMayHaveApplied: true`. Les intentions restent lisibles
-dans l'ordre pour un futur réconciliateur Sync. `not_published` n'est inscrit
-que si le processus s'est arrêté avant son échange ou son lien.
+fichiers, sans réécrire. Il ne confirme une publication que si la note est le
+fichier même que le processus a préparé. Les octets scellés écrits par un autre
+processus, Sync par exemple, se terminent en `failed` avec le motif
+`matching_bytes_unattributed`. Le statut retire le fichier temporaire du
+processus, même partiel, et garde tout autre fichier trouvé sous ce nom. Une
+publication impossible à confirmer se termine en `failed` avec
+`mutationMayHaveApplied: true`. Les intentions restent lisibles dans l'ordre
+pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
+reçu admis et le motif du règlement. `not_published` n'est inscrit que si le
+processus s'est arrêté avant son échange ou son lien.
 
 ## Provenance des horodatages sur activation
 

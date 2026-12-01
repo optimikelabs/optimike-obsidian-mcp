@@ -604,6 +604,11 @@ function receipt(
             }),
             details: {
               sha256: committedSha256,
+              ...(plan.effectProof?.kind === 'headless-markdown-publication' ? {
+                publicationRank: plan.effectProof.details?.publicationRank ?? null,
+                syncReceiptFingerprint: plan.effectProof.details?.syncReceiptFingerprint ?? null,
+                syncReceiptRenewed: plan.effectProof.details?.syncReceiptRenewed ?? null,
+              } : {}),
               ...(plan.effectProof?.kind === 'fdm-completion-v1' ? {
                 completionKind: plan.effectProof.kind,
                 completionDigest: plan.effectProof.digest,

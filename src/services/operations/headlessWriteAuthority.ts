@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
-import type { SyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import type { SealedSyncReceipt, SyncWriteVerdict } from "../upstreamSyncReceipt.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import { vaultIdentity } from "./filesystemVaultIdentity.js";
 export { FILESYSTEM_AUTHORITY, filesystemIdentity, vaultIdentity } from "./filesystemVaultIdentity.js";
@@ -54,8 +54,8 @@ export type MarkdownPublication = {
   expectedIdentity: string;
   bytes: Uint8Array;
   datePolicyDigest: string;
-  /** The receipt bound by the seal must still be the current, fresh receipt. */
-  sync: { file?: string; maximumAge: number; fingerprint: string };
+  /** The receipt recorded by the seal, or a newer one that `syncReceiptAdmitsSeal` accepts. */
+  sync: { file?: string; maximumAge: number; sealed: SealedSyncReceipt };
 };
 export type FilesystemWriteCommand =
   | { kind: "startup-recover"; operationId: string }

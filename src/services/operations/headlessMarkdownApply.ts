@@ -16,7 +16,8 @@ function orReload(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplace
 function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePlan, outcome: HeadlessPublicationOutcome) {
   if (outcome.status === "pending") return plan;
   if (outcome.status === "committed") {
-    return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"]));
+    return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
+      outcome.proof));
   }
   if (outcome.status === plan.status) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,

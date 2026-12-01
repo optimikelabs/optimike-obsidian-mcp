@@ -58,6 +58,13 @@ export type UpstreamSyncSample = {
   (now?: number): UpstreamSyncEvidence;
   readonly running?: boolean;
   readonly receiptFingerprint?: string;
+  readonly receipt?: SyncReceiptSummary;
+};
+
+/** The bound facts of one admitted receipt, used to accept a newer receipt for a sealed plan. */
+export type SyncReceiptSummary = {
+  fingerprint: string; vaultBinding: string; clientBinding: string; state: "ok" | "running" | "error";
+  pullStartedAt: string | null;
 };
 
 export async function captureUpstreamSync(
@@ -106,17 +113,22 @@ export async function captureUpstreamSync(
       evidenceSource: "heartbeat-file",
     };
   };
+  const fingerprint = createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex");
   return Object.assign(evaluate, {
     running: state === "running",
     ...(requireClientBinding ? {
-      receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),
+      receiptFingerprint: fingerprint,
+      receipt: { fingerprint, vaultBinding: receipt.data.vaultBinding, clientBinding: receipt.data.clientBinding!, state,
+        pullStartedAt: lastSuccessfulPull?.startedAt ?? null },
     } : {}),
   });
 }
 
 type SyncWriteRefusal = "disabled" | "stalled" | "error" | "running" | "evidence_unavailable" | "pull_too_old";
 
-export type SyncWriteVerdict = { evidence: UpstreamSyncEvidence; refusal?: SyncWriteRefusal; receiptFingerprint?: string };
+export type SyncWriteVerdict = {
+  evidence: UpstreamSyncEvidence; refusal?: SyncWriteRefusal; receiptFingerprint?: string; receipt?: SyncReceiptSummary;
+};
 
 function evaluateHeadlessSyncWrite(sample: UpstreamSyncSample, maximumAge: number): SyncWriteVerdict {
   const evidence = sample();
@@ -126,7 +138,8 @@ function evaluateHeadlessSyncWrite(sample: UpstreamSyncSample, maximumAge: numbe
     : state === "unknown" || evidence.lagSecondsUpperBound === null ? "evidence_unavailable"
     : evidence.lagSecondsUpperBound > maximumAge ? "pull_too_old"
     : undefined;
-  return refusal ? { evidence, refusal } : { evidence, receiptFingerprint: sample.receiptFingerprint };
+  return refusal ? { evidence, refusal }
+    : { evidence, receiptFingerprint: sample.receiptFingerprint, ...(sample.receipt ? { receipt: sample.receipt } : {}) };
 }
 
 /** For callers already holding the vault write lock. Observe afresh at each admission point. */
@@ -140,4 +153,28 @@ export async function readHeadlessSyncWriteVerdict(
     ? await captureUpstreamSync(vaultRoot, file, true, clock).catch(() => () => unknownEvidence)
     : () => unknownEvidence;
   return evaluateHeadlessSyncWrite(sample, maximumAge);
+}
+
+/** What a seal recorded about the Sync receipt it was planned under. Seals made
+ * before the binding fields existed carry only the fingerprint. */
+export type SealedSyncReceipt = { fingerprint: string; vaultBinding?: string; clientBinding?: string; pullStartedAt?: string | null };
+
+/**
+ * Whether a freshly read receipt still admits a sealed plan. The recorded
+ * receipt is always accepted. A newer one is accepted only from the same vault
+ * and the same Sync client, in state `ok`, already fresh under the caller's
+ * maximum age (the verdict carries no refusal), with a last successful pull that
+ * started no earlier than the recorded one. The caller still checks the base
+ * note, the policy, the permissions and the vault root itself.
+ */
+export function syncReceiptAdmitsSeal(verdict: SyncWriteVerdict, sealed: SealedSyncReceipt): "same" | "renewed" | undefined {
+  const current = verdict.receipt;
+  if (verdict.refusal || !current || verdict.receiptFingerprint !== current.fingerprint) return undefined;
+  if (current.fingerprint === sealed.fingerprint) return "same";
+  if (current.state !== "ok" || !sealed.vaultBinding || current.vaultBinding !== sealed.vaultBinding
+    || !sealed.clientBinding || current.clientBinding !== sealed.clientBinding
+    || !sealed.pullStartedAt || !current.pullStartedAt) return undefined;
+  const now = Date.parse(current.pullStartedAt);
+  const then = Date.parse(sealed.pullStartedAt);
+  return Number.isFinite(now) && Number.isFinite(then) && now >= then ? "renewed" : undefined;
 }

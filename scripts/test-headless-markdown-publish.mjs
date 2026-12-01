@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -211,6 +211,35 @@ async function newNote(label, content = original) {
   return relative;
 }
 
+const iso = epoch => new Date(epoch).toISOString();
+const MAX_AGE_MS = 180_000;
+
+/** The pull start recorded by a plan's seal. */
+function sealedPull(planned) {
+  return Date.parse(sealed(planned).headlessMarkdown.syncReceipt.pullStartedAt);
+}
+
+/** Replace a vault file by a new inode holding the given bytes. */
+async function replaceFile(relative, content) {
+  const target = path.join(vault, relative);
+  const aside = path.join(path.dirname(target), "external-" + (++sequence) + ".swap");
+  await writeFile(aside, content);
+  await rename(aside, target);
+}
+
+/** The publication proof of a committed apply receipt. */
+function proofOf(body) {
+  const details = body.afterProof?.details ?? body.effectProof?.details ?? {};
+  return { fingerprint: details.syncReceiptFingerprint, renewed: details.syncReceiptRenewed };
+}
+
+/** The current Sync receipt cycles through `running` to a newer `ok` pull. */
+async function syncCycle(overrides = {}) {
+  await freshReceipt({ state: "running" });
+  await delay(20);
+  await freshReceipt(overrides);
+}
+
 let replaceable = false;
 const outcomes = [];
 function record(name, ok, detail = "") { outcomes.push({ name, ok, detail }); }
@@ -273,6 +302,7 @@ try {
     assert.deepEqual(intents(), [], "inertia must not record publication intents");
   }
 
+  await freshReceipt();
   const live = await server();
   try {
     const available = await names(live);
@@ -286,6 +316,7 @@ try {
     }
 
     if (section("functional")) {
+      await freshReceipt();
       const before = await inventory();
       const createPath = `Allowed/Created-${++sequence}.md`;
       const createKey = key("create");
@@ -294,6 +325,8 @@ try {
       const createRow = sealed(created.body);
       const createResult = await apply(live, "create", created.body, createKey);
       assert.equal(createResult.body.outcome, "committed", JSON.stringify(createResult.body));
+      assert.deepEqual(proofOf(createResult.body), { fingerprint: createRow.headlessMarkdown.syncReceiptFingerprint, renewed: false },
+        "the receipt names the Sync receipt used");
       assert.equal(await digestOf(createPath), createRow.afterSha256);
       assert.deepEqual(intents(createPath).map(row => [row.kind, row.state, row.beforeSha256]), [["create", "published", null]]);
       const again = await apply(live, "create", created.body, createKey);
@@ -302,6 +335,8 @@ try {
       if (replaceable) {
         for (const kind of ["replace", "text", "frontmatter"]) {
           const relative = await newNote(kind);
+          // A mode outside the process umask must survive publication.
+          if (process.platform !== "win32") await chmod(path.join(vault, relative), 0o666);
           const idempotencyKey = key(kind);
           const planned = await plan(live, kind, relative, idempotencyKey);
           assert.ok(!planned.error && planned.body.applyAllowed === true, JSON.stringify(planned.body));
@@ -310,6 +345,7 @@ try {
           assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
           const published = await bytes(relative);
           assert.equal(sha(published), row.afterSha256, "published bytes are the sealed bytes");
+          if (process.platform !== "win32") assert.equal((await stat(path.join(vault, relative))).mode & 0o777, 0o666, "note mode kept");
           assert.ok(published.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), "BOM preserved");
           assert.ok(published.includes("\r\n") && !/[^\r]\n/u.test(published.toString("utf8")), "CRLF preserved");
           const [intent] = intents(relative);
@@ -353,7 +389,7 @@ try {
         record("refusal " + name, true, expected);
       };
       const createKind = "create";
-      // A seal is valid only for the fresh receipt it recorded: any other receipt refuses before the lock.
+      // A newer receipt admits a seal only from the same vault and client, ok, fresh, with a pull no older.
       const sealReceipt = "headless_markdown_seal_sync_receipt";
       await refuse("sync-absent", createKind, () => rm(receipt), sealReceipt);
       await refuse("sync-stale", createKind, () => freshReceipt({ heartbeatAt: new Date(Date.now() - 700_000).toISOString(),
@@ -363,9 +399,24 @@ try {
       await refuse("pull-too-old", createKind, () => freshReceipt({
         lastSuccessfulPull: { startedAt: new Date(Date.now() - 400_000).toISOString(), completedAt: new Date(Date.now() - 399_000).toISOString() } }),
       sealReceipt);
-      await refuse("sync-renewed", createKind, async () => { await delay(5); await freshReceipt(); }, sealReceipt);
+      await refuse("sync-other-client", createKind, () => freshReceipt({ clientBinding: "b".repeat(64) }), sealReceipt);
+      await refuse("sync-other-vault", createKind, () => freshReceipt({ vaultBinding: "c".repeat(64) }), sealReceipt);
+      await refuse("sync-error", createKind, () => freshReceipt({ state: "error" }), sealReceipt);
+      await refuse("sync-older-pull", createKind, async () => {
+        const current = JSON.parse(await readFile(receipt, "utf8"));
+        const started = Date.parse(current.lastSuccessfulPull.startedAt);
+        await delay(5);
+        await freshReceipt({ lastSuccessfulPull: { startedAt: iso(started - 1_000), completedAt: iso(started - 500) } });
+      }, sealReceipt);
       // The same receipt is read again by the worker under the lock, before any intent.
-      for (const [name, change] of [["running", () => freshReceipt({ state: "running" })], ["renewed", () => freshReceipt()], ["absent", () => rm(receipt)]]) {
+      const olderPull = async () => {
+        const current = JSON.parse(await readFile(receipt, "utf8"));
+        const started = Date.parse(current.lastSuccessfulPull.startedAt);
+        await freshReceipt({ lastSuccessfulPull: { startedAt: iso(started - 1_000), completedAt: iso(started - 500) } });
+      };
+      for (const [name, change] of [["running", () => freshReceipt({ state: "running" })], ["other-client", () => freshReceipt({ clientBinding: "b".repeat(64) })],
+        ["older-pull", olderPull], ["error", () => freshReceipt({ state: "error" })], ["absent", () => rm(receipt)],
+        ["pull-too-old", () => freshReceipt({ lastSuccessfulPull: { startedAt: iso(Date.now() - 400_000), completedAt: iso(Date.now() - 399_000) } })]]) {
         const relative = `Allowed/Locked-${name}-${++sequence}.md`;
         const idempotencyKey = key("locked-sync");
         const holder = await pausing("before_admission");
@@ -424,6 +475,52 @@ try {
           await rm(database, { recursive: true });
           if (existed) await rename(database + ".aside", database);
         } });
+      }
+      // The parent directory of a creation replaced after the pre-lock check: the worker refuses it.
+      {
+        await mkdir(path.join(vault, "Allowed/Parent"), { recursive: true });
+        const relative = `Allowed/Parent/Child-${++sequence}.md`;
+        const idempotencyKey = key("parent");
+        const holder = await pausing("before_admission");
+        try {
+          await freshReceipt();
+          const planned = await plan(holder, "create", relative, idempotencyKey);
+          const result = await paused(holder, "create", planned.body, idempotencyKey, "before_admission", async () => {
+            await rename(path.join(vault, "Allowed/Parent"), path.join(vault, "Allowed/Parent-old"));
+            await mkdir(path.join(vault, "Allowed/Parent"));
+          });
+          assert.equal(result.body.refusal?.reasonCode, "headless_markdown_plan_changed", JSON.stringify(result.body));
+          assert.equal(result.body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await bytes(relative), undefined);
+          assert.deepEqual(intents(relative), []);
+          record("refusal parent replaced (worker)", true, "headless_markdown_plan_changed");
+        } finally { await holder.close(); }
+      }
+      // A plan whose stored seal was edited no longer verifies. A creation row is
+      // also bound by its request digest; the other families reach the seal digest.
+      for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+        await freshReceipt();
+        const relative = kind === "create" ? `Allowed/Tampered-${++sequence}.md` : await newNote("Tampered");
+        const idempotencyKey = key("tampered");
+        const planned = await plan(live, kind, relative, idempotencyKey);
+        const file = path.join(authorityDirectory, readdirSync(authorityDirectory).find(name => name.endsWith(".markdown-plans")));
+        const db = new DatabaseSync(file);
+        try {
+          for (const row of db.prepare("SELECT rowid, payload_json FROM obsidian_note_replace_plans").all()) {
+            const payload = JSON.parse(row.payload_json);
+            if (!planned.body.planRef.includes(payload.operationId)) continue;
+            payload.headlessMarkdown.syncReceiptFingerprint = "f".repeat(64);
+            db.prepare("UPDATE obsidian_note_replace_plans SET payload_json = ? WHERE rowid = ?").run(JSON.stringify(payload), row.rowid);
+          }
+        } finally { db.close(); }
+        const before = await inventory();
+        const result = await apply(live, kind, planned.body, idempotencyKey);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        const reason = result.body.refusal?.reasonCode ?? result.body.error?.details?.reasonCode;
+        assert.equal(reason, kind === "create" ? "create_seal_mismatch" : "headless_markdown_seal_seal", JSON.stringify(result.body));
+        assert.deepEqual(await inventory(), before);
+        assert.deepEqual(intents(relative), []);
+        record("refusal tampered seal " + kind, true, reason);
       }
       // Normalization collision and root replacement are refused by the worker under the lock.
       {
@@ -489,7 +586,7 @@ try {
         try {
           const planned = await plan(holder, kind, relative, idempotencyKey);
           const row = sealed(planned.body);
-          const result = await paused(holder, kind, planned.body, idempotencyKey, point, () => action(relative));
+          const result = await paused(holder, kind, planned.body, idempotencyKey, point, () => action(relative, row));
           await check(result.body, relative, row);
           assert.deepEqual(await stages(), [], name);
           record("last minute " + name, true, result.body.refusal?.reasonCode ?? result.body.outcome);
@@ -517,12 +614,103 @@ try {
             assert.deepEqual(intents(relative).map(row => row.state), [kind === "create" ? "not_published" : "unconfirmed"]);
             assert.equal(body.refusal?.mutationMayHaveApplied, kind !== "create");
           });
+        await run("date-policy-" + kind, kind, "after_stage", async () => {
+          const file = path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json");
+          await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), headerCreated: "born_at" }));
+        }, async (body, relative) => {
+          const file = path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json");
+          await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), headerCreated: "created_at" }));
+          assert.equal(body.refusal?.reasonCode, "headless_markdown_plan_changed", JSON.stringify(body));
+          assert.equal(body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await digestOf(relative), kind === "create" ? null : sha(original));
+          assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
+        });
+        await run("sync-at-exchange-" + kind, kind, "before_exchange", () => freshReceipt({ state: "running" }), async (body, relative) => {
+          assert.equal(body.refusal?.reasonCode, "upstream_sync_write_blocked", JSON.stringify(body));
+          assert.equal(body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await digestOf(relative), kind === "create" ? null : sha(original));
+          assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
+        });
+        await run("readback-identity-" + kind, kind, "after_exchange",
+          (relative, row) => replaceFile(relative, row.nextContent), async (body, relative, row) => {
+            // Same bytes, another file: never attributed to this publication.
+            assert.notEqual(body.outcome, "committed", JSON.stringify(body));
+            assert.equal(body.refusal?.mutationMayHaveApplied, true);
+            assert.equal(await digestOf(relative), row.afterSha256);
+            assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
+          });
         await run("readback-" + kind, kind, "after_exchange",
           relative => writeFile(path.join(vault, relative), "Overwritten after publication.\n"), async (body, relative) => {
             assert.notEqual(body.outcome, "committed", JSON.stringify(body));
             assert.equal(body.refusal?.mutationMayHaveApplied, true);
             assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
           });
+      }
+    }
+
+    if (section("renewal")) {
+      // Pilot decision: a newer receipt admits a sealed plan when every condition still holds.
+      const accept = async (name, kind, change, holder) => {
+        await freshReceipt();
+        const relative = kind === "create" ? `Allowed/Renewed-${name}-${++sequence}.md` : await newNote("Renewed-" + name);
+        const idempotencyKey = key("renewed");
+        const instance = holder ?? live;
+        const planned = await plan(instance, kind, relative, idempotencyKey);
+        const row = sealed(planned.body);
+        const result = holder
+          ? await paused(holder, kind, planned.body, idempotencyKey, "before_admission", change)
+          : (await change(), await apply(instance, kind, planned.body, idempotencyKey));
+        assert.equal(result.body.outcome, "committed", name + " " + JSON.stringify(result.body));
+        assert.equal(await digestOf(relative), row.afterSha256);
+        // Compact replacement receipts omit proof details: read the detailed status.
+        const detailed = await call(instance, tool[kind] + "_status", { planRef: planned.body.planRef, responseMode: "detailed" });
+        const proof = proofOf(detailed.body.receipt ?? detailed.body);
+        assert.equal(proof.renewed, true, name + " " + JSON.stringify(result.body));
+        assert.notEqual(proof.fingerprint, row.headlessMarkdown.syncReceiptFingerprint, name);
+        const [intent] = intents(relative);
+        assert.deepEqual([intent.state, intent.syncReceiptRenewed, intent.syncReceiptFingerprint], ["published", true, proof.fingerprint], name);
+        record("renewal " + name, true, "committed with the newer receipt");
+      };
+      await accept("newer-pull", "create", async () => { await delay(5); await freshReceipt(); });
+      // A human validation between plan and apply spans a whole Sync cycle.
+      await accept("after-cycle", "create", async () => { await delay(1_000); await syncCycle(); });
+      if (replaceable) await accept("replace-after-cycle", "replace", async () => { await delay(200); await syncCycle(); });
+      {
+        const holder = await pausing("before_admission");
+        try { await accept("under-lock", "create", async () => { await delay(5); await freshReceipt(); }, holder); }
+        finally { await holder.close(); }
+      }
+      // The other conditions are still checked with a newer receipt.
+      const refusedWithNewer = async (name, kind, change, expected, restore) => {
+        await freshReceipt();
+        const relative = kind === "create" ? `Allowed/NewerRefused-${name}-${++sequence}.md` : await newNote("NewerRefused-" + name);
+        const idempotencyKey = key("newer-refused");
+        const planned = await plan(live, kind, relative, idempotencyKey);
+        await delay(5);
+        await freshReceipt();
+        const instance = (await change(relative)) ?? live;
+        const result = await apply(instance, kind, planned.body, idempotencyKey);
+        if (instance !== live) await instance.close();
+        await restore?.();
+        assert.notEqual(result.body.outcome, "committed", name + " " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, expected, name + " " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal.mutationMayHaveApplied, false);
+        assert.deepEqual(intents(relative), [], name);
+        record("renewal refused " + name, true, expected);
+      };
+      await refusedWithNewer("target-appeared", "create", relative => writeFile(path.join(vault, relative), "External.\n"),
+        "headless_markdown_seal_basis");
+      await refusedWithNewer("permission", "create", () => server({ OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Elsewhere" }),
+        "headless_markdown_seal_permission");
+      const dates = path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json");
+      await refusedWithNewer("policy", "create", async () => {
+        await writeFile(dates, JSON.stringify({ ...JSON.parse(await readFile(dates, "utf8")), headerUpdated: "edited_at" }));
+      }, "headless_markdown_seal_policy", async () => {
+        await writeFile(dates, JSON.stringify({ ...JSON.parse(await readFile(dates, "utf8")), headerUpdated: "updated_at" }));
+      });
+      if (replaceable) {
+        await refusedWithNewer("base-changed", "replace", relative => writeFile(path.join(vault, relative), original.replace("Original", "Synced")),
+          "headless_markdown_seal_basis");
       }
     }
 
@@ -585,10 +773,12 @@ try {
 
   if (section("crashes")) {
     // A real process stop at each point: the MCP server and its lock worker are killed.
-    const points = ["before_intent", "after_intent", "after_stage", "after_exchange", "after_check", "after_receipt"];
+    const points = ["before_intent", "after_intent", "stage_opened", "stage_created", "after_stage", "after_exchange", "after_check", "after_receipt"];
     const expectations = {
       before_intent: { outcome: "rejected", published: false, intent: undefined },
       after_intent: { outcome: "failed", published: false, intent: "unconfirmed" },
+      stage_opened: { outcome: "failed", published: false, intent: "unconfirmed" },
+      stage_created: { outcome: "failed", published: false, intent: "unconfirmed" },
       after_stage: { outcome: "failed", published: false, intent: "unconfirmed" },
       after_exchange: { outcome: "committed", published: true, intent: "published" },
       after_check: { outcome: "committed", published: true, intent: "published" },
@@ -612,6 +802,13 @@ try {
           kill(worker);
           await Promise.all([gone(holder.pid), gone(worker), pending]);
           started.delete(holder.pid);
+          if (point.startsWith("stage_")) {
+            // The stage was cut short: leave half of the sealed bytes in it.
+            const [stageName] = (await stages()).filter(name => name.startsWith(path.posix.dirname(relative) + "/.optimike-"));
+            assert.ok(stageName, `${kind} ${point}: stage expected`);
+            const content = Buffer.from(sealed(planned.body).nextContent);
+            await writeFile(path.join(vault, stageName), content.subarray(0, Math.floor(content.length / 2)));
+          }
           halfWritten.trials++;
           const observed = await digestOf(relative);
           if (![before, after].includes(observed)) halfWritten.count++;
@@ -628,10 +825,101 @@ try {
               assert.equal(receiptBody.refusal?.mutationMayHaveApplied, expected.intent !== undefined, JSON.stringify(receiptBody));
             }
             assert.deepEqual(intents(relative).map(row => row.state), expected.intent ? [expected.intent] : [], `${kind} ${point}`);
+            if (expected.intent === "unconfirmed") {
+              assert.equal(receiptBody.refusal?.reasonCode, "publication_unconfirmed", `${kind} ${point}: ${JSON.stringify(receiptBody)}`);
+            }
             assert.deepEqual(await stages(), [], `${kind} ${point}: staging left`);
           } finally { await resumed.close(); }
         }
         record(`crash ${kind} ${point}`, true, `${trials} trials`);
+      }
+    }
+  }
+  /** Stop the server and its worker at a point, act on the vault, restart and settle by status. */
+  const stopAndResume = async (kind, point, label, act) => {
+    await freshReceipt();
+    const relative = kind === "create" ? `Allowed/${label}-${++sequence}.md` : await newNote(label);
+    const idempotencyKey = key(label);
+    const holder = await pausing(point);
+    const planned = await plan(holder, kind, relative, idempotencyKey);
+    const row = sealed(planned.body);
+    const pending = apply(holder, kind, planned.body, idempotencyKey).catch(() => undefined);
+    const worker = Number(await waitFor(holder.marker));
+    kill(holder.pid);
+    kill(worker);
+    await Promise.all([gone(holder.pid), gone(worker), pending]);
+    started.delete(holder.pid);
+    await act(relative, row);
+    const resumed = await server();
+    try { return { relative, row, body: await settled(resumed, kind, planned.body) }; }
+    finally { await resumed.close(); }
+  };
+
+  if (section("attribution")) {
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      // Another writer, such as Sync, brings the sealed bytes: never attributed to the MCP.
+      {
+        const { relative, row, body } = await stopAndResume(kind, "after_intent", "Independent", (relative, row) => replaceFile(relative, row.nextContent));
+        assert.equal(body.outcome, "failed", JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "matching_bytes_unattributed", JSON.stringify(body));
+        assert.equal(await digestOf(relative), row.afterSha256);
+        assert.deepEqual(intents(relative).map(item => [item.state, item.reason]), [["unconfirmed", "matching_bytes_unattributed"]]);
+        assert.deepEqual(await stages(), []);
+        record("attribution independent bytes " + kind, true, "unconfirmed, matching_bytes_unattributed");
+      }
+      // A foreign note after the exchange is never accepted.
+      {
+        const { relative, body } = await stopAndResume(kind, "after_exchange", "Foreign", relative => replaceFile(relative, "Foreign.\n"));
+        assert.equal(body.outcome, "failed", JSON.stringify(body));
+        assert.equal((await bytes(relative)).toString(), "Foreign.\n");
+        assert.deepEqual(intents(relative).map(item => item.state), ["unconfirmed"]);
+        assert.deepEqual(await stages(), []);
+        record("attribution foreign note " + kind, true, body.refusal?.reasonCode);
+      }
+      // A foreign file under the stage name is kept, byte for byte.
+      {
+        let stageName;
+        const { relative, body } = await stopAndResume(kind, "stage_created", "ForeignStage", async relative => {
+          [stageName] = (await stages()).filter(name => name.startsWith(path.posix.dirname(relative) + "/.optimike-"));
+          await replaceFile(stageName, "Foreign stage.\n");
+        });
+        assert.equal(body.outcome, "failed", JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(body));
+        assert.equal((await bytes(stageName)).toString(), "Foreign stage.\n", "recovery must keep a foreign version");
+        assert.equal(await digestOf(relative), kind === "create" ? null : sha(original));
+        await rm(path.join(vault, stageName));
+        record("attribution foreign stage " + kind, true, "kept");
+      }
+    }
+  }
+
+  if (section("workerkill")) {
+    // Only the lock worker dies: the live server must answer apply honestly, then settle by status.
+    const expected = { after_intent: ["failed", false], after_exchange: ["committed", true], after_check: ["committed", true] };
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      for (const [point, [final, published]] of Object.entries(expected)) {
+        await freshReceipt();
+        const relative = kind === "create" ? `Allowed/WorkerKill-${point}-${++sequence}.md` : await newNote("WorkerKill-" + point);
+        const idempotencyKey = key("worker-kill");
+        const holder = await pausing(point);
+        try {
+          const planned = await plan(holder, kind, relative, idempotencyKey);
+          const row = sealed(planned.body);
+          const pending = apply(holder, kind, planned.body, idempotencyKey);
+          const worker = Number(await waitFor(holder.marker));
+          kill(worker);
+          await gone(worker);
+          const result = await pending;
+          assert.equal(result.body.outcome, "outcome_unknown", `${kind} ${point}: ${JSON.stringify(result.body)}`);
+          assert.equal(await digestOf(relative), published ? row.afterSha256 : kind === "create" ? null : sha(original));
+          const settledBody = await settled(holder, kind, planned.body);
+          assert.equal(settledBody.outcome, final, `${kind} ${point}: ${JSON.stringify(settledBody)}`);
+          if (final !== "committed") assert.equal(settledBody.refusal?.mutationMayHaveApplied, true);
+          assert.deepEqual(intents(relative).map(item => item.state), [published ? "published" : "unconfirmed"]);
+          assert.deepEqual(await stages(), []);
+          await rm(holder.marker, { force: true });
+          record(`worker only ${kind} ${point}`, true, `apply outcome_unknown, then ${final}`);
+        } finally { await holder.close(); }
       }
     }
   }

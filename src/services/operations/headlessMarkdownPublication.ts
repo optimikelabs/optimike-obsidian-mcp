@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
-import { readHeadlessSyncWriteVerdict } from "../upstreamSyncReceipt.js";
+import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
@@ -24,6 +24,8 @@ type Publish = Extract<FilesystemWriteCommand, { kind: "publish" }>;
 type Settled = Exclude<HeadlessPublicationState, "intent">;
 export const PUBLICATION_INTENT_UNAVAILABLE = "headless_publication_intent_unavailable";
 export const PUBLICATION_UNCONFIRMED = "publication_unconfirmed";
+/** The note holds the sealed bytes, but not as the file this worker published. */
+export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
 const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
 
 export function publicationPlanDigest(relativePath: string, expectedBefore: string | null, after: string) {
@@ -129,16 +131,25 @@ async function inspect(filename: string, relative: string): Promise<Observed | u
   }
 }
 
-/** Admission under the vault lock, in the order required before any effect. */
-async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPublication, policyCheck: boolean) {
-  assertVaultBinding(context.root, context.binding);
+/** The Sync receipt read now under the lock must admit the seal: the recorded
+ * receipt, or a newer one from the same vault and client, `ok`, fresh, with a
+ * pull that started no earlier. */
+async function admitSync(context: FilesystemWriteWorkerContext, command: MarkdownPublication) {
   const verdict = await readHeadlessSyncWriteVerdict(context.root, command.sync.file, command.sync.maximumAge);
-  if (verdict.refusal || !verdict.receiptFingerprint || verdict.receiptFingerprint !== command.sync.fingerprint) {
-    throw refused("upstream_sync_write_blocked", "The fresh Sync receipt recorded by the seal is required before publishing a headless Markdown plan.",
+  const admitted = syncReceiptAdmitsSeal(verdict, command.sync.sealed);
+  if (!admitted) {
+    throw refused("upstream_sync_write_blocked", "A fresh Sync receipt that admits the seal is required before publishing a headless Markdown plan.",
       { syncWriteRefusal: verdict.refusal ?? (verdict.receiptFingerprint ? "receipt_changed" : "evidence_unavailable") },
       BaseErrorCode.SERVICE_UNAVAILABLE);
   }
-  if (policyCheck && await datePolicyDigest(context.root) !== command.datePolicyDigest) {
+  return { fingerprint: verdict.receipt!.fingerprint, renewed: admitted === "renewed" };
+}
+
+/** Admission under the vault lock, in the order required before any effect. */
+async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPublication) {
+  assertVaultBinding(context.root, context.binding);
+  const sync = await admitSync(context, command);
+  if (await datePolicyDigest(context.root) !== command.datePolicyDigest) {
     throw refused("headless_markdown_plan_changed", "The date policy changed after planning.", { sealRefusal: "date_policy" });
   }
   const create = command.expectedBefore === null;
@@ -147,19 +158,29 @@ async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPub
   if (located.identity !== command.expectedIdentity) {
     throw refused("headless_markdown_plan_changed", "The sealed basis changed identity.", { sealRefusal: "basis" });
   }
-  if (create) return { ...located, current: undefined };
+  if (create) return { ...located, current: undefined, sync };
   const current = await inspect(located.target, command.relativePath);
   if (!current || current.nlink !== 1n || current.digest !== command.expectedBefore || current.identity !== command.expectedIdentity) {
     throw refused("headless_markdown_plan_changed", "The note changed since planning.", { sealRefusal: "basis" });
   }
-  return { ...located, current };
+  return { ...located, current, sync };
+}
+
+function changedStage() {
+  return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
+}
+
+/** Bytes written by this worker into a stage cut short: a prefix of the sealed bytes. */
+function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
+  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
+    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
 }
 
 function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string): FilesystemWriteResult {
   journal.transaction(tx => {
     tx.finishWrite(row, phase, reason);
-    tx.setPublicationState(row.id, publication);
+    tx.setPublicationState(row.id, publication, reason);
   }, true);
   return { operationId: row.id, phase, ...(reason ? { reason } : {}), publication };
 }
@@ -188,7 +209,7 @@ export async function publishMarkdown(
   await pauseAt("before_admission");
   try {
     if (!create && !exchange) throw atomicExchangeUnavailable();
-    admitted = await admit(context, command, true);
+    admitted = await admit(context, command);
     if (control.cancelled()) throw overdue();
   } catch (error) { failBeforeAdmission(journal, row, error); }
   await pauseAt("before_intent");
@@ -216,21 +237,35 @@ export async function publishMarkdown(
   await pauseAt("after_intent");
 
   // Until the exchange or link succeeds in this run, nothing was published.
-  let staged: BigIntStats;
+  let stagedIdentity: string;
   try {
     const file = await open(stage, "wx", image.mode);
     try {
+      await pauseAt("stage_opened");
+      // The stage identity is durable before its first byte, so a recovery can
+      // recognize this file, even partial, and attribute only it to the MCP.
+      stagedIdentity = filesystemIdentity(await file.stat({ bigint: true }));
+      journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));
+      await pauseAt("stage_created");
       await file.writeFile(command.bytes);
       await file.chmod(image.mode);
       await file.sync();
-      staged = await file.stat({ bigint: true });
+      if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
     } finally { await file.close(); }
     await syncDirectory(admitted.directory);
     await pauseAt("after_stage");
-    // The last admission before the effect: root, Sync receipt and CAS again.
-    await admit(context, command, false);
+    // The last admission before the effect: root, Sync receipt, date policy,
+    // identity and CAS again. The admitted receipt is recorded durably.
+    const last = await admit(context, command);
     if (control.cancelled()) throw overdue();
+    journal.transaction(tx => tx.recordPublicationSync(row.id, last.sync.fingerprint, last.sync.renewed));
     await pauseAt("before_exchange");
+    // Sync publishes `running` without the vault lock: read it once more right
+    // before the system call. The remaining window is that call alone.
+    if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {
+      throw refused("upstream_sync_write_blocked", "The Sync receipt changed just before publishing.",
+        { syncWriteRefusal: "receipt_changed" }, BaseErrorCode.SERVICE_UNAVAILABLE);
+    }
     if (exchange) exchange(admitted.target, stage);
     else await link(stage, admitted.target);
   } catch (error) {
@@ -253,7 +288,6 @@ export async function publishMarkdown(
 
   // From here the note may hold the publication. No path below may conclude
   // "never published"; a failure keeps the intent unconfirmed.
-  const stagedIdentity = filesystemIdentity(staged);
   if (exchange) {
     const displaced = await inspect(stage, command.relativePath);
     if (!displaced || displaced.digest !== command.expectedBefore) {
@@ -327,21 +361,35 @@ export async function resolvePublication(
   const target = path.join(directory, parts.at(-1)!);
   const stage = path.join(directory, image.stageName);
   control.prepared();
+  const ownStage = publication.stageIdentity;
   let current = await inspect(target, image.relativePath);
   const witness = await inspect(stage, image.relativePath);
-  // An interrupted creation may leave the stage as a second link of the note.
-  if (publication.kind === "create" && witness && current && witness.identity === current.identity) {
-    await rm(stage);
+  if (witness) {
+    if (ownStage !== null && witness.identity === ownStage) {
+      if (publication.kind === "create" && current?.identity === ownStage) {
+        // An interrupted creation left the stage as a second link of the note.
+        await rm(stage);
+      } else {
+        // Our stage, never left under the note's name: remove it, even partial.
+        await clearStage(stage, image.relativePath);
+      }
+    } else if (witness.nlink === 1n && ((ownStage === null && prefixOf(witness.bytes, image.after))
+      || (publication.kind === "replace" && witness.digest === publication.beforeSha256))) {
+      // A stage cut short before its identity was recorded, or the original
+      // note displaced by our exchange (its bytes are the CAS-verified base).
+      await clearStage(stage, image.relativePath);
+    } else {
+      // Anything else under the stage name came from another writer: keep it.
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+    }
     await syncDirectory(directory);
     current = await inspect(target, image.relativePath);
-  } else if (witness?.nlink === 1n) {
-    const ours = witness.digest === publication.afterSha256 || witness.digest === publication.beforeSha256;
-    if (!ours) return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
-    await clearStage(stage, image.relativePath);
-    await syncDirectory(directory);
   }
   if (current?.nlink === 1n && current.digest === publication.afterSha256) {
-    return settle(journal, row, "committed", "published");
+    // Matching bytes are attributed to the MCP only when the note is the file it staged.
+    return ownStage !== null && current.identity === ownStage
+      ? settle(journal, row, "committed", "published")
+      : settle(journal, row, "conflict", "unconfirmed", MATCHING_BYTES_UNATTRIBUTED);
   }
   const untouched = publication.kind === "create" ? !current : current?.digest === publication.beforeSha256;
   return settle(journal, row, untouched ? "abandoned" : "conflict", "unconfirmed",

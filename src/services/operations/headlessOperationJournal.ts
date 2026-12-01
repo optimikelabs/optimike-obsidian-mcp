@@ -21,6 +21,16 @@ export type HeadlessPublicationState = "intent" | "published" | "unconfirmed" | 
 export type HeadlessPublicationIntent = {
   rank: number; operationId: string; path: string; kind: "replace" | "create";
   beforeSha256: string | null; afterSha256: string; state: HeadlessPublicationState; recordedAt: string; updatedAt: string;
+  /** Identity of the stage file created by the worker, recorded before any byte
+   * is written to it. Only a note with this identity is attributed to the MCP. */
+  stageIdentity: string | null;
+  /** The Sync receipt admitted at the last check before the exchange or link. */
+  syncReceiptFingerprint: string | null;
+  /** True when that receipt is newer than the one the seal recorded. */
+  syncReceiptRenewed: boolean;
+  /** Why the intent settled as it did. `matching_bytes_unattributed`: the note
+   * holds the sealed bytes, but not as the file this worker published. */
+  reason: string | null;
 };
 export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256">;
 
@@ -271,11 +281,23 @@ export class HeadlessOperationJournal {
           after_sha256 TEXT NOT NULL,
           state TEXT NOT NULL CHECK(state IN ('intent', 'published', 'unconfirmed', 'not_published')),
           recorded_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          stage_identity TEXT,
+          sync_receipt_fingerprint TEXT,
+          sync_receipt_renewed INTEGER NOT NULL DEFAULT 0,
+          reason TEXT
         );
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
         `);
+        // Journals created by an earlier build of this table: add each missing
+        // column inside this BEGIN IMMEDIATE transaction, after checking it.
+        const columns = new Set((db.prepare("PRAGMA table_info(headless_markdown_publications)").all() as { name: string }[])
+          .map(column => column.name));
+        for (const [name, definition] of [["stage_identity", "TEXT"], ["sync_receipt_fingerprint", "TEXT"],
+          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"]] as const) {
+          if (!columns.has(name)) db.exec(`ALTER TABLE headless_markdown_publications ADD COLUMN ${name} ${definition}`);
+        }
         if (withRecovery) db.exec(`
           CREATE TABLE IF NOT EXISTS recovery.before_write (
             id TEXT PRIMARY KEY, relativePath TEXT NOT NULL, stageName TEXT NOT NULL,
@@ -401,12 +423,29 @@ class HeadlessJournalTransaction {
 
   /** An intent only moves forward. A published intent is never downgraded,
    * and an unconfirmed one can only be confirmed by later proof. */
-  setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">): void {
+  setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">, reason?: string): void {
     const current = this.publication(id);
     if (!current || current.state === state || current.state === "published" || current.state === "not_published") return;
     if (current.state === "unconfirmed" && state !== "published") return;
-    this.db.prepare("UPDATE headless_markdown_publications SET state = ?, updated_at = ? WHERE operation_id = ?")
-      .run(state, new Date().toISOString(), id);
+    this.db.prepare("UPDATE headless_markdown_publications SET state = ?, reason = ?, updated_at = ? WHERE operation_id = ?")
+      .run(state, reason ?? null, new Date().toISOString(), id);
+  }
+
+  /** Durable before the first byte of the stage: the identity of the file this
+   * worker created. Recorded once, only while the intent is open. */
+  recordPublicationStage(id: string, stageIdentity: string): void {
+    const changes = this.db.prepare(`UPDATE headless_markdown_publications SET stage_identity = ?, updated_at = ?
+      WHERE operation_id = ? AND state = 'intent' AND stage_identity IS NULL`).run(stageIdentity, new Date().toISOString(), id).changes;
+    if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The publication stage could not be recorded.");
+  }
+
+  /** Durable before the exchange or link: the Sync receipt admitted last. */
+  recordPublicationSync(id: string, fingerprint: string, renewed: boolean): void {
+    if (!DIGEST.test(fingerprint)) throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid Sync receipt fingerprint.");
+    const changes = this.db.prepare(`UPDATE headless_markdown_publications SET sync_receipt_fingerprint = ?, sync_receipt_renewed = ?,
+      updated_at = ? WHERE operation_id = ? AND state = 'intent' AND stage_identity IS NOT NULL`)
+      .run(fingerprint, renewed ? 1 : 0, new Date().toISOString(), id).changes;
+    if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The admitted Sync receipt could not be recorded.");
   }
 
   publications(afterRank: number, limit: number): HeadlessPublicationIntent[] {
@@ -470,6 +509,10 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
     kind: row.kind as HeadlessPublicationIntent["kind"],
     beforeSha256: row.before_sha256 === null ? null : String(row.before_sha256), afterSha256: String(row.after_sha256),
     state: row.state as HeadlessPublicationState, recordedAt: String(row.recorded_at), updatedAt: String(row.updated_at),
+    stageIdentity: row.stage_identity == null ? null : String(row.stage_identity),
+    syncReceiptFingerprint: row.sync_receipt_fingerprint == null ? null : String(row.sync_receipt_fingerprint),
+    syncReceiptRenewed: Number(row.sync_receipt_renewed) === 1,
+    reason: row.reason == null ? null : String(row.reason),
   };
 }
 
@@ -477,7 +520,10 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
  * Read-only hook for a future Sync reconciler: Markdown publication intents in
  * rank order. Rows are written before any note changes and are never removed by
  * this journal's retention. `intent` with a pending reservation is in flight;
- * `unconfirmed` must be treated as possibly published.
+ * `unconfirmed` must be treated as possibly published. `published` means the
+ * note was observed as the very file the worker staged (`stageIdentity`). An
+ * `unconfirmed` intent with reason `matching_bytes_unattributed` holds the
+ * sealed bytes from another writer, such as Sync, not from this MCP.
  */
 export function readHeadlessPublicationIntents(
   authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, afterRank = 0, limit = 500,

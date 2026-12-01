@@ -12,8 +12,9 @@ import { createPolicyDigest, type NoteCreatePolicy } from "../noteCreateContract
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
+import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
-import { operationDigest } from "./contract.js";
+import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import { publicationPlanDigest } from "./headlessMarkdownPublication.js";
@@ -25,6 +26,7 @@ import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.j
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 const MAX_NOTE_BYTES = 5 * 1024 * 1024;
+export const HEADLESS_PUBLICATION_PROOF = "headless-markdown-publication";
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, fields: [] };
 
@@ -32,7 +34,7 @@ const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, f
 export type HeadlessSealRefusal = "seal" | "binding" | "vault_root" | "permission" | "policy" | "sync_receipt" | "basis"
   | "target_missing" | "protected_field" | "publication_disabled";
 export type HeadlessPublicationOutcome =
-  | { status: "committed" }
+  | { status: "committed"; proof?: OperationProof }
   | { status: "pending" }
   | { status: "outcome_unknown"; reason: string }
   | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean };
@@ -45,9 +47,17 @@ export type HeadlessMarkdownSeal = {
   basis: PlanBasis;
   policyDigest: string;
   syncReceiptFingerprint: string;
+  /** The bound facts of the sealed receipt. A newer receipt from the same vault
+   * and Sync client, fresh and `ok`, with a pull that started no earlier, still
+   * admits the plan. Absent in seals made before this field existed. */
+  syncReceipt?: { vaultBinding: string; clientBinding: string; pullStartedAt: string | null };
   projectedSha256: string;
   digest: string;
 };
+
+function sealedSyncReceipt(seal: Omit<HeadlessMarkdownSeal, "digest">): SealedSyncReceipt {
+  return { fingerprint: seal.syncReceiptFingerprint, ...(seal.syncReceipt ?? {}) };
+}
 
 function changed(): never {
   throw new McpError(BaseErrorCode.CONFLICT, "The Markdown plan target or base changed.",
@@ -191,12 +201,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   private async requireFreshSync() {
     const verdict = await checkConfiguredHeadlessSyncWrite(this.authority);
-    if (verdict.refusal || !verdict.receiptFingerprint) {
+    if (verdict.refusal || !verdict.receiptFingerprint || !verdict.receipt) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh, bound Sync evidence is required to seal a headless Markdown plan.",
         { reasonCode: "upstream_sync_write_blocked", syncWriteRefusal: verdict.refusal ?? "evidence_unavailable",
           mutationMayHaveApplied: false });
     }
-    return verdict.receiptFingerprint;
+    return verdict;
   }
 
   private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
@@ -230,9 +240,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
+    const { receipt } = await this.requireFreshSync();
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
-      syncReceiptFingerprint: await this.requireFreshSync(), projectedSha256: hash(proposed),
+      syncReceiptFingerprint: receipt!.fingerprint,
+      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      projectedSha256: hash(proposed),
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
   }
@@ -273,7 +286,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
     if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
     if (sameReceipt) {
-      try { if (seal.syncReceiptFingerprint !== await this.requireFreshSync()) return { refusal: "sync_receipt" }; }
+      try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
       catch { return { refusal: "sync_receipt" }; }
     }
     try {
@@ -307,7 +320,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return { command: {
       relativePath: plan.path, expectedBefore: seal.basis.sha256, expectedIdentity: seal.basis.identity,
       bytes: Buffer.from(plan.nextContent, "utf8"), datePolicyDigest: checked.datePolicy.digest,
-      sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, fingerprint: seal.syncReceiptFingerprint },
+      sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
     } };
   }
 
@@ -328,7 +341,15 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   /** Map the authority journal to a public outcome. Only a verified commit is success. */
   private outcome(result: FilesystemWriteResult): HeadlessPublicationOutcome {
-    if (result.phase === "committed") return { status: "committed" };
+    if (result.phase === "committed") {
+      // The application receipt names the Sync receipt admitted before the effect.
+      const intent = new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId));
+      return { status: "committed", ...(intent?.state === "published" ? { proof: {
+        kind: HEADLESS_PUBLICATION_PROOF, digest: intent.afterSha256,
+        details: { publicationRank: intent.rank, syncReceiptFingerprint: intent.syncReceiptFingerprint,
+          syncReceiptRenewed: intent.syncReceiptRenewed },
+      } } : {}) };
+    }
     if (result.phase === "idle") return { status: "pending" };
     const publication = result.publication
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;
