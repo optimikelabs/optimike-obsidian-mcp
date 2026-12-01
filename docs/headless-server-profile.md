@@ -199,9 +199,11 @@ journal outside the vault. Each receipt has `applyAllowed: false`. The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
-previous receipt can still be consulted by reference. Offline body proposals can
-also bind the original vault fingerprint and base SHA-256 through the text plan
-tool's `proposal` argument.
+previous receipt can still be consulted by reference. Each new Sync receipt
+invalidates all pending plans, even when the pull leaves the vault unchanged.
+This is intentional. A seal is valid only for the Sync receipt it recorded.
+Offline body proposals can also bind the original vault fingerprint and base
+SHA-256 through the text plan tool's `proposal` argument.
 
 ## Opt-in note timestamp provenance
 

@@ -214,6 +214,9 @@ réglages de Frontmatter Date Manager et le fuseau du coffre servent à prépare
 les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
 reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
 aucune référence. Un reçu de plan existant reste consultable par sa référence.
+Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
+laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
+reçu Sync qu’il a enregistré.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
 

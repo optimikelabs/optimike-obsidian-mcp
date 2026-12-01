@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +16,9 @@ const receipt = path.join(scratch, "receipt.json");
 const state = path.join(scratch, "state");
 const note = "Allowed/Example.md";
 const destination = "Allowed/New.md";
+const accentDirectory = "Allowed/Été";
+const decomposedDirectory = accentDirectory.normalize("NFD");
+const accentNote = accentDirectory + "/Note.md";
 const dates = ".obsidian/plugins/frontmatter-date-manager/data.json";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const original = "\uFEFF---\r\nlabel: old\r\n---\r\n\r\nOriginal body.\r\n";
@@ -72,15 +75,23 @@ function create(idempotencyKey, path = destination) {
   return { path, idempotencyKey, content: "New note.\n" };
 }
 
-async function snapshot(directory = vault, prefix = "") {
-  const files = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const file = path.join(directory, entry.name);
-    const relative = prefix + entry.name;
-    if (entry.isDirectory()) files.push([relative + "/", null], ...await snapshot(file, relative + "/"));
-    else files.push([relative, sha(await readFile(file))]);
+async function snapshot(relative = "") {
+  const filename = path.join(vault, relative);
+  const stat = await lstat(filename, { bigint: true });
+  const { size, mtimeNs, ctimeNs, ino, nlink } = stat;
+  const metadata = { size, mtimeNs, ctimeNs, ino, nlink };
+  if (stat.isDirectory()) {
+    const entries = [[relative + "/", { ...metadata, kind: "directory" }]];
+    for (const name of (await readdir(filename)).sort()) {
+      entries.push(...await snapshot(relative ? relative + "/" + name : name));
+    }
+    return entries;
   }
-  return files.sort(([left], [right]) => left.localeCompare(right));
+  if (stat.isSymbolicLink()) {
+    return [[relative, { ...metadata, kind: "symlink", target: await readlink(filename) }]];
+  }
+  assert.ok(stat.isFile(), "unexpected vault entry: " + relative);
+  return [[relative, { ...metadata, kind: "file", digest: sha(await readFile(filename)) }]];
 }
 
 async function rows() {
@@ -94,11 +105,14 @@ async function rows() {
 
 try {
   await mkdir(path.join(vault, path.dirname(dates)), { recursive: true });
-  await mkdir(path.join(vault, "Allowed"));
+  await mkdir(path.join(vault, accentDirectory), { recursive: true });
   await mkdir(path.join(vault, "AllowedOther"));
   await writeFile(path.join(vault, dates), JSON.stringify(dateConfig));
   await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await writeFile(path.join(vault, note), original);
+  await writeFile(path.join(vault, accentNote), original);
+  const fixtureTime = new Date("2025-01-01T00:00:00Z");
+  await utimes(path.join(vault, note), fixtureTime, fixtureTime);
   await writeFile(path.join(vault, "AllowedOther/Example.md"), original);
   await writeFile(path.join(vault, "Allowed/Invalid.md"), "---\na: [\n---\n\nOriginal body.\n");
   await writeFile(path.join(vault, "Allowed/Null.md"), "---\nnull\n---\n\nOriginal body.\n");
@@ -108,12 +122,9 @@ try {
   await link(path.join(vault, "Allowed/Shared.md"), path.join(vault, "SharedAlias.md"));
   const vaultBinding = await syncVaultBinding(vault);
   const iso = epoch => new Date(epoch).toISOString();
-  const fresh = () => {
-    const now = Date.now();
-    return { version: 3, vaultBinding, clientBinding: "a".repeat(64), heartbeatAt: iso(now), state: "ok",
-      lastSuccessfulPull: { startedAt: iso(now - 5_000), completedAt: iso(now - 1_000) } };
-  };
-  const evidence = fresh();
+  const heartbeat = Date.now() - 10_000;
+  const evidence = { version: 3, vaultBinding, clientBinding: "a".repeat(64), heartbeatAt: iso(heartbeat), state: "ok",
+    lastSuccessfulPull: { startedAt: iso(heartbeat - 5_000), completedAt: iso(heartbeat - 2_000) } };
   const put = value => writeFile(receipt, JSON.stringify(value));
   await put(evidence);
 
@@ -137,7 +148,7 @@ try {
       }
     } finally { await readonly.close(); }
   }
-  assert.deepEqual(await snapshot(), before, "read-only and legacy dry-run must preserve every file");
+  assert.deepEqual(await snapshot(), before, "read-only and legacy dry-run must preserve every vault entry");
 
   const textOnly = await client({ OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "text-patch", MCP_TOOL_PROFILE: "operational" });
   try {
@@ -149,6 +160,7 @@ try {
 
   const enabled = await client();
   let sealed;
+  let accentPlan;
   try {
     const tools = await list(enabled);
     for (const name of names) {
@@ -187,8 +199,10 @@ try {
     assert.equal((await call(enabled, "text_patch_plan", proposalInput)).planRef, imported.planRef);
     const composed = await call(enabled, "text_patch_plan", { ...patch("composition"), frontmatterOperations: fm("ignored").operations });
     assert.equal(composed.phase, "planned");
-    assert.deepEqual(await snapshot(), before, "plans and dry-run must preserve every vault file");
-    assert.equal((await rows()).length, 6);
+    accentPlan = await call(enabled, "text_patch_plan", patch("accent-path", accentNote));
+    assert.equal(accentPlan.phase, "planned");
+    assert.deepEqual(await snapshot(), before, "plans and dry-run must preserve every vault entry");
+    assert.equal((await rows()).length, 7);
 
     const now = Date.now();
     for (const [cause, value] of [
@@ -204,7 +218,7 @@ try {
         assert.equal(refused.error.details.syncWriteRefusal, cause, family);
         assert.equal(refused.planRef, undefined);
       }
-      assert.equal((await rows()).length, 6, "a Sync refusal must publish no journal row");
+      assert.equal((await rows()).length, 7, "a Sync refusal must publish no journal row");
       const status = await call(enabled, "text_patch_status", { planRef: sealed[1].planRef });
       assert.equal(status.phase, "planned", "status remains available without admitting another plan");
       await put(evidence);
@@ -215,6 +229,8 @@ try {
       ["note_create", create("scope-create", "AllowedOther/N.md"), "headless_markdown_plan_forbidden"],
       ["text_patch", patch("hardlink", "Allowed/Shared.md"), "headless_markdown_plan_non_ordinary_path"],
       ["text_patch", patch("collision", "Allowed/café.md"), "path_normalization_collision"],
+      ["text_patch", patch("unicode-spelling", accentNote.normalize("NFD")), "headless_note_path_spelling"],
+      ["note_create", create("missing-parent", "Allowed/Missing/New.md"), "NOT_FOUND"],
       ["note_create", create("create-collision", "Allowed/CAFÉ.md"), "note_name_case_collision"],
       ["text_patch", patch("yaml", "Allowed/Invalid.md"), "invalid_frontmatter"],
       ["text_patch", patch("yaml-null", "Allowed/Null.md"), "invalid_frontmatter"],
@@ -225,11 +241,11 @@ try {
         proposal: { ...proposal, bindingFingerprint: "0".repeat(64) } }, "proposal_authority_mismatch"],
     ]) {
       const refused = await call(enabled, family + "_plan", input, true);
-      assert.equal(refused.error.details.reasonCode, reason, family + " " + input.idempotencyKey);
+      assert.equal(refused.error.details?.reasonCode ?? refused.error.code, reason, family + " " + input.idempotencyKey);
       assert.equal(refused.planRef, undefined);
     }
-    assert.equal((await rows()).length, 6, "target or policy refusals must publish no journal row");
-    assert.deepEqual(await snapshot(), before, "refusals must preserve every vault file");
+    assert.equal((await rows()).length, 7, "target or policy refusals must publish no journal row");
+    assert.deepEqual(await snapshot(), before, "refusals must preserve every vault entry");
   } finally { await enabled.close(); }
 
   // Inspect the same durable rows handed to a future effect implementation.
@@ -255,6 +271,9 @@ try {
   assert.equal(text.nextContent.replace(/\r\n/gu, "").includes("\n"), false);
   assert.equal(await planner.matchesSeal({ ...text, nextContent: "different" }), false);
   assert.equal(await planner.matchesSeal({ ...text, idempotencyIdentity: "0".repeat(64) }), false);
+  assert.deepEqual(await snapshot(), before, "seal inspection must preserve every vault entry");
+
+  // These fixture changes start after the no-effect checks above.
   await writeFile(path.join(vault, note), original + "external edit\r\n");
   assert.equal(await planner.matchesSeal(text), false, "changed base must invalidate the plan");
   await writeFile(path.join(vault, note), original);
@@ -267,14 +286,43 @@ try {
   config.headlessMarkdownPlanAllowedPaths = ["Elsewhere", "Allowed"];
   assert.equal(await planner.matchesSeal(text), false, "path policy changed");
   config.headlessMarkdownPlanAllowedPaths = ["Allowed"];
+  for (const [label, shift] of [["newer", 1_000], ["older", -1_000]]) {
+    await put({ ...evidence, heartbeatAt: iso(heartbeat + shift) });
+    assert.equal(await planner.matchesSeal(text), false, label + " fresh receipt with the same bindings invalidates the plan");
+    await put(evidence);
+    assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
+  }
   await put({ ...evidence, clientBinding: "b".repeat(64) });
   assert.equal(await planner.matchesSeal(text), false, "a different bound receipt invalidates the plan");
   await rm(receipt);
   assert.equal(await planner.matchesSeal(text), false, "missing receipt must invalidate the plan");
   await put(evidence);
   assert.ok(await planner.matchesSeal(text), "restoring current observations verifies the original seal");
-  assert.deepEqual(await snapshot(), before);
-  console.log(`Headless Markdown plans: ${before.filter(([, digest]) => digest !== null).length} synthetic vault files, 0 changed, all four MCP families and refusals verified.`);
+  const creation = durable.find(row => row.operationId === sealed[3].operationId);
+  for (const appeared of [destination, "Allowed/new.md"]) {
+    const filename = path.join(vault, appeared);
+    await writeFile(filename, "Appeared after planning.\n", { flag: "wx" });
+    assert.equal(await planner.matchesSeal(creation), false, appeared + " appeared after the creation plan");
+    await rm(filename);
+    assert.ok(await planner.matchesSeal(creation), "restoring absence verifies the creation seal");
+  }
+  const parent = path.join(vault, "Allowed");
+  const parkedParent = path.join(scratch, "original-parent");
+  await rename(parent, parkedParent);
+  await mkdir(parent);
+  assert.equal(await planner.matchesSeal(creation), false, "a different parent at the same path invalidates the creation seal");
+  await rmdir(parent);
+  await rename(parkedParent, parent);
+  assert.ok(await planner.matchesSeal(creation), "restoring the original parent verifies the creation seal");
+
+  const accented = durable.find(row => row.operationId === accentPlan.operationId);
+  assert.ok(await planner.matchesSeal(accented), "the exact NFC path verifies");
+  await rename(path.join(vault, accentDirectory), path.join(vault, decomposedDirectory));
+  assert.equal(await planner.matchesSeal(accented), false, "renaming a path segment to NFD invalidates the seal");
+  await rename(path.join(vault, decomposedDirectory), path.join(vault, accentDirectory));
+  assert.ok(await planner.matchesSeal(accented), "restoring exact spelling verifies the original seal");
+
+  console.log(`Headless Markdown plans: ${before.length} synthetic vault entries (root included), 0 planning effects, all four MCP families and refusals verified.`);
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
