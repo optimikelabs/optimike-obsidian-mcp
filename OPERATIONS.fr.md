@@ -655,7 +655,8 @@ après coup. Il n'applique jamais de réparation.
   remplace jamais. Une surveillance ne se termine qu'après un dernier contrôle
   complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
   elle continue, et une perte est citée dès qu'elle peut l'être. Un contrôle
-  qui échoue encore est retenté selon les mêmes intervalles (jusqu'à 6 h) ;
+  qui échoue encore est retenté selon les mêmes intervalles, au plus toutes les 30 minutes : une perte
+  est citée au plus 30 minutes après le retour de l'historique ;
   tout contrôle réussi remet aussitôt à l'heure ceux qui ont échoué.
   Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
   occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe

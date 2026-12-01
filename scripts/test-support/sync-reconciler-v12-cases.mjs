@@ -179,7 +179,8 @@ for (const id of ["Z2","Z2b","Z3"]) await safe(id,async()=>{
   if(id!=="Z3") phase="down";
   let back=null, notified=null, checks=0;
   for(let m=0;m<=4*24*60;m+=5){ t=T+140000+m*60000;
-    if(id!=="Z3"&&m===3*24*60){phase="ok";back=m;
+    // Z2b's history returns 5 minutes after a failed attempt: without the immediate retry, the next one is 25 minutes later.
+    if(id!=="Z3"&&m===3*24*60+(id==="Z2b"?10:0)){phase="ok";back=m;
       if(id==="Z2b"){writeFileSync(path.join(v,"autre.md"),full);svc.recordWrite({...w("autre.md","op-autre",base,full),committedAtMs:t});}}
     const before=calls; await svc.tick(); if(calls>before) checks++;
     const cited=l.proposals({state:"open"}).some(x=>x.findings.some(f=>f.missingLines.includes("Autorisation du lot.")));

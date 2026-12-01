@@ -668,7 +668,8 @@ detects both cases after the fact. It never applies a repair.
   one already recorded never replaces it. A surveillance ends only after a
   last check that completed (not failed, not truncated); while the history is
   unavailable, it goes on, and a loss is cited as soon as it can be. A check
-  that keeps failing is tried again along the same intervals (up to 6 h);
+  that keeps failing is tried again along the same intervals, at most every 30 minutes, so a loss is
+  cited at most 30 minutes after the history returns;
   any check that succeeds brings the failed ones due at once. A loss episode closes only after a complete check, per
   occurrence; an incomplete history gives no repair text. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed

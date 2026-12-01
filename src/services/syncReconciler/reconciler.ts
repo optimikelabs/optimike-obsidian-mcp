@@ -76,6 +76,8 @@ export type CheckOutcome = {
 };
 
 const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000, 6 * 3_600_000];
+/** Longest wait before a failed check is tried again. */
+const FAILED_CHECK_RETRY_MAX_MS = 30 * 60_000;
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 /**
@@ -423,10 +425,12 @@ export class SyncReconciler {
       const message = String((error as Error)?.message ?? error).slice(0, 300);
       this.failedChecks++;
       this.lastError = message;
-      // A check that keeps failing backs off along the schedule (up to its last interval); the first failure is tried
-      // again soon. Any check that succeeds brings the failed ones due again (see retryFailedChecks).
+      // A check that keeps failing backs off along the schedule, capped at 30 minutes: a loss is cited at most 30 minutes
+      // after the history returns, with at most two attempts per hour and path. Any check that succeeds brings the
+      // failed ones due at once (see retryFailedChecks).
       const failStep = row.lastError !== null && row.lastError !== "history_truncated" ? Math.min(row.step + 1, this.schedule.length - 1) : 0;
-      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep, nextCheckMs: now + this.schedule[failStep] });
+      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep,
+        nextCheckMs: now + Math.min(this.schedule[failStep], FAILED_CHECK_RETRY_MAX_MS) });
       // A check that cannot judge is visible as an unverified proposal, never silent.
       const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
         severity: "alert", reason: message };

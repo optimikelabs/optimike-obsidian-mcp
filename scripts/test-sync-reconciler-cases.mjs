@@ -614,8 +614,10 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.ok(get12("N1").firstLedgerAtS <= 130, `N1: watched after the in-flight bound ${JSON.stringify(get12("N1"))}`);
   assert.equal(get12("N1").firstNoticeAtS, 300, "N1: the loss at +300 s is notified at once");
   // Z2: a failed last check backs off (not one attempt per pass); Z2b: another successful check brings it due.
-  assert.ok(get12("Z2").checks <= 30, `Z2: attempts back off ${get12("Z2").checks}`);
-  assert.ok(get12("Z2").lossCited && get12("Z2").notifiedAtMin - get12("Z2").historyBackAtMin <= 6 * 60, "Z2: cited within one interval of the return");
+  // Backoff capped at 30 minutes: at most two attempts per hour over the 3 days, a loss cited at most 30 minutes after.
+  assert.ok(get12("Z2").checks <= 3 * 24 * 2 + 10, `Z2: attempts back off ${get12("Z2").checks}`);
+  assert.ok(get12("Z2").lossCited, "Z2: the loss is cited");
+  assert.ok(get12("Z2").notifiedAtMin - get12("Z2").historyBackAtMin <= 30, `Z2: cited at most 30 minutes after the history returns ${JSON.stringify(get12("Z2"))}`);
   assert.ok(get12("Z2b").notifiedAtMin - get12("Z2b").historyBackAtMin <= 10, `Z2b: cited at the next passes ${JSON.stringify(get12("Z2b"))}`);
   // Z3: a truncated last check never ends the surveillance, even passes later.
   assert.ok(get12("Z3").lossCited, "Z3: the loss is cited");
