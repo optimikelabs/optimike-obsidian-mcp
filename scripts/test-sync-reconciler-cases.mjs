@@ -60,9 +60,10 @@ assert.deepEqual(alerts(get("N09")), ["  - urgent", "  - urgent"], "N09: body an
 assert.deepEqual(get("N09").repair.yaml, { tags: ["projet", "urgent"] });
 {
   const n10 = get("N10");
-  assert.deepEqual(alerts(n10), ["Relire CRLF."]);
-  assert.ok(n10.repair.text.startsWith("﻿"), "N10: BOM kept");
-  assert.ok(n10.repair.text.includes("alpha\nRelire CRLF.\r\n") && n10.repair.text.includes("## A\r\n"), `N10: endings kept line by line ${JSON.stringify(n10.repair.text)}`);
+  // A document that mixes endings is compared byte for byte: the lost line carries its CR, cited once.
+  assert.deepEqual(alerts(n10), ["Relire CRLF.\r"]);
+  assert.equal(n10.repair.text, "﻿# N\r\n\r\n## A\r\nalpha\nRelire CRLF.\r\nomega\r\n\r\n## C\r\ngamma\r\n",
+    "N10: BOM and the head's bytes kept, the line restored with its own ending");
 }
 assert.deepEqual(get("N11").repair.yaml, { tags: ["projet", "humain", "urgent"] }, "N11: the repair never removes a value present");
 assert.equal(get("N12").repair.status, "unverified", "N12: duplicated key in the head");
@@ -262,7 +263,10 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   // Blank lines count everywhere now; with other blank lines in the note, this one is an ambiguous alert.
   assert.deepEqual([...cites(vget("V01"), "raw_floor"), ...cites(vget("V01"), "raw_floor_ambiguous")], [""], "V01: a blank line inside a code block is content");
   assert.equal(vget("V01").notice, true, "V01: notified");
-  for (const id of ["V02", "V03", "V04"]) assert.deepEqual(vget(id).findings, [], `${id}: final newline, BOM, CRLF are encoding`);
+  for (const id of ["V02", "V03"]) assert.deepEqual(vget(id).findings, [], `${id}: final newline, a leading BOM are encoding`);
+  // Line endings are an equivalence of the whole document only: one line's CRLF turned back to LF is a change.
+  assert.deepEqual(cites(vget("V04"), "ledger_invariant"), [`${line}\r`], "V04: a CRLF line of an LF note changed: an alert");
+  assert.equal(vget("V04").notice, true, "V04: notified");
   // V05 and V07 have no Sync history: nothing proves a person received the server's line, so a close line is no retouch.
   assert.deepEqual(reasons(vget("V05")), ["ledger_invariant"], "V05: an emoji variant selector removed, no history: an alert");
   // Unicode forms compare byte for byte (a machine literal may depend on them): NFD → NFC is a change, an alert.
@@ -515,4 +519,67 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.ok(results.every(r => r.ok), `publication and check at the same time ${JSON.stringify(results)}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L)`);
+// v11 cases (counter-check v11): confirmation, lease and clocks, recovery, older checks, last check, line endings.
+{
+  const { results: r11 } = await import("./test-support/sync-reconciler-v11-cases.mjs");
+  const g = new Map(r11.map(x => [x.id, x]));
+  const get11 = id => { const x = g.get(id); assert.ok(x, id); assert.ok(!x.crash, `${id}: ${x.crash}`); return x; };
+  const proven = (x, line) => x.findings.some(f => f[0] === "server_content_missing" && f[3].includes(line));
+  const A = "Contrôle comptable intégral.";
+  // C: the confirmation fails after the note was published; a verified commit by the recovery confirms it.
+  for (const id of ["C1-ctl", "C1", "C2"]) {
+    const c = get11(id);
+    assert.equal(c.planStatus, "committed", `${id}: committed`);
+    assert.deepEqual(c.ledger.map(([, unconfirmed]) => unconfirmed), [false], `${id}: inscribed, confirmed`);
+    assert.ok(proven(c, A) && c.repair && c.notice, `${id}: the loss is proven, repaired and notified ${JSON.stringify(c)}`);
+  }
+  assert.deepEqual(get11("C1").pendingAfter.map(([p, , u]) => [p, u]), [["c.md", false]], "C1: the intent is never removed while unsettled");
+  // K: an intent imported as unconfirmed by another instance is upgraded by the confirmation; a proven loss notifies.
+  for (const id of ["K-ctl", "K-ctl-n", "K1", "K1n", "K2"]) {
+    const k = get11(id);
+    assert.deepEqual(k.ledger.map(([, unconfirmed]) => unconfirmed), [false], `${id}: confirmed ${JSON.stringify(k)}`);
+    assert.ok(proven(k, A) && k.repair, `${id}: proven loss`);
+    assert.equal(k.notifiedNow, true, `${id}: notified, even with a notice earlier today`);
+  }
+  for (const id of ["K1", "K1n", "K2"]) assert.deepEqual(get11(id).seenByB, [["b.md", 1, true]], `${id}: the other instance saw the intent`);
+  assert.deepEqual(get11("K-own").seenBySelf, [], "K-own: an instance never imports its own intent as unconfirmed");
+  assert.deepEqual(get11("K-own").ledger.map(([, u]) => u), [false], "K-own: confirmed");
+  // K3: the lease is judged with the reader's clock: hidden at most one lease period, then watched.
+  assert.deepEqual(get11("K3").first, { visible: [], ledger: [] }, "K3: in flight within the lease");
+  assert.deepEqual(get11("K3").afterLease, { ledger: [["op-k3", true]], watched: 1 }, "K3: watched after a lease period of the reader's clock");
+  // R: the error of a publication that keeps failing to import stays visible; the others are imported.
+  const r1 = get11("R1");
+  assert.deepEqual(r1.ledger, [["op-r2", false]], "R1: the second publication is inscribed");
+  assert.equal(r1.status.pendingImportErrors, 2, "R1: one error per pass");
+  assert.match(r1.status.lastPendingImportError ?? "", /^pending_import_failed op-r1: /u, "R1: the last import error is kept");
+  assert.equal(get11("R1-ctl").status.lastPendingImportError, null, "R1-ctl: no error");
+  // R2: an acknowledgement that keeps failing never extends the surveillance.
+  assert.equal(get11("R2").seen.at(-1)[1], 0, `R2: the surveillance ends ${JSON.stringify(get11("R2").seen)}`);
+  // T: an older check never replaces a newer state.
+  assert.deepEqual(get11("T2").older, ["stale_check"], "T2: the older check is stale");
+  assert.ok(get11("T2").notice, "T2: notified");
+  // Z: the surveillance ends only after a complete last check; the loss is cited when the history returns.
+  for (const id of ["Z-ctl", "Z1", "Z1n"]) {
+    const z = get11(id);
+    assert.ok(z.lossProven && z.notifiedForThis, `${id}: the loss is cited and notified ${JSON.stringify(z)}`);
+    assert.equal(z.watchedAtEnd, 0, `${id}: then the surveillance ends`);
+  }
+  for (const id of ["Z1", "Z1n"]) {
+    assert.equal(get11(id).watchedAfterFinal, 1, `${id}: a failed last check keeps the surveillance`);
+    assert.equal(get11(id).failedBeforeDue, 1, `${id}: tried again at its due time, not on every pass`);
+  }
+  // E: only a whole document in CRLF and a leading BOM are encoding.
+  const cited = id => get11(id).findings.filter(f => f[2] === "alert" && f[0] !== "check_unverified").flatMap(f => f[3]);
+  assert.deepEqual(cited("E1"), ["```bat\r", "@echo off\r", "set X=1\r"], "E1: CRLF lines of an LF note are content");
+  assert.deepEqual(cited("E2"), ["Un\rDeux"], "E2: a lone CR is content");
+  assert.deepEqual(cited("E3"), ["Visa requis."], "E3: BOM and CRLF head, the lost line is cited");
+  assert.equal(get11("E3").repairText, "﻿Ouverture.\r\nVisa requis.\r\nClôture.\r\n", "E3: the proposal keeps the head's BOM and CRLF");
+  assert.deepEqual(cited("E4"), ["Code﻿A12"], "E4: a U+FEFF inside a line is content");
+  assert.deepEqual(cited("E5"), ["Fin"], "E5: a final CR is content");
+  assert.deepEqual(cited("E6"), ["b: \"x\r"], "E6: a CR inside a frontmatter line is content (raw floor)");
+  assert.deepEqual(cited("E7"), ["Total\r\r"], "E7: CR CR LF is content");
+  assert.deepEqual(get11("E8").findings, [], "E8: a whole document in CRLF, then LF, is encoding");
+  for (const id of ["E1", "E2", "E3", "E4", "E5", "E6", "E7"]) assert.ok(get11(id).notice, `${id}: notified`);
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E)`);

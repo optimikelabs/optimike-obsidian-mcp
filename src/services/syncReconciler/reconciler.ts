@@ -57,6 +57,8 @@ export type SyncReconcilerStatus = {
   truncatedChecks: number;
   /** Pending publications whose import failed (each retried on the next pass, the others still imported). */
   pendingImportErrors: number;
+  /** The last import error of a publication still pending (kept until it is imported). */
+  lastPendingImportError: string | null;
   lastCheckAt: string | null;
   lastError: string | null;
   applyPolicy: "never_automatic";
@@ -102,6 +104,8 @@ export class SyncReconciler {
   private lastError: string | null = null;
   private pending?: PendingPublications;
   private pendingErrors = 0;
+  /** The last import error of each pending publication, kept until that publication is imported. */
+  private readonly pendingImportErrorsByOperation = new Map<string, string>();
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -134,12 +138,20 @@ export class SyncReconciler {
     }
     for (const write of writes) {
       try {
-        this.recordWrite(write);
-        this.pending.done(write.operationId);
+        // A publication already inscribed is not watched again (an acknowledgement that keeps failing never extends
+        // the surveillance); a confirmation of one inscribed as unconfirmed upgrades it and schedules a check.
+        const known = this.options.ledger.known(write.operationId);
+        if (!known || (known.unconfirmed && !write.unconfirmed)) this.recordWrite(write);
+        // An unconfirmed intent stays in the governed journal until its publication is settled: its later confirmation
+        // (published, or a verified commit by the recovery) reaches the inscription on a next pass.
+        if (!write.unconfirmed) this.pending.done(write.operationId);
+        this.pendingImportErrorsByOperation.delete(write.operationId);
       } catch (error) {
-        // Left pending (retried next pass) and exposed; the next publications are still imported.
+        // Left pending (retried next pass) and exposed until it is imported; the next publications are still imported.
         this.pendingErrors++;
-        this.lastError = `pending_import_failed ${write.operationId}: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
+        const message = `pending_import_failed ${write.operationId}: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
+        this.pendingImportErrorsByOperation.set(write.operationId, message);
+        this.lastError = message;
       }
     }
   }
@@ -192,6 +204,7 @@ export class SyncReconciler {
       failedChecks: this.failedChecks,
       truncatedChecks: this.truncatedChecks,
       pendingImportErrors: this.pendingErrors,
+      lastPendingImportError: [...this.pendingImportErrorsByOperation.values()].at(-1) ?? null,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
       applyPolicy: "never_automatic",
@@ -215,9 +228,16 @@ export class SyncReconciler {
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
         if (row.untilMs < now && row.nextCheckMs > row.untilMs) {
-          // A last check covers what changed since the previous one, before the surveillance ends.
-          if (row.lastCheckedMs === null || row.lastCheckedMs < row.untilMs) await this.check(row);
-          this.options.ledger.unwatch(row.path);
+          // A surveillance ends only after a last check that completed: not failed, not truncated, not stale. While the
+          // history is unavailable it goes on, so a loss is cited as soon as it can be.
+          if (row.lastCheckedMs !== null && row.lastCheckedMs >= row.untilMs && row.lastError === null) {
+            this.options.ledger.unwatch(row.path);
+            continue;
+          }
+          // A failed or truncated check is tried again at its due time, not on every pass.
+          if (row.lastError !== null && row.nextCheckMs > now) continue;
+          const final = await this.check(row);
+          if (!final.error && !final.truncated) this.options.ledger.unwatch(row.path);
           continue;
         }
         const stamp = await this.localStamp(row.path);

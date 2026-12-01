@@ -637,22 +637,35 @@ après coup. Il n'applique jamais de réparation.
   décide de l'ordre, jamais l'horloge, et il est conservé à travers un arrêt
   et une reprise tardive (les entrées antérieures aux rangs passent d'abord,
   sans réordonner les autres). Une intention d'un propriétaire encore actif (ce
-  processus, ou un autre dont le bail est frais) est une publication en vol :
-  un contrôle n'y touche pas. Sa confirmation suit le reçu gouverné, dans une
+  processus, ou un autre dont le battement de bail a changé pendant la dernière
+  période de bail, 30 s, mesurée avec l'horloge du lecteur) est une publication
+  en vol : un contrôle n'y touche pas. Une instance dont l'horloge avance ne
+  peut cacher une publication arrêtée que pendant une période de bail au
+  plus. Sa confirmation suit le reçu gouverné, dans une
   même transaction : une publication confirmée ne reste jamais en vol. Chaque
   publication en attente est reprise isolément : une erreur persistante sur
-  l'une (comptée dans `pendingImportErrors`) ne bloque pas la suivante. Une
+  l'une (comptée dans `pendingImportErrors`, son message gardé dans
+  `lastPendingImportError` jusqu'à ce que cette publication soit reprise) ne
+  bloque pas la suivante, et une publication déjà inscrite ne relance jamais
+  sa surveillance. Une
   proposition et sa notification sont enregistrées dans une même
   transaction ; chaque notification reste consultable par proposition. Un
   contrôle qui a vu une tête plus ancienne qu'une tête déjà enregistrée ne la
-  remplace jamais. Un dernier contrôle a lieu avant la fin d'une surveillance.
+  remplace jamais. Une surveillance ne se termine qu'après un dernier contrôle
+  complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
+  elle continue, et une perte est citée dès qu'elle peut l'être.
   Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
   occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe
   à publiée quand la publication est confirmée, et disparaît une fois inscrite
-  par le réconciliateur. Après un arrêt à n'importe quel moment, le
-  réconciliateur la reprend de là ; une intention jamais confirmée est reprise
-  aussi, et ses pertes sont signalées `check_unverified` avec
-  `reason: "publication_unconfirmed"`, jamais réparées. Les corps sont gardés jusqu'à
+  par le réconciliateur. Elle n'est retirée sans inscription que si sa
+  publication est réglée « non publiée » (`failed` ou `conflict`). Après un
+  arrêt à n'importe quel moment, le réconciliateur la reprend de là. Une
+  intention jamais confirmée est reprise aussi et reste dans le journal
+  gouverné jusqu'à ce que sa publication soit réglée : ses pertes sont
+  signalées `check_unverified` avec `reason: "publication_unconfirmed"`, jamais
+  réparées, jusqu'à une confirmation (publication marquée publiée, ou plan
+  `committed` après le contrôle vérifié de la reprise) ; la confirmation
+  remplace alors « non confirmée », et une perte prouvée notifie. Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
   les empreintes sont gardées et chaque contrôle de la note le signale
   `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné
@@ -667,10 +680,13 @@ après coup. Il n'applique jamais de réparation.
   400 versions les plus récentes et 16 Mio de texte. Les versions plus
   anciennes ne sont pas jugées, et le contrôle le dit (voir **Contrôles non
   vérifiés**).
-- **Fins de ligne.** Les fins de ligne CRLF et la marque d'ordre des octets
-  sont normalisées avant comparaison : une note enregistrée en CRLF sur un
-  appareil et en LF sur un autre n'est pas une perte. Une proposition garde les
-  fins de ligne de la tête.
+- **Fins de ligne.** Une note entièrement en CRLF et une marque d'ordre des
+  octets en tête sont normalisées avant comparaison : une note enregistrée en
+  CRLF sur un appareil et en LF sur un autre n'est pas une perte. L'équivalence
+  vaut pour le document entier, jamais ligne par ligne : dans une note à fins
+  mixtes, un CR isolé, une ligne CRLF devenue LF ou un U+FEFF retiré au milieu
+  du texte est un changement d'une ligne du serveur. Une proposition garde les
+  octets de la tête (ses CRLF quand la tête est entièrement en CRLF).
 - **Détection.** Le réconciliateur reconstruit le document que Sync aurait dû
   produire, puis le compare à la tête. Il rejoue chaque version sur le résultat
   précédent, par une fusion à trois versions avec la base de cette version, et
@@ -900,9 +916,10 @@ après coup. Il n'applique jamais de réparation.
   personne les place. Une proposition dont le frontmatter ne serait pas un YAML
   valide (clé en double) n'est pas proposée, même quand la tête est vide : le
   constat reste, en `unverified`, sans réparation. Une note dont l'état final
-  est illisible n'a pas de texte de réparation non plus. Chaque ligne garde la
-  fin de ligne qu'elle a dans la tête (CRLF et LF peuvent se mélanger) ; une
-  ligne ajoutée prend la plus fréquente. Une écriture gouvernée qui applique
+  est illisible n'a pas de texte de réparation non plus. Une proposition garde
+  les octets de la tête : une tête entièrement en CRLF reçoit des CRLF partout ;
+  dans une tête à fins mixtes, chaque ligne restaurée revient avec ses propres
+  octets. Une écriture gouvernée qui applique
   ensuite une proposition de ce réconciliateur compte comme cette
   restauration.
   Pour une note supprimée ou déplacée juste après une écriture du serveur, la

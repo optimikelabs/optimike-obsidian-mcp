@@ -144,9 +144,12 @@ export class SyncReconcilerLedger {
 
   recordWrite(write: LedgerWrite): void {
     const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
-    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_writes
+    // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early); nothing else changes.
+    this.db.prepare(`INSERT INTO sync_reconciler_writes
       (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(operation_id) DO UPDATE SET unconfirmed = MIN(sync_reconciler_writes.unconfirmed, excluded.unconfirmed),
+        publication_rank = COALESCE(sync_reconciler_writes.publication_rank, excluded.publication_rank)`)
       .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
         write.sequence ?? null, write.unconfirmed ? 1 : 0);
   }
@@ -166,6 +169,12 @@ export class SyncReconcilerLedger {
       committedAtMs: Number(row.committed_at_ms), sequence: position + 1,
       ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
     }));
+  }
+
+  /** Whether an operation is already inscribed, and whether it is still unconfirmed. */
+  known(operationId: string): { unconfirmed: boolean } | undefined {
+    const row = this.db.prepare(`SELECT unconfirmed FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    return row ? { unconfirmed: Number(row.unconfirmed) === 1 } : undefined;
   }
 
   setOperationState(operationId: string, state: OperationReconciliation["state"], checkedAtMs: number, proposalId?: string): void {

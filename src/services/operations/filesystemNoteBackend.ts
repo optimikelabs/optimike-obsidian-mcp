@@ -967,9 +967,14 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
       return { sha256, size: Buffer.byteLength(content, "utf8") };
     });
     } catch (error) {
-      // Not published: the intent goes (a publication confirmed before the failure stays pending).
+      // The intent goes only when the publication is settled "not published" (failed or conflict). Any other failure
+      // (the confirmation itself failing, a temporary file that cannot be removed after the link) may follow a real
+      // publication: the intent stays, and the recovery's verified commit confirms it.
       if (intent && !confirmed) {
-        try { this.journal.clearPendingPublication(plan.operationId); } catch { /* left for the recovery: it is marked unconfirmed */ }
+        const settled = this.journal.get(plan.operationId)?.status;
+        if (settled === "failed" || settled === "conflict") {
+          try { this.journal.clearPendingPublication(plan.operationId); } catch { /* left: an intent of a settled plan is never imported */ }
+        }
       }
       throw error;
     }

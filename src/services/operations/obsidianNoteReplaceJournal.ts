@@ -363,6 +363,8 @@ export class ObsidianNoteReplaceJournal {
   private readonly startupRetryDelayMs: number;
   private readonly filesystemWitnessesAbsent?: ObsidianNoteReplaceJournalOptions["filesystemWitnessesAbsent"];
   private readonly executionOwner = { instanceId: randomUUID() };
+  /** Lease heartbeats of other instances, with the time (this reader's clock) they were first seen. */
+  private readonly ownerHeartbeats = new Map<string, { heartbeat: string; seenAt: number }>();
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
@@ -600,6 +602,26 @@ export class ObsidianNoteReplaceJournal {
     this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
   }
 
+  /**
+   * Whether the owner of a publication intent is still running, judged with this reader's clock: its lease heartbeat
+   * must change within a lease period of this reader's time. Its own expiry time is trusted only at first sight and only
+   * to declare it dead, so a clock ahead on the owner's side cannot hide a stopped owner for longer than a lease period.
+   */
+  private publicationOwnerAlive(owner: string): boolean {
+    const row = this.db.prepare("SELECT heartbeat_at, expires_at FROM obsidian_note_replace_runtime_leases WHERE instance_id = ?")
+      .get(owner) as { heartbeat_at: string; expires_at: string | null } | undefined;
+    if (!row) return false;
+    const now = this.now();
+    const seen = this.ownerHeartbeats.get(owner);
+    if (seen?.heartbeat === row.heartbeat_at) return now - seen.seenAt < this.executionLeaseMs;
+    if (!seen) {
+      const expiresAt = Date.parse(row.expires_at ?? "");
+      if (Number.isFinite(expiresAt) && expiresAt <= now) return false;
+    }
+    this.ownerHeartbeats.set(owner, { heartbeat: row.heartbeat_at, seenAt: now });
+    return true;
+  }
+
   /** Keep a confirmed publication for the Sync reconciler until it confirms the inscription; returns its rank. */
   recordPendingPublication(write: PendingPublication): number {
     return this.insertPublication(write, "published");
@@ -608,21 +630,27 @@ export class ObsidianNoteReplaceJournal {
   /**
    * Publications not inscribed yet, in publication rank. An intent of this running instance is a publication in
    * flight: it is left alone (its confirmation will mark it). An intent of an instance that stopped is returned as
-   * `unconfirmed`.
+   * `unconfirmed`, and stays here until its publication is settled: a committed plan confirms it (the recovery's
+   * verified commit), a failed or conflicting one removes it.
    */
   pendingPublications(): PendingPublication[] {
-    return this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+    const unpublished: string[] = [];
+    const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
       if (row.state === "published") return true;
       // An intent whose receipt confirms the publication is published, whatever happened to its own flag.
       const plan = this.get(String(row.operation_id));
-      if (plan?.filesystem?.publicationConfirmed) { row.state = "published"; return true; }
-      // A publication that settled unpublished never changed the note.
-      if (plan && (plan.status === "failed" || plan.status === "conflict")) return false;
+      if (plan?.filesystem?.publicationConfirmed || plan?.status === "committed") { row.state = "published"; return true; }
+      // A publication that settled unpublished never changed the note: its intent goes.
+      if (plan && (plan.status === "failed" || plan.status === "conflict")) { unpublished.push(String(row.operation_id)); return false; }
       // An intent whose owner is still running (this instance or another with a fresh lease) is in flight.
       const owner = row.owner === null ? undefined : String(row.owner);
-      if (owner && (owner === this.executionOwner.instanceId || this.executionOwnerHasFreshLease({ instanceId: owner } as never))) return false;
+      if (owner && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) return false;
       return true;
-    }).map(row => ({
+    });
+    for (const operationId of unpublished) {
+      try { this.clearPendingPublication(operationId); } catch { /* removed on a later pass; never imported meanwhile */ }
+    }
+    return rows.map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),

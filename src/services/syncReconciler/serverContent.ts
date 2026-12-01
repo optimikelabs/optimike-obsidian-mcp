@@ -31,11 +31,15 @@ export type Place = {
   unique: boolean;
 };
 
-/** CRLF and a leading BOM are encoding, not content. */
+/** A document entirely in CRLF, and a leading BOM, are encoding, not content (never line by line). */
 export function normalizeText(text: string): string;
 export function normalizeText(text: string | null): string | null;
 export function normalizeText(text: string | null): string | null {
-  return text === null ? null : text.replace(/^﻿/u, "").replace(/\r\n/gu, "\n");
+  if (text === null) return null;
+  // Only a leading byte order mark, and CRLF only when the whole document uses it: a CR or a U+FEFF elsewhere, or CRLF
+  // lines in an LF document, are bytes of the content.
+  const body = text.replace(/^\uFEFF/u, "");
+  return /\r\n/u.test(body) && !/(^|[^\r])\n/u.test(body) ? body.replace(/\r\n/gu, "\n") : body;
 }
 
 type Skeleton = {

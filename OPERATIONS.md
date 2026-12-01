@@ -652,20 +652,32 @@ detects both cases after the fact. It never applies a repair.
   refused before the note changes. The rank decides the order, never the
   clock, and it is kept through a crash and a late import (entries recorded
   before ranks existed come first, without reordering ranked ones). An intent
-  of a running owner (this process, or another one whose lease is fresh) is a
-  publication in flight: a check leaves it alone. Its confirmation moves with
+  of a running owner (this process, or another one whose lease heartbeat
+  changed within the last lease period, 30 s, measured with the reader's own
+  clock) is a publication in flight: a check leaves it alone. A writer whose
+  clock runs ahead can hide a stopped publication for one lease period at
+  most. Its confirmation moves with
   the governed receipt, in one transaction, so a confirmed publication is
   never left in flight. Each pending publication is imported on its own: a
-  persistent error on one (counted in `pendingImportErrors`) never blocks the
-  next. A proposal and its notification are recorded in one transaction; every
+  persistent error on one (counted in `pendingImportErrors`, its message kept
+  in `lastPendingImportError` until that publication is imported) never blocks
+  the next, and a publication already inscribed never extends its
+  surveillance again. A proposal and its notification are recorded in one transaction; every
   notification stays visible by proposal. A check that saw an older head than
-  one already recorded never replaces it. A last check runs before a
-  surveillance ends. A loss episode closes only after a complete check, per
+  one already recorded never replaces it. A surveillance ends only after a
+  last check that completed (not failed, not truncated); while the history is
+  unavailable, it goes on, and a loss is cited as soon as it can be. A loss episode closes only after a complete check, per
   occurrence; an incomplete history gives no repair text. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed
-  it. After a crash at any point, the reconciler imports it from there; an
-  intent never confirmed is imported too, and its losses are reported as
-  `check_unverified` with `reason: "publication_unconfirmed"`, never repaired. Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  it. An intent is removed without inscription only when its publication is
+  settled unpublished (`failed` or `conflict`). After a crash at any point, the
+  reconciler imports it from there. An intent never confirmed is imported too
+  and stays in the governed journal until its publication is settled: its
+  losses are reported as `check_unverified` with
+  `reason: "publication_unconfirmed"`, never repaired, until a confirmation
+  arrives (the publication marked published, or a `committed` plan after the
+  recovery's verified check); the confirmation then replaces "unconfirmed",
+  and a proven loss notifies. Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
   note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
   The governed journal keeps each publication until the reconciler has
@@ -678,9 +690,12 @@ detects both cases after the fact. It never applies a repair.
   7 days, by default). A check reads at most the 400 newest versions and 16 MiB
   of text. Older versions are not judged, and the check says so (see
   **Unverified checks**).
-- **Line endings.** CRLF line endings and a byte order mark are normalised
-  before comparison, so a note saved with CRLF on one device and LF on another
-  is not a loss. A proposal keeps the head's line endings.
+- **Line endings.** A note entirely in CRLF and a leading byte order mark
+  are normalised before comparison, so a note saved with CRLF on one device and
+  LF on another is not a loss. The equivalence holds for the whole document,
+  never line by line: in a note that mixes endings, a lone CR, a CRLF line
+  turned LF or a U+FEFF removed inside the text is a change of a server line.
+  A proposal keeps the head's bytes (its CRLF when the head is entirely CRLF).
 - **Detection.** The reconciler rebuilds the document Sync should have
   produced, then compares it with the head. It replays each version onto the
   previous result by a three-way merge with that version's base, and counts
@@ -883,8 +898,9 @@ detects both cases after the fact. It never applies a repair.
   proposal whose frontmatter would not be valid YAML (a duplicated key) is not
   offered, even when the head is empty: the finding stays, as `unverified`,
   without a repair. A note whose final state cannot be read gets no repair text
-  either. Each line keeps the head's line ending (CRLF and LF can mix); an
-  added line takes the most common one. A later governed write that applies a
+  either. A proposal keeps the head's bytes: a head entirely in CRLF gets CRLF
+  throughout; in a head that mixes endings, each restored line comes back with
+  its own bytes. A later governed write that applies a
   proposal of this reconciler counts as that restoration.
   For a note deleted or moved right after a server write, the proposal is the
   content the server last wrote, as a `conflict`. A task a person changed

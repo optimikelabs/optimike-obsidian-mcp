@@ -1660,30 +1660,15 @@ export function prepareRepair(original: DetectionInput, detection: Detection): R
 const UNREADABLE_FINAL = new Set(["head_bytes_unreadable", "renamed_target_unknown", "final_state_unknown", "head_body_missing",
   "rename_chain_too_long", "rename_chain_loop", "related_bytes_unreadable", "related_history_incomplete"]);
 
-/** Give the proposal the head's BOM and line endings, line by line when the head mixes CRLF and LF. */
+/**
+ * Give the proposal the head's BOM and, when the head is entirely in CRLF (the only line endings normalized before
+ * detection), its CRLF. A head that mixes endings was compared byte for byte: its lines already carry their CR.
+ */
 function withEndings(text: string, raw: string): string {
   const bom = raw.startsWith("\uFEFF");
   const body = bom ? raw.slice(1) : raw;
   let out = text;
-  if (body.includes("\r\n")) {
-    const rawLines = body.split("\n");
-    const ends = rawLines.slice(0, -1).map(l => l.endsWith("\r"));
-    const plain = rawLines.map(l => l.replace(/\r$/u, ""));
-    if (ends.every(Boolean)) out = text.replace(/\r?\n/gu, "\r\n");
-    else {
-      // Each line keeps the ending it has in the head; an added line takes the most common one.
-      const common = ends.filter(Boolean).length * 2 >= ends.length;
-      const lines = text.split("\n");
-      const chosen: boolean[] = [];
-      let i = 0;
-      for (const line of lines) {
-        let k = -1;
-        for (let j = i; j < ends.length && j < i + 200; j++) if (plain[j] === line) { k = j; break; }
-        if (k >= 0) { chosen.push(ends[k]); i = k + 1; } else chosen.push(common);
-      }
-      out = lines.map((l, n) => (n < lines.length - 1 ? l + (chosen[n] ? "\r\n" : "\n") : l)).join("");
-    }
-  }
+  if (normalizeText(body) !== body) out = text.replace(/\r?\n/gu, "\r\n");
   if (bom && !out.startsWith("\uFEFF")) out = "\uFEFF" + out;
   return out;
 }

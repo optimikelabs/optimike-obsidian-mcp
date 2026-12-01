@@ -175,6 +175,9 @@ if(mode==="write"){
     const writes={};
     const db=new SyncReconcilerLedger(path.join(caseRoot,"reconcile.sqlite"));
     const gov=new ObsidianNoteReplaceJournal(path.join(caseRoot,"governed.sqlite"),{now:()=>Date.now()+120_000});
+    // As at startup (src/index.ts): the governed recovery settles each interrupted publication first; an intent stays
+    // pending until its publication is settled.
+    await new FilesystemNoteBackend(v,path.join(caseRoot,"governed.sqlite"),gov,()=>T+60000).restoreInterruptedReplacements();
     const record=db.recordNotice.bind(db);
     db.recordNotice=(p,t,proposalId)=>{appendFileSync(auditFile,JSON.stringify({event:"notice",p,proposalId})+"\n");return record(p,t,proposalId);};
     const svc=new SyncReconciler({vaultRoot:v,ledger:db,now:at,serverDevices:[S],
@@ -185,7 +188,8 @@ if(mode==="write"){
     for(const p of ["a.md","b.md"]) writes[p]=rows(db,p);
     const events=readFileSync(auditFile,"utf8").trim().split("\n").map(x=>JSON.parse(x));
     const notices=Object.fromEntries(["a.md","b.md"].map(p=>[p,events.filter(e=>e.event==="notice"&&e.p===p).length]));
-    const row={id,point,root:caseRoot,initial,halfway,first,second,writes,notices,pending:pending(gov),
+    const unsettled=gov.pendingPublications().map(x=>[x.path,!!x.unconfirmed,gov.get(x.operationId)?.status??null]);
+    const row={id,point,root:caseRoot,initial,halfway,first,second,writes,notices,pending:pending(gov),unsettled,
       events:events.filter(e=>["intent","published-listener","import-before-ack"].includes(e.event))};
     out.push(row);
     svc.stop();db.close();gov.close();
@@ -270,7 +274,8 @@ if(mode==="write"){
     assert.equal(r.initial.disk[1],B,r.id);
     assert.ok(r.first["b.md"]?.some(f=>f[2].includes(B.trim())),r.id);
     assert.equal(r.notices["b.md"],1,r.id);
-    assert.equal(r.pending.length,0,r.id);
+    // Nothing confirmed stays pending; an intent stays only while the recovery cannot settle its publication.
+    assert.ok(r.unsettled.every(([,unconfirmed,status])=>unconfirmed&&!["committed","failed","conflict"].includes(status)),r.id+JSON.stringify(r.unsettled));
     assert.deepEqual(r.first,r.second,r.id);
   }
   if(request){

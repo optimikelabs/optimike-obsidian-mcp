@@ -56,7 +56,9 @@ export function tokenKey(item: boolean, path: readonly string[], value: string):
 }
 
 export function noteTokens(text: string, managedKeys: readonly string[] = []): NoteToken[] {
-  const lines = text.split("\n").map(l => l.replace(/\r$/u, ""));
+  // Body lines keep their bytes: a CR is content (only a document entirely in CRLF was normalized before). The
+  // frontmatter is read as YAML, where a line's CR is its line ending; its bytes are counted by the raw floor.
+  const lines = text.split("\n");
   if (lines[0]) lines[0] = lines[0].replace(/^﻿/u, "");
   const fm = frontmatterOf(text);
   const out: NoteToken[] = [];
@@ -65,7 +67,7 @@ export function noteTokens(text: string, managedKeys: readonly string[] = []): N
     if (!line.trim()) return;
     out.push({ key: `body\u0001${nfc(line)}`, raw: line, zone: "body" });
   });
-  if (fm) out.push(...frontmatterTokens(lines.slice(fm.start, fm.end), managedKeys));
+  if (fm) out.push(...frontmatterTokens(lines.slice(fm.start, fm.end).map(l => l.replace(/\r$/u, "")), managedKeys));
   return out;
 }
 
