@@ -37,6 +37,21 @@ OBSIDIAN_NATIVE_ORACLE_ENABLED=true node scripts/native-oracle/capture.mjs --xvf
 - Frontmatter, tags, body links, embeds, property links and resolution counts via `MetadataCache` and `getAllTags`. The pinned build must report a clean cache with zero indexing or link work, and each note must have both link resolution maps. Capture fails when those data are missing.
 - File paths returned by `BasesView.data.data` on `onDataUpdated`, through a custom view registered with [the public Bases view API](https://docs.obsidian.md/plugins/guides/bases-view). The corpus uses one named view per file. Capture substitutes the view type on disk to read that view through the native engine and leaves the filters and YAML byte-for-byte intact. The plugin saves the latest update after 250 ms without another callback. That update can contain zero rows. Registration or open failures, missing callbacks and views that keep updating are recorded as unavailable.
 
+### Windows Desktop probes
+
+The Linux capture has no host window. For a separate probe that launches
+Obsidian.exe with a disposable profile, use
+[`windowsWindowPlacement({ pid, profile })`](../scripts/native-oracle/windows-window.mjs)
+with the PID and profile recorded at launch. Evaluate the returned expression
+over CDP as soon as the page is available. Retry while the page is initializing
+or the result is null. A successful result contains the bounds of a regular
+window outside every display. Obsidian recenters off-screen positions saved in
+the profile, so the window may appear briefly before CDP connects.
+
+Set `OBSIDIAN_ORACLE_SHOW_WINDOW=1` to skip this step and watch a Windows probe.
+In that case the helper returns null on the Node side. The private Xvfb capture
+always uses its own display.
+
 ## Replay
 
 The [generated campaign](native-oracle-fuzz.md) creates new cases from seeds and minimizes the differences it finds.
