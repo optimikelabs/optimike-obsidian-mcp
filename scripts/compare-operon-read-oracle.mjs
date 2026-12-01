@@ -85,12 +85,35 @@ function* cases() {
   }
 }
 
-const listFields = new Set(["assignees", "contexts"]);
+function* reviewEdges() {
+  const edges = [
+    "#e\u0301te\u0301 #1\uFE0F\u20E3",
+    "<ab:#tag\\>>",
+    "\\" + backtick + code("a  #tag") + " b",
+    "\\![img #tag](url)",
+  ];
+  const inlineFields = [
+    "{{dateCreated:: 2026-03-01}}",
+    "{{taskColor:: #ff0000}} {{taskIcon::  Lucide-star }}",
+    "{{pinned:: true}}",
+    "{{taskGallery:: [[a.png]]; [Label](doc.pdf)}}",
+  ];
+  for (const edge of edges) for (const field of inlineFields) yield task(edge + " " + field);
+  for (const scalarFields of [
+    'taskColor: "#ff0000"\ntaskIcon: " Lucide-star "\ndatetimeCreated: 2026-03-01',
+    "status: [CN.Planifié]\nblockedBy: 42\ndatetimeCreated: [2026-03-01, '']",
+    "note: [a, '', false]\nrelated: 'a\\;b; c'\ndateCreated: 2026-04-04",
+  ]) for (const id of ["task001", "[task001]"]) {
+    yield ["---", "operonId: " + id, "tags: [sample, sample]", scalarFields, "---"].join("\n");
+  }
+}
+
+const listFields = new Set(["assignees", "contexts", "blockedBy", "related", "taskGallery"]);
 function comparable(rows) {
   return rows.map(({ id, line, description, checkbox, tags, fields }) => ({
-    id, line, description, checkbox, tags: [...new Set(tags)].sort(),
+    id, line, description, checkbox, tags: [...tags].sort(),
     fields: Object.fromEntries(Object.entries(fields)
-      .filter(([key]) => !["operonId", "description", "tags", "datetimeCreated", "datetimeModified"].includes(key))
+      .filter(([key]) => !["operonId", "description", "tags", "datetimeModified"].includes(key))
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, value]) => [key, listFields.has(key) && typeof value === "string"
         ? value.split(";").map(item => item.trim()).filter(Boolean) : value])),
@@ -165,7 +188,9 @@ async function compareOracle(oraclePath, option) {
   const { scanNative, evaluateNative } = await import(pathToFileURL(resolve(oraclePath)));
   let total = 0, refused = 0, divergences = 0;
   const samples = [];
-  for (const content of new Set(cases())) {
+  const originalCases = new Set(cases());
+  const edgeCases = new Set(reviewEdges());
+  for (const content of [...originalCases, ...edgeCases]) {
     const expected = comparable(scanNative([{ path, content, mtime: 0, ctime: 0 }], existing.pipelines).map(t => ({
       id: t.operonId, line: t.primary.format === "yaml" ? null : t.primary.lineNumber + 1, description: t.description,
       checkbox: t.checkbox, tags: t.tags, fields: t.fieldValues,
@@ -177,11 +202,11 @@ async function compareOracle(oraclePath, option) {
       divergences++;
       if (divergences <= Number(process.env.OPERON_DIFF_SAMPLES ?? 12)) console.log(JSON.stringify({ content, expected, actual: actual.tasks }));
     }
-    if (total <= 8 + linkAndFieldEdges.length || total % 113 === 0) {
+    if (total <= 8 + linkAndFieldEdges.length || total % 113 === 0 || total > originalCases.size) {
       samples.push({ content, tasks: expected, ...(actual.refused ? { refused: true } : {}) });
     }
   }
-  console.log(JSON.stringify({ total, exact: total - refused - divergences, refused, divergences }));
+  console.log(JSON.stringify({ total, originalCases: originalCases.size, edgeCases: edgeCases.size, exact: total - refused - divergences, refused, divergences }));
   assert.ok(total >= 5000);
   if (!divergences && option === "--write-fixture") await writeFile(fixtureUrl, JSON.stringify(samples, null, 2) + "\n");
   if (divergences) process.exitCode = 1;

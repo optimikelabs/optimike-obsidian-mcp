@@ -260,7 +260,7 @@ export class FilesystemOperonService {
     if (config.obsidianVaultExcludePatterns.length) limitations.push("Shared-cache exclusions may omit notes within Operon's configured scope.");
     if (tasks.some(task => task.source === "file" && !task.dates.created)) limitations.push("A file task without a stored creation date or filesystem birthtime has dates.created=null.");
     if (unsupportedSchedules.size) limitations.push("Some stored appointment or estimate values could not be decoded. Queries using these values are refused.");
-    if (unsupportedTaskSyntax) limitations.push("A task has Markdown syntax outside the filesystem decoder. The inventory is partial.");
+    if (unsupportedTaskSyntax) limitations.push("A task uses stored syntax or values outside the filesystem decoder. The inventory is partial.");
     if (invalidFrontmatter.length) limitations.push("Invalid frontmatter prevents a complete task inventory.");
     if (usesBirthtime) limitations.push("A file-task creation time derived from filesystem birthtime may reflect when synchronization created the local copy.");
     if (!data) limitations.push("Operon data.json is absent. Only canonical fields can be decoded. File checkbox state, workflow and saved-filter definitions require the plugin settings.");
@@ -398,12 +398,14 @@ export class FilesystemOperonService {
     if (!filter) throw new McpError(BaseErrorCode.NOT_FOUND, "No saved Operon filter has this ID in the synchronized settings.");
     const now = new Date();
     let compiled: ReturnType<typeof compileSavedFilter>;
+    // A scoped native query can use a different ancestor universe.
+    // Qualify tree predicates only against a complete, unscoped inventory.
+    this.checkDuplicates(snapshot.tasks);
     try { compiled = compileSavedFilter(filter.definition, pinned, configuration, now,
-      validTimeZone(config.operonTimeZone)); }
+      validTimeZone(config.operonTimeZone), query.scopePath ? undefined : snapshot.tasks); }
     catch { return unavailable("operon_filesystem_filter_unsupported", "This saved filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge."); }
     const scope = query.scopePath?.replace(/\\/gu, "/").replace(/\/+$/u, "");
     const candidates = scope ? snapshot.tasks.filter(task => matchesPath(task.path, scope)) : snapshot.tasks;
-    this.checkDuplicates(snapshot.tasks);
     this.checkFileDates(candidates, compiled.dateTimeFields);
     if (compiled.dateTimeFields.size && candidates.some(task =>
       [...(unsupportedSchedules.get(task) ?? [])].some(field => compiled.dateTimeFields.has(field)))) {

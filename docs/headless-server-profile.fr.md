@@ -165,7 +165,10 @@ du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
 
 L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
-et expressions propres à Desktop qui ne sont pas pris en charge. Les ex æquo
+et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
+d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
+complet du coffre. Si la requête précise un chemin, cette condition exige le
+Bridge Desktop. Les ex æquo
 sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
 différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
 réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous

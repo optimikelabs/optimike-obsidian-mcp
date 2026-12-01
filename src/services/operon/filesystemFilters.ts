@@ -51,14 +51,43 @@ function folderPath(path: string): string {
   return index < 0 ? "" : normalized.slice(0, index).toLowerCase();
 }
 
-function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: string | undefined, dateTimeFields: Set<string>, configuration: FilesystemConfiguration, depth = 0): Predicate {
+function projectTreePredicate(tasks: readonly OperonTask[], target: string): Predicate {
+  const needle = target.trim().toLowerCase();
+  if (!needle) return () => false;
+  const children = new Map<string, string[]>();
+  const pending: string[] = [];
+  for (const task of tasks) {
+    if (task.operonId.toLowerCase().includes(needle) || task.description.toLowerCase().includes(needle)) {
+      pending.push(task.operonId);
+    }
+    const parent = task.parentTask?.trim();
+    if (!parent) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(task.operonId);
+    children.set(parent, siblings);
+  }
+  const matches = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (matches.has(id)) continue;
+    matches.add(id);
+    for (const child of children.get(id) ?? []) pending.push(child);
+  }
+  return task => matches.has(task.operonId);
+}
+
+function compileNode(
+  input: unknown, pinned: ReadonlySet<string> | null, today: string | undefined,
+  dateTimeFields: Set<string>, configuration: FilesystemConfiguration,
+  projectInventory: readonly OperonTask[] | undefined, depth = 0,
+): Predicate {
   const node = object(input);
   if (depth > 32) throw new Error("filter depth");
   if (Array.isArray(node.children)) {
     if (Object.keys(node).some(key => !["logic", "children", "id"].includes(key))) throw new Error("unsupported filter group");
     const name = node.logic;
     if (name !== "all" && name !== "any" && name !== "none") throw new Error("group logic");
-    const children = node.children.map(child => compileNode(child, pinned, today, dateTimeFields, configuration, depth + 1));
+    const children = node.children.map(child => compileNode(child, pinned, today, dateTimeFields, configuration, projectInventory, depth + 1));
     return task => logic[name](children, task);
   }
   if (Object.keys(node).some(key => !["field", "fieldType", "operator", "value", "id"].includes(key))) {
@@ -92,6 +121,9 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   if (fieldType === "pinned" && field === "pinned" && pinned) {
     if (operator === "isPinned") return task => pinned.has(task.operonId);
     if (operator === "isNotPinned") return task => !pinned.has(task.operonId);
+  }
+  if (fieldType === "projectTree" && field === "projectTree" && operator === "matchesTree" && projectInventory) {
+    return projectTreePredicate(projectInventory, target);
   }
   if (!supportsFilesystemField(field, configuration)) throw new Error("unsupported field");
   const mapping = configuration.keys.find(key => key.canonicalKey === field);
@@ -257,7 +289,7 @@ export function compareSavedFilterIdentity(a: OperonTask, b: OperonTask): number
 
 export function compileSavedFilter(
   definition: Record<string, unknown>, pinned: ReadonlySet<string> | null,
-  configuration: FilesystemConfiguration, now: Date, timeZone?: string,
+  configuration: FilesystemConfiguration, now: Date, timeZone?: string, projectInventory?: readonly OperonTask[],
 ) {
   // The Developer API returns flat task pages in sort order. Group and
   // subgroup settings are presentation metadata for the Operon UI.
@@ -268,6 +300,6 @@ export function compileSavedFilter(
   }
   const predicate = compileNode(definition.rootGroup ?? {
     logic: definition.matchLogic, children: definition.conditions,
-  }, pinned, timeZone ? localDate(now, timeZone) : undefined, dateTimeFields, configuration);
+  }, pinned, timeZone ? localDate(now, timeZone) : undefined, dateTimeFields, configuration, projectInventory);
   return { predicate, compare: compileSavedFilterOrder(definition, configuration), dateTimeFields };
 }

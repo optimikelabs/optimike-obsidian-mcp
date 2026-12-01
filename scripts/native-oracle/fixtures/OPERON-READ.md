@@ -17,7 +17,9 @@ before running the commands.
 
 Omit the last argument to compare without writing the fixtures. The finite
 calendar corpus uses frozen instants and tests the flat filter API response,
-including filters whose UI settings specify grouping. Markdown comparisons
+including filters whose UI settings specify grouping. The Markdown generator
+replays 6,753 original cases and 22 focused cases from the third review.
+Markdown comparisons
 cover task presence, one-based line or file location, description, checkbox,
 tags, and the managed fields present in the generated inputs. Machine-specific
 file times are excluded. Entries marked refused exercise Markdown that the

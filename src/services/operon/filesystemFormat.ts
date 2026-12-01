@@ -181,11 +181,9 @@ function splitInlineList(value: string): string[] {
   return splitOperonList(decodeInlineValue(value, false));
 }
 
-function splitGallery(value: unknown): string[] {
-  if (typeof value !== "string") return splitOperonList(value);
-  // Media references may contain a semicolon inside a wiki link.
-  return (value.match(/(?:\[\[[^\]]*\]\]|[^;\[]|\[(?!\[))+/gu) ?? [])
-    .map(item => item.trim()).filter(Boolean);
+function splitGallery(value: string): string[] {
+  return value.split(";").map(item => item.trim().replace(/\\[\[\]]|[\[\]]/gu,
+    bracket => bracket.length === 2 ? bracket : "\\" + bracket)).filter(Boolean);
 }
 
 function readFields(entries: [string, unknown][], configuration: FilesystemConfiguration, inline = false) {
@@ -193,27 +191,45 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
+  let unsupportedStoredField = false;
   for (const [key, value] of entries) {
     const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
-    if (storedCounters.has(canonical) || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
+    if (canonical === "progress") unsupportedStoredField = true;
+    if (canonical === "pinned" || storedCounters.has(canonical) || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
     // A task is identified by its first inline identifier.
     if (inline && canonical === "operonId" && Object.hasOwn(fields, canonical)) continue;
     if (unsupportedStoredScheduleValue(canonical, value)) unsupportedScheduleFields.add(canonical);
     const isList = types.get(canonical) === "list" || listKeys.includes(canonical);
-    const parsed = isList
-      ? canonical === "taskGallery"
-        ? splitGallery(value)
-        : inline && typeof value === "string"
-          ? splitInlineList(value)
-          : splitOperonList(Array.isArray(value) ? value.flatMap(item => scalar(item) ?? []).join("; ") : value)
-      : storedScalar(inline && typeof value === "string" ? decodeInlineValue(value, canonical === "note") : value);
-    if (typeof parsed === "string" && key === "dateCreated" && /^\d{4}-\d{2}-\d{2}$/u.test(parsed)) {
-      fields[canonical] = parsed + "T00:00:01";
-    } else if (parsed !== null) {
-      fields[canonical] = parsed;
+    const yamlList = !inline && Array.isArray(value);
+    const decoded = inline && typeof value === "string"
+      ? decodeInlineValue(value, canonical === "note")
+      : yamlList
+        ? value.flatMap(item => storedScalar(item) ?? []).join("; ")
+        : storedScalar(value);
+    if (decoded === null) continue;
+    if (!inline && canonical === "datetimeCreated") {
+      const created = decoded.trim();
+      fields[canonical] = !yamlList && /^\d{4}-\d{2}-\d{2}$/u.test(created) ? created + "T00:00:01" : created;
+    } else if (isList) {
+      if (canonical === "taskGallery" && !yamlList) {
+        // A delimiter inside a reference is ambiguous in the public array.
+        if (typeof value === "string" && /\\;|\[[^\]\r\n]*;[^\]\r\n]*\]|\]\([^)\r\n]*;[^)\r\n]*\)/u.test(value)) {
+          unsupportedStoredField = true;
+        }
+        fields[canonical] = splitGallery(decoded);
+      } else {
+        fields[canonical] = inline && typeof value === "string" ? splitInlineList(value)
+          : decoded.split(";").map(item => item.trim()).filter(Boolean);
+      }
+    } else if (!yamlList && canonical === "taskColor") {
+      fields[canonical] = decoded.trim().replace(/^#/u, "");
+    } else if (!yamlList && canonical === "taskIcon") {
+      fields[canonical] = decoded.trim().replace(/^lucide-/iu, "").trim();
+    } else {
+      fields[canonical] = decoded;
     }
   }
-  return { fields, unsupportedScheduleFields };
+  return { fields, unsupportedScheduleFields, unsupportedStoredField };
 }
 
 const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
@@ -224,10 +240,12 @@ const simpleLinkLabel = /\[(?:\\[\s\S]|[^\[\]\\])*\]/u.source;
 const simpleLinkTarget = /(?:<[^\s<>\x00-\x1f\x7f]*>|(?:\\[!-\/:-@\[-\x60{-~]|[^\s()<>\x00-\x1f\x7f\\]|\([^\s()<>\x00-\x1f\x7f]*\))+)/u.source;
 const linkTitle = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))/u.source;
 const protectedMarkdown = new RegExp([
-  /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)/u.source,
+  // If a run has no closing match, consume it whole. An escape may have
+  // already consumed its first backtick before this alternative is reached.
+  /(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\x60+/u.source,
   "\\[\\[" + wikiBody + "\\]\\]",
-  "!?" + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + linkTitle + ")?\\s*)?\\)",
-  /<[a-z][a-z0-9+.-]{1,31}:[^<>\s\x00-\x1f\x7f]*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
+  "(?:\\\\!|!)?" + simpleLinkLabel + "\\(\\s*(?:" + simpleLinkTarget + "(?:\\s+" + linkTitle + ")?\\s*)?\\)",
+  /<[a-z][a-z0-9+.-]{1,31}:(?:\\[^<>\s\x00-\x1f\x7f]|[^<>\\\s\x00-\x1f\x7f])*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/iu.source,
 ].join("|"), "giu");
 
 function stripTimePrefix(text: string): string {
@@ -258,7 +276,9 @@ function transformProse(text: string, transform: (part: string) => string) {
   let output = "";
   let offset = 0;
   for (const token of text.matchAll(protectedMarkdown)) {
-    output += transform(text.slice(offset, token.index)) + token[0];
+    // A native escaped image has overlapping escape and image ranges.
+    const value = token[0].startsWith("\\![") ? "\\!" + token[0].slice(1) : token[0];
+    output += transform(text.slice(offset, token.index)) + value;
     offset = token.index + token[0].length;
   }
   return output + transform(text.slice(offset));
@@ -302,12 +322,14 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   if (frontmatter) {
     try {
       const raw = object(parse(frontmatter[1], { maxAliasCount: 0 }));
-      const { fields, unsupportedScheduleFields } = readFields(Object.entries(raw), configuration);
+      const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
       const yamlId = raw.operonId;
-      const id = typeof yamlId === "string" ||
-        (typeof yamlId === "number" && Number.isSafeInteger(yamlId) && yamlId >= 0)
-        ? String(yamlId) : fields.operonId;
-      if (typeof id === "string" && validId.test(id)) {
+      const directId = typeof yamlId === "string" || typeof yamlId === "number" ? String(yamlId) : "";
+      const id = directId || Object.entries(raw).find(([key, value]) => typeof value === "string" &&
+        (key === "operonId" || configuration.keys.some(mapping =>
+          mapping.canonicalKey === "operonId" && mapping.visiblePropertyName === key)))?.[1];
+      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unsupportedTaskSyntax = true;
+      if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
         const known = new Set([...managed, "tags", "cssclasses", "position",
           ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
@@ -342,10 +364,10 @@ export function parseOperonMarkdown(content: string, path: string, configuration
       unsupportedTaskSyntax = true;
       continue;
     }
-    const { fields, unsupportedScheduleFields } = readFields(entries, configuration, true);
+    const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
-    if (hasAmbiguousLinks(parts.join(""))) {
+    if (unsupportedStoredField || hasAmbiguousLinks(parts.join(""))) {
       unsupportedTaskSyntax = true;
       continue;
     }
@@ -378,7 +400,7 @@ export function projectFilesystemTask(
   const source = stored.line === null ? "file" : "inline";
   delete fields.operonId;
   if (stored.description) fields.description = stored.description;
-  const rawTags = [...new Set(stored.tags)];
+  const rawTags = source === "file" ? stored.tags : [...new Set(stored.tags)];
   if (rawTags.length) fields.tags = rawTags;
   const storedPriority = scalar(fields.priority);
   if (typeof fields.priority === "string") storedPriorities.set(fields, fields.priority);

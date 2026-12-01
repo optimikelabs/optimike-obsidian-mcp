@@ -71,7 +71,10 @@ const fileDateFilter = { ...relativeFilter, id: "fixture-file-date", rootGroup: 
 const appointmentFilter = { ...dueFilter, id: "fixture-appointment", rootGroup: { logic: "all", children: [
   { fieldType: "datetime", field: "datetimeStart", operator: "hasAnyValue" },
 ] }, sorts: [] };
-const filters = [dueFilter, indexOrderFilter, runtimeFilter, dynamicFilter, groupedFilter, unknownFieldFilter];
+const projectTreeFilter = { ...dueFilter, id: "fixture-project-tree", rootGroup: { logic: "all", children: [
+  { fieldType: "projectTree", field: "projectTree", operator: "matchesTree", value: "  YNTHETIC PROJ  " },
+] }, sorts: [] };
+const filters = [dueFilter, indexOrderFilter, runtimeFilter, dynamicFilter, groupedFilter, unknownFieldFilter, projectTreeFilter];
 const priority = { id: "pr_a", label: "A", color: null, description: null };
 const mapping = { canonicalKey: "status", visiblePropertyName: "État", type: "text", sync: "yes", enabled: true, isSystem: true, isInternal: false };
 const virtualMappings = [
@@ -144,7 +147,8 @@ const live = createServer(async (req, res) => {
   const rows = expected.map(task => ({ task: { identity: { operonId: task.operonId } } }));
   const native = (operation, result) => ({ ...envelope, source: "operon-live", operation, result });
   const indexOrder = body.filterSetId === indexOrderFilter.id;
-  const filtered = indexOrder ? desktopIndexOrder : [expected[4], expected[0]];
+  const filtered = indexOrder ? desktopIndexOrder :
+    body.filterSetId === projectTreeFilter.id ? [expected[4], expected[0], expected[1]] : [expected[4], expected[0]];
   const offset = Number(body.cursor ?? 0);
   const filterPage = filtered.slice(offset, offset + Math.min(body.limit ?? 100, indexOrder ? 2 : 100));
   const next = offset + filterPage.length;
@@ -276,8 +280,8 @@ try {
           operon_get_configuration: { equal: 0, different: 0, unavailable: 0, known: 1 },
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_get_relationships: { equal: 2, different: 0, unavailable: 0 },
-          operon_query_saved_filter: { equal: 3, different: 0, unavailable: 3 },
-          operon_query_saved_filter_determinism: { equal: 3, different: 0, unavailable: 3 },
+          operon_query_saved_filter: { equal: 4, different: 0, unavailable: 3 },
+          operon_query_saved_filter_determinism: { equal: 4, different: 0, unavailable: 3 },
         });
         for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
           for (const [selector, ids] of [
@@ -326,6 +330,10 @@ try {
         assert.deepEqual(firstSaved.tasks.map(task => task.operonId), ["root001"]);
         const lastSaved = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1, cursor: firstSaved.nextCursor });
         assert.deepEqual(lastSaved.tasks.map(task => task.operonId), ["child01"]);
+        const tree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id });
+        assert.deepEqual(tree.tasks.map(task => task.operonId), ["child01", "child02", "root001"]);
+        const scopedTree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id, scopePath: notesPath }, true);
+        assert.equal(scopedTree.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
         const grouped = await read("query_saved_filter", { filterSetId: groupedFilter.id, scopePath: notesPath });
         assert.deepEqual(grouped.tasks.map(task => task.operonId), ["child01"]);
         const scopedSearch = await read("query_tasks", { search: "deliver", pathIncludes: [notesPath.toLowerCase()] });
@@ -469,6 +477,53 @@ try {
     const { parseOperonMarkdown, projectFilesystemConfiguration, projectFilesystemTask } =
       await import("../dist/services/operon/filesystemFormat.js");
     const cfg = projectFilesystemConfiguration(pluginData);
+    const yamlEdge = parseOperonMarkdown([
+      "---", "operonId: yaml001", 'taskColor: "#ff0000"', "taskIcon: ' Lucide-star '",
+      "datetimeCreated: 2026-03-01", "status: [CN.Finished]", "blockedBy: 42",
+      "tags: [sample, sample]", "---",
+    ].join("\n"), "Edge.md", cfg);
+    assert.equal(yamlEdge.unsupportedTaskSyntax, false);
+    const yamlTask = projectFilesystemTask(yamlEdge.tasks[0], "Edge.md", { mtime: 0 }, cfg);
+    assert.equal(yamlTask.checkbox, "done");
+    assert.deepEqual(yamlTask.fields, {
+      blockedBy: ["42"], datetimeCreated: "2026-03-01T00:00:01", description: "Edge",
+      status: "CN.Finished", tags: ["sample", "sample"], taskColor: "ff0000", taskIcon: "star",
+    });
+    const inlineEdge = parseOperonMarkdown(
+      "- [ ] Read #e\u0301te\u0301 #1\uFE0F\u20E3 {{operonId:: edge001}} {{dateCreated:: 2026-03-01}}" +
+        " {{taskColor:: #ff0000}} {{taskIcon:: lucide-star}} {{pinned:: true}}",
+      "Edge.md", cfg,
+    );
+    const inlineTask = projectFilesystemTask(inlineEdge.tasks[0], "Edge.md", { mtime: 0 }, cfg);
+    assert.deepEqual(inlineTask.fields, {
+      datetimeCreated: "2026-03-01", description: "Read", tags: ["e\u0301te\u0301", "1\uFE0F\u20E3"],
+      taskColor: "ff0000", taskIcon: "star",
+    });
+    const storedEdges = [
+      ["<ab:#tag\\>>", "Read <ab:\\>>", ["tag"], {}],
+      ["\\\x60\x60a  #tag\x60 b", "Read \\\x60\x60a  #tag\x60 b", [], {}],
+      ["\\\\\x60\x60a  #tag\x60 b", "Read \\\\\x60\x60a \x60 b", ["tag"], {}],
+      ["\\![img #tag](url)", "Read \\!![img #tag](url)", [], {}],
+      ["{{taskGallery:: [[a.png]]; [Label](doc.pdf)}}", "Read", [],
+        { taskGallery: ["\\[\\[a.png\\]\\]", "\\[Label\\](doc.pdf)"] }],
+    ];
+    for (const [syntax, description, tags, fields] of storedEdges) {
+      const decoded = parseOperonMarkdown("- [ ] Read " + syntax + " {{operonId:: edge002}}", "Edge.md", cfg);
+      assert.equal(decoded.unsupportedTaskSyntax, false, syntax);
+      const task = projectFilesystemTask(decoded.tasks[0], "Edge.md", { mtime: 0 }, cfg);
+      assert.deepEqual([task.description, task.tags], [description, tags], syntax);
+      for (const [key, value] of Object.entries(fields)) assert.deepEqual(task.fields[key], value, key);
+    }
+    for (const syntax of ["{{progress:: 50}}", "{{taskGallery:: [[photo;detail.png]]}}"]) {
+      const decoded = parseOperonMarkdown("- [ ] Read " + syntax + " {{operonId:: edge002}}", "Edge.md", cfg);
+      assert.equal(decoded.unsupportedTaskSyntax, true, syntax);
+    }
+    const yamlShape = values => parseOperonMarkdown("---\n" + values.join("\n") + "\n---\n", "Edge.md", cfg);
+    assert.deepEqual(yamlShape(["operonId: [edge002]"]).tasks, []);
+    assert.deepEqual({ ...yamlShape(["operonId: edge002", "dateCreated: 2026-05-01",
+      "datetimeCreated: [2026-03-01, '']", "related: 'a\\;b; c'"]).tasks[0].fields }, {
+      operonId: "edge002", datetimeCreated: "2026-03-01;", related: ["a\\", "b", "c"],
+    });
     const [contradictory] = parseOperonMarkdown(
       "- [x] Status controls the checkbox {{operonId:: state01}} {{État:: CN.Planifié}}",
       "Checkbox.md", cfg,
@@ -493,7 +548,7 @@ try {
     const source = [
       "Text with " + String.fromCharCode(96) + "%% <!--" + String.fromCharCode(96),
       "> ~~~", "> - [ ] Quoted placeholder {{operonId:: hide002}}",
-      "- [ ] Retained {{operonId:: kept001}} {{priority:: pr_a}} {{progress:: 50}} {{directSubtaskCount:: 2}}" +
+      "- [ ] Retained {{operonId:: kept001}} {{priority:: pr_a}} {{directSubtaskCount:: 2}}" +
         " {{note:: first\\nsecond \\}}} {{contexts:: Alpha\\; Beta; Gamma}} {{tags:: x\\;y; other}} {{datetimeStart:: 2099-01-01T12:00}} {{datetimeEnd:: invalid}}",
       "- [x] Same level checkbox", "- Bullet", "  - [x] Nested checklist",
     ].join("\n");
@@ -524,6 +579,26 @@ try {
     assert.equal(clock.plainCheckboxProgress, undefined);
     const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder } = await import("../dist/services/operon/filesystemFilters.js");
     const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
+    const creationDate = compileSavedFilter(filterSpec({
+      field: "datetimeCreated", fieldType: "datetime", operator: "dateIs", value: "2026-03-01",
+    }), null, cfg, new Date());
+    assert.deepEqual([yamlTask, inlineTask].filter(creationDate.predicate).map(task => task.operonId), ["edge001"]);
+
+    const graph = [
+      ["root001", "A Project", null], ["leaf001", "Child", " root001 "],
+      ["leaf002", "Grandchild", "leaf001"], ["orphan1", "Orphan", "absent0"],
+      ["cycle01", "A Project cycle", "cycle02"], ["cycle02", "Cycle link", "cycle01"],
+      ["leaf003", "Case-sensitive parent ID", "ROOT001"],
+    ].map(([operonId, description, parentTask]) => ({ ...clock, operonId, description, parentTask }));
+    for (const [value, ids] of [
+      ["  A PROJECT ", ["root001", "leaf001", "leaf002", "cycle01", "cycle02"]],
+      ["oot001", ["root001", "leaf001", "leaf002"]], ["absent0", []], ["", []],
+    ]) {
+      const spec = filterSpec({ fieldType: "projectTree", field: "projectTree", operator: "matchesTree", value });
+      const { predicate } = compileSavedFilter(spec, null, cfg, new Date(), undefined, graph);
+      assert.deepEqual(graph.filter(predicate).map(task => task.operonId), ids);
+      assert.throws(() => compileSavedFilter(spec, null, cfg, new Date()), /unsupported field/);
+    }
     const folders = compileSavedFilter(filterSpec(
       { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "\\Program\\ACTIVE\\" },
       [{ field: "folders", order: "asc" }, { field: "description", order: "asc" }]), null, cfg, new Date());

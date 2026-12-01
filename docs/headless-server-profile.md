@@ -153,7 +153,9 @@ and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
 
 Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
-runtime-only expressions. Ties use NFC path, source line and ID, so results
+runtime-only expressions. Project-tree conditions can match tasks and their
+descendants across a complete vault inventory. A project-tree condition with
+an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
 can differ from Desktop's order within a tied group. The API returns flat task
 pages. Group and subgroup settings apply in the Operon UI. Stored appointments
 use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.

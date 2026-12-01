@@ -1155,5 +1155,351 @@
   {
     "content": "﻿---\roperonId: a\rtags: [alpha, beta]\rdateDue: '2026-03-29'\r--- \r",
     "tasks": []
+  },
+  {
+    "content": "- [ ] #été #1️⃣ {{dateCreated:: 2026-03-01}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [
+          "1️⃣",
+          "été"
+        ],
+        "fields": {
+          "datetimeCreated": "2026-03-01"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] #été #1️⃣ {{taskColor:: #ff0000}} {{taskIcon::  Lucide-star }} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [
+          "1️⃣",
+          "été"
+        ],
+        "fields": {
+          "taskColor": "ff0000",
+          "taskIcon": "star"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] #été #1️⃣ {{pinned:: true}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [
+          "1️⃣",
+          "été"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] #été #1️⃣ {{taskGallery:: [[a.png]]; [Label](doc.pdf)}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [
+          "1️⃣",
+          "été"
+        ],
+        "fields": {
+          "taskGallery": [
+            "\\[\\[a.png\\]\\]",
+            "\\[Label\\](doc.pdf)"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] <ab:#tag\\>> {{dateCreated:: 2026-03-01}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "<ab:\\>>",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "datetimeCreated": "2026-03-01"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] <ab:#tag\\>> {{taskColor:: #ff0000}} {{taskIcon::  Lucide-star }} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "<ab:\\>>",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "taskColor": "ff0000",
+          "taskIcon": "star"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] <ab:#tag\\>> {{pinned:: true}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "<ab:\\>>",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] <ab:#tag\\>> {{taskGallery:: [[a.png]]; [Label](doc.pdf)}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "<ab:\\>>",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "taskGallery": [
+            "\\[\\[a.png\\]\\]",
+            "\\[Label\\](doc.pdf)"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\``a  #tag` b {{dateCreated:: 2026-03-01}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\``a  #tag` b",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "datetimeCreated": "2026-03-01"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\``a  #tag` b {{taskColor:: #ff0000}} {{taskIcon::  Lucide-star }} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\``a  #tag` b",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "taskColor": "ff0000",
+          "taskIcon": "star"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\``a  #tag` b {{pinned:: true}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\``a  #tag` b",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\``a  #tag` b {{taskGallery:: [[a.png]]; [Label](doc.pdf)}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\``a  #tag` b",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "taskGallery": [
+            "\\[\\[a.png\\]\\]",
+            "\\[Label\\](doc.pdf)"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\![img #tag](url) {{dateCreated:: 2026-03-01}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\!![img #tag](url)",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "datetimeCreated": "2026-03-01"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\![img #tag](url) {{taskColor:: #ff0000}} {{taskIcon::  Lucide-star }} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\!![img #tag](url)",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "taskColor": "ff0000",
+          "taskIcon": "star"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\![img #tag](url) {{pinned:: true}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\!![img #tag](url)",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] \\![img #tag](url) {{taskGallery:: [[a.png]]; [Label](doc.pdf)}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "\\!![img #tag](url)",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "taskGallery": [
+            "\\[\\[a.png\\]\\]",
+            "\\[Label\\](doc.pdf)"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: task001\ntags: [sample, sample]\ntaskColor: \"#ff0000\"\ntaskIcon: \" Lucide-star \"\ndatetimeCreated: 2026-03-01\n---",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": null,
+        "description": "Sample",
+        "checkbox": "open",
+        "tags": [
+          "sample",
+          "sample"
+        ],
+        "fields": {
+          "datetimeCreated": "2026-03-01T00:00:01",
+          "taskColor": "ff0000",
+          "taskIcon": "star"
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: [task001]\ntags: [sample, sample]\ntaskColor: \"#ff0000\"\ntaskIcon: \" Lucide-star \"\ndatetimeCreated: 2026-03-01\n---",
+    "tasks": []
+  },
+  {
+    "content": "---\noperonId: task001\ntags: [sample, sample]\nstatus: [CN.Planifié]\nblockedBy: 42\ndatetimeCreated: [2026-03-01, '']\n---",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": null,
+        "description": "Sample",
+        "checkbox": "open",
+        "tags": [
+          "sample",
+          "sample"
+        ],
+        "fields": {
+          "blockedBy": [
+            "42"
+          ],
+          "datetimeCreated": "2026-03-01;",
+          "status": "CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: [task001]\ntags: [sample, sample]\nstatus: [CN.Planifié]\nblockedBy: 42\ndatetimeCreated: [2026-03-01, '']\n---",
+    "tasks": []
+  },
+  {
+    "content": "---\noperonId: task001\ntags: [sample, sample]\nnote: [a, '', false]\nrelated: 'a\\;b; c'\ndateCreated: 2026-04-04\n---",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": null,
+        "description": "Sample",
+        "checkbox": "open",
+        "tags": [
+          "sample",
+          "sample"
+        ],
+        "fields": {
+          "datetimeCreated": "2026-04-04T00:00:01",
+          "note": "a; ; false",
+          "related": [
+            "a\\",
+            "b",
+            "c"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: [task001]\ntags: [sample, sample]\nnote: [a, '', false]\nrelated: 'a\\;b; c'\ndateCreated: 2026-04-04\n---",
+    "tasks": []
   }
 ]
