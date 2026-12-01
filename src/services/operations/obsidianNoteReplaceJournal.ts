@@ -200,6 +200,10 @@ export type ObsidianNoteReplaceJournalOptions = {
   /** Clock that never goes back, for the in-flight delay and lease heartbeats (default: `now` when given, else
    * `performance.now()`). */
   monotonicNow?: () => number;
+  /** How long an intent may stay in flight, even when its owner is alive, before it is judged as unconfirmed. */
+  publicationJudgeMs?: number;
+  /** Attempts of a publication confirmation that meets another process's lock (each one waits the busy timeout). */
+  confirmationAttempts?: number;
   executionSweepIntervalMs?: number;
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
@@ -380,6 +384,10 @@ export class ObsidianNoteReplaceJournal {
   private readonly inFlightSince = new Map<string, number>();
   private readonly publicationInFlightMs: number;
   private readonly monotonicNow: () => number;
+  private readonly publicationJudgeMs: number;
+  private readonly confirmationAttempts: number;
+  /** Intents this instance's publish() left without a confirmation, with when it returned (monotonic clock). */
+  private readonly releasedIntents = new Map<string, number>();
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
@@ -400,6 +408,8 @@ export class ObsidianNoteReplaceJournal {
     this.executionLeaseMs = options.executionLeaseMs ?? 30_000;
     this.publicationInFlightMs = options.publicationInFlightMs ?? 120_000;
     this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
+    this.publicationJudgeMs = options.publicationJudgeMs ?? 30 * 60_000;
+    this.confirmationAttempts = Math.max(1, Math.floor(options.confirmationAttempts ?? 3));
     this.executionSweepIntervalMs = options.executionSweepIntervalMs ?? 1_000;
     this.sqliteBusyTimeoutMs = Math.max(
       1,
@@ -671,16 +681,20 @@ export class ObsidianNoteReplaceJournal {
       // An intent whose owner is still running (this instance or another with a fresh lease) is in flight, for a
       // bounded time of this reader's clock.
       const owner = row.owner === null ? undefined : String(row.owner);
-      if (owner && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
+      // An intent this instance's publish() released (it returned without a confirmation) is not in flight any more.
+      const released = owner === this.executionOwner.instanceId && this.releasedIntents.has(operationId);
+      if (owner && !released && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
         const since = this.inFlightSince.get(operationId) ?? now;
         this.inFlightSince.set(operationId, since);
         if (now - since < this.publicationInFlightMs) return false;
-        inFlight.add(operationId);
+        // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
+        if (now - since < this.publicationJudgeMs) inFlight.add(operationId);
         return true;
       }
       return true;
     });
     for (const operationId of this.inFlightSince.keys()) if (!present.has(operationId)) this.inFlightSince.delete(operationId);
+    for (const operationId of this.releasedIntents.keys()) if (!present.has(operationId)) this.releasedIntents.delete(operationId);
     return rows.map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
@@ -1120,15 +1134,37 @@ export class ObsidianNoteReplaceJournal {
     // The periodic sweeps open their own transaction: run them first, then read the row without them inside.
     this.maybeMarkInterruptedPlans();
     this.maybePurgeTerminalPlans();
+    // Another process's write lock (each attempt waits the busy timeout) is tried again a bounded number of times.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        this.confirmFilesystemPublicationOnce(operationId, attemptId);
+        return;
+      } catch (error) {
+        if (attempt >= this.confirmationAttempts || !isTransientSqliteContention(error)) throw error;
+        waitSynchronously(50 * attempt);
+      }
+    }
+  }
+
+  private confirmFilesystemPublicationOnce(operationId: string, attemptId: string): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true }, this.readPlan(operationId));
       this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try { this.db.exec("ROLLBACK"); } catch { /* BEGIN itself failed: no transaction is open */ }
       throw error;
     }
+  }
+
+  /**
+   * publish() returned without confirming this publication (whatever the cause). In this process the intent is no
+   * longer in flight: it is judged as unconfirmed at once. After a lease period, a plan left `applying` by this instance
+   * is also marked interrupted by the sweep, as after a crash, so it is never left `applying` for good.
+   */
+  releasePublication(operationId: string): void {
+    if (!this.releasedIntents.has(operationId)) this.releasedIntents.set(operationId, this.monotonicNow());
   }
 
   recordFilesystemDivergence(operationId: string, observation: Exclude<NonNullable<ObsidianNoteReplacePlan["filesystem"]>["divergentObservation"], undefined>,
@@ -1609,10 +1645,14 @@ export class ObsidianNoteReplaceJournal {
         .all() as Array<{ operation_id: string; payload_json: string }>;
       for (const row of rows) {
         const current = JSON.parse(row.payload_json) as ObsidianNoteReplacePlan;
-        // A deferred observer needs no lease. Its attempt fence still prevents replay.
+        // A deferred observer needs no lease. Its attempt fence still prevents replay. A plan whose publication this
+        // instance released a lease period ago is interrupted even though this instance's lease is fresh.
+        const releasedAt = this.releasedIntents.get(row.operation_id);
+        const abandoned = releasedAt !== undefined && current.executionOwner?.instanceId === this.executionOwner.instanceId &&
+          this.monotonicNow() - releasedAt >= this.executionLeaseMs;
         if (
           current.settlementDeferred ||
-          this.executionOwnerHasFreshLease(current.executionOwner)
+          (!abandoned && this.executionOwnerHasFreshLease(current.executionOwner))
         )
           continue;
         const interrupted: ObsidianNoteReplacePlan = {

@@ -981,6 +981,11 @@ export class FilesystemNoteBackend implements AtomicWriteBackend, NoteCreateBack
         }
       }
       throw error;
+    } finally {
+      // Once publish() returns, its unconfirmed intent is no longer in flight: the reconciler judges it at once.
+      if (intent && !confirmed) {
+        try { this.journal.releasePublication(plan.operationId); } catch { /* in memory only */ }
+      }
     }
   }
 

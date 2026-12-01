@@ -643,8 +643,14 @@ après coup. Il n'applique jamais de réparation.
   horloge monotone (une horloge du lecteur qui recule ne les allonge pas).
   Au-delà, elle est surveillée, mais pas jugée tant que son propriétaire vit
   et que rien ne prouve la publication : une écriture légitime lente ne
-  déclenche pas d'alerte. Une fois son propriétaire arrêté, elle est surveillée
-  comme non confirmée. Une instance dont l'horloge avance ne peut cacher une publication
+  déclenche pas d'alerte. Elle est jugée comme non confirmée dès que son
+  propriétaire est arrêté, dès que sa propre publication a rendu la main sans
+  confirmation (dans ce processus), et en tout cas 30 minutes après avoir été
+  vue : aucune intention ne reste muette indéfiniment. Une confirmation qui
+  rencontre le verrou d'un autre processus est retentée (trois essais, chacun
+  attendant le délai d'attente SQLite) ; un plan que son propre processus a
+  laissé `applying` est marqué interrompu après une période de bail, comme après
+  un arrêt. Une instance dont l'horloge avance ne peut cacher une publication
   arrêtée que pendant une période de bail au plus. Sa confirmation suit le reçu gouverné, dans une
   même transaction : une publication confirmée ne reste jamais en vol. Chaque
   publication en attente est reprise isolément : une erreur persistante sur
@@ -659,7 +665,9 @@ après coup. Il n'applique jamais de réparation.
   complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
   elle continue, et une perte est citée dès qu'elle peut l'être. Un contrôle
   qui échoue encore est retenté selon les mêmes intervalles, au plus toutes les 30 minutes : une perte
-  est citée au plus 30 minutes après le retour de l'historique. Un contrôle
+  est citée au plus 30 minutes après le retour de l'historique, même si
+  l'horloge murale a reculé (une échéance plus lointaine que tout intervalle
+  est due aussitôt). Un contrôle
   réussi ailleurs remet aussitôt à l'heure un contrôle en échec, une fois par
   épisode d'échec : un chemin qui échoue seul suit son propre espacement (au
   plus deux essais par heure une fois le plafond atteint), et un changement
@@ -680,9 +688,12 @@ après coup. Il n'applique jamais de réparation.
   réparées, jusqu'à une confirmation : publication marquée publiée, plan
   `committed` après le contrôle vérifié de la reprise, ou preuve de la
   publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
-  version Sync envoyée par un appareil serveur ou dans la note sur le disque
-  (une autre écriture de la note aux mêmes octets rend cette preuve ambiguë :
-  elle n'est pas retenue). La confirmation remplace alors « non confirmée », et
+  version Sync envoyée par un appareil serveur ou dans la note sur le disque.
+  Quand une autre écriture de la note a laissé les mêmes octets, seul l'ordre
+  des versions décide : un envoi serveur de ces octets après le dernier envoi
+  de l'écriture qui précède celle-ci ne peut venir que de celle-ci ; sans cet
+  ordre, ou si une écriture postérieure a laissé les mêmes octets, la preuve
+  n'est pas retenue. La confirmation remplace alors « non confirmée », et
   une perte prouvée notifie. D'ici là, une perte d'une écriture non confirmée
   notifie comme une perte prouvée, sans regroupement. Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
@@ -1004,7 +1015,11 @@ Comportements à connaître :
   Sync, s'il est venu plus tard : un serveur resté éteint avec son client Sync
   envoie en retard, et la fenêtre part alors de cet envoi. Elle reste bornée :
   jamais au-delà de l'envoi (ou de l'heure courante, si Sync le date dans le
-  futur) plus le réglage. Un appareil qui revient en ligne plus tard et envoie
+  futur) plus le réglage. Tant que Sync ne montre aucun envoi d'une écriture (ni
+  d'une écriture suivante de la note), la note reste surveillée, avec les mêmes
+  contrôles plafonnés, jusqu'à 30 jours après cette écriture ; la surveillance
+  est alors abandonnée, et c'est notifié (`check_unverified` avec
+  `reason: "watch_abandoned_without_upload"`, qui cite les lignes de l'écriture). Un appareil qui revient en ligne plus tard et envoie
   une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
   restent hors ligne plus longtemps.
 - **Note supprimée ou renommée.** Une note supprimée ailleurs longtemps après

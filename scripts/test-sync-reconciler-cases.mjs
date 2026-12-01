@@ -689,4 +689,45 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.ok(get13("D4").cited, "D4: the loss is cited");
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D)`);
+// v14 cases (counter-check v14): no intent in flight stays silent for good; the surveillance waits for the upload.
+{
+  const { results: r14 } = await import("./test-support/sync-reconciler-v14-cases.mjs");
+  const g = new Map(r14.map(x => [x.id, x]));
+  const get14 = id => { const x = g.get(id); assert.ok(x, id); assert.ok(!x.crash, `${id}: ${x.crash}`); return x; };
+  // IF2, IF2d: an intent of another live process is judged at the latest 30 minutes after it was first seen.
+  for (const id of ["IF2", "IF2d"]) {
+    assert.ok(get14(id).firstNoticeAtS !== null && get14(id).firstNoticeAtS <= 1830, `${id}: judged within 30 minutes ${JSON.stringify(get14(id))}`);
+    assert.ok(get14(id).cited, `${id}: the server line is cited`);
+  }
+  // IF5: the same bytes as an earlier write, uploaded after the write in between: proven by the order of versions.
+  assert.deepEqual(get14("IF5").rows, [["op1", false], ["op2", false], ["op3", false]], `IF5: confirmed by the order ${JSON.stringify(get14("IF5"))}`);
+  assert.equal(get14("IF5").lossNoticeAtS, 600, "IF5: the loss notified at once");
+  // IF1b: a journal that refuses every write after the link: the released intent is judged, the loss notified.
+  assert.equal(get14("IF1b").lossNoticeAtS, 60, `IF1b: notified at the loss ${JSON.stringify(get14("IF1b"))}`);
+  // IF1f, IF1g: a confirmation that meets another process's lock; the plan does not stay `applying`; the loss notifies.
+  for (const [id, at] of [["IF1f", 3600], ["IF1g", 60]]) {
+    const x = get14(id);
+    assert.equal(x.r3.err, "database is locked", `${id}: the confirmation met the lock`);
+    assert.notEqual(x.planStatusAfter, "applying", `${id}: the plan is not left applying ${JSON.stringify(x)}`);
+    assert.equal(x.lossNoticeAtS, at, `${id}: notified at the loss ${JSON.stringify(x)}`);
+  }
+  assert.deepEqual(get14("IF1f").rows, [false, false, false], "IF1f: op3 confirmed by the order of versions");
+  // WN1, WN4: the surveillance waits for the first upload; the overwrite an hour later is a new, notified finding.
+  for (const id of ["WN1", "WN4"]) assert.ok(get14(id).lossNoticeMinAfter !== null && get14(id).lossNoticeMinAfter <= 2, `${id}: notified ${JSON.stringify(get14(id))}`);
+  // WN5: an upload seen only by the last check extends the surveillance. WN6: no upload in 30 days is notified.
+  assert.ok(get14("WN5").finalBranch && get14("WN5").watchedEnd === 1, `WN5: still watched ${JSON.stringify(get14("WN5"))}`);
+  assert.equal(get14("WN5").noticeMinAfterBound, 61, "WN5: the overwrite after the late upload notifies");
+  for (const id of ["WN6", "WN6b"]) {
+    assert.ok(get14(id).abandoned && get14(id).watchedEnd === 0, `${id}: abandoned with the write's line ${JSON.stringify(get14(id))}`);
+    assert.ok(get14(id).noticeMinAfterBound !== null && get14(id).noticeMinAfterBound <= 5, `${id}: the abandonment notifies ${JSON.stringify(get14(id))}`);
+  }
+  // IF1h: a lock met once by the confirmation is tried again: the plan is committed and the write confirmed.
+  assert.deepEqual([get14("IF1h").err, get14("IF1h").busy, get14("IF1h").planStatus, get14("IF1h").ledger], [null, 1, "committed", [false]],
+    `IF1h: confirmed after a retry ${JSON.stringify(get14("IF1h"))}`);
+  // D5: a later write left the same bytes: the order of versions cannot tell, op-a stays unconfirmed.
+  assert.deepEqual(get14("D5").ledger, [["op-0", false], ["op-a", true], ["op-b", false]], `D5: ${JSON.stringify(get14("D5"))}`);
+  // BK5: a wall clock that goes back two hours does not delay the citation beyond 30 minutes.
+  assert.ok(get14("BK5").notifiedMinAfterReturn !== null && get14("BK5").notifiedMinAfterReturn <= 30, `BK5: ${JSON.stringify(get14("BK5"))}`);
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK)`);

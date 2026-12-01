@@ -657,8 +657,13 @@ detects both cases after the fact. It never applies a repair.
   clock) is a publication in flight: a check leaves it alone for 2 minutes,
   measured on a monotonic clock (a reader clock set back does not lengthen it).
   After that it is watched, but not judged while its owner lives and nothing
-  proves the publication: a slow legitimate write raises no alert. Once its
-  owner has stopped, it is watched as unconfirmed. A writer whose clock runs ahead can hide a stopped publication for one lease
+  proves the publication: a slow legitimate write raises no alert. It is judged
+  as unconfirmed once its owner has stopped, once its own publication returned
+  without a confirmation (in that process), and in any case 30 minutes after it
+  was first seen: no intent stays silent for good. A confirmation that meets
+  another process's lock is tried again (three attempts, each waiting the busy
+  timeout); a plan its own process left `applying` is marked interrupted after a
+  lease period, as after a crash. A writer whose clock runs ahead can hide a stopped publication for one lease
   period at most. Its confirmation moves with
   the governed receipt, in one transaction, so a confirmed publication is
   never left in flight. Each pending publication is imported on its own: a
@@ -671,7 +676,8 @@ detects both cases after the fact. It never applies a repair.
   last check that completed (not failed, not truncated); while the history is
   unavailable, it goes on, and a loss is cited as soon as it can be. A check
   that keeps failing is tried again along the same intervals, at most every 30 minutes, so a loss is
-  cited at most 30 minutes after the history returns. A check that succeeds
+  cited at most 30 minutes after the history returns, even when the wall clock
+  went back (a due time further away than any interval is due at once). A check that succeeds
   elsewhere brings a failed one due at once, once per failure episode: a path
   that fails alone follows its own backoff (at most two attempts per hour once
   capped), and a local change of a failing note does not bypass it. A loss episode closes only after a complete check, per
@@ -690,8 +696,10 @@ detects both cases after the fact. It never applies a repair.
   arrives: the publication marked published, a `committed` plan after the
   recovery's verified check, or proof of the publication itself, the write's
   exact bytes (SHA-256) in a Sync version uploaded by a server device or in
-  the note on disk (another write of the note with the same bytes makes that
-  proof ambiguous, so it is not used). The confirmation then replaces
+  the note on disk. When another write of the note left the same bytes, only
+  the order of versions decides: a server upload of these bytes after the last
+  upload of the write just before this one can only come from this one; without
+  that order, or when a later write left the same bytes, the proof is not used. The confirmation then replaces
   "unconfirmed", and a proven loss notifies. Until then, a loss of an
   unconfirmed write notifies like a proven loss, never grouped. Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
@@ -974,7 +982,11 @@ Known behaviours to expect:
   write's first upload Sync shows when it came later: a server that stayed
   off with its Sync client sends late, and the window then runs from that
   upload. It stays bounded: never beyond the upload (or the current time, if
-  Sync dates it in the future) plus the setting. A device that comes
+  Sync dates it in the future) plus the setting. While Sync shows no upload of
+  a write (nor of a later write of the note), the note stays watched, with the
+  same capped checks, up to 30 days after that write; then the surveillance is
+  abandoned and that is notified (`check_unverified` with
+  `reason: "watch_abandoned_without_upload"`, citing the write's lines). A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
 - **Deleted or renamed.** A note deleted upstream long after a server write is

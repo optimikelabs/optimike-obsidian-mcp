@@ -284,7 +284,9 @@ await governedCase("L04",async({j,l,svc})=>{
 }
 {
   let idx=0,t=T+900000;
-  const f=plain(async()=>historyList(idx?lost:full,idx?4:3),()=>t,undefined,{scheduleMs:[10,30,60],watchMs:1000,minCheckIntervalMs:0});
+  // Versions dated with the write (the server's upload at the write's time): the surveillance waits for an upload Sync shows.
+  const dated=h=>({...h,versions:h.versions.map(x=>({...x,ts:x.ts+840000}))});
+  const f=plain(async()=>dated(historyList(idx?lost:full,idx?4:3)),()=>t,undefined,{scheduleMs:[10,30,60],watchMs:1000,minCheckIntervalMs:0});
   try{
     writeFileSync(path.join(vault,P),full);
     f.svc.recordWrite({...w(P,"l13",base,full),committedAtMs:t});
