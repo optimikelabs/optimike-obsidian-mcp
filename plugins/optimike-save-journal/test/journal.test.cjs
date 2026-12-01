@@ -41,15 +41,23 @@ test("exact binary bytes, rename lineage and read-only export survive restart", 
   const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a, 0xff]);
   const journal = openJournal({ ...config, now: () => start });
   const initial = append(journal, bytes, { path: "Cafe\u0301.md", event: "create" });
-  const moved = append(journal, bytes, { path: "Topic.md", fromPath: "Café.md", event: "rename" });
-  const removed = append(journal, null, { path: "Topic.md", event: "delete", observedMs: start + 1_000 });
+  const moved = append(journal, null, { path: "Topic.md", fromPath: "Café.md", event: "rename" });
+  const deletion = { path: "Topic.md", event: "delete", observedMs: start + 1_000, captureId: "delete-1" };
+  const removed = append(journal, null, deletion);
   assert.equal(removed.sha256, initial.sha256);
   assert.equal(removed.previousSha256, initial.sha256);
+  assert.equal(removed.contentSource, "last-journaled");
+  assert.equal(moved.contentSource, "last-journaled");
   assert.equal(moved.previousSha256, initial.sha256);
   assert.equal(moved.fromPath, "Café.md");
   assert.equal(initial.path, "Café.md");
   const directory = journal.directory;
   journal.close();
+
+  const restarted = openJournal({ ...config, now: () => start });
+  try {
+    assert.deepEqual(append(restarted, null, deletion), removed);
+  } finally { restarted.close(); }
 
   const dbPath = path.join(directory, DB_NAME);
   const before = fs.readFileSync(dbPath);
@@ -115,6 +123,10 @@ test("data remains available when referenced by a recent save; expiry never reus
     assert.deepEqual([...reader.entries()], []);
     assert.equal(reader.restore(a.sha256), null);
     assert.equal(reader.restore(c.sha256), null);
+    const expired = append(journal, null, { event: "delete", observedMs: now });
+    assert.equal(expired.previousSha256, c.sha256);
+    assert.equal(expired.sha256, null);
+    assert.equal(expired.contentSource, "unavailable-unretained");
     const later = append(journal, "Third", { observedMs: now });
     assert.ok(later.seq > repeat.seq);
   } finally {
@@ -135,12 +147,49 @@ test("capacity refusal preserves retained saves and exposes an unavailable delet
     const missing = append(journal, null, { path: "Unseen.md", event: "delete" });
     assert.equal(missing.sha256, null);
     assert.equal(missing.size, null);
+    assert.equal(missing.contentSource, "unavailable-not-observed");
     assert.deepEqual([...reader.entries()], [kept, missing]);
     assert.deepEqual(reader.restore(kept.sha256), Buffer.from("kept"));
     assert.equal(reader.restore(hex(Buffer.alloc(250_000, 23))), null);
     assert.ok(fs.statSync(path.join(journal.directory, DB_NAME)).size <= 128 * 1024);
   } finally {
     reader.close();
+    journal.close();
+  }
+});
+
+test("deletion uses the exact preimage or a checksum-verified prior version", t => {
+  const journal = openJournal({ ...fixture(t), now: () => start });
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+  const reader = openReader(journal.directory);
+  try {
+    const prior = append(journal, "Prior version");
+    const exact = Buffer.from("The actual preimage, café\r\n");
+    const removed = append(journal, exact, { event: "delete" });
+    assert.equal(removed.contentSource, "captured");
+    assert.equal(removed.previousSha256, prior.sha256);
+    assert.deepEqual(reader.restore(removed.sha256), exact);
+    const noHead = append(journal, null, { event: "delete", snapshotFailed: true });
+    assert.equal(noHead.previousSha256, null, "an older file at the same path must not be used");
+    assert.equal(noHead.sha256, null);
+    assert.equal(noHead.contentSource, "unavailable-snapshot");
+
+    append(journal, exact, { event: "create" });
+    // Same size tests that a fallback verifies content, rather than length.
+    db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.alloc(exact.length, 7), removed.sha256);
+    const corrupt = append(journal, null, { event: "delete" });
+    assert.equal(corrupt.previousSha256, removed.sha256);
+    assert.equal(corrupt.sha256, null);
+    assert.equal(corrupt.size, null);
+    assert.equal(corrupt.contentSource, "unavailable-checksum");
+    assert.deepEqual([...reader.entries()].at(-1), corrupt);
+
+    const recaptured = append(journal, exact, { event: "delete" });
+    assert.equal(recaptured.contentSource, "captured");
+    assert.deepEqual(reader.restore(recaptured.sha256), exact);
+  } finally {
+    reader.close();
+    db.close();
     journal.close();
   }
 });

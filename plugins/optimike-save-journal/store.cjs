@@ -85,18 +85,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         db.exec("ALTER TABLE entries ADD COLUMN actorId TEXT NOT NULL DEFAULT 'unknown'");
       }
       if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
+      if (!columns.includes("contentSource")) db.exec("ALTER TABLE entries ADD COLUMN contentSource TEXT");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
     });
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
     const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
-    const blobSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
+    const storedBlob = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
+    const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
-      previousSha256, origin, event, fromPath FROM entries WHERE captureId = ?`);
+      previousSha256, origin, event, fromPath, contentSource FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare("SELECT event, sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1");
     const expire = db.prepare("DELETE FROM entries WHERE capturedMs <= ?");
     const collect = db.prepare(`DELETE FROM blobs WHERE
@@ -116,11 +118,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     function append(input) {
-      const { event, origin, observedMs, bytes, skipIfSame, captureId = null } = input;
+      const { event, origin, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed } = input;
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
       if ((!isNote(name) && !isNote(fromPath)) ||
-          (bytes == null && event !== "delete")) {
+          (bytes == null && event !== "delete" && !(event === "rename" && isNote(fromPath)))) {
         throw new Error("Capture does not contain Markdown bytes");
       }
       const digest = bytes == null ? null : sha256(bytes);
@@ -129,8 +131,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
-            const { fromPath, ...entry } = prior;
-            return fromPath === null ? entry : { ...entry, fromPath };
+            const { fromPath, contentSource, ...entry } = prior;
+            return { ...entry, ...(fromPath !== null ? { fromPath } : {}),
+              ...(contentSource !== null ? { contentSource } : {}) };
           }
           const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? null;
           if (skipIfSame && digest && previousSha256 === digest) {
@@ -140,22 +143,40 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages) {
             throw new Error("Journal capacity is below the retained data size");
           }
-          const existing = event === "delete" && previousSha256 ? blobSize.get(previousSha256) : null;
-          const hash = digest ?? (existing ? previousSha256 : null);
-          const size = bytes?.byteLength ?? existing?.size ?? null;
-          if (digest) writeBlob.run(digest, bytes);
+          let hash = digest;
+          let size = bytes?.byteLength ?? null;
+          let contentSource = event === "delete" ? "captured" : null;
+          if (digest) {
+            const { changes } = writeBlob.run(digest, bytes);
+            if (!changes && event === "delete" && sha256(storedBlob.get(digest).bytes) !== digest) {
+              repairBlob.run(bytes, digest);
+            }
+          } else {
+            const previousBytes = previousSha256 && storedBlob.get(previousSha256)?.bytes;
+            if (previousBytes && sha256(previousBytes) === previousSha256) {
+              hash = previousSha256;
+              size = previousBytes.byteLength;
+              contentSource = "last-journaled";
+            } else {
+              if (event === "rename") throw new Error("Renamed Markdown bytes and a verified prior version were unavailable");
+              contentSource = previousBytes ? "unavailable-checksum"
+                : previousSha256 ? "unavailable-unretained"
+                  : snapshotFailed ? "unavailable-snapshot" : "unavailable-not-observed";
+            }
+          }
           const { seq, id: deviceId } = nextSequence.get();
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, actorId, captureId);
+            hash, size, previousSha256, origin, event, actorId, captureId, contentSource);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
             setHead.run(name, hash);
           }
           return { deviceId, actorId, vaultId, seq, path: name, savedAt, sha256: hash, size,
-            previousSha256, origin, event, ...(fromPath !== null ? { fromPath } : {}) };
+            previousSha256, origin, event, ...(fromPath !== null ? { fromPath } : {}),
+            ...(contentSource !== null ? { contentSource } : {}) };
         });
       } catch (error) {
         if (error.errcode === 13) throw new Error("Journal is full; retained versions were preserved", { cause: error });

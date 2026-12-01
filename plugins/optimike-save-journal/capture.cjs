@@ -173,19 +173,54 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
       });
     }
 
-    for (const method of ["remove", "trashLocal", "trashSystem"]) {
+    async function snapshotDeletion(name, deleted) {
+      // The adapter serializes saves and destructive work on the same queue.
+      // Read inside that queue, after prior writes and before the destructive call.
+      const names = adapter.files[name]?.type === "folder"
+        ? Object.keys(adapter.files).filter(child => child.startsWith(name + "/") &&
+            adapter.files[child]?.type === "file" && isNote(child))
+        : isNote(name) ? [name] : [];
+      for (const child of names) {
+        const snapshot = capture.snapshot(async reserve => readSnapshot(adapter.getFullPath(child), reserve));
+        deleted.set(child, snapshot);
+        await snapshot.result;
+      }
+    }
+
+    const queue = adapter.queue;
+    if (typeof queue === "function") {
+      replace(adapter, "queue", function (run, ...args) {
+        const scope = operation.getStore();
+        if (!scope?.prepareDelete) return queue.call(this, run, ...args);
+        const prepare = scope.prepareDelete;
+        scope.prepareDelete = null;
+        return queue.call(this, function (...queuedArgs) {
+          return operation.run(scope, async () => {
+            await prepare();
+            return run.apply(this, queuedArgs);
+          });
+        }, ...args);
+      });
+    }
+
+    for (const method of ["remove", "rmdir", "trashLocal", "trashSystem"]) {
       const original = adapter[method];
       if (typeof original !== "function") continue;
       replace(adapter, method, function (name, ...args) {
-        if (!isNote(name)) return original.call(this, name, ...args);
-        // Open the file before deletion. The promise may still be read from its open handle.
-        const snapshot = capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+        if (!isNote(name) && adapter.files[name]?.type !== "folder") {
+          return original.call(this, name, ...args);
+        }
+        const deleted = new Map();
+        const prepareDelete = () => snapshotDeletion(name, deleted);
         const action = matchingAction("delete", name);
-        return operation.run({ path: name, deleted: snapshot, action }, async () => {
+        return operation.run({ deleted, action, prepareDelete }, async () => {
           try {
+            if (typeof queue !== "function") await prepareDelete();
             return await original.call(this, name, ...args);
           } finally {
-            if (!snapshot.consumed) snapshot.release();
+            for (const snapshot of deleted.values()) {
+              if (!snapshot.consumed) snapshot.release();
+            }
           }
         });
       });
@@ -204,6 +239,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
       action.recorded = true;
       return { ...scope, local: true };
     }
+    if (event === "delete" && scope?.deleted?.has(name) &&
+        (action?.source !== name || action.file === file)) return scope;
     return scope?.path === name ? scope : undefined;
   } };
 }
@@ -216,7 +253,7 @@ function observeVault(vault, TFile, capture, native) {
     try {
       const observedMs = Date.now();
       const scope = native?.duringEvent(name, event, file, oldName);
-      const bytes = event === "delete" ? scope?.deleted ?? null
+      const bytes = event === "delete" ? scope?.deleted?.get(name) ?? null
         : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
       // Compare exact bytes: an external write can beat even the first stat after writeFile.
       capture.submit({

@@ -13,6 +13,7 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
 }
 const options = { expectedVersion, appAsar, withoutNode: true };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
+const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
 const id = "optimike-save-journal";
 const note = "Example.md";
 const hash = text => createHash("sha256").update(text).digest("hex");
@@ -181,6 +182,147 @@ async function setEnabled(evaluate, enabled) {
   }, { id, enabled });
 }
 
+async function deletionPreimages({ evaluate, vault, mark }, reader) {
+  mark("delete notes that are already present but have no journal entry");
+  await setEnabled(evaluate, false);
+  const contents = {
+    "Pristine.md": "Pristine note, café\r\n",
+    "Folder/Child.md": "Child, déjà là\n",
+    "Folder/Nested/Leaf.md": "Nested leaf, 📒\r\n",
+    "Folder sibling.md": "Keep this note\n",
+    "Permanent/Child.md": "Permanent removal, café\n",
+  };
+  await evaluate(async contents => {
+    const { vault } = app;
+    await vault.createFolder("Folder");
+    await vault.createFolder("Folder/Nested");
+    await vault.createFolder("Permanent");
+    for (const [name, text] of Object.entries(contents)) await vault.create(name, text);
+  }, contents);
+  await setEnabled(evaluate, true);
+  assert.match((await ready(evaluate)).status, /: active$/);
+  for (const name of Object.keys(contents)) assert.deepEqual([...reader.entries({ path: name })], []);
+  await evaluate(async id => {
+    const { vault, fileManager } = app;
+    vault.setConfig("trashOption", "local");
+    const plugin = app.plugins.plugins[id];
+    const stage = plugin.stageSnapshot;
+    const holdQueue = Promise.withResolvers();
+    const allowRead = Promise.withResolvers();
+    const priorJob = vault.adapter.queue(() => holdQueue.promise);
+    let startedOutsideQueue = false;
+    plugin.stageSnapshot = function (read) {
+      return stage.call(this, async reserve => {
+        startedOutsideQueue = true;
+        await allowRead.promise;
+        return read(reserve);
+      });
+    };
+    try {
+      // Start the trash while an earlier job owns the adapter queue. If the
+      // plugin starts the read early, make the native trash win that race.
+      const trash = fileManager.trashFile(vault.getFileByPath("Pristine.md"));
+      if (!startedOutsideQueue) allowRead.resolve();
+      holdQueue.resolve();
+      await Promise.all([trash, priorJob]);
+    } finally {
+      allowRead.resolve();
+      holdQueue.resolve();
+      delete plugin.stageSnapshot;
+    }
+    await fileManager.trashFile(vault.getFolderByPath("Folder"));
+    await vault.delete(vault.getFolderByPath("Permanent"), true);
+  }, id);
+  // Disabling drains the real worker and also lets this assertion report a
+  // missing receipt on the base, without a timeout waiting for the right hash.
+  await setEnabled(evaluate, false);
+  for (const [name, text] of Object.entries(contents)) {
+    const entries = [...reader.entries({ path: name })];
+    if (name === "Folder sibling.md") {
+      assert.deepEqual(entries, []);
+      assert.deepEqual(await readFile(join(vault, name)), Buffer.from(text));
+      continue;
+    }
+    assert.deepEqual(entries.map(entry => entry.event), ["delete"], name);
+    assert.equal(entries[0].sha256, hash(text), name);
+    assert.equal(entries[0].contentSource, "captured", name);
+    assert.equal(entries[0].previousSha256, null, name);
+    assert.deepEqual(reader.restore(entries[0].sha256), Buffer.from(text), name);
+    assert.equal(entries[0].origin, name === "Pristine.md" ? "editor-save" : "external", name);
+  }
+  await setEnabled(evaluate, true);
+  assert.match((await ready(evaluate)).status, /: active$/);
+}
+
+async function deletionDuringSave({ evaluate, vault, mark }, reader) {
+  mark("external deletion queued during an editor write");
+  const name = "Concurrent.md";
+  const text = "Last local save, café 📒\n";
+  await evaluate(async ({ id, name, text }) => {
+    const { vault, workspace } = app;
+    const file = await vault.create(name, "Previous version\n");
+    const leaf = workspace.getLeaf("tab");
+    await leaf.openFile(file);
+    const view = leaf.view;
+    view.requestSave = () => { view.dirty = true; };
+    const adapter = vault.adapter;
+    const fs = adapter.fsPromises;
+    const write = fs.writeFile;
+    const plugin = app.plugins.plugins[id];
+    const stage = plugin.stageSnapshot;
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let writing = false;
+    let earlySnapshot;
+    fs.writeFile = async function (path, data, ...args) {
+      if (path === adapter.getFullPath(name) && data === text) {
+        writing = true;
+        started.resolve();
+        await resume.promise;
+        writing = false;
+      }
+      return write.call(this, path, data, ...args);
+    };
+    plugin.stageSnapshot = function (read) {
+      const snapshot = stage.call(this, read);
+      if (writing) earlySnapshot = snapshot.result;
+      return snapshot;
+    };
+    try {
+      view.editor.setValue(text);
+      const save = view.save();
+      await started.promise;
+      // Sync's deletion path bypasses FileManager. The adapter still queues it
+      // behind the unfinished local save.
+      const remove = vault.delete(file);
+      if (earlySnapshot) await earlySnapshot;
+      resume.resolve();
+      await Promise.all([save, remove]);
+    } finally {
+      resume.resolve();
+      fs.writeFile = write;
+      delete plugin.stageSnapshot;
+      leaf.detach();
+    }
+  }, { id, name, text });
+  await setEnabled(evaluate, false);
+  const entries = [...reader.entries({ path: name })];
+  const save = entries.find(entry => entry.event === "modify" && entry.origin === "editor-save");
+  const deleted = entries.find(entry => entry.event === "delete");
+  assert.ok(save);
+  assert.ok(deleted);
+  assert.ok(deleted.seq > save.seq);
+  assert.equal(deleted.origin, "external");
+  assert.equal(deleted.actorId, "unknown");
+  assert.equal(deleted.contentSource, "captured");
+  assert.equal(deleted.previousSha256, save.sha256);
+  assert.deepEqual(reader.restore(save.sha256), Buffer.from(text));
+  assert.deepEqual(reader.restore(deleted.sha256), Buffer.from(text));
+  await assert.rejects(readFile(join(vault, name)), { code: "ENOENT" });
+  await setEnabled(evaluate, true);
+  assert.match((await ready(evaluate)).status, /: active$/);
+}
+
 const rounds = [];
 const capture = [];
 const sampleCount = 40;
@@ -192,6 +334,10 @@ await desktop(exe, async session => {
   await startEditor(evaluate);
   const reader = openReader(state.directory);
   try {
+    await deletionPreimages(session, reader);
+    await deletionDuringSave(session, reader);
+    console.log("Deletion preimages: pristine note, nested folders and queued external deletion restored exactly");
+    if (deletionOnly) return;
     mark("file manager lifecycle");
     const local = Buffer.from("Local lifecycle, café\r\n");
     await evaluate(async bytes => {
@@ -212,6 +358,7 @@ await desktop(exe, async session => {
       ["delete", undefined, "Destination/Renamed.md", "editor-save", "fixture-author"],
     ]);
     assert.deepEqual(reader.restore(hash(local)), local);
+    assert.equal(lifecycle.at(-1).contentSource, "captured");
 
     mark("external filesystem lifecycle");
     const external = "External lifecycle, café\n";
@@ -265,6 +412,7 @@ await desktop(exe, async session => {
         ["create", "external", "unknown"], ["delete", "external", "unknown"],
       ]);
       assert.equal(entries[1].previousSha256, hash(external));
+      assert.equal(entries[1].contentSource, "last-journaled");
     }
 
     console.log("File-manager and external lifecycle: origins, authors and bytes verified");
@@ -462,7 +610,7 @@ await desktop(exe, async session => {
   }
 }, { ...options, settings: { actorId: "fixture-author" } });
 
-if (!lifecycleOnly) await desktop(exe, async ({ evaluate }) => {
+if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /capture gap/);
   assert.match(state.detail, /known sync folder/);
@@ -470,7 +618,7 @@ if (!lifecycleOnly) await desktop(exe, async ({ evaluate }) => {
   console.log("Known sync folder: refused with a visible capture gap");
 }, { ...options, syncedLocation: true });
 
-if (!lifecycleOnly) await desktop(exe, async ({ evaluate }) => {
+if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /: active$/, state.detail);
   const gap = await evaluate(async id => {

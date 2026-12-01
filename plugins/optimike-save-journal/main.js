@@ -251,8 +251,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         const { value, error } = staged ? await staged.result : { value: bytes };
         staged?.release();
         if (!this.pending.has(id)) return;
-        // A delete still needs its receipt if the before-image could not be read.
-        if (error && entry.event !== "delete") throw error;
+        // The worker can try the retained head for a delete or a renamed note.
+        if (error && entry.event !== "delete" && entry.event !== "rename") throw error;
         if (nativeBytes !== undefined && value?.equals(
           typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
         )) {
@@ -268,7 +268,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         item.size = size;
         item.request = {
           type: "append", id,
-          input: { ...entry, bytes: value ?? null, captureId: this.sessionId + ":" + id },
+          input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id },
         };
       } catch (error) {
         this.release(id);
@@ -339,7 +339,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.release(message.id);
     if (message.type === "error") this.lost([entry.path], message.message);
     if (message.type === "receipt" && message.entry) {
-      if (message.entry.sha256 === null) this.lost([entry.path], "Deleted Markdown bytes were unavailable");
+      if (message.entry.sha256 === null) {
+        this.lost([entry.path], "Deleted Markdown bytes were unavailable (" + message.entry.contentSource + ")");
+      }
       this.receipts.dispatchEvent(new CustomEvent("durable", { detail: message }));
     }
     this.captureSettled(message.type === "receipt" && message.entry?.sha256 !== null);
