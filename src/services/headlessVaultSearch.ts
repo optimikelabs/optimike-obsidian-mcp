@@ -57,6 +57,8 @@ export async function searchHeadless(
     worker.ref();
     const job: SearchJob = {
       vault, scope, params, dates, plan, scanStartedAt: Date.now(),
+      ...(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true"
+        && { hybrid: true }),
       excludePatterns: config.obsidianVaultExcludePatterns,
       stop: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     };

@@ -287,6 +287,20 @@ setting.
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
 
+### Optional hybrid ranking
+
+Set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` alongside the filesystem search
+opt-in in `headless-readonly`. It applies to ranked requests. Configure
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
+query encoder as described in [Semantic index producer](semantic-index-producer.md).
+
+Hybrid ranking fuses lexical, note-vector and best-section ranks. A semantic-only
+hit has zero lexical matches. `hybridSearch` reports the generation used, or
+reports lexical fallback and its reason. A still-loading generation or encoder
+reports `slow`. Semantic evidence is checked against the observed Markdown,
+which may be cached as described by `headlessRead`. A generation change during
+the request discards its semantic results.
+
 ## Validation
 
 ```bash

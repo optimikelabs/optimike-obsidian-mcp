@@ -311,6 +311,22 @@ option.
   il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
   son cache.
 
+### Classement hybride facultatif
+
+Activer `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true` en plus de la recherche sur
+disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
+`ranked`. Configurer `SMART_ENV_GENERATION_POINTER`,
+`SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
+[producteur d’index sémantique](semantic-index-producer.fr.md).
+
+Le classement fusionne les rangs lexicaux, des vecteurs de notes et de la
+meilleure section par note. Un résultat purement sémantique compte zéro
+occurrence lexicale. `hybridSearch` indique la génération utilisée ou le
+motif du repli lexical. Un index ou un encodeur en chargement indique `slow`.
+Les preuves sémantiques sont vérifiées sur le texte observé, qui peut provenir
+du cache selon `headlessRead`. Si la génération change pendant la requête,
+ses résultats sémantiques sont écartés.
+
 ## Validation
 
 ```bash

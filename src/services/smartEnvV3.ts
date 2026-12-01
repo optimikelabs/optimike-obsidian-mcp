@@ -491,6 +491,7 @@ async function readNoteVectors(
       title: path.basename(notePath, path.extname(notePath)),
       tags: source.tags,
       model: modelKey,
+      ...(expectedCount !== undefined && { readHash: reference.read_hash }),
       vec,
     });
   }
