@@ -10,7 +10,9 @@ import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 
-dotenv.config();
+const restrictedShadow = process.env.MCP_SHADOW_INTERNAL_WORKER === "1" &&
+  process.permission && !process.permission.has("fs.write");
+if (!restrictedShadow) dotenv.config();
 
 // --- Determine Project Root ---
 /**
@@ -539,9 +541,9 @@ const ensureDirectory = (
 };
 // --- End Directory Ensurance Function ---
 
-const validatedLogsPath = ensureDirectory(env.LOGS_DIR, projectRoot, "logs");
+const validatedLogsPath = restrictedShadow ? null : ensureDirectory(env.LOGS_DIR, projectRoot, "logs");
 
-if (!validatedLogsPath) {
+if (!restrictedShadow && !validatedLogsPath) {
   console.error(
     "FATAL: Logs directory configuration is invalid or could not be created. Please check permissions and path. Exiting.",
   );

@@ -129,7 +129,7 @@ async function runTool(
 const RECOVERY_BLOCKED_NOTICE =
   "UNAVAILABLE in this runtime: OPERON_MUTATION_ALLOWED_PATH_PREFIXES is set, so every call is refused with reasonCode operon_recovery_blocked_by_path_scope (a refusal, not an empty list; retrying cannot succeed). Do not call it; ask the vault owner to review uncertain Operon mutations. ";
 
-export async function registerOperonTools(server: McpServer, cache?: VaultCacheService): Promise<void> {
+export async function registerOperonTools(server: McpServer, cache?: VaultCacheService, readsOnly = false): Promise<void> {
   const filesystem = configuredFilesystemOperonReads() ? filesystemOperonService(cache) : undefined;
   const service = new OperonService();
   const reader = filesystem ?? service;
@@ -221,6 +221,7 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
         reader.querySavedFilter(params),
       ),
   );
+  if (readsOnly) return;
   server.registerTool(
     "operon_get_task",
     {

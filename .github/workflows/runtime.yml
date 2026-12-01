@@ -97,6 +97,8 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: npm run test:runtime
       - if: env.RUN_SUITE == 'true'
+        run: node --test --test-name-pattern "activation without the SQLite authorizer" scripts/test-shadow-parity.mjs
+      - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-sync-status.mjs
       - if: env.RUN_SUITE == 'true'
         run: node --test scripts/test-headless-lexical-search.mjs scripts/test-headless-hybrid-search.mjs
@@ -142,6 +144,27 @@ jobs:
         run: npm run test:launchers
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
+
+  shadow-parity:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:shadow-parity
 
   bridge-privacy:
     needs: changes

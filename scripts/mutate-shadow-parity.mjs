@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+
+// Exercise a local build. Each mutation is rebuilt from the original emitted
+// bytes and restored before the next test. Run without other dist consumers.
+const compare = "dist/services/shadowParity/compare.js";
+const worker = "dist/services/shadowParity/worker.js";
+const receipt = "dist/services/upstreamSyncReceipt.js";
+const guard = "dist/services/shadowParity/sqliteGuard.js";
+const runner = "dist/services/shadowParity/runner.js";
+const journal = "dist/services/shadowParity/journal.js";
+const transport = "dist/mcp-server/transports/shadowTransport.js";
+const inactive = "inert across";
+const shapes = "only complete public shapes";
+const wire = "same stdio wire bytes";
+const timeout = "block cannot change";
+const sqlite = "SQLite guard isolates";
+const admission = "sampling, minimum gap and pause";
+const lifetime = "an idle worker stays warm";
+const listScope = "list inventories with unproven scope";
+const permissions = "the launched worker cannot read";
+const report = "the journal report never counts";
+const singleMutations = [
+  ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],
+  ["sample rate silently defaults to one", transport, 'Number(process.env.MCP_SHADOW_SAMPLE_RATE)', 'Number(process.env.MCP_SHADOW_SAMPLE_RATE ?? 1)', inactive],
+  ["note text omitted from comparison", compare, '{ value: typeof data.content === "string" ? data.content :', '{ value: typeof data.content === "string" ? "" :', shapes],
+  ["ordered results compared as sets", compare, 'if (a.ordered && !categories.has', 'if (false && a.ordered && !categories.has', shapes],
+  ["missing search results accepted as empty", compare, 'if (rows(data.results, data.totalFilesFound) && typeof data.totalMatchesFound === "number")', 'if (typeof data.totalFilesFound === "number")', shapes],
+  ["partial note accepted", compare, ' || object(data.provenance).partial === true', '', shapes],
+  ["absent property accepted as agreement", compare, 'data.success === true && Object.hasOwn(data, "value")', 'data.success === true', shapes],
+  ["inconclusive missing read counted in denominator", journal, 'record.comparable !== false && ', '', 'the journal report never counts'],
+  ["timeout labeled agreement", runner, 'categories: [category], comparable: false,', 'categories: ["agreement"], comparable: undefined,', timeout],
+  ["raw path written into journal", runner, 'value => authenticate("path", value)', 'value => value', wire],
+  ["file SQLite construction accepted", guard, 'location !== ":memory:" || ', '', sqlite],
+  ["native statement methods escape allowlist", guard, 'return allowMethods({\n                    all:', 'return Object.assign(statement, {\n                    all:', sqlite],
+
+  // Independent review regressions.
+  ["sample rate ignored", runner, "Math.random() >= this.settings.sample", "false", admission],
+  ["minimum gap ignored", runner, "this.nextStart = Date.now() + this.settings.intervalMs;", "", admission],
+  ["stdio delivery waits for the replay", transport, "sending = send(message, options);",
+    'const early = pending.get(message.id); if (early && "result" in message) { pending.delete(message.id); lane.delivered({ ...early, live: message.result }); sending = lane.waitForIdle().then(() => send(message, options)); } else sending = send(message, options);', timeout],
+  ["raw arguments written into journal", runner, "tool: job.tool, argumentsHash };", "tool: job.tool, argumentsHash: args ?? null };", wire],
+  ["incomplete replay reported as agreement", worker, 'if (!liveShape || !diskShape)\n            return inconclusive("incomplete");',
+    'if (!liveShape || !diskShape) return { categories: ["agreement"], paths, replica };', "an incomplete public read"],
+  ["a running sync does not prevent worker startup", runner, 'if (before?.running || (separate && before?.().upstreamSync !== "current"))',
+    "if (false)", "a replica requires"],
+  ["pause ignored", runner, "if (await shadowPaused(directory))", "if (false)", admission],
+  ["REST settings passed to worker", runner, 'MCP_WRITE_MODE: "readonly",',
+    'MCP_WRITE_MODE: "readonly", OBSIDIAN_API_KEY: process.env.OBSIDIAN_API_KEY, OBSIDIAN_BASE_URL: process.env.OBSIDIAN_BASE_URL,', permissions],
+  ["worker granted vault writes", runner, '"--permission", "--allow-worker",',
+    '"--permission", "--allow-fs-write=" + replica, "--allow-worker",', wire],
+  ["cancelled HTTP body replayed", transport, 'completion === "response" && response.ok', "response.ok",
+    "modern HTTP samples a completed body"],
+  ["Node 24.10 activation guard removed", runner, 'typeof Reflect.get(DatabaseSync.prototype, "setAuthorizer") !== "function"',
+    "false", "activation without the SQLite authorizer"],
+  ["warm deadline replaced by cold deadline", runner, "warm ? this.settings.budgetMs : this.settings.coldBudgetMs",
+    "this.settings.coldBudgetMs", lifetime],
+  ["Bases row order ignored", compare, "item => object(item.file).path ?? item.path),",
+    'item => object(item.file).path ?? item.path).sort((a, b) => a.id.localeCompare(b.id)),', shapes],
+  ["live error status ignored", compare, "error: envelope.isError === true || ", "error: ", shapes],
+
+  // Regressions specific to the corrections.
+  ["mixed list inventories admitted to replay", runner, 'if (job.tool === "obsidian_list_notes")', "if (false)", listScope],
+  ["list scope reason lost at source", runner, 'inconclusive("scope", "refusal")', 'inconclusive("unavailable", "refusal")', listScope],
+  ["list scope collapsed into unknown in the report", journal, '"sync", "hybrid", "scope"', '"sync", "hybrid"', listScope],
+  ["legacy list agreements counted in report", journal, 'record.tool === "obsidian_list_notes" && record.comparable !== false', "false", report],
+  ["project-wide read grant restored", runner, 'path.join(project, "dist"), path.join(project, "node_modules"),\n            path.join(project, "package.json"), replica',
+    "project, replica", permissions],
+  ["earlier idle expiry restored", runner, "const workerIdleMs = 5 * 60_000;", "const workerIdleMs = 30_000;", lifetime],
+  ["idle worker never reaped", runner, "void this.stopWorker(); }, workerIdleMs", "}, workerIdleMs", lifetime],
+  ["changed sync receipt accepted", runner, "before?.receiptFingerprint !== after?.receiptFingerprint ||\n            ", "", "a changed Sync receipt"],
+  ["read-only sync evidence never fingerprinted", receipt, 'receiptFingerprint: createHash("sha256").update(JSON.stringify(receipt.data)).digest("hex"),',
+    "", "a changed Sync receipt"],
+];
+const cases = singleMutations.map(([description, file, from, to, target]) => [description, target, [[file, from, to]]]);
+cases.push(["journal accepted in vault", "shadow state is refused inside the vault", [
+  [journal, "    check(expected);\n", ""],
+  [journal, "    check(actual);\n", ""],
+]]);
+cases.push(["worker reuses the live cache database", "public parity covers properties", [
+  [runner, 'OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",', "OBSIDIAN_SHARED_CACHE_DB_PATH: config.obsidianSharedCacheDbPath,"],
+  [worker, 'config.obsidianSharedCacheDbPath !== ":memory:" || ', ""],
+  [guard, 'location !== ":memory:" || ', ""],
+]]);
+let caught = 0;
+for (const [description, target, patches] of cases) {
+  const originals = new Map();
+  try {
+    for (const [file, from, to] of patches) {
+      const current = readFileSync(file, "utf8");
+      if (!originals.has(file)) originals.set(file, current);
+      assert.equal(current.split(from).length, 2, "Cannot target " + description);
+      writeFileSync(file, current.replace(from, to), "utf8");
+    }
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
+      { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1" } });
+    if (result.error) throw result.error;
+    if (result.status !== 1 || !result.stdout.includes("ERR_ASSERTION")) {
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      throw new Error(`Mutation did not cause an assertion failure: ${description}`);
+    }
+    caught++;
+    console.log(`Caught: ${description}`);
+  } finally {
+    for (const [file, original] of originals) writeFileSync(file, original, "utf8");
+  }
+}
+console.log(`Caught ${caught}/${cases.length} shadow parity mutations.`);
