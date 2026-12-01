@@ -53,6 +53,41 @@ observés séparément pendant le parcours.
 Le réglage est désactivé par défaut. Les modes live, hybride et headless avec
 écriture l'ignorent.
 
+## Provenance des lectures en option
+
+Activez `OBSIDIAN_HEADLESS_READ_PROVENANCE=true` dans un mode headless pour
+ajouter `provenance` à `obsidian_read_note`, `obsidian_list_notes` et
+`obsidian_global_search`, y compris aux réponses compactes, aux erreurs
+d’indisponibilité du cache et aux collisions de normalisation des chemins.
+Les modes live et hybrid ignorent ce réglage.
+
+- `source: "filesystem"` décrit une observation du disque local. La lecture
+  d’une note vérifie l’identité et la version du fichier. Avec ce réglage, la
+  voie cache lit le fichier sur disque sans attendre le scan de l’inventaire.
+  Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
+  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide ou des octets
+  nuls, et les chemins ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
+  sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
+  `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
+  le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
+  décrivent un parcours local et signalent les entrées ambiguës omises.
+- `source: "shared-cache"` décrit l’inventaire ou le contenu servi par le
+  cache. `lastRefreshAt` est le dernier scan réussi connu avant la lecture.
+  `lastSuccessfulRefreshStartedAt` indique son début, ou `null` pour les
+  anciennes bases. `refreshSource` vaut `filesystem` ou `rest` si la source
+  est connue. `refreshOrigin` distingue `startup-snapshot` de
+  `process-refresh`. `partial: true` signifie que la lecture en cours manque
+  d’un point de référence stable, par exemple si un scan a chevauché la demande,
+  si une autre connexion a modifié l’inventaire partagé des notes ou si le scan
+  a précédé un pull Sync connu. Les écritures limitées à un cache dérivé, comme
+  celui des tâches, laissent cette preuve intacte. Un scan local réussi
+  rétablit la preuve après une modification de l’inventaire. `refreshing: true`
+  signale un rafraîchissement observé. Un scan complet décrit une observation
+  passée du cache local.
+- Si un reçu Sync est configuré, la réponse calcule l’âge du reçu échantillonné
+  **avant** la lecture. `syncRunning: true` indique un pull observé en cours.
+  Un pull récent renseigne sur Sync indépendamment du dernier scan du cache.
+
 ## Environnement
 
 Un exemple prêt à adapter est fourni dans `.env.server.example`.
