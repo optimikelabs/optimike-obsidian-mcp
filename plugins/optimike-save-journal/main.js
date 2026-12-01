@@ -191,7 +191,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   captureSettled(confirmed) {
-    if (this.closing) return;
+    if (this.closing || !this.directory) return;
     if (this.outageStarted) {
       if (this.pending.size) return;
       this.finishOutage();
@@ -257,7 +257,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
         )) {
           this.release(id);
-          this.captureSettled(true);
+          if (this.outageStarted) this.captureSettled(true);
           return;
         }
         const size = typeof value === "string" ? Buffer.byteLength(value) : value?.byteLength ?? 0;
