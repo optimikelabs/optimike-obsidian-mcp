@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { ProtocolError, type McpServer } from "@modelcontextprotocol/server";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
 import { withActiveToolName } from "../utils/internal/activeTool.js";
+import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
 
 // These are request-local provenance flags, never protocol sessions or grants.
@@ -54,6 +55,7 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
     throw new Error("Unsupported MCP SDK public request-handler boundary.");
   }
   server.server.assertCanSetRequestHandler("tools/call");
+  const captureShadow = modernShadowCapture();
   const register = server.server.setRequestHandler.bind(
     server.server,
   ) as Registrar;
@@ -75,6 +77,7 @@ export function installMcpSdkToolErrorPrivacyBoundary(server: McpServer): void {
             ) {
               return opaqueSdkFailure();
             }
+            captureShadow?.(callbackArgs[0], result);
             return result;
           } catch (error) {
             if (server.server.getNegotiatedProtocolVersion() === "2026-07-28") {

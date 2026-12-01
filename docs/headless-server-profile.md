@@ -523,3 +523,53 @@ Never use this phase to edit existing production notes until the server profile 
 ## Server Go/No-Go
 
 Go when `test:runtime`, `smoke:headless-server-profile`, a short then longer long-run validation, and `npm pack --dry-run` are green. No-go if the server vault still shares the live Desktop location, the cache lives inside the vault, or writes are enabled before snapshot/rollback.
+
+## Sample live reads in the lab
+
+Node 24.10 or later provides the SQLite authorizer used by this diagnostic.
+Set `MCP_SHADOW_PARITY=true` and `MCP_SHADOW_SAMPLE_RATE` to a number greater
+than 0 and at most 1 on a **live lab server** with `OBSIDIAN_VAULT` set. A zero,
+missing or invalid rate leaves the diagnostic off. The server samples delivered
+MCP results and replays eligible requests in a separate read-only process.
+The client receives the usual response and the worker has no access to the
+live SQLite connection, REST credentials or journal key. The worker's cache
+and link index use a single in-memory SQLite connection guarded before startup.
+
+Notes and lists use direct reads. The worker projects typed frontmatter from
+Markdown. Links and supported Operon list, query and saved-filter requests
+refresh their private cache before each replay. Bases uses strict filesystem
+selection. Search defaults to lexical with fresh reads. For an offline hybrid
+run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
+`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute
+`MCP_SHADOW_MODEL_ROOT` for a preloaded Transformers model matching the index.
+The optional Transformers package and its native inference dependency must be
+installed from a trusted source. The model loader disables remote models and
+filesystem caching. A lexical fallback for a hybrid attempt is inconclusive.
+Operon finder and opaque continuation cursors are also inconclusive.
+
+By default the worker reads the live vault from disk. An absolute
+`MCP_SHADOW_REPLICA` can point at a separate copy. In that case the observation
+requires a current `OBSIDIAN_SYNC_HEARTBEAT_FILE` bound to that copy and stable
+across the replay. A running or changed receipt makes a sample inconclusive.
+These observations describe a bounded replay, not an atomic snapshot across
+Desktop and disk. Comparisons cover response fields such as note text,
+properties, link neighborhoods, members and order, ignoring backend-specific
+receipts, timestamps and other provenance fields. Missing data, refused reads,
+crashes and timeouts are excluded from the agreement rate.
+
+The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
+gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm
+budgets default to 30 and 5 seconds (`MCP_SHADOW_COLD_BUDGET_MS` and
+`MCP_SHADOW_BUDGET_MS`). The rate applies to requests with capacity, so the
+number compared can be smaller than the requested fraction under load.
+
+Run `node dist/shadow-parity.js report` after a build. The private state lives
+under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
+vault, replica and repository. Use a user-private directory. The report counts
+agreements, differences and inconclusive reads. The journal contains bounded
+shapes, outcome codes and keyed request and path fingerprints. Share only the
+`shadow.jsonl` journal when needed. The containing folder also has
+`fingerprint.key`, which must stay private. The `pause` and `resume` commands
+use the same state directory and require `OBSIDIAN_VAULT` in their environment.
+The separate [scheduled native judge](../scripts/native-oracle/host-judge/README.md)
+remains available for the synthetic Sync bench.
