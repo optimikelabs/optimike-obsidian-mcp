@@ -1786,7 +1786,7 @@ function tagSet(task: OperonTask): Set<string> {
 
 export function filterOperonTasks(
   tasks: OperonTask[],
-  query: OperonQuery,
+  query: Omit<OperonQuery, "limit" | "includeProperties" | "forceRefresh">,
 ): OperonTask[] {
   const ids = new Set(query.operonIds ?? []);
   const sources = new Set(query.sources ?? []);

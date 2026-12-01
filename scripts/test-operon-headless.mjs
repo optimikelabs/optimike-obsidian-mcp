@@ -205,7 +205,7 @@ try {
     writeFile(configurationFile, JSON.stringify(pluginData), "utf8"),
     writeFile(path.join(statePath, "manifest.json"), JSON.stringify({ version: "4.6.0" }), "utf8"),
     writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8"),
-    writeFile(path.join(vault, filePath), "\ufeff---\r\noperonId: root001\r\nÉtat: CN.Open\r\ntags: [project]\r\ntaskGallery: ['[[a.png]]', '[[b.png]]']\r\ndatetimeCreated: 2099-01-01T12:00:00\r\ndatetimeModified: 2099-01-01T12:00:00\r\nsample: true\r\n---\r\n", "utf8"),
+    writeFile(path.join(vault, filePath), "---\r\noperonId: root001\r\nÉtat: CN.Open\r\ntags: [project]\r\ntaskGallery: ['[[a.png]]', '[[b.png]]']\r\ndatetimeCreated: 2099-01-01T12:00:00\r\ndatetimeModified: 2099-01-01T12:00:00\r\nsample: true\r\n---\r\n", "utf8"),
     writeFile(path.join(vault, ".hidden", "Ignored.md"), "- [ ] Hidden {{operonId:: hide001}}", "utf8"),
     writeFile(path.join(vault, "Excluded", "Ignored.md"), "- [ ] Excluded {{operonId:: ignore4}}", "utf8"),
   ]);
@@ -326,7 +326,15 @@ try {
         assert.deepEqual(firstSaved.tasks.map(task => task.operonId), ["root001"]);
         const lastSaved = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1, cursor: firstSaved.nextCursor });
         assert.deepEqual(lastSaved.tasks.map(task => task.operonId), ["child01"]);
-        for (const filter of [dynamicFilter, groupedFilter, unknownFieldFilter]) {
+        const grouped = await read("query_saved_filter", { filterSetId: groupedFilter.id, scopePath: notesPath });
+        assert.deepEqual(grouped.tasks.map(task => task.operonId), ["child01"]);
+        const scopedSearch = await read("query_tasks", { search: "deliver", pathIncludes: [notesPath.toLowerCase()] });
+        assert.deepEqual(scopedSearch.tasks.map(task => task.operonId), ["child01"]);
+        const excludedSearch = await read("query_tasks", { search: "deliver", pathExcludes: [filePath] });
+        assert.deepEqual(excludedSearch.tasks.map(task => task.operonId), ["child01"]);
+        const broadSearch = await read("query_tasks", { search: "2020" }, true);
+        assert.equal(broadSearch.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
+        for (const filter of [dynamicFilter, unknownFieldFilter]) {
           const refusedFilter = await read("query_saved_filter", { filterSetId: filter.id }, true);
           assert.equal(refusedFilter.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
         }
@@ -576,6 +584,8 @@ try {
     assert.deepEqual([sunday, monday].map(inWeek("UTC")), [true, false]);
 
     if (runs("format")) {
+      const { assertOracleReadFixtures } = await import("./compare-operon-read-oracle.mjs");
+      await assertOracleReadFixtures();
       const fixture = JSON.parse(await readFile(new URL(
         "./native-oracle/fixtures/operon-read-filters.json", import.meta.url), "utf8"));
       const configuration = projectFilesystemConfiguration({ pipelines: fixture.pipelines, priorities: fixture.priorities });
@@ -764,6 +774,21 @@ try {
           await reopened.close();
         }
         assert.deepEqual(runs, [expectedPages, expectedPages, expectedPages]);
+
+        const manifest = path.join(statePath, "manifest.json");
+        await writeFile(manifest, JSON.stringify({ version: "4.6.1" }), "utf8");
+        try {
+          const cache = new VaultCacheService();
+          try {
+            const service = new FilesystemOperonService(cache);
+            await assert.rejects(service.querySavedFilter({ filterSetId: tieFilter.id }), error =>
+              error.details.reasonCode === "operon_filesystem_filter_unsupported" && /4\.6\.0/u.test(error.message));
+          } finally {
+            await cache.close();
+          }
+        } finally {
+          await writeFile(manifest, JSON.stringify({ version: "4.6.0" }), "utf8");
+        }
       } finally {
         Object.assign(config, originalCacheConfig);
       }

@@ -1,0 +1,797 @@
+[
+  {
+    "content": "- [ ] Voir https://example.org/page#fragment {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "Voir https://example.org/page#fragment",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] `{{priority:: A}}` {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "``",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "priority": "A"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [ ] `texte {{operonId:: task001}} #tag`",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "`texte  `",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] {{dateDue:: 2026-03-29 }} {{status::  CN.Planifié}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {
+          "dateDue": "2026-03-29 ",
+          "status": " CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: task001\n...\n",
+    "tasks": []
+  },
+  {
+    "content": "---\noperonId: task001\n--- \n",
+    "tasks": []
+  },
+  {
+    "content": "﻿---\noperonId: task001\n---\n",
+    "tasks": []
+  },
+  {
+    "content": "- [ ] {{tags:: alpha, beta}} {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "",
+        "checkbox": "open",
+        "tags": [
+          "alpha",
+          "beta"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "\t- [/] Un  texte #projet/été #42 [contexts:: @ici; @là] `{{operonId:: task001}}`\n",
+    "tasks": []
+  },
+  {
+    "content": "    - [X] Un  texte #projet/été #42 {{status::  CN.Planifié}} {{operonId::  task001 }}\r\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "Un texte",
+        "checkbox": "open",
+        "tags": [
+          "42",
+          "projet/été"
+        ],
+        "fields": {
+          "status": " CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "﻿- [ ] Un  texte #projet/été #42 (datetimeEnd:: 2026-10-25T02:45:00) `{{operonId:: task001}}`\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [X] `a  #code` {{tags:: alpha, beta; gamma}} {{operonId:: a}}\r\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "`a  #code`",
+        "checkbox": "done",
+        "tags": [
+          "alpha",
+          "beta",
+          "gamma"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [ ] `a  #code` (dateDue:: 2026-03-29 ) {{operonId:: TASK001}}\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "`a  #code` (dateDue:: 2026-03-29 )",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [-] `a  #code` {{priority::\tA}} `{{operonId:: longtaskidentifier123}}`\r\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "`a  #code` ``",
+        "checkbox": "cancelled",
+        "tags": [],
+        "fields": {
+          "priority": "\tA"
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [ ] `a  #code` (note:: a; b, c) `{{operonId:: task001}}`\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "`a  #code` (note:: a; b, c) ``",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [-] https://example.org/a#frag {{assignees:: Jean, Paul; Sam}} {{operonId:: task001}}\r\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "https://example.org/a#frag",
+        "checkbox": "cancelled",
+        "tags": [],
+        "fields": {
+          "assignees": [
+            "Jean, Paul",
+            "Sam"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "﻿- [x] https://example.org/a#frag (status::  CN.Planifié) {{operonId:: a}}\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [-] https://example.org/a#frag {{datetimeStart:: 2026-03-29T02:30:00}} `{{operonId:: longtaskidentifier123}}`\r\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "https://example.org/a#frag ``",
+        "checkbox": "cancelled",
+        "tags": [],
+        "fields": {
+          "datetimeStart": "2026-03-29T02:30:00"
+        }
+      }
+    ]
+  },
+  {
+    "content": "    - [x] <https://example.org/a#frag> (tags:: alpha, beta; gamma) {{operonId:: longtaskidentifier123}}\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "<https://example.org/a#frag> (tags:: alpha, beta; gamma)",
+        "checkbox": "done",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [/] <https://example.org/a#frag> {{contexts:: @ici; @là}} {{operonId::  task001 }}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [x] <https://example.org/a#frag> (priority::\tA) {{operonId:: a}}\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "<https://example.org/a#frag> (priority:: A)",
+        "checkbox": "done",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "﻿    - [/] <https://example.org/a#frag> {{datetimeEnd:: 2026-10-25T02:45:00}} {{operonId:: TASK001}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "﻿- [X] [[Note#titre|un  alias]] (assignees:: Jean, Paul; Sam) {{operonId:: TASK001}}\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [/] [[Note#titre|un  alias]] {{dateDue:: 2026-03-29 }} {{operonId::  task001 }}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "    - [X] [[Note#titre|un  alias]] (datetimeStart:: 2026-03-29T02:30:00) `{{operonId:: task001}}`\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "[[Note#titre|un  alias]] (datetimeStart:: 2026-03-29T02:30:00) ``",
+        "checkbox": "done",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] [libellé  #tag](https://example.org/a#frag) [tags:: alpha, beta; gamma] {{operonId:: task001}}\r\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "[libellé  #tag](https://example.org/a#frag) [tags:: alpha, beta; gamma]",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "\t- [X] [libellé  #tag](https://example.org/a#frag) (contexts:: @ici; @là) {{operonId:: TASK001}}\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "[libellé  #tag](https://example.org/a#frag) (contexts:: @ici; @là)",
+        "checkbox": "done",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [ ] [libellé  #tag](https://example.org/a#frag) [priority::\tA] {{operonId:: longtaskidentifier123}}\r\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "[libellé  #tag](https://example.org/a#frag) [priority:: A]",
+        "checkbox": "open",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [-] [libellé  #tag](https://example.org/a#frag) (datetimeEnd:: 2026-10-25T02:45:00) {{operonId::  task001 }}\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "[libellé  #tag](https://example.org/a#frag) (datetimeEnd:: 2026-10-25T02:45:00)",
+        "checkbox": "cancelled",
+        "tags": [],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "﻿\t- [ ] %% #truc %% [assignees:: Jean, Paul; Sam] {{operonId:: task001}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "    - [-] %% #truc %% (dateDue:: 2026-03-29 ) {{operonId:: a}}\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "%% %% (dateDue:: 2026-03-29 )",
+        "checkbox": "cancelled",
+        "tags": [
+          "truc"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [x] %% #truc %% [datetimeStart:: 2026-03-29T02:30:00] `{{operonId:: TASK001}}`\r\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "%% %% [datetimeStart:: 2026-03-29T02:30:00] ``",
+        "checkbox": "done",
+        "tags": [
+          "truc"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "\t- [-] %% #truc %% (note:: a; b, c) {{operonId::  task001 }}\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "%% %% (note:: a; b, c)",
+        "checkbox": "cancelled",
+        "tags": [
+          "truc"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [x] <!-- #truc --> [contexts:: @ici; @là] {{operonId::  task001 }}\r\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "<!-- --> [contexts:: @ici; @là]",
+        "checkbox": "done",
+        "tags": [
+          "truc"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [/] <!-- #truc --> (status::  CN.Planifié) `{{operonId:: task001}}`\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [x] <!-- #truc --> [datetimeEnd:: 2026-10-25T02:45:00] `{{operonId:: TASK001}}`\r\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "<!-- --> [datetimeEnd:: 2026-10-25T02:45:00] ``",
+        "checkbox": "done",
+        "tags": [
+          "truc"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [/] \\#escape #tag (tags:: alpha, beta; gamma) {{operonId:: TASK001}}\n",
+    "tasks": []
+  },
+  {
+    "content": "- [X] \\#escape #tag [dateDue:: 2026-03-29 ] {{operonId:: longtaskidentifier123}}\r\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "\\#escape [dateDue:: 2026-03-29 ]",
+        "checkbox": "done",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "\t- [/] \\#escape #tag (priority::\tA) `{{operonId:: task001}}`\n",
+    "tasks": []
+  },
+  {
+    "content": "    - [X] \\#escape #tag [note:: a; b, c] {{operonId:: a}}\r\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "\\#escape [note:: a; b, c]",
+        "checkbox": "done",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] `before {{priority:: A}} after #tag` {{assignees:: Jean, Paul; Sam}} `{{operonId::  task001 }}`\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "`before  after ` ``",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "assignees": [
+            "Jean, Paul",
+            "Sam"
+          ],
+          "priority": "A"
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [X] `before {{priority:: A}} after #tag` [status::  CN.Planifié] {{operonId:: longtaskidentifier123}}\r\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "`before  after ` [status:: CN.Planifié]",
+        "checkbox": "done",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "priority": "A"
+        }
+      }
+    ]
+  },
+  {
+    "content": "    - [ ] `before {{priority:: A}} after #tag` {{datetimeStart:: 2026-03-29T02:30:00}} {{operonId:: TASK001}}\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "`before  after `",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {
+          "datetimeStart": "2026-03-29T02:30:00",
+          "priority": "A"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [-] https://example.org/a{{status:: CN.Planifié}}#frag [tags:: alpha, beta; gamma] {{operonId::  task001 }}\r\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "https://example.org/a [tags:: alpha, beta; gamma]",
+        "checkbox": "open",
+        "tags": [
+          "frag"
+        ],
+        "fields": {
+          "status": "CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [ ] https://example.org/a{{status:: CN.Planifié}}#frag {{contexts:: @ici; @là}} `{{operonId::  task001 }}`\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "https://example.org/a ``",
+        "checkbox": "open",
+        "tags": [
+          "frag"
+        ],
+        "fields": {
+          "contexts": [
+            "@ici",
+            "@là"
+          ],
+          "status": "CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "    - [-] https://example.org/a{{status:: CN.Planifié}}#frag [priority::\tA] `{{operonId:: TASK001}}`\r\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "https://example.org/a [priority:: A] ``",
+        "checkbox": "open",
+        "tags": [
+          "frag"
+        ],
+        "fields": {
+          "status": "CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "- [x] https://example.org/a{{status:: CN.Planifié}}#frag {{datetimeEnd:: 2026-10-25T02:45:00}} {{operonId:: a}}\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "https://example.org/a",
+        "checkbox": "open",
+        "tags": [
+          "frag"
+        ],
+        "fields": {
+          "datetimeEnd": "2026-10-25T02:45:00",
+          "status": "CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [-] a#b@example.org [assignees:: Jean, Paul; Sam] {{operonId::  task001 }}\r\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "a@example.org [assignees:: Jean, Paul; Sam]",
+        "checkbox": "cancelled",
+        "tags": [
+          "b"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [x] a#b@example.org {{dateDue:: 2026-03-29 }} {{operonId:: longtaskidentifier123}}\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "a@example.org",
+        "checkbox": "done",
+        "tags": [
+          "b"
+        ],
+        "fields": {
+          "dateDue": "2026-03-29 "
+        }
+      }
+    ]
+  },
+  {
+    "content": "﻿- [/] a#b@example.org [datetimeStart:: 2026-03-29T02:30:00] {{operonId:: a}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "\t- [x] a#b@example.org {{note:: a; b, c}} {{operonId:: a}}\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "a@example.org",
+        "checkbox": "done",
+        "tags": [
+          "b"
+        ],
+        "fields": {
+          "note": "a; b, c"
+        }
+      }
+    ]
+  },
+  {
+    "content": "    - [/] www.example.org/x#frag [contexts:: @ici; @là] {{operonId:: longtaskidentifier123}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "- [X] www.example.org/x#frag {{status::  CN.Planifié}} {{operonId:: TASK001}}\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "www.example.org/x",
+        "checkbox": "open",
+        "tags": [
+          "frag"
+        ],
+        "fields": {
+          "status": " CN.Planifié"
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [/] www.example.org/x#frag [datetimeEnd:: 2026-10-25T02:45:00] {{operonId:: a}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "    - [X] 9:00-10:00 Rendez-vous #équipe {{tags:: alpha, beta; gamma}} `{{operonId::  task001 }}`\n",
+    "tasks": [
+      {
+        "id": " task001 ",
+        "line": 1,
+        "description": "Rendez-vous ``",
+        "checkbox": "done",
+        "tags": [
+          "alpha",
+          "beta",
+          "gamma",
+          "équipe"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "- [ ] 9:00-10:00 Rendez-vous #équipe (dateDue:: 2026-03-29 ) {{operonId:: task001}}\r\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "Rendez-vous (dateDue:: 2026-03-29 )",
+        "checkbox": "open",
+        "tags": [
+          "équipe"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "\t- [X] 9:00-10:00 Rendez-vous #équipe {{priority::\tA}} {{operonId:: TASK001}}\n",
+    "tasks": [
+      {
+        "id": "TASK001",
+        "line": 1,
+        "description": "Rendez-vous",
+        "checkbox": "done",
+        "tags": [
+          "équipe"
+        ],
+        "fields": {
+          "priority": "\tA"
+        }
+      }
+    ]
+  },
+  {
+    "content": "﻿    - [ ] 9:00-10:00 Rendez-vous #équipe (note:: a; b, c) {{operonId:: longtaskidentifier123}}\r\n",
+    "tasks": []
+  },
+  {
+    "content": "- [-] 9:00 - 10:00 Rendez-vous #équipe {{assignees:: Jean, Paul; Sam}} {{operonId:: longtaskidentifier123}}\n",
+    "tasks": [
+      {
+        "id": "longtaskidentifier123",
+        "line": 1,
+        "description": "9:00 - 10:00 Rendez-vous",
+        "checkbox": "cancelled",
+        "tags": [
+          "équipe"
+        ],
+        "fields": {
+          "assignees": [
+            "Jean, Paul",
+            "Sam"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "content": "\t- [ ] 9:00 - 10:00 Rendez-vous #équipe (status::  CN.Planifié) {{operonId:: task001}}\r\n",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 1,
+        "description": "9:00 - 10:00 Rendez-vous (status:: CN.Planifié)",
+        "checkbox": "open",
+        "tags": [
+          "équipe"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "    - [-] 9:00 - 10:00 Rendez-vous #équipe {{datetimeStart:: 2026-03-29T02:30:00}} {{operonId:: a}}\n",
+    "tasks": [
+      {
+        "id": "a",
+        "line": 1,
+        "description": "9:00 - 10:00 Rendez-vous",
+        "checkbox": "cancelled",
+        "tags": [
+          "équipe"
+        ],
+        "fields": {
+          "datetimeStart": "2026-03-29T02:30:00"
+        }
+      }
+    ]
+  },
+  {
+    "content": "---\noperonId: a\ntags: \"alpha, beta; gamma\"\ndateDue: '2026-03-29'\n---\n",
+    "tasks": []
+  },
+  {
+    "content": "---\r\noperonId: a\r\ntags: [alpha, beta]\r\ndateDue: '2026-03-29'\r\n...\r\n~~~\r\n- [ ] fenced {{operonId:: task001}}\r\n~~~",
+    "tasks": []
+  },
+  {
+    "content": "---\noperonId: task001\ntags: \"alpha, beta; gamma\"\ndateDue: '2026-03-29'\n\n- [ ] body #tag {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 6,
+        "description": "body",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  },
+  {
+    "content": "﻿---\r\noperonId: task001\r\ntags: [\"#alpha\", alpha]\r\ndateDue: '2026-03-29'\r\n---\r\n",
+    "tasks": []
+  },
+  {
+    "content": "﻿---\roperonId: longtaskidentifier123\rtags: \"alpha, beta; gamma\"\rdateDue: '2026-03-29'\r...\r~~~\r- [ ] fenced {{operonId:: task001}}\r~~~",
+    "tasks": []
+  },
+  {
+    "content": "﻿---\noperonId: longtaskidentifier123\ntags: [\"#alpha\", alpha]\ndateDue: '2026-03-29'\n\n- [ ] body #tag {{operonId:: task001}}",
+    "tasks": [
+      {
+        "id": "task001",
+        "line": 6,
+        "description": "body",
+        "checkbox": "open",
+        "tags": [
+          "tag"
+        ],
+        "fields": {}
+      }
+    ]
+  }
+]

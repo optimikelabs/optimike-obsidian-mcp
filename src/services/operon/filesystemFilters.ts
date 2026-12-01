@@ -38,7 +38,9 @@ const numberOperators: Record<string, (actual: number, target: number) => boolea
   divisible: (a, b) => b !== 0 && a % b === 0, notDivisible: (a, b) => b !== 0 && a % b !== 0,
 };
 const timeSlotFields = new Set(["datetimeStart", "datetimeEnd"]);
-const sortFields = new Set(["description", "status", "priority", "dateDue", "dateScheduled", "datetimeModified", "folders", ...timeSlotFields]);
+const sortFields = new Set(["checkbox", "description", "status", "priority", "dateDue", "dateScheduled", "datetimeModified", "folders", ...timeSlotFields]);
+const checkboxRank = { open: 0, done: 1, cancelled: 2 } as const;
+
 export function localDate(now: Date, timeZone?: string): string {
   return formatOperonLocalTime(now, timeZone).slice(0, 10);
 }
@@ -72,7 +74,7 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
   if (value !== undefined && value !== null && typeof value !== "string") throw new Error("unsupported filter value");
   const target = typeof value === "string" ? value : "";
   if (["contains", "notContains", "is", "isNot", "startsWith", "endsWith", "dateIs", "before", "after",
-      "underDaysAgo", "underDaysAway", "isInFolderTree"].includes(operator) && !target.trim()) throw new Error("missing filter value");
+      "isInFolderTree"].includes(operator) && !target.trim()) throw new Error("missing filter value");
   if (field === "estimate") dateTimeFields.add(field);
   if (fieldType === "folders" && field === "folders" && operator === "isInFolderTree") {
     const folder = target.replace(/\\/gu, "/").trim().replace(/^\/+|\/+$/gu, "").toLowerCase();
@@ -117,48 +119,65 @@ function compileNode(input: unknown, pinned: ReadonlySet<string> | null, today: 
       return task => Number.isFinite(num(task)) && numberOperators[operator](num(task), Number(target));
     }
   }
-  if (timeSlotFields.has(field)) {
-    const time = (task: OperonTask) => String(read(task) ?? "");
-    if (fieldType === "datetime") {
-      if (operator === "hasAnyValue") return task => Boolean(time(task).trim());
-      if (operator === "hasNoValue") return task => !time(task).trim();
-      if (operator === "dateIs") return task => time(task) === target;
-      if (operator === "before") return task => Boolean(time(task).trim()) && time(task) < target;
-      if (operator === "after") return task => Boolean(time(task).trim()) && time(task) > target;
-    }
-    throw new Error("unsupported time-slot condition");
-  }
   if (fieldType === "date" || fieldType === "datetime") {
-    const date = (task: OperonTask) => String(read(task) ?? "");
-    if (operator === "hasAnyValue") return task => Boolean(date(task));
-    if (operator === "hasNoValue") return task => !date(task);
-    if (operator === "dateIs") return task => date(task) === target;
-    if (operator === "before") return task => !!date(task) && date(task) < target;
-    if (operator === "after") return task => !!date(task) && date(task) > target;
-    if (!today) throw new Error("relative date requires an Operon time zone");
-    if (operator === "isToday") return task => date(task) === today;
-    if (operator === "notToday") return task => !!date(task) && date(task) !== today;
-    if (operator === "beforeToday") return task => !!date(task) && date(task) < today;
-    if (operator === "afterToday") return task => date(task) > today;
-    if (operator === "thisWeek") {
-      // Operon 4.6 starts weeks on Monday. UTC arithmetic here steps through calendar dates only.
-      const monday = new Date(today + "T00:00:00Z");
-      monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
-      const start = monday.toISOString().slice(0, 10);
-      monday.setUTCDate(monday.getUTCDate() + 6);
-      const end = monday.toISOString().slice(0, 10);
-      return task => {
-        const day = date(task).slice(0, 10);
-        return day >= start && day <= end;
-      };
-    }
-
+    const matchesDate = compileDateOperator(operator, target, today);
+    return task => matchesDate(String(read(task) ?? ""));
   }
   if ((fieldType === "list" || fieldType === "tags") && Object.hasOwn(listOperators, operator)) {
     if (operator.startsWith("count") && !/^(?:0|[1-9]\d*)$/u.test(target)) throw new Error("invalid list count");
     return task => listOperators[operator](splitOperonList(read(task)).map(item => item.toLowerCase()), target.toLowerCase());
   }
   throw new Error("unsupported condition");
+}
+
+function compileDateOperator(operator: string, target: string, today?: string): (day: string) => boolean {
+  const hasValue = (value: string) => Boolean(value.trim());
+  if (operator === "hasAnyValue") return hasValue;
+  if (operator === "hasNoValue") return value => !hasValue(value);
+  if (operator === "dateIs") return value => value === target;
+  if (operator === "before") return value => hasValue(value) && value < target;
+  if (operator === "after") return value => hasValue(value) && value > target;
+  if (!today) throw new Error("relative date requires an Operon time zone");
+  if (operator === "isToday") return value => value === today;
+  if (operator === "notToday") return value => hasValue(value) && value !== today;
+  if (operator === "beforeToday") return value => hasValue(value) && value < today;
+  if (operator === "afterToday") return value => hasValue(value) && value > today;
+
+  // Relative filters compare wall dates. Step through days independently of DST.
+  const midnight = new Date(today + "T00:00:00Z");
+  const shift = (days: number) => {
+    const date = new Date(midnight);
+    date.setUTCDate(date.getUTCDate() + days);
+    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 0 || date.getUTCFullYear() > 9999) {
+      throw new Error("relative date outside supported range");
+    }
+    return date.toISOString().slice(0, 10);
+  };
+  if (operator === "thisWeek" || operator === "lastWeek" || operator === "nextWeek") {
+    const week = operator === "lastWeek" ? -1 : operator === "nextWeek" ? 1 : 0;
+    const monday = week * 7 - (midnight.getUTCDay() + 6) % 7;
+    const start = shift(monday);
+    const end = shift(monday + 6);
+    return value => {
+      const day = value.slice(0, 10);
+      return day >= start && day <= end;
+    };
+  }
+  if (operator === "thisMonth" || operator === "lastMonth" || operator === "nextMonth") {
+    // Match Operon's calendar rollover when the target month lacks today's day.
+    midnight.setUTCMonth(midnight.getUTCMonth() + (operator === "lastMonth" ? -1 : operator === "nextMonth" ? 1 : 0));
+    const month = midnight.toISOString().slice(0, 7);
+    return value => value.slice(0, 7) === month;
+  }
+  const relative = /^(exactly|under|over)Days(Ago|Away)$/u.exec(operator);
+  if (!relative) throw new Error("unsupported date condition");
+  const days = Number.parseInt(target, 10);
+  if (Number.isNaN(days)) return () => false;
+  const ago = relative[2] === "Ago";
+  const boundary = shift(ago ? -days : days);
+  if (relative[1] === "exactly") return value => value === boundary;
+  if (relative[1] === "over") return value => hasValue(value) && (ago ? value < boundary : value > boundary);
+  return value => hasValue(value) && (ago ? value >= boundary && value < today : value > today && value <= boundary);
 }
 
 function sortSpecs(definition: Record<string, unknown>) {
@@ -190,6 +209,8 @@ export function compileSavedFilterOrder(
     if (typeof field !== "string" || !sortFields.has(field) ||
         (spec.order !== "asc" && spec.order !== "desc")) throw new Error("unsupported sorting");
     const order = spec.order === "desc" ? -1 : 1;
+    if (field === "checkbox") return (left: OperonTask, right: OperonTask) =>
+      order * (checkboxRank[left.checkbox] - checkboxRank[right.checkbox]);
     // Folder conditions use the path. Operon 4.6 has no directory sort value.
     if (field === "folders") return () => 0;
     if (field === "description") return (left: OperonTask, right: OperonTask) =>
@@ -238,7 +259,8 @@ export function compileSavedFilter(
   definition: Record<string, unknown>, pinned: ReadonlySet<string> | null,
   configuration: FilesystemConfiguration, now: Date, timeZone?: string,
 ) {
-  if (definition.groupBy || definition.subgroupBy) throw new Error("grouped filter");
+  // The Developer API returns flat task pages in sort order. Group and
+  // subgroup settings are presentation metadata for the Operon UI.
   const dateTimeFields = new Set<string>();
   for (const spec of sortSpecs(definition)) {
     const { field } = object(spec);

@@ -10,7 +10,7 @@ import { DEFAULT_VAULT_EXCLUDE_PATTERNS } from "../vaultExclusions.js";
 import {
   OPERON_CONTRACT_VERSION, OPERON_PUBLIC_INPUT_MESSAGES, OPERON_SNAPSHOT_SCHEMA_VERSION,
   OperonCapabilitiesSchema, OperonQuerySchema, OperonRelationshipsSchema,
-  FilesystemOperonFilterQuerySchema, queryOperonSnapshot, resolveOperonPriorityStableId, stripOperonTaskProperties,
+  FilesystemOperonFilterQuerySchema, filterOperonTasks, queryOperonSnapshot, resolveOperonPriorityStableId, stripOperonTaskProperties,
   type OperonSnapshotEnvelope, type OperonTask, type OperonRelationships, type OperonQuery,
 } from "./contract.js";
 import {
@@ -299,10 +299,12 @@ export class FilesystemOperonService {
     for (const range of query.dates ?? []) {
       requested.add(range.field === "created" ? "datetimeCreated" : range.field === "modified" ? "datetimeModified" : range.field);
     }
-    const candidates = snapshot.tasks.filter(task =>
-      (!query.sources?.length || query.sources.includes(task.source)) &&
-      (!query.operonIds?.length || query.operonIds.includes(task.operonId)));
-    this.checkFileDates(candidates, requested, Boolean(query.search));
+    const candidates = filterOperonTasks(snapshot.tasks, {
+      sources: query.sources, operonIds: query.operonIds,
+      pathIncludes: query.pathIncludes, pathExcludes: query.pathExcludes,
+    });
+    const search = Boolean(query.search?.trim());
+    this.checkFileDates(candidates, requested, search);
     const needsWorkflow = query.statuses?.length || query.statusIds?.length || query.pipelines?.length || query.pipelineIds?.length ||
       query.checkboxes?.length || query.tiers?.length || query.priorities?.length ||
       query.sort?.some(sort => ["status", "pipeline", "priority", "tier"].includes(sort.field));
@@ -313,8 +315,7 @@ export class FilesystemOperonService {
         Object.keys(query.propertyEquals ?? {}).some(key => !snapshot.tasks.some(task => Object.hasOwn(task.properties ?? {}, key)))) {
       return unavailable("operon_filesystem_filter_unsupported", "This query contains a field unavailable in the filesystem projection.");
     }
-    if ([...unsupportedSchedules].some(([, fields]) => [...fields].some(field => requested.has(field))) ||
-        (query.search && unsupportedSchedules.size)) {
+    if (candidates.some(task => [...(unsupportedSchedules.get(task) ?? [])].some(field => search || requested.has(field)))) {
       return unavailable(OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES[OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]);
     }
   }

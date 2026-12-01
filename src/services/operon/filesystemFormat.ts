@@ -141,9 +141,9 @@ export function projectFilesystemConfiguration(data: RecordValue): FilesystemCon
   return configuration;
 }
 
-const scalar = (value: unknown): string | null =>
-  typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-    ? String(value).trim() || null : null;
+const storedScalar = (value: unknown): string | null =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : null;
+const scalar = (value: unknown): string | null => storedScalar(value)?.trim() || null;
 
 export function splitOperonList(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(item => scalar(item) ?? []);
@@ -196,6 +196,8 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   for (const [key, value] of entries) {
     const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
     if (storedCounters.has(canonical) || canonical.startsWith("_") || (!managed.has(canonical) && !types.has(canonical))) continue;
+    // A task is identified by its first inline identifier.
+    if (inline && canonical === "operonId" && Object.hasOwn(fields, canonical)) continue;
     if (unsupportedStoredScheduleValue(canonical, value)) unsupportedScheduleFields.add(canonical);
     const isList = types.get(canonical) === "list" || listKeys.includes(canonical);
     const parsed = isList
@@ -204,115 +206,124 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
         : inline && typeof value === "string"
           ? splitInlineList(value)
           : splitOperonList(Array.isArray(value) ? value.flatMap(item => scalar(item) ?? []).join("; ") : value)
-      : scalar(inline && typeof value === "string" ? decodeInlineValue(value, canonical === "note") : value);
+      : storedScalar(inline && typeof value === "string" ? decodeInlineValue(value, canonical === "note") : value);
     if (typeof parsed === "string" && key === "dateCreated" && /^\d{4}-\d{2}-\d{2}$/u.test(parsed)) {
       fields[canonical] = parsed + "T00:00:01";
-    } else if (parsed !== null && parsed.length > 0) {
+    } else if (parsed !== null) {
       fields[canonical] = parsed;
     }
   }
   return { fields, unsupportedScheduleFields };
 }
 
-const fieldToken = /\{\{([^{}]+?)::[ \t]*((?:\\[\s\S]|\{\{[^{}]*\}\}|[^}\\]|\}(?!\})|\\(?=\}\}))*?)\}\}/gu;
 const validId = /^[a-z0-9]{7}$/u;
 const tagToken = /#([\p{L}\p{N}\p{M}_/-]+)/gu;
-const protectedMarkdown = /(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\[\[[^\]]*\]\]|!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^()\\]|\([^()]*\))*\)|<[^ <>]+>|\\[^\p{L}\p{N}\s]/gu;
+const protectedMarkdown = /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|\[\[(?:\\[\s\S]|[^\]\\]|\](?!\]))*\]\]|!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^()\\]|\([^()]*\))*\)|<[a-z][a-z0-9+.-]{1,31}:[^<>\s\u0000-\u001f\u007f]*>|[a-z][a-z0-9+.-]*:\/\/\S*|\\[\s\S]?/giu;
 
-function taskDescription(text: string, tags: string[]) {
-  // A range written with spaces around its dash is ordinary prose.
-  const prose = /^\d{1,2}:\d{2}\s+-\s+\d{1,2}:\d{2}(?:\s|$)/u.test(text)
-    ? text : text.replace(/^\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?\s+/u, "");
-  const normalize = (part: string) => part.replace(tagToken, (_, tag: string) => {
+function stripTimePrefix(text: string): string {
+  if (/^\d{1,2}:\d{2}\s+-\s+\d{1,2}:\d{2}(?:\s|$)/u.test(text)) return text;
+  return text.replace(/^\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?\s+/u, "");
+}
+
+function readInlineParts(text: string) {
+  const prose = stripTimePrefix(text);
+  const fields: [string, string][] = [];
+  const parts: string[] = [];
+  // A field may contain a wiki link with braces or an escaped closing brace.
+  const container = /\{\{((?:\\[\s\S]|\[\[(?:\\[\s\S]|[^\]\\]|\](?!\]))*\]\]|[^}\\[\]]|\}(?!\})|\[(?!\[)|\](?!\]))*)\}\}/gu;
+  let offset = 0;
+  for (const match of prose.matchAll(container)) {
+    parts.push(prose.slice(offset, match.index));
+    offset = match.index + match[0].length;
+    const separator = match[1].indexOf("::");
+    if (separator < 0) continue;
+    const key = match[1].slice(0, separator).trim();
+    if (key) fields.push([key, match[1].slice(separator + 2).replace(/^ /u, "")]);
+  }
+  parts.push(prose.slice(offset));
+  return { fields, parts };
+}
+
+function transformProse(text: string, transform: (part: string) => string) {
+  let output = "";
+  let offset = 0;
+  for (const token of text.matchAll(protectedMarkdown)) {
+    output += transform(text.slice(offset, token.index)) + token[0];
+    offset = token.index + token[0].length;
+  }
+  return output + transform(text.slice(offset));
+}
+
+function taskDescription(parts: string[], tags: string[]) {
+  // Extract tags from the original spans. After fields and tags are removed,
+  // code spans or links may become contiguous again and retain their whitespace.
+  const prose = parts.map(part => transformProse(part, text => text.replace(tagToken, (_, tag: string) => {
     tags.push(tag);
     return "";
-  }).replace(/\s+/gu, " ");
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const token of prose.matchAll(protectedMarkdown)) {
-    parts.push(normalize(prose.slice(cursor, token.index)), token[0]);
-    cursor = token.index + token[0].length;
-  }
-  parts.push(normalize(prose.slice(cursor)));
-  return parts.join("").trim();
+  }))).join("");
+  return transformProse(prose, text => text.replace(/\s+/gu, " ")).trim();
 }
 
 const fileCheckbox = (flags?: { isFinished: boolean; isCancelled: boolean }): OperonTask["checkbox"] =>
-  flags?.isCancelled ? "cancelled" : flags?.isFinished ? "done" : "open";
+  flags?.isFinished ? "done" : flags?.isCancelled ? "cancelled" : "open";
 
 /** Pure source decoder. It retains exact vault paths and one-based source locations. */
 export function parseOperonMarkdown(content: string, path: string, configuration: FilesystemConfiguration) {
-  const lines = content.replace(/^\uFEFF/u, "").split(/\r\n|\n|\r/u);
+  const lines = content.split("\n");
   const tasks: StoredTask[] = [];
-  let bodyStart = 0;
   let invalidFrontmatter = false;
   let unsupportedTaskSyntax = false;
-  if (lines[0] === "---") {
-    const end = lines.findIndex((line, i) => i > 0 && /^(?:---|\.\.\.)[ \t]*$/u.test(line));
-    if (end > 0) {
-      bodyStart = end + 1;
-      try {
-        const raw = object(parse(lines.slice(1, end).join("\n"), { maxAliasCount: 0 }));
-        const { fields, unsupportedScheduleFields } = readFields(Object.entries(raw), configuration);
-        const yamlId = raw.operonId;
-        const id = typeof yamlId === "string" ||
-          (typeof yamlId === "number" && Number.isSafeInteger(yamlId) && yamlId >= 0)
-          ? String(yamlId) : fields.operonId;
-        if (typeof id === "string" && validId.test(id)) {
-          const known = new Set([...managed, "tags", "cssclasses", "position",
-            ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
-          const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
-          tasks.push({
-            id, line: null, fields, unsupportedScheduleFields,
-            tags: typeof raw.tags === "string" ? raw.tags.split(/[;,]/u).map(tag => tag.trim()).filter(Boolean) : splitOperonList(raw.tags),
-            description: posix.basename(path).replace(/\.md$/iu, ""),
-            properties: Object.keys(properties).length ? properties : undefined,
-          });
-        }
-      } catch {
-        invalidFrontmatter = true;
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
+  if (frontmatter) {
+    try {
+      const raw = object(parse(frontmatter[1], { maxAliasCount: 0 }));
+      const { fields, unsupportedScheduleFields } = readFields(Object.entries(raw), configuration);
+      const yamlId = raw.operonId;
+      const id = typeof yamlId === "string" ||
+        (typeof yamlId === "number" && Number.isSafeInteger(yamlId) && yamlId >= 0)
+        ? String(yamlId) : fields.operonId;
+      if (typeof id === "string" && validId.test(id)) {
+        const known = new Set([...managed, "tags", "cssclasses", "position",
+          ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
+        const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
+        tasks.push({
+          id, line: null, fields, unsupportedScheduleFields,
+          tags: typeof raw.tags === "string" ? raw.tags.split(/[;,]/u).map(tag => tag.trim()).filter(Boolean) : Array.isArray(raw.tags) ? raw.tags.map(tag => String(tag).trim()).filter(Boolean) : [],
+          description: posix.basename(path).replace(/\.md$/iu, ""),
+          properties: Object.keys(properties).length ? properties : undefined,
+        });
       }
-    } else {
+    } catch {
       invalidFrontmatter = true;
     }
   }
 
   let insideFence = false;
-  for (let i = bodyStart; i < lines.length; i++) {
+  for (const [i, line] of lines.entries()) {
     // Operon 4.6 indexes physical lines. Either fence marker toggles its
     // legacy scanner, and comments and indentation do not mask checkboxes.
-    const line = lines[i];
     if (/^\s*(?:\x60{3}|~{3})/u.test(line)) {
       insideFence = !insideFence;
       continue;
     }
     if (insideFence) continue;
-    const match = /^\s*- \[([ xX-])\]\s*(.*)$/u.exec(line);
-    if (!match) {
-      continue;
-    }
+    const match = /^[ \t]*- \[([ xX-])\]\s*/u.exec(line);
+    if (!match) continue;
     const checkbox = match[1] === " " ? "open" : match[1] === "-" ? "cancelled" : "done";
-    const markdown = [...match[2].matchAll(protectedMarkdown)];
-    const tokens = [...match[2].matchAll(fieldToken)].filter(token => !markdown.some(mark =>
-      token.index >= mark.index && token.index < mark.index + mark[0].length));
-    const { fields, unsupportedScheduleFields } = readFields(tokens.map(m => [m[1].trim(), m[2].trim()]), configuration, true);
-    const id = scalar(fields.operonId);
-    if (!id) continue;
-    // The local Markdown projection covers single-line code, links and tags.
-    // Refuse ambiguous link or code syntax when it could change field/tag parsing.
-    const unprotected = match[2].replace(protectedMarkdown, "");
-    if (/[\x60]|\]\(|\[\[/u.test(unprotected) && /#|\{\{/u.test(unprotected)) {
+    const { fields: entries, parts } = readInlineParts(line.slice(match[0].length));
+    if (parts.some(part => part.includes("{{"))) {
+      // Unclosed or nested syntax beyond the decoder can hide an identifier.
       unsupportedTaskSyntax = true;
       continue;
     }
-    const tags = tokens.filter(token => token[1].trim() === "tags").flatMap(token => splitInlineList(token[2]));
-    let body = "";
-    let offset = 0;
-    for (const token of tokens) {
-      body += match[2].slice(offset, token.index);
-      offset = token.index + token[0].length;
+    const { fields, unsupportedScheduleFields } = readFields(entries, configuration, true);
+    const id = fields.operonId;
+    if (typeof id !== "string" || !id) continue;
+    const tags: string[] = [];
+    const description = taskDescription(parts, tags);
+    for (const [key, value] of entries) {
+      if (key === "tags") tags.push(...decodeInlineValue(value, false).split(/[;,]/u).map(tag => tag.trim().replace(/^#/u, "")).filter(Boolean));
     }
-    const description = taskDescription(body + match[2].slice(offset), tags);
     tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
   }
   return { tasks, invalidFrontmatter, unsupportedTaskSyntax };
@@ -337,10 +348,10 @@ export function projectFilesystemTask(
   const source = stored.line === null ? "file" : "inline";
   delete fields.operonId;
   if (stored.description) fields.description = stored.description;
-  const rawTags = [...new Set(stored.tags.map(tag => tag.replace(/^#/u, "")).filter(Boolean))];
+  const rawTags = [...new Set(stored.tags)];
   if (rawTags.length) fields.tags = rawTags;
   const storedPriority = scalar(fields.priority);
-  if (storedPriority) storedPriorities.set(fields, storedPriority);
+  if (typeof fields.priority === "string") storedPriorities.set(fields, fields.priority);
   const priority = resolveOperonPriorityStableId(fields.priority, configuration.priorities.items) ?? storedPriority;
   if (priority) fields.priority = priority;
   if (source === "file") {
@@ -358,10 +369,10 @@ export function projectFilesystemTask(
       }
     }
   }
-  const field = (name: string) => scalar(fields[name]);
+  const field = (name: string) => storedScalar(fields[name]);
   const status = field("status");
   const matches = configuration.workflow.pipelines.flatMap(pipeline =>
-    pipeline.statuses.filter(definition => definition.value === status).map(definition => ({ pipeline, definition })));
+    pipeline.statuses.filter(definition => definition.value === status?.trim()).map(definition => ({ pipeline, definition })));
   const { pipeline, definition } = matches.length === 1 ? matches[0] : {};
   const checkbox = definition ? fileCheckbox(definition) :
     field("dateCancelled") ? "cancelled" : field("dateCompleted") ? "done" : stored.checkbox ?? "open";
