@@ -115,6 +115,18 @@ function sealed(planned) {
   return rows[0];
 }
 
+/** The stage name recorded with a publication's recovery image. */
+function stageNameOf(relative) {
+  authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+  const database = path.join(authorityDirectory, "recovery", authority.binding, "images.sqlite");
+  const db = new DatabaseSync(database, { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  try {
+    const row = db.prepare("SELECT stageName FROM before_write WHERE relativePath = ?").get(relative);
+    return row ? path.posix.join(path.posix.dirname(relative), row.stageName) : undefined;
+  } finally { db.close(); }
+}
+
 let authority;
 function intents(relative) {
   authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
@@ -360,6 +372,34 @@ try {
       assert.deepEqual(await stages(), []);
       const ranks = intents().map(row => row.rank);
       assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), "intents are ranked");
+      // The stage is synced to disk before the exchange or link.
+      {
+        const file = path.join(scratch, `trace-${++sequence}.log`);
+        const traced = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE: file });
+        try {
+          const relative = `Allowed/Traced-${++sequence}.md`;
+          const idempotencyKey = key("traced");
+          const planned = await plan(traced, "create", relative, idempotencyKey);
+          const result = await apply(traced, "create", planned.body, idempotencyKey);
+          assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
+          assert.deepEqual((await readFile(file, "utf8")).trim().split("\n"), ["stage_fsync", "effect"], "stage fsync before the effect");
+        } finally { await traced.close(); }
+      }
+      if (process.platform !== "win32") {
+        // Without a birth time the stage identity is not unique: publication refuses.
+        const blind = await server({ OPTIMIKE_TEST_HEADLESS_NO_BIRTHTIME: "1" });
+        try {
+          const relative = `Allowed/NoBirth-${++sequence}.md`;
+          const idempotencyKey = key("no-birth");
+          const planned = await plan(blind, "create", relative, idempotencyKey);
+          const result = await apply(blind, "create", planned.body, idempotencyKey);
+          assert.equal(result.body.refusal?.reasonCode, "headless_stage_identity_unavailable", JSON.stringify(result.body));
+          assert.equal(result.body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await bytes(relative), undefined);
+          assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
+          assert.deepEqual(await stages(), []);
+        } finally { await blind.close(); }
+      }
       record("functional", true, replaceable ? "create, replace, text and frontmatter published exactly" : "create published exactly");
     }
 
@@ -397,7 +437,37 @@ try {
       await refuse("sync-stale", createKind, () => freshReceipt({ heartbeatAt: new Date(Date.now() - 700_000).toISOString(),
         lastSuccessfulPull: { startedAt: new Date(Date.now() - 703_000).toISOString(), completedAt: new Date(Date.now() - 702_000).toISOString() } }),
       sealReceipt);
-      await refuse("sync-running", createKind, () => freshReceipt({ state: "running" }), sealReceipt);
+      // Sync running at apply time is not final: the plan stays applicable and the same apply succeeds later.
+      for (const where of ["before the lock", "under the lock"]) {
+        await freshReceipt();
+        const relative = `Allowed/Busy-${++sequence}.md`;
+        const idempotencyKey = key("busy");
+        const holder = where === "under the lock" ? await pausing("before_admission") : undefined;
+        try {
+          const instance = holder ?? live;
+          const planned = await plan(instance, "create", relative, idempotencyKey);
+          const before = await inventory();
+          const first = holder
+            ? await paused(holder, "create", planned.body, idempotencyKey, "before_admission", () => freshReceipt({ state: "running" }))
+            : (await freshReceipt({ state: "running" }), await apply(instance, "create", planned.body, idempotencyKey));
+          assert.ok(!first.error, JSON.stringify(first.body));
+          assert.equal(first.body.refusal?.reasonCode, "headless_markdown_sync_running_retry", where + " " + JSON.stringify(first.body));
+          assert.equal(first.body.refusal.retryable, true);
+          assert.equal(first.body.refusal.mutationMayHaveApplied, false);
+          assert.equal(first.body.applyAllowed, true, "the plan stays applicable");
+          assert.deepEqual(await inventory(), before, where + " changed the vault");
+          assert.deepEqual(intents(relative), []);
+          await delay(5);
+          await freshReceipt();
+          if (holder) await rm(holder.marker, { force: true });
+          const second = holder
+            ? await paused(holder, "create", planned.body, idempotencyKey, "before_admission", async () => {})
+            : await apply(instance, "create", planned.body, idempotencyKey);
+          assert.equal(second.body.outcome, "committed", where + " " + JSON.stringify(second.body));
+          assert.equal(await digestOf(relative), sealed(planned.body).afterSha256);
+          record("refusal sync running " + where, true, "retryable, then committed by the same apply");
+        } finally { await holder?.close(); }
+      }
       await refuse("pull-too-old", createKind, () => freshReceipt({
         lastSuccessfulPull: { startedAt: new Date(Date.now() - 400_000).toISOString(), completedAt: new Date(Date.now() - 399_000).toISOString() } }),
       sealReceipt);
@@ -416,7 +486,7 @@ try {
         const started = Date.parse(current.lastSuccessfulPull.startedAt);
         await freshReceipt({ lastSuccessfulPull: { startedAt: iso(started - 1_000), completedAt: iso(started - 500) } });
       };
-      for (const [name, change] of [["running", () => freshReceipt({ state: "running" })], ["other-client", () => freshReceipt({ clientBinding: "b".repeat(64) })],
+      for (const [name, change] of [["other-client", () => freshReceipt({ clientBinding: "b".repeat(64) })],
         ["older-pull", olderPull], ["error", () => freshReceipt({ state: "error" })], ["absent", () => rm(receipt)],
         ["pull-too-old", () => freshReceipt({ lastSuccessfulPull: { startedAt: iso(Date.now() - 400_000), completedAt: iso(Date.now() - 399_000) } })]]) {
         const relative = `Allowed/Locked-${name}-${++sequence}.md`;
@@ -472,7 +542,9 @@ try {
         const existed = await lstat(database).then(() => true, () => false);
         await refuse("intent-unavailable", createKind, async () => {
           if (existed) await rename(database, database + ".aside");
-          await mkdir(database, { recursive: true });
+          // The private recovery directory must stay owner-only when this section runs first.
+          await mkdir(path.dirname(database), { recursive: true, mode: 0o700 });
+          await mkdir(database, { mode: 0o700 });
         }, "headless_publication_intent_unavailable", { restore: async () => {
           await rm(database, { recursive: true });
           if (existed) await rename(database + ".aside", database);
@@ -634,6 +706,14 @@ try {
           assert.equal(await digestOf(relative), kind === "create" ? null : sha(original));
           assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
         });
+        await run("sync-renewed-at-exchange-" + kind, kind, "before_exchange", async () => { await delay(5); await freshReceipt(); },
+          async (body, relative) => {
+            // The receipt recorded with the intent must be the last one read.
+            assert.equal(body.refusal?.reasonCode, "upstream_sync_write_blocked", JSON.stringify(body));
+            assert.equal(body.refusal.mutationMayHaveApplied, false);
+            assert.equal(await digestOf(relative), kind === "create" ? null : sha(original));
+            assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
+          });
         await run("readback-identity-" + kind, kind, "after_exchange",
           (relative, row) => replaceFile(relative, row.nextContent), async (body, relative, row) => {
             // Same bytes, another file: never attributed to this publication.
@@ -675,6 +755,11 @@ try {
         record("renewal " + name, true, "committed with the newer receipt");
       };
       await accept("newer-pull", "create", async () => { await delay(5); await freshReceipt(); });
+      await accept("same-pull-newer-heartbeat", "create", async () => {
+        const current = JSON.parse(await readFile(receipt, "utf8"));
+        await delay(5);
+        await freshReceipt({ lastSuccessfulPull: current.lastSuccessfulPull });
+      });
       // A human validation between plan and apply spans a whole Sync cycle.
       await accept("after-cycle", "create", async () => { await delay(1_000); await syncCycle(); });
       if (replaceable) await accept("replace-after-cycle", "replace", async () => { await delay(200); await syncCycle(); });
@@ -800,12 +885,13 @@ try {
 
   if (section("crashes")) {
     // A real process stop at each point: the MCP server and its lock worker are killed.
-    const points = ["before_intent", "after_intent", "stage_opened", "stage_created", "after_stage", "after_exchange", "after_check", "after_receipt"];
+    const points = ["before_intent", "after_intent", "stage_opened", "stage_created", "stage_written", "after_stage", "after_exchange", "after_check", "after_receipt"];
     const expectations = {
       before_intent: { outcome: "rejected", published: false, intent: undefined },
       after_intent: { outcome: "failed", published: false, intent: "unconfirmed" },
       stage_opened: { outcome: "failed", published: false, intent: "unconfirmed" },
       stage_created: { outcome: "failed", published: false, intent: "unconfirmed" },
+      stage_written: { outcome: "failed", published: false, intent: "unconfirmed" },
       after_stage: { outcome: "failed", published: false, intent: "unconfirmed" },
       after_exchange: { outcome: "committed", published: true, intent: "published" },
       after_check: { outcome: "committed", published: true, intent: "published" },
@@ -829,8 +915,8 @@ try {
           kill(worker);
           await Promise.all([gone(holder.pid), gone(worker), pending]);
           started.delete(holder.pid);
-          if (point.startsWith("stage_")) {
-            // The stage was cut short: leave half of the sealed bytes in it.
+          if (point === "stage_created") {
+            // The identity is recorded and the write was cut short: leave half of the sealed bytes.
             const [stageName] = (await stages()).filter(name => name.startsWith(path.posix.dirname(relative) + "/.optimike-"));
             assert.ok(stageName, `${kind} ${point}: stage expected`);
             const content = Buffer.from(sealed(planned.body).nextContent);
@@ -883,7 +969,39 @@ try {
   };
 
   if (section("attribution")) {
+    /** A foreign file is placed under the stage name (new inode) during the stop. */
+    const foreignStage = async (kind, point, label, content, removed) => {
+      let stageName, placed;
+      const { relative, body } = await stopAndResume(kind, point, label, async (relative, row) => {
+        stageName = stageNameOf(relative);
+        assert.ok(stageName, label + ": stage name recorded");
+        placed = Buffer.from(typeof content === "function" ? content(row) : content);
+        const target = path.join(vault, stageName);
+        const aside = target + ".foreign";
+        await writeFile(aside, placed);
+        await rename(aside, target);
+      });
+      assert.equal(body.outcome, "failed", label + " " + JSON.stringify(body));
+      assert.equal(await digestOf(relative), kind === "create" ? null : sha(original), label + ": note intact");
+      if (removed) {
+        assert.equal(body.refusal?.reasonCode, "publication_unconfirmed", label + " " + JSON.stringify(body));
+        assert.equal(await bytes(stageName), undefined, label + ": empty unrecorded stage removed");
+      } else {
+        assert.equal(body.refusal?.reasonCode, "displaced_external_change", label + " " + JSON.stringify(body));
+        const kept = await bytes(stageName);
+        assert.ok(kept && placed.equals(kept), label + ": foreign file kept byte for byte");
+        await rm(path.join(vault, stageName));
+      }
+      record("attribution " + label + " " + kind, true, removed ? "removed (empty, no identity)" : "kept");
+    };
     for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      const head = count => row => Buffer.from(row.nextContent).subarray(0, count);
+      await foreignStage(kind, "stage_opened", "C1 one-byte prefix", head(1), false);
+      await foreignStage(kind, "stage_opened", "C2 empty", "", true);
+      await foreignStage(kind, "stage_opened", "C2b ten-byte prefix", head(10), false);
+      await foreignStage(kind, "after_intent", "C3 prefix before any stage", head(3), false);
+      await foreignStage(kind, "stage_created", "empty with recorded identity", "", false);
+      if (kind === "replace") await foreignStage(kind, "after_stage", "C6 base copy", original, false);
       // Another writer, such as Sync, brings the sealed bytes: never attributed to the MCP.
       {
         const { relative, row, body } = await stopAndResume(kind, "after_intent", "Independent", (relative, row) => replaceFile(relative, row.nextContent));

@@ -17,7 +17,7 @@ import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathI
 import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { publicationPlanDigest } from "./headlessMarkdownPublication.js";
+import { publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
@@ -32,11 +32,14 @@ const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, f
 
 /** Why a sealed plan no longer verifies. Returned to callers as a reason code. */
 export type HeadlessSealRefusal = "seal" | "binding" | "vault_root" | "permission" | "policy" | "sync_receipt" | "basis"
-  | "target_missing" | "protected_field" | "publication_disabled";
+  | "target_missing" | "protected_field" | "publication_disabled"
+  /** Sync is running right now: the plan stays applicable, retry the same apply. */
+  | "sync_running";
 export type HeadlessPublicationOutcome =
   | { status: "committed"; proof?: OperationProof }
   | { status: "pending" }
   | { status: "outcome_unknown"; reason: string }
+  | { status: "retry"; reason: string }
   | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean };
 
 type PlanBasis = { path: string; identity: string; sha256: string | null };
@@ -287,7 +290,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
     if (sameReceipt) {
       try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
-      catch { return { refusal: "sync_receipt" }; }
+      catch (error) {
+        return { refusal: error instanceof McpError && error.details?.syncWriteRefusal === "running" ? "sync_running" : "sync_receipt" };
+      }
     }
     try {
       if (!isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis))) return { refusal: "basis" };
@@ -361,6 +366,15 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
   }
 
   private afterFailure(id: string, error: unknown): HeadlessPublicationOutcome {
+    // The worker answered that Sync was running before any intent and left
+    // its row planned: nothing ran, and the same apply may be sent again.
+    if (error instanceof McpError && error.details?.reasonCode === SYNC_RUNNING_RETRY) {
+      try {
+        if (new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id))?.phase === "planned") {
+          return { status: "retry", reason: SYNC_RUNNING_RETRY };
+        }
+      } catch { return { status: "outcome_unknown", reason: "publication_unverified" }; }
+    }
     let row;
     try {
       row = new HeadlessOperationJournal(this.authority).transaction(tx => {

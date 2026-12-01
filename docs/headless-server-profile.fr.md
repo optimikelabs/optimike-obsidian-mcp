@@ -298,7 +298,13 @@ tout ceci tient au moment de l’application : même coffre et même client Sync
 de `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` et commencé au plus tôt avec celui du
 sceau, et une note de base, une politique, des permissions et une racine du
 coffre inchangées. Tout autre reçu refuse le plan avec
-`headless_markdown_seal_sync_receipt`.
+`headless_markdown_seal_sync_receipt`. Un reçu qui montre Sync `running` au
+moment de l'application n'est pas définitif : la note reste intacte, le plan
+reste `planned`, et le reçu renvoie `headless_markdown_sync_running_retry` avec
+`retryable: true`. Renvoyez le même apply plus tard, sans nouveau plan ni
+nouvelle validation. Cela vaut tant que le processus n'a pas inscrit son
+intention de publication ; un Sync vu seulement juste avant l'échange ou le
+lien termine la tentative en `not_published`.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
 
@@ -333,10 +339,19 @@ vérifiée, et un lien ne remplace jamais une note existante.
 
 Le statut règle une publication interrompue à partir du journal et des
 fichiers, sans réécrire. Il ne confirme une publication que si la note est le
-fichier même que le processus a préparé. Les octets scellés écrits par un autre
-processus, Sync par exemple, se terminent en `failed` avec le motif
-`matching_bytes_unattributed`. Le statut retire le fichier temporaire du
-processus, même partiel, et garde tout autre fichier trouvé sous ce nom. Une
+fichier même que le processus a préparé. Une note qui porte les octets scellés
+dans un autre fichier se termine en `failed` avec le motif
+`matching_bytes_unattributed` : un autre processus, Sync par exemple, les a
+apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
+octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
+temporaire du processus, même partiel, reconnu à son identité inscrite. Le
+processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
+statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
+note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
+base. Il garde tout autre fichier trouvé sous ce nom et le signale par
+`displaced_external_change`. Sous Linux et macOS, l'identité inclut la date de
+création du fichier ; un système de fichiers qui n'en fournit pas refuse la
+publication avec `headless_stage_identity_unavailable`. Une
 publication impossible à confirmer se termine en `failed` avec
 `mutationMayHaveApplied: true`. Les intentions restent lisibles dans l'ordre
 pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le

@@ -274,7 +274,13 @@ same vault and same Sync client, state `ok` (never `running` or `error`), a last
 successful pull within `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` that started no
 earlier than the sealed one, and an unchanged base note, policy, permissions
 and vault root. Any other receipt refuses the plan with
-`headless_markdown_seal_sync_receipt`.
+`headless_markdown_seal_sync_receipt`. A receipt that shows Sync `running` at
+apply time is not final: the note is not changed, the plan stays `planned`, and
+the receipt returns `headless_markdown_sync_running_retry` with
+`retryable: true`. Send the same apply again later, without a new plan or
+validation. This holds until the worker records its publication intent; a Sync
+run first seen right before the exchange or link ends the attempt as
+`not_published`.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
 
@@ -306,10 +312,17 @@ base, and a link never replaces an existing note.
 
 Status settles an interrupted publication from the journal and the files,
 without writing again. It confirms a publication only when the note is the very
-file the worker staged. The sealed bytes written by another writer, such as
-Sync, end as `failed` with reason `matching_bytes_unattributed`. Status removes
-the worker's own stage file, even partial, and keeps any other file found
-under the stage name. A publication that cannot be confirmed ends as `failed`
+file the worker staged. A note that holds the sealed bytes in another file ends
+as `failed` with reason `matching_bytes_unattributed`: another writer such as
+Sync brought them, or the MCP published and another writer then rewrote the
+same bytes. Treat it as possibly published. Status removes the worker's own
+stage file, even partial, recognized by its recorded identity. The worker
+writes no byte before recording that identity, so without it status removes
+only an empty file. For a replacement it also removes the displaced original,
+recognized by the base note identity and SHA-256. It keeps any other file found
+under the stage name and reports it as `displaced_external_change`. On Linux and
+macOS the identity includes the file birth time; a filesystem that reports none
+refuses publication with `headless_stage_identity_unavailable`. A publication that cannot be confirmed ends as `failed`
 with `mutationMayHaveApplied: true`. The intents stay readable in rank order for
 a later Sync reconciler, with the stage identity, the admitted receipt and the
 settlement reason. `not_published` is recorded only when the worker stopped

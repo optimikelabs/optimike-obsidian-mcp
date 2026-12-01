@@ -28,11 +28,15 @@ export type HeadlessPublicationIntent = {
   syncReceiptFingerprint: string | null;
   /** True when that receipt is newer than the one the seal recorded. */
   syncReceiptRenewed: boolean;
+  /** Identity of the note a replacement displaces (null for a creation). */
+  baseIdentity: string | null;
   /** Why the intent settled as it did. `matching_bytes_unattributed`: the note
-   * holds the sealed bytes, but not as the file this worker published. */
+   * holds the sealed bytes but is not the file this worker staged; the MCP may
+   * have published before another writer rewrote the same bytes. Treat it as
+   * possibly published. */
   reason: string | null;
 };
-export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256">;
+export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256" | "baseIdentity">;
 
 function journalFull(cause?: unknown) {
   const message = cause
@@ -285,7 +289,8 @@ export class HeadlessOperationJournal {
           stage_identity TEXT,
           sync_receipt_fingerprint TEXT,
           sync_receipt_renewed INTEGER NOT NULL DEFAULT 0,
-          reason TEXT
+          reason TEXT,
+          base_identity TEXT
         );
         ${headlessWriteHistorySchema}
         ${headlessRelocationHistoryTriggers}
@@ -295,7 +300,7 @@ export class HeadlessOperationJournal {
         const columns = new Set((db.prepare("PRAGMA table_info(headless_markdown_publications)").all() as { name: string }[])
           .map(column => column.name));
         for (const [name, definition] of [["stage_identity", "TEXT"], ["sync_receipt_fingerprint", "TEXT"],
-          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"]] as const) {
+          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"]] as const) {
           if (!columns.has(name)) db.exec(`ALTER TABLE headless_markdown_publications ADD COLUMN ${name} ${definition}`);
         }
         if (withRecovery) db.exec(`
@@ -405,15 +410,17 @@ class HeadlessJournalTransaction {
   }
 
   private recordPublicationIntent(id: string, publication: NewHeadlessPublication): void {
-    const { path: relative, kind, beforeSha256, afterSha256 } = publication;
+    const { path: relative, kind, beforeSha256, afterSha256, baseIdentity } = publication;
     if (!DIGEST.test(afterSha256) || (beforeSha256 !== null && !DIGEST.test(beforeSha256))
-      || (kind === "create") !== (beforeSha256 === null) || typeof relative !== "string" || !relative || relative.length > 1024) {
+      || (kind === "create") !== (beforeSha256 === null) || (kind === "create") !== (baseIdentity === null)
+      || typeof relative !== "string" || !relative || relative.length > 1024) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication intent.");
     }
     const now = new Date().toISOString();
     this.db.prepare(`INSERT INTO headless_markdown_publications
-      (operation_id, path, kind, before_sha256, after_sha256, state, recorded_at, updated_at) VALUES (?, ?, ?, ?, ?, 'intent', ?, ?)`)
-      .run(id, relative, kind, beforeSha256, afterSha256, now, now);
+      (operation_id, path, kind, before_sha256, after_sha256, state, recorded_at, updated_at, base_identity)
+      VALUES (?, ?, ?, ?, ?, 'intent', ?, ?, ?)`)
+      .run(id, relative, kind, beforeSha256, afterSha256, now, now, baseIdentity);
   }
 
   publication(id: string): HeadlessPublicationIntent | undefined {
@@ -512,6 +519,7 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
     stageIdentity: row.stage_identity == null ? null : String(row.stage_identity),
     syncReceiptFingerprint: row.sync_receipt_fingerprint == null ? null : String(row.sync_receipt_fingerprint),
     syncReceiptRenewed: Number(row.sync_receipt_renewed) === 1,
+    baseIdentity: row.base_identity == null ? null : String(row.base_identity),
     reason: row.reason == null ? null : String(row.reason),
   };
 }
@@ -523,7 +531,9 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
  * `unconfirmed` must be treated as possibly published. `published` means the
  * note was observed as the very file the worker staged (`stageIdentity`). An
  * `unconfirmed` intent with reason `matching_bytes_unattributed` holds the
- * sealed bytes from another writer, such as Sync, not from this MCP.
+ * sealed bytes in a file the worker did not stage: either another writer such
+ * as Sync brought them, or the MCP published and another writer then rewrote
+ * the same bytes. Treat it as possibly published.
  */
 export function readHeadlessPublicationIntents(
   authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, afterRank = 0, limit = 500,
