@@ -1470,6 +1470,7 @@ async function queryProviderHealth(
 }
 
 export async function collectCapabilityManifest(options: {
+  headlessMarkdownPlanFamilies?: readonly string[];
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1495,6 +1496,7 @@ export async function collectCapabilityManifest(options: {
     profile: options.profile,
     registrationMode: options.registrationMode,
     availableStaticRequirements: staticRequirements,
+    planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,
@@ -1627,7 +1629,9 @@ export async function collectCapabilityManifest(options: {
       : []),
   ]);
   const visibleToolNames = modeToolNames.filter(
-    (name) => !unavailableGovernedNames.has(name),
+    (name) => !unavailableGovernedNames.has(name) ||
+      (options.headlessMarkdownPlanFamilies?.some(family => family === getToolSurfaceEntry(name)?.family) &&
+        /_(?:plan|status)$/u.test(name)),
   );
   const admission = httpAdmissionController.getSnapshot();
   return projectCapabilityManifest({

@@ -79,6 +79,7 @@ export function registerNoteCreateTools(
     "obsidian_note_create_plan",
     {
       description:
+        runtime.planningOnly ? "Seal an absent-only Markdown creation at the exact path. Dates are prepared in the sealed bytes. The vault is unchanged." :
         `Seal one absent-only Markdown creation in the existing durable journal. Caller-supplied frontmatter must use Obsidian's canonical form; a refusal returns expectedFrontmatter for resubmission. Type issues are warnings. Does not create a note. Requires the separate Bridge creation grant and writable MCP policy; no automatic naming or parent-directory creation. ${NOTE_NAME_RULES_DESCRIPTION}`,
       inputSchema: mcpSchema(Plan.shape),
       annotations: GOVERNED_PLAN_TOOL_ANNOTATIONS,
@@ -86,23 +87,25 @@ export function registerNoteCreateTools(
     (params) =>
       run("obsidian_note_create_plan", () => runtime.plan(Plan.parse(params))),
   );
-  server.registerTool(
-    "obsidian_note_create_apply",
-    {
-      description:
-        "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified.",
-      inputSchema: mcpSchema(Apply.shape),
-      annotations: {
-        ...GOVERNED_MUTATION_TOOL_ANNOTATIONS,
-        destructiveHint: false,
+  if (!runtime.planningOnly) {
+    server.registerTool(
+      "obsidian_note_create_apply",
+      {
+        description:
+          "Attempt the exact sealed exclusive creation once. Reuse the same idempotencyKey supplied to obsidian_note_create_plan; never generate a new key for apply. Never overwrite or add suffixes. On conflict or lost response, call obsidian_note_create_status on the existing planRef before any further action; never blindly replay. Only terminal/committed with postflight verified certifies completion. Committed means intended state observed, not attribution to this attempt; Obsidian indexing is not certified.",
+        inputSchema: mcpSchema(Apply.shape),
+        annotations: {
+          ...GOVERNED_MUTATION_TOOL_ANNOTATIONS,
+          destructiveHint: false,
+        },
       },
-    },
-    (params) =>
-      run("obsidian_note_create_apply", () => {
-        const p = Apply.parse(params);
-        return runtime.apply(p.planRef, p.idempotencyKey);
-      }),
-  );
+      (params) =>
+        run("obsidian_note_create_apply", () => {
+          const p = Apply.parse(params);
+          return runtime.apply(p.planRef, p.idempotencyKey);
+        }),
+    );
+  }
   server.registerTool(
     "obsidian_note_create_status",
     {

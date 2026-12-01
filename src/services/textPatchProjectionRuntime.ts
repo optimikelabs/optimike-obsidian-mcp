@@ -32,6 +32,15 @@ const PUBLIC_PLAN_REF_PREFIX = "obsidian-text-patch:v1:";
 const CHILD_PLAN_REF_PREFIX = "obsidian-note-replace:v1:";
 const INTERNAL_KEY_DOMAIN = "obsidian.text.patch:v1\0";
 const SHA256 = /^[a-f0-9]{64}$/u;
+const PROPOSAL_KEY_PREFIX = "optimike:proposal:v1:";
+const PROPOSAL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+
+export const TextPatchProposalSchema = z.object({
+  version: z.literal(1),
+  bindingFingerprint: z.string().regex(SHA256),
+  baseSha256: z.string().regex(SHA256),
+}).strict();
+
 
 const TextPatchProofSchema = z.object({
   contractVersion: z.literal(1),
@@ -91,6 +100,7 @@ export type GovernedTextPatchPlanInput = {
   path: string;
   operations: TextPatchOperation[];
   frontmatterOperations?: FrontmatterPatchOperation[];
+  proposal?: unknown;
   idempotencyKey: string;
 };
 
@@ -243,12 +253,12 @@ function storedProjection(
   }
   const composed = parsed.data;
   if (composed.proof.beforeContentSha256 !== view.beforeSha256 ||
-      (!composed.frontmatterProof && !view.frontmatterFormat?.normalization.applied && composed.proof.nextContentSha256 !== view.afterSha256)) {
+      (!composed.frontmatterProof && !view.frontmatterFormat?.normalization.applied && composed.proof.nextContentSha256 !== (view.projectedSha256 ?? view.afterSha256))) {
     throw new McpError(BaseErrorCode.CONFLICT, "The text patch proof does not match the sealed child.", { reason: "text_patch_composition_invalid" });
   }
   const normalization = view.frontmatterFormat?.normalization;
   if (normalization?.applied && (normalization.sourceSha256 !== composed.proof.nextContentSha256 ||
-      (composed.frontmatterProof ? normalization.afterFrontmatterSha256 !== composed.frontmatterProof.beforeFrontmatterSha256 : normalization.normalizedSha256 !== view.afterSha256))) {
+      (composed.frontmatterProof ? normalization.afterFrontmatterSha256 !== composed.frontmatterProof.beforeFrontmatterSha256 : normalization.normalizedSha256 !== (view.projectedSha256 ?? view.afterSha256)))) {
     throw new McpError(BaseErrorCode.CONFLICT, "The normalized frontmatter proof does not match the sealed text patch.", { reason: "text_patch_normalization_proof_mismatch" });
   }
   if (
@@ -259,7 +269,7 @@ function storedProjection(
         composed.proof.afterBodySha256 ||
         composed.composition.intermediateContentSha256 !==
           composed.proof.nextContentSha256 ||
-        composed.composition.finalContentSha256 !== view.afterSha256 ||
+        composed.composition.finalContentSha256 !== (view.projectedSha256 ?? view.afterSha256) ||
         composed.proof.beforeContentSha256 !== view.beforeSha256))
   )
     throw new McpError(
@@ -404,14 +414,22 @@ export class GovernedTextPatchRuntime {
   async plan(
     input: GovernedTextPatchPlanInput,
   ): Promise<TextPatchProjectionReceipt> {
+    this.noteRuntime.authorizeHeadlessPlan?.("text-patch", input.path);
+    if (input.frontmatterOperations) this.noteRuntime.authorizeHeadlessPlan?.("frontmatter-patch", input.path);
     const path = markdownPath(input.path);
     const publicKey = normalizedPublicKey(input.idempotencyKey);
     const internalKey = internalIdempotencyKey(publicKey);
-    const requestedIntentDigest = canonicalIntent(
-      path,
-      input.operations,
-      input.frontmatterOperations,
-    );
+    const proposal = this.noteRuntime.planningOnly && input.proposal !== undefined
+      ? TextPatchProposalSchema.parse(input.proposal) : undefined;
+    if (this.noteRuntime.planningOnly &&
+        (proposal ? !publicKey.startsWith(PROPOSAL_KEY_PREFIX) ||
+          !PROPOSAL_ID.test(publicKey.slice(PROPOSAL_KEY_PREFIX.length)) || input.frontmatterOperations !== undefined
+          : publicKey.startsWith(PROPOSAL_KEY_PREFIX))) {
+      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid version 1 body-patch proposal.",
+        { reasonCode: "proposal_input_invalid" });
+    }
+    const bindProposal = (patch: string) => proposal ? operationDigest({ ...proposal, key: publicKey, patch }) : patch;
+    const requestedIntentDigest = bindProposal(canonicalIntent(path, input.operations, input.frontmatterOperations));
     const replay = await this.replayExisting(
       internalKey,
       publicKey,
@@ -420,6 +438,16 @@ export class GovernedTextPatchRuntime {
     if (replay) return replay;
 
     const source = await this.noteRuntime.readForProjection(path, true);
+    if (proposal) {
+      if (source.bindingFingerprint !== proposal.bindingFingerprint) {
+        throw new McpError(BaseErrorCode.CONFLICT, "The proposal belongs to a different vault authority.",
+          { reasonCode: "proposal_authority_mismatch" });
+      }
+      if (source.sha256 !== proposal.baseSha256) {
+        throw new McpError(BaseErrorCode.CONFLICT, "The current note differs from the proposal base.",
+          { reasonCode: "proposal_base_changed" });
+      }
+    }
     try {
     let compiled;
     let frontmatter;
@@ -451,11 +479,7 @@ export class GovernedTextPatchRuntime {
       if (concurrentWinner) return concurrentWinner;
       throw error;
     }
-    const intentDigest = canonicalIntent(
-      path,
-      compiled.operations,
-      frontmatter?.operations,
-    );
+    const intentDigest = bindProposal(canonicalIntent(path, compiled.operations, frontmatter?.operations));
     const nextContent = frontmatter?.nextContent ?? normalized.content;
     const finalFormat = await this.noteRuntime.inspectFrontmatter(nextContent, source.bindingFingerprint);
     if (finalFormat.normalized) throw new McpError(BaseErrorCode.CONFLICT, "The compiled patch is not in the native frontmatter format.", { reason: "frontmatter_native_render_invalid" });

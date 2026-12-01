@@ -181,8 +181,29 @@ one, stops the server from starting in that mode. In every other mode the
 variable is ignored, even when invalid. Admission also requires a version 3
 receipt with both bindings, stored as a regular file outside the vault. A
 symbolic link, a Windows junction, a link in a parent directory and a file with
-several hard links are refused. This check prepares later governed writes and
-changes no tool, route or permission.
+several hard links are refused. The Markdown planner uses this check before
+sealing each new plan.
+
+### Optional sealed Markdown plans
+
+In `headless-filesystem` with `MCP_WRITE_MODE=guarded`, set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` to a comma-separated selection of
+`note-replace`, `text-patch`, `frontmatter-patch`, and `note-create`. Set
+`OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS` to case-sensitive vault-relative
+files or directory prefixes, also comma-separated. A directory grant matches
+only its descendants. Combined text and frontmatter plans require both families.
+Using the exact on-disk spelling is required.
+
+The selected families expose plan and status. A plan writes its seal to a private
+journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+Frontmatter Date Manager settings and vault timezone are used to prepare dates
+in the sealed content. The planner leaves every vault file unchanged. A missing,
+expired or running Sync receipt refuses a new plan without a reference. A
+previous receipt can still be consulted by reference. Each new Sync receipt
+invalidates all pending plans, even when the pull leaves the vault unchanged.
+This is intentional. A seal is valid only for the Sync receipt it recorded.
+Offline body proposals can also bind the original vault fingerprint and base
+SHA-256 through the text plan tool's `proposal` argument.
 
 ## Opt-in note timestamp provenance
 
@@ -258,9 +279,9 @@ HEADLESS_SERVER_VAULT=/path/to/dedicated-or-copied-vault npm run snapshot:vault
 
 The snapshot is not a full backup strategy, but it gives a fast local rollback point for server tests.
 
-### Dormant filesystem authority
+### Filesystem authority
 
-The filesystem write authority is a library awaiting a governed consumer. For
+The Markdown planner uses the filesystem authority to sample Sync admission. For
 each physical vault, it uses one local directory for the lock and the journal,
 shared across profiles and outside the vault. The default root is
 `optimike-mcp/headless` under `LOCALAPPDATA`, `XDG_STATE_HOME`, or

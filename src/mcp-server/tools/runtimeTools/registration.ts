@@ -3,6 +3,7 @@ import { z } from "zod/v3";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
+import { configuredHeadlessMarkdownPlans } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -103,13 +104,14 @@ export async function registerRuntimeTools(
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
+        headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
         directVaultReadAvailable,
         probes: capabilityProbes,
         governedRuntimes: {
-          note: Boolean(governedNoteReplaceRuntime),
+          note: Boolean(governedNoteReplaceRuntime && !governedNoteReplaceRuntime.planningOnly),
           base: Boolean(governedBaseFormulaRuntime),
           canvas: Boolean(governedCanvasRuntime),
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
@@ -126,6 +128,9 @@ export async function registerRuntimeTools(
                     params.expectedDestructiveVaultAttestation,
                 }),
                 ...(headlessRead && { headlessRead }),
+                ...(governedNoteReplaceRuntime?.planningOnly && {
+                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(), publicationAvailable: false },
+                }),
                 capabilityManifest,
               },
               null,
@@ -164,7 +169,7 @@ export async function registerRuntimeTools(
   );
 
   const pendingOperationSources: PendingOperationSource[] = [];
-  if (governedNoteReplaceRuntime) {
+  if (governedNoteReplaceRuntime && !governedNoteReplaceRuntime.planningOnly) {
     pendingOperationSources.push(governedNoteReplaceRuntime);
   }
   if (governedBaseFormulaRuntime) {
@@ -174,9 +179,12 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources);
-  registerOperationCloseTool(server, governedNoteReplaceRuntime);
+  registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 
-  await registerGovernedNoteReplaceTools(server, governedNoteReplaceRuntime);
+  const headlessFamilies = configuredHeadlessMarkdownPlans();
+  const familyRuntime = (family: typeof headlessFamilies[number]) =>
+    governedNoteReplaceRuntime?.planningOnly && !headlessFamilies.includes(family) ? undefined : governedNoteReplaceRuntime;
+  await registerGovernedNoteReplaceTools(server, familyRuntime("note-replace"));
   registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);
@@ -190,8 +198,8 @@ export async function registerRuntimeTools(
         )
       : undefined,
   );
-  await registerGovernedTextPatchTools(server, governedNoteReplaceRuntime);
-  await registerGovernedFrontmatterTools(server, governedNoteReplaceRuntime);
+  await registerGovernedTextPatchTools(server, familyRuntime("text-patch"));
+  await registerGovernedFrontmatterTools(server, familyRuntime("frontmatter-patch"));
   await registerGovernedBaseFormulaTools(server, governedBaseFormulaRuntime);
   registerGovernedBaseConfigTools(server, governedBaseFormulaRuntime?.configPatch);
   await registerGovernedCanvasTools(server, governedCanvasRuntime);

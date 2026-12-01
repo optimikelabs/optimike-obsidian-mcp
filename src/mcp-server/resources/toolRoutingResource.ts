@@ -74,10 +74,18 @@ closed next action. It never applies or recovers an operation.
 There is intentionally no generic public \`operation_*\` surface.
 `;
 
-export function registerToolRoutingResource(server: McpServer): void {
+const HEADLESS_PLANNING_GUIDANCE = `
+## Headless Markdown plans
+
+The enabled headless Markdown families stop after step 2. Keep the reference
+and use the matching status tool to inspect it. A receipt with
+\`applyAllowed: false\` never authorizes a direct write.
+`;
+
+export function registerToolRoutingResource(server: McpServer, planningOnlyFamilies?: readonly string[]): void {
   // server.ts calls this bootstrap point before registering any MCP tools.
   // Install the selected profile first so hidden tools never reach tools/list.
-  installToolProfileRegistrationGate(server);
+  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies);
 
   server.registerResource(
     "optimike-tool-routing",
@@ -93,7 +101,7 @@ export function registerToolRoutingResource(server: McpServer): void {
         {
           uri: TOOL_ROUTING_RESOURCE_URI,
           mimeType: "text/markdown",
-          text: TOOL_ROUTING_RESOURCE_TEXT,
+          text: TOOL_ROUTING_RESOURCE_TEXT + (planningOnlyFamilies?.length ? HEADLESS_PLANNING_GUIDANCE : ""),
         },
       ],
     }),
