@@ -61,7 +61,7 @@ async function bench(t) {
   const vault = path.join(root, "vault");
   await mkdir(vault);
   await writeFile(path.join(vault, note), markdown);
-  await writeFile(path.join(vault, base), `filters: 'file.name == "${note.slice(0, -3)}"'\nviews:\n  - type: table\n    name: Select\n    order: [note.label]\n`);
+  await writeFile(path.join(vault, base), `filters: 'file.ext == "md"'\nproperties:\n  note.label: {}\nviews:\n  - type: table\n    name: Select\n    order: [note.label]\n`);
   const calls = [];
   let content = different;
   const rest = createServer((req, res) => {
@@ -96,6 +96,26 @@ async function bench(t) {
     if (url.endsWith("/tasks/query")) return send({ ok: true, source: "operon-live", contractVersion: "1",
       stale: false, generation: 1, settingsSignature: "fixture", limitations: [],
       cursor: "0", hasMore: false, tasks: [], count: 0, total: 0 });
+    if (url.endsWith("/validate")) return send({ ok: true, contractVersion: "1", source: "operon-runtime",
+      stale: false, generation: 1, settingsSignature: "fixture", limitations: [], taskCount: 0,
+      summary: { P0: 0, P1: 0, P2: 0 }, violations: [] });
+    if (url.endsWith("/configuration")) return send({ ok: true, contractVersion: "1", source: "operon-runtime",
+      stale: false, settingsSignature: "fixture", limitations: [], operonVersion: "4.6.0", bridgeVersion: "0.9.9",
+      configuration: {
+        language: "auto", workflow: { language: "auto", defaultPipelineName: "", pipelines: [] },
+        priorities: { defaultPriority: null, items: [] }, keys: [],
+        creation: { fileTasksFolder: "", inlineTaskSaveMode: "", inlineTaskUseDailyNote: false,
+          inlineTaskTargetFile: "", inlineTaskHeading: "", inlineTaskDailyNoteAddStartDate: false,
+          inlineTaskDailyNoteAddScheduledDate: false, taskCreatorDefaultToFileTask: false,
+          taskCreatorDefaultFileTemplateId: null, fileTaskTemplateFolder: "", fileTaskParentInlineTargetMode: "",
+          fileTaskParentFileTargetMode: "", availableFileTaskTemplates: [] },
+        automation: { autoCompleteParentWhenAllChildrenTerminal: false, cascadeCancelToDescendants: false,
+          fileTaskAutoArchiveEnabled: false, fileTaskArchiveFolder: "", fileTaskArchiveDelaySeconds: 0,
+          fileTaskArchiveOnlyFromFileTasksFolder: false, fileRepeatDestination: "", fileRepeatCustomFolder: "" },
+        indexing: { excludedFolders: [], fullReindexOnStartup: false, indexEventDebounceMs: 0 },
+        docs: { folder: "", autoUpdateEnabled: false }, views: { filters: [] },
+      },
+    });
     if (url.endsWith("/status")) return send({ ok: true, contractVersion: "1", source: "operon-runtime",
       stale: false, generation: 1, settingsSignature: "fixture", limitations: [],
       bridge: { id: "optimike-operon-bridge", version: "0.9.9", mode: "read-only" },
@@ -121,7 +141,7 @@ async function bench(t) {
       const state = path.join(root, "report-" + run);
       const observed = path.join(root, "trace-" + run++);
       return { state, observed, env: {
-        ...isolatedStateEnv(), SystemRoot: process.env.SystemRoot,
+        ...isolatedStateEnv(), SystemRoot: process.env.SystemRoot, APPDATA: root,
         NODE_OPTIONS: "--import=" + trace, SHADOW_TEST_TRACE: observed,
         OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_VAULT: vault,
         OBSIDIAN_API_KEY: "fixture-loopback", OBSIDIAN_BASE_URL: `http://127.0.0.1:${rest.address().port}`,
@@ -245,11 +265,16 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
 test("public parity covers properties, refreshes the link inventory and runs search and Bases", { skip: !native }, async t => {
   const rest = await bench(t);
   rest.setContent(markdown);
+  const settings = path.join(rest.vault, ".obsidian", "plugins", "operon");
+  await mkdir(settings, { recursive: true });
+  await writeFile(path.join(settings, "data.json"), JSON.stringify({
+    schemaVersion: 3, taxonomy: { pipelines: { pipelines: [] } },
+  }));
   const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem" });
   let id = 0;
   for (const params of [read, readKey, links, search, query, tasks, list]) {
     const { message } = await on.call(params, ++id);
-    assert.equal(message.result?.isError, false, JSON.stringify(message));
+    assert.equal(message.result?.isError, false, JSON.stringify({ message, requests: rest.calls }));
     const { records } = await journal(on.state, id);
     assert.equal(records.at(-1).tool, params.name);
     assert.ok(records.at(-1).shapes, JSON.stringify(records.at(-1)));
@@ -346,7 +371,10 @@ test("only complete public shapes are compared and the served order matters", ()
   assert.equal(responseShape(readKey.name, { success: true }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0 }), undefined);
   assert.equal(responseShape(search.name, { totalFilesFound: 0, totalMatchesFound: 0, results: [] }), "lexical-search");
-  assert.equal(responseShape("operon_list_tasks", { total: 0, tasks: [], ok: true, stale: true }), undefined);
+  const page = { total: 0, tasks: [], source: "operon-live", stale: false };
+  assert.equal(responseShape(tasks.name, page), "operon-page");
+  assert.equal(responseShape(tasks.name, { ...page, stale: true }), undefined);
+  assert.equal(responseShape(tasks.name, { ...page, source: "filesystem", capabilities: { configuration: false } }), undefined);
   const results = [{ path: "A.md" }, { path: "B.md" }];
   const a = { totalFilesFound: 2, totalMatchesFound: 2, results };
   const b = { ...a, results: [...results].reverse() };

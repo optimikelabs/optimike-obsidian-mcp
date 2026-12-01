@@ -37,7 +37,7 @@ for (const [description, file, from, to, target] of cases) {
     const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
       { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1" } });
     if (result.error) throw result.error;
-    if (result.status !== 1 || !result.stdout.includes("code: 'ERR_ASSERTION'")) {
+    if (result.status !== 1 || !result.stdout.includes("ERR_ASSERTION")) {
       process.stdout.write(result.stdout);
       process.stderr.write(result.stderr);
       throw new Error(`Mutation did not cause an assertion failure: ${description}`);

@@ -76,14 +76,19 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     return inconclusive("sync");
 
   try {
-    const usesCache = job.tool === "obsidian_note_links" || job.tool.startsWith("operon_");
-    if (usesCache) {
-      cache ??= new (await import("./cache.js")).ShadowVaultCache();
-      await cache.refreshCache(true);
-      if (!cache.getRefreshEvidence().ready) return inconclusive("incomplete");
+    const links = job.tool === "obsidian_note_links";
+    const operon = job.tool.startsWith("operon_");
+    const usesCache = links || operon;
+    if (usesCache) cache ??= new (await import("./cache.js")).ShadowVaultCache();
+    if (links) {
+      await cache!.refreshCache(true);
+      if (!cache!.getRefreshEvidence().ready) return inconclusive("incomplete");
     }
     const client = await getClient(job.tool);
-    const args = job.tool === "obsidian_global_search" ? { ...job.args, freshRead: true } : job.args;
+    const args = { ...job.args,
+      ...(job.tool === "obsidian_global_search" && { freshRead: true }),
+      ...(operon && { forceRefresh: true }),
+    };
     const disk = parseToolResult(await client.callTool({ name: job.tool, arguments: args }));
     const after = await captureConfiguredHeadlessSync();
     const sync = after?.();

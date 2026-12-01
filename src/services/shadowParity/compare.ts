@@ -240,6 +240,8 @@ export function responseShape(tool: string, data: Data): string | undefined {
       if (rows(data.rows, data.total)) return "base-rows";
       return;
     default:
-      if (data.ok === true && rows(data.tasks, data.total)) return "operon-page";
+      if (data.stale === false && (data.source === "operon-live" || data.source === "filesystem") &&
+          !(data.source === "filesystem" && object(data.capabilities).configuration === false) &&
+          rows(data.tasks, data.total)) return "operon-page";
   }
 }
