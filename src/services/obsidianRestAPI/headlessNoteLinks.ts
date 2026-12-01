@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import type { LinkIndexSetup, LinkIndexWorkResult } from "./headlessLinkIndexWorker.js";
+import type { CacheIdentity, LinkIndexProgress, LinkIndexSetup, LinkIndexWork, LinkIndexWorkResult } from "./headlessLinkIndexWorker.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import type { NoteLinkObservation } from "../obsidianRestAPI/types.js";
 
@@ -30,12 +30,17 @@ export type HeadlessNoteLinksResponse = {
   unresolved: { linkText: string; count: number }[];
   backlinks: { sourcePath: string; count: number }[];
   coverage: { outgoing: Coverage; unresolved: Coverage; backlinks: Coverage };
-  indexFreshness: { status: "current" | "lagging"; lagNotes: number; relativeTo: "filesystem_cache"; cacheRefreshState: string };
-  indexCoverage: { sourceComplete: boolean; backlinksComplete: boolean; incompleteSources: { path: string; reason: string }[] };
+  indexFreshness: { status: "current" | "lagging" | "degraded"; lagNotes: number; relativeTo: "filesystem_cache"; cacheRefreshState: string };
+  indexCoverage: {
+    sourceComplete: boolean;
+    backlinksComplete: boolean;
+    incompleteSources: { path: string; reason: string }[];
+    incompleteSourcesTotal: number;
+  };
 };
 
 export type LinkSnapshotQuery = LinkIndexSetup & { path: string; limit: number };
-export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "capacity" | "building" };
+export type LinkSnapshotResult = HeadlessNoteLinksResponse | { error: "missing" | "collision" | "unavailable" | "corrupt" | "capacity" | "building" };
 
 const pending = new Map<string, Promise<HeadlessNoteLinksResponse>>();
 let last = Promise.resolve();
@@ -61,33 +66,45 @@ export function readHeadlessNoteLinks(query: LinkSnapshotQuery): Promise<Headles
 /** A single request at a time per worker. Ref only while a caller awaits work. */
 class LinkWorker {
   private worker?: Worker;
-  constructor(private readonly url: URL, private readonly data: object) {}
+  private idle?: NodeJS.Timeout;
+  constructor(private readonly url: URL, private readonly data: object, private readonly idleMs: number) {}
 
-  async request<T>(message: object, timeoutMs?: number): Promise<T> {
+  async request<T>(message: object, timeoutMs?: number, onProgress?: (message: LinkIndexProgress) => void): Promise<T> {
+    clearTimeout(this.idle);
     const running = this.worker ??= this.start();
     running.ref();
     return new Promise<T>((resolve, reject) => {
+      let workerError: Error | undefined;
       const cleanup = () => {
         running.off("message", received);
         running.off("error", failed);
-        running.off("exit", failed);
+        running.off("exit", exited);
         clearTimeout(deadline);
         running.unref();
       };
-      const received = (result: T) => { cleanup(); resolve(result); };
-      const failed = () => {
+      const received = (result: (T & object) | LinkIndexProgress) => {
+        if ("parsing" in result) {
+          onProgress?.(result);
+          return;
+        }
         cleanup();
-        void this.close();
-        reject(unavailable());
+        this.idle = setTimeout(() => { void this.close(); }, this.idleMs).unref();
+        resolve(result);
+      };
+      const failed = (error: Error) => { workerError = error; };
+      const exited = () => {
+        // Node delivers posted messages before exit, including the last source being parsed.
+        cleanup();
+        reject(workerError ?? unavailable());
       };
       const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
         cleanup();
         void this.close();
         reject(unavailable("link_snapshot_timeout", false));
       }, timeoutMs);
-      running.once("message", received);
+      running.on("message", received);
       running.once("error", failed);
-      running.once("exit", failed);
+      running.once("exit", exited);
       running.postMessage(message);
     });
   }
@@ -95,7 +112,7 @@ class LinkWorker {
   private start() {
     const running = new Worker(this.url, {
       workerData: this.data,
-      resourceLimits: { maxOldGenerationSizeMb: 96 },
+      resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8 },
     });
     const forget = () => { if (this.worker === running) this.worker = undefined; };
     running.on("error", forget);
@@ -104,6 +121,7 @@ class LinkWorker {
   }
 
   async close() {
+    clearTimeout(this.idle);
     const running = this.worker;
     this.worker = undefined;
     await running?.terminate();
@@ -122,7 +140,7 @@ export class HeadlessLinkIndexer {
   get lastRefreshFailed(): boolean { return this.refreshFailed; }
 
   constructor(setup: LinkIndexSetup) {
-    this.worker = new LinkWorker(new URL("./headlessLinkIndexWorker.js", import.meta.url), { ...setup, role: "index" });
+    this.worker = new LinkWorker(new URL("./headlessLinkIndexWorker.js", import.meta.url), { ...setup, role: "index" }, 15_000);
   }
 
   refresh(scanFiles: boolean, changedPath?: string): Promise<LinkIndexWorkResult> {
@@ -145,8 +163,7 @@ export class HeadlessLinkIndexer {
         const scanFiles = this.scanFiles;
         this.scanFiles = false;
         const changedPaths = this.paths && [...this.paths];
-        const result = await this.worker.request<LinkIndexWorkResult | { failed: true }>({ scanFiles, changedPaths });
-        if ("failed" in result) throw unavailable("link_index_refresh_failed");
+        const result = await this.refreshWork({ scanFiles, changedPaths });
         total.indexedNotes += result.indexedNotes;
         total.elapsedMs += result.elapsedMs;
       }
@@ -156,6 +173,31 @@ export class HeadlessLinkIndexer {
       this.refreshFailed = true;
       throw error;
     } finally { this.running = undefined; }
+  }
+
+  private async refreshWork(work: LinkIndexWork): Promise<LinkIndexWorkResult> {
+    const began = performance.now();
+    const skipped = new Map<string, string>();
+    let indexedNotes = 0;
+    while (!this.closed) {
+      const progress: { source?: CacheIdentity; indexedNotes: number } = { indexedNotes: 0 };
+      try {
+        const result = await this.worker.request<LinkIndexWorkResult | { failed: true }>(work, undefined, message => {
+          progress.source = message.parsing ?? undefined;
+          if (message.parsing === null) progress.indexedNotes = message.indexedNotes;
+        });
+        if ("failed" in result) throw unavailable("link_index_refresh_failed");
+        return { indexedNotes: indexedNotes + result.indexedNotes, elapsedMs: performance.now() - began };
+      } catch (error) {
+        const source = progress.source;
+        if ((error as NodeJS.ErrnoException).code !== "ERR_WORKER_OUT_OF_MEMORY" ||
+          !source || skipped.get(source.path) === source.hash) throw error;
+        skipped.set(source.path, source.hash);
+        indexedNotes += progress.indexedNotes;
+        work = { ...work, failedSource: source };
+      }
+    }
+    throw unavailable("link_index_refresh_failed");
   }
 
   async close(): Promise<void> {
@@ -181,7 +223,7 @@ async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksR
     }
     queryWorker ??= {
       databasePath: query.databasePath,
-      worker: new LinkWorker(new URL("./headlessLinkSnapshotWorker.js", import.meta.url), { role: "query" }),
+      worker: new LinkWorker(new URL("./headlessLinkSnapshotWorker.js", import.meta.url), { role: "query" }, 30_000),
     };
     const result = await queryWorker.worker.request<LinkSnapshotResult>(query, 8_000);
     if (!("error" in result)) return result;
@@ -199,6 +241,7 @@ async function runSnapshot(query: LinkSnapshotQuery): Promise<HeadlessNoteLinksR
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "The filesystem link index inventory exceeds its limit of 50,000 notes or 8 MiB of paths.",
         { reasonCode: "link_snapshot_capacity", retryable: false });
     }
+    if (result.error === "corrupt") throw unavailable("link_snapshot_corrupt", false);
     throw unavailable();
   } catch (error) {
     if (error instanceof McpError) throw error;

@@ -5,6 +5,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { closeHeadlessLinkQueries, HeadlessLinkIndexer, readHeadlessNoteLinks } from "../dist/services/obsidianRestAPI/headlessNoteLinks.js";
 
 const scratch = await mkdtemp(path.join(os.tmpdir(), "headless-link-index-bench-"));
@@ -60,6 +62,12 @@ try {
   const baseRss = process.memoryUsage.rss();
   let peakRss = baseRss;
   let beats = 0;
+  const workers = new Set();
+  const postMessage = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function(...args) {
+    workers.add(this);
+    return postMessage.apply(this, args);
+  };
   const timer = setInterval(() => { beats++; peakRss = Math.max(peakRss, process.memoryUsage.rss()); }, 10);
   try {
     const buildBegin = performance.now();
@@ -77,7 +85,9 @@ try {
     console.log("first fan-out query in " + Math.round(coldFanoutMs) + " ms");
     assert.equal(all.coverage.backlinks.total, noteCount - 1, "every generated source backlink is retained");
     assert.equal(all.backlinks[0].count, 7);
-    assert.deepEqual(all.indexCoverage, { sourceComplete: true, backlinksComplete: true, incompleteSources: [] });
+    assert.deepEqual(all.indexCoverage, {
+      sourceComplete: true, backlinksComplete: true, incompleteSources: [], incompleteSourcesTotal: 0,
+    });
     assert.equal(all.indexFreshness.status, "current");
     const warmFanoutStart = performance.now();
     await query("Target");
@@ -105,12 +115,20 @@ try {
     update.sort((a, b) => a - b);
     const updateP50 = update[Math.floor(update.length / 2)];
     assert.equal((await query("Target")).coverage.backlinks.total, noteCount - 1);
-    const addedRssMiB = (peakRss - baseRss) / 1024 / 1024;
-    assert.ok(p95 < 100 && warmFanoutMs < 1000 && updateP50 < 200, "query or incremental update exceeded its regression guard");
-    assert.ok(addedRssMiB < 220, "index and query workers exceeded the measured RSS allowance");
+    peakRss = Math.max(peakRss, process.memoryUsage.rss());
+    await delay(60_000);
+    const addedRssMiB = (peakRss - baseRss) / 2 ** 20;
+    const idleRssMiB = (process.memoryUsage.rss() - baseRss) / 2 ** 20;
     console.log(JSON.stringify({ notes: noteCount, corpusMiB, refs, coveragePercent: 100, buildMs,
-      queryMedianMs: p50, queryP95Ms: p95, coldFanoutMs, warmFanoutMs, updateMedianMs: updateP50, addedRssMiB, beats }));
-  } finally { clearInterval(timer); }
+      queryMedianMs: p50, queryP95Ms: p95, coldFanoutMs, warmFanoutMs, updateMedianMs: updateP50, addedRssMiB, idleRssMiB, beats }));
+    assert.ok(p95 < 100 && warmFanoutMs < 1000 && updateP50 < 200, "query or incremental update exceeded its regression guard");
+    assert.ok(addedRssMiB <= 96, "index and query workers exceeded the 96 MiB peak RSS allowance");
+    assert.ok(idleRssMiB <= 32, "index and query workers exceeded the 32 MiB idle RSS allowance");
+    assert.ok([...workers].every(worker => worker.threadId === -1), "idle workers must exit before the 60-second RSS sample");
+  } finally {
+    clearInterval(timer);
+    Worker.prototype.postMessage = postMessage;
+  }
 } finally {
   await closeHeadlessLinkQueries(databasePath);
   await index.close();

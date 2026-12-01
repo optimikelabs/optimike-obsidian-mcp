@@ -16,12 +16,24 @@ it builds. Later refreshes parse only new or changed notes and remove deleted
 sources. Restarting with the same cache reuses the saved index. The setting is
 off by default and has no effect on the Desktop tool or write admission.
 
-The tool returns `link_index_building` while the first index is unavailable.
+The tool returns `link_index_building` while it builds the index for the
+current schema. If the build fails, `link_index_refresh_failed` asks the
+operator to refresh the filesystem cache. `link_snapshot_corrupt` calls for a
+fresh cache database.
 After that, `indexFreshness` reports `current` or `lagging` with `lagNotes`.
 Freshness is relative to the cache, whose own refresh state is reported
 separately. Disk freshness and anchor validation remain unknown.
-`incompleteSources` names paths and reasons for partial coverage. Treat
-sources marked incomplete as unsuitable for link repair.
+`incompleteSources` lists up to 100 paths and their reasons. The total is in
+`incompleteSourcesTotal`. If a note exhausts the parser's memory, the index
+records it as `parse_failed` and continues indexing the other notes. Editing
+the note allows the next refresh to try it again. Treat sources marked
+incomplete as unsuitable for link repair.
+
+The index reports `degraded` while a scan is incomplete or the configured vault
+mount cannot be verified. Cached links remain visible as historical evidence.
+The cache waits for a verified scan before pruning absent notes. If the vault
+has intentionally moved to a different directory identity, use a fresh cache
+database for that vault.
 
 An ordinary Markdown note in the source directory outranks other basenames.
 Attachments resolve by filename across the vault, preferring the source

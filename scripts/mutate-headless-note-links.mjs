@@ -29,12 +29,19 @@ const cases = [
   ["cache-refresh-does-not-index", service, 'if (this.isCacheReady && refreshSource === "filesystem")', "if (false)", /runtime cache refresh schedules .*indexing/u, "--mcp-only"],
   ["reparse-unchanged-notes", index, "AND (s.hash IS NULL OR s.hash<>f.hash)", "", /an unchanged refresh must not parse notes again/u, "--snapshot-only"],
   ["full-scan-for-single-file", index, 'if (work.changedPaths && meta.get("built"))', "if (false)", /a file event only indexes the affected source/u, "--snapshot-only"],
-  ["report-lag-as-current", snapshot, 'status: lagNotes ? "lagging" : "current"', 'status: "current"', /a changed cache hash is reported/u, "--snapshot-only"],
+  ["report-lag-as-current", snapshot, 'lagNotes ? "lagging" : "current"', '"current"', /a changed cache hash is reported/u, "--snapshot-only"],
   ["show-stale-links", snapshot, / AND f\.hash=s\.hash/gu, "", /stale backlinks must be filtered/u, "--snapshot-only"],
-  ["do-not-name-incomplete-sources", snapshot, " : incompleteSources,", " : [],", /the index names every incomplete source/u, "--resolution-only"],
+  ["do-not-name-incomplete-sources", snapshot, "incompleteSources: namedSources", "incompleteSources: []", /the index names incomplete sources/u, "--resolution-only"],
   ["unbounded-queue", queue, "if (pending.size >= MAX_PENDING)", "if (false)", /the ninth distinct request must be refused/u, "--snapshot-only"],
   ["timeout-retryable", queue, 'unavailable("link_snapshot_timeout", false)', 'unavailable("link_snapshot_timeout", true)', /an unchanged snapshot timeout must not be retried/u, "--snapshot-only"],
   ["overlapping-workers", queue, "last.then(() => runSnapshot(query))", "Promise.resolve().then(() => runSnapshot(query))", /query workers must never overlap/u, "--snapshot-only"],
+  ["review-n1-ignore-incomplete-backlinks", snapshot, "const backlinksComplete = !degraded && incomplete.size === 0;", "const backlinksComplete = true;", /the index names incomplete sources/u, "--resolution-only"],
+  ["review-n2-ignore-lag-count", snapshot, 'if (reason === "pending")\n            lagNotes++;', "", /a changed cache hash is reported/u, "--snapshot-only"],
+  ["review-n3-ignore-data-version", snapshot, "if (dataVersion !== this.version)", "if (this.version === -1)", /a changed cache hash is reported/u, "--snapshot-only"],
+  ["review-n4-ignore-extraction-reason", index, 'const reason = !parsed.complete ? parsed.limitReason : parsed.references.length > maxReferences ? "cap" : null;', "const reason = null;", /a parser limit names the actual source/u, "--snapshot-only"],
+  ["review-n5-skip-schema-rebuild", index, "if (schemaVersion(db) !== INDEX_VERSION) {", "if (schemaVersion(db) === undefined) {", /reopening after a schema change must recreate the tables/u, "--snapshot-only"],
+  ["review-n6-unbounded-worker-heap", queue, "resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8 },", "", /workers run with a bounded old generation/u, "--snapshot-only"],
+  ["review-n7-hide-reference-ceiling", index, 'parsed.references.length > maxReferences ? "cap" : null', "null", /exceeding the reference ceiling must name the source/u, "--snapshot-only"],
 ];
 const selected = cases.filter(([name]) => process.argv.length <= 2 || process.argv.slice(2).includes(name));
 if (!selected.length) throw new Error("No matching mutation");

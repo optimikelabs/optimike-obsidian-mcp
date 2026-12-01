@@ -6,13 +6,14 @@ import { extractMarkdownLinkReferences } from "./vaultCache/markdownLinkReferenc
 import { basenameKey } from "./vaultCache/markdownLinkResolver.js";
 import { scanAttachments, type Attachments } from "./headlessLinkAttachments.js";
 import { createVaultExclusionMatcher } from "../vaultExclusions.js";
-import { INDEX_VERSION, SCHEMA, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
+import { DROP_INDEX, INDEX_VERSION, SCHEMA, VISIBLE_NOTE } from "./headlessLinkIndexSchema.js";
 
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
 export type LinkIndexSetup = { databasePath: string; vaultRoot?: string; excludePatterns?: string[] };
-export type LinkIndexWork = { scanFiles: boolean; changedPaths?: string[] };
+export type LinkIndexWork = { scanFiles: boolean; changedPaths?: string[]; failedSource?: CacheIdentity };
 export type LinkIndexWorkResult = { indexedNotes: number; elapsedMs: number };
-type CacheIdentity = { path: string; hash: string };
+export type CacheIdentity = { path: string; hash: string };
+export type LinkIndexProgress = { parsing: CacheIdentity } | { parsing: null; indexedNotes: number };
 
 export function parseHeadlessLinkSource(content: string) {
   const { maxReferences, largeNoteBytes } = defaultLinkExtraction;
@@ -34,9 +35,9 @@ function transaction(db: DatabaseSync, work: () => void) {
   }
 }
 
-function persistAttachments(db: DatabaseSync, attachments: Attachments) {
+function persistAttachments(db: DatabaseSync, attachments: Attachments, publish: (write: () => void) => void) {
   const insert = db.prepare("INSERT INTO headless_link_attachments VALUES (?, ?)");
-  transaction(db, () => {
+  publish(() => {
     db.exec("DELETE FROM headless_link_attachments");
     for (const [name, paths] of attachments.found) for (const path of paths) insert.run(name, path);
     db.prepare("INSERT OR REPLACE INTO headless_link_meta VALUES ('attachments_complete', ?)")
@@ -51,29 +52,37 @@ function openDatabase(databasePath: string) {
   return db;
 }
 
-type Connection = { db?: DatabaseSync; schemaReady?: true };
+type Connection = { db?: DatabaseSync };
 
-function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Connection): LinkIndexWorkResult {
+function schemaVersion(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='headless_link_meta'").get()) return;
+  return db.prepare("SELECT value FROM headless_link_meta WHERE key='version'").get()?.value;
+}
+
+function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Connection,
+  progress: (message: LinkIndexProgress) => void): LinkIndexWorkResult {
   const began = performance.now();
   const db = connection.db ??= openDatabase(setup.databasePath);
   if (db.prepare("SELECT value FROM shared_cache_metadata WHERE key='last_refresh_source'").get()?.value !== "filesystem") {
     return { indexedNotes: 0, elapsedMs: performance.now() - began };
   }
-  if (!connection.schemaReady) {
-    transaction(db, () => db.exec(SCHEMA));
-    connection.schemaReady = true;
-  }
-  const meta = db.prepare("SELECT value FROM headless_link_meta WHERE key=?");
-  if (meta.get("version")?.value !== INDEX_VERSION) {
+  if (schemaVersion(db) !== INDEX_VERSION) {
     transaction(db, () => {
-      if (meta.get("version")?.value === INDEX_VERSION) return;
-      db.exec("DELETE FROM headless_link_refs; DELETE FROM headless_link_sources; DELETE FROM headless_link_meta");
+      if (schemaVersion(db) === INDEX_VERSION) return;
+      db.exec(DROP_INDEX);
+      db.exec(SCHEMA);
       db.prepare("INSERT INTO headless_link_meta VALUES ('version', ?)").run(INDEX_VERSION);
     });
   }
+  const meta = db.prepare("SELECT value FROM headless_link_meta WHERE key=?");
+  const publish = (write: () => void) => transaction(db, () => {
+    if (meta.get("version")?.value !== INDEX_VERSION) throw new Error("Link index schema changed during refresh");
+    write();
+  });
   if (work.scanFiles || !meta.get("attachments_complete")) {
     const matcher = createVaultExclusionMatcher(setup.excludePatterns ?? []);
-    persistAttachments(db, setup.vaultRoot ? scanAttachments(setup.vaultRoot, matcher) : { found: new Map(), complete: false });
+    const attachments = setup.vaultRoot ? scanAttachments(setup.vaultRoot, matcher) : { found: new Map(), complete: false };
+    persistAttachments(db, attachments, publish);
   }
 
   // Materialize only the path and hash of changed notes. No parsing or disk
@@ -87,12 +96,28 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
   const record = db.prepare("INSERT OR REPLACE INTO headless_link_sources VALUES (?, ?, ?)");
   const add = db.prepare("INSERT INTO headless_link_refs VALUES (?, ?, ?, ?, ?)");
   let indexedNotes = 0;
+  if (work.failedSource) {
+    const { path, hash } = work.failedSource;
+    publish(() => {
+      if (!hasHash.get(path, hash)) return;
+      // Another indexer may have succeeded while this worker was restarting.
+      if (db.prepare("SELECT 1 FROM headless_link_sources WHERE path=? AND hash=?").get(path, hash)) return;
+      clear.run(path);
+      record.run(path, hash, "parse_failed");
+      indexedNotes++;
+    });
+    progress({ parsing: null, indexedNotes });
+  }
   const indexRow = (row: CacheIdentity) => {
+    progress({ parsing: row });
     const entry = content.get(MAX_NOTE_BYTES, MAX_NOTE_BYTES, row.path, row.hash);
-    if (!entry) return;
+    if (!entry) {
+      progress({ parsing: null, indexedNotes });
+      return;
+    }
     const parsed = typeof entry.content === "string" ? parseHeadlessLinkSource(entry.content)
       : { references: [], reason: "note_size_limit" };
-    transaction(db, () => {
+    publish(() => {
       if (!hasHash.get(row.path, row.hash)) return;
       clear.run(row.path);
       for (const [ordinal, { edit: _edit, ...display }] of parsed.references.entries()) {
@@ -102,6 +127,7 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
       record.run(row.path, row.hash, parsed.reason);
       indexedNotes++;
     });
+    progress({ parsing: null, indexedNotes });
   };
 
   if (work.changedPaths && meta.get("built")) {
@@ -112,7 +138,7 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
     for (const path of work.changedPaths) {
       const row = lookup.get(path) as unknown as CacheIdentity | undefined;
       if (row) indexRow(row);
-      else if (!present.get(path)) transaction(db, () => {
+      else if (!present.get(path)) publish(() => {
         if (present.get(path)) return;
         clear.run(path);
         remove.run(path);
@@ -126,7 +152,7 @@ function updateIndex(setup: LinkIndexSetup, work: LinkIndexWork, connection: Con
       cursor = batch[batch.length - 1].path;
       for (const row of batch) indexRow(row);
     }
-    transaction(db, () => {
+    publish(() => {
       db.exec("DELETE FROM headless_link_refs WHERE path IN (SELECT s.path FROM headless_link_sources s"
         + " WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path))");
       db.exec("DELETE FROM headless_link_sources AS s WHERE NOT EXISTS (SELECT 1 FROM file_cache f WHERE f.path=s.path)");
@@ -140,7 +166,7 @@ if (parentPort && workerData?.role === "index") {
   const port = parentPort;
   const connection: Connection = {};
   port.on("message", (work: LinkIndexWork) => {
-    try { port.postMessage(updateIndex(workerData, work, connection)); }
+    try { port.postMessage(updateIndex(workerData, work, connection, message => port.postMessage(message))); }
     catch (error) { port.postMessage({ failed: true, code: (error as NodeJS.ErrnoException).code }); }
   });
 }

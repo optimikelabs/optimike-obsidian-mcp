@@ -1,6 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -59,7 +60,7 @@ try {
     "const refresh = HeadlessLinkIndexer.prototype.refresh;",
     "HeadlessLinkIndexer.prototype.refresh = function(...args) {",
     "  const result = refresh.apply(this, args);",
-    "  void result.then(receipt => process.stderr.write('fixture-index:' + receipt.indexedNotes + '\\n'), () => undefined);",
+    "  void result.then(receipt => process.stderr.write('fixture-index:' + receipt.indexedNotes + '\\n'), () => process.stderr.write('fixture-index-failed\\n'));",
     "  return result;",
     "};",
   ].join("\n"));
@@ -98,7 +99,10 @@ try {
         },
       });
       const lines = createInterface({ input: transport.stderr });
-      lines.on("line", line => { if (/^fixture-index:\d+$/u.test(line)) updates.emit("index"); });
+      lines.on("line", line => {
+        if (/^fixture-index:\d+$/u.test(line)) updates.emit("index");
+        if (line === "fixture-index-failed") updates.emit("index-failed");
+      });
       try {
         await client.connect(transport);
         return await test(client, updates);
@@ -138,7 +142,8 @@ try {
     assert.deepEqual(response.indexCoverage, {
       sourceComplete: true, backlinksComplete: false,
       incompleteSources: [{ path: "Large.md", reason: "note_size_limit" }],
-    }, "the index names every incomplete source");
+      incompleteSourcesTotal: 1,
+    }, "the index names incomplete sources and reports the total");
     assert.equal(response.indexFreshness.status, "current");
     const budgeted = await call("Budget.md", 300);
     assert.equal(budgeted.outgoing.at(-1).resolution.status, "non_markdown_target_unindexed",
@@ -156,6 +161,8 @@ try {
       db.exec("PRAGMA journal_mode=WAL; CREATE TABLE shared_cache_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
         + "INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem'), ('refresh_state','complete');"
         + "CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);");
+      const { dev, ino } = await stat(vault, { bigint: true });
+      db.prepare("INSERT INTO shared_cache_metadata VALUES ('link_index_vault_identity', ?)").run(dev + ":" + ino);
       const add = db.prepare("INSERT INTO file_cache VALUES (?, 1, ?, ?, ?)");
       for (const file of ["Report\u00a0One.md", "Project.md", "A/Duplicate.md", "B/Duplicate.md", "A/Local.md",
         "Budget.md", "Large.md", ".hidden/Secret.md"]) {
@@ -232,6 +239,26 @@ try {
       concurrent.forEach(result => assert.ok(!result.isError, result.content[0].text));
       assert.deepEqual(concurrent.map(result => JSON.parse(result.content[0].text).path),
         ["Report One.md", "Project.md", "A/Local.md"]);
+
+      const expectError = async (reasonCode, retryable, indexFreshness, message) => {
+        const result = await client.callTool({ name: tool, arguments: { filePath: "Project.md" } });
+        assert.ok(result.isError);
+        const error = JSON.parse(result.content[0].text).error;
+        assert.equal(error.code, "SERVICE_UNAVAILABLE");
+        assert.equal(error.details.reasonCode, reasonCode);
+        assert.equal(error.details.retryable, retryable);
+        assert.deepEqual(error.details.indexFreshness, indexFreshness);
+        assert.match(error.message, message);
+      };
+      const db = new DatabaseSync(cache);
+      try {
+        db.exec("DELETE FROM headless_link_meta WHERE key='built'; DROP TABLE headless_link_refs");
+        await expectError("link_index_building", true, { status: "building", relativeTo: "filesystem_cache" }, /building/u);
+        const failed = once(updates, "index-failed", { signal: AbortSignal.timeout(10_000) });
+        await Promise.all([failed, client.callTool({ name: "obsidian_runtime_maintenance",
+          arguments: { action: "refresh_vault_cache" } })]);
+        await expectError("link_index_refresh_failed", false, { status: "unavailable" }, /Refresh the filesystem cache/u);
+      } finally { db.close(); }
     });
   }
 
@@ -258,7 +285,9 @@ try {
         + "INSERT INTO shared_cache_metadata VALUES ('last_refresh_source', 'filesystem'), ('refresh_state','complete');"
         + "CREATE TABLE file_cache(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL);");
       const add = db.prepare("INSERT OR REPLACE INTO file_cache VALUES (?, 1, ?, ?, ?)");
-      const put = (path, content) => add.run(path, content, content, Buffer.byteLength(content));
+      const put = (path, content) => add.run(path, content, createHash("sha256").update(content).digest("hex"), Buffer.byteLength(content));
+      const { dev, ino } = await stat(vault, { bigint: true });
+      db.prepare("INSERT INTO shared_cache_metadata VALUES ('link_index_vault_identity', ?)").run(dev + ":" + ino);
       put("/Target.md", "[[0]]");
       for (let i = 0; i < 9; i++) put("/" + i + ".md", "Fixture [[Target]]");
       put("/.hidden/Ignore.md", "[[Target]]");
@@ -304,6 +333,38 @@ try {
         "an incomplete attachment inventory must not claim a target is broken");
       assert.deepEqual(unindexed.unresolved, []);
 
+      put("/Capped.md", "[[Target]] ".repeat(8193));
+      await index.refresh(false);
+      const capped = await query("Capped.md");
+      assert.equal(capped.coverage.outgoing.total, 8192);
+      assert.ok(capped.indexCoverage.incompleteSources.some(source => source.path === "Capped.md" && source.reason === "cap"),
+        "exceeding the reference ceiling must name the source with reason cap");
+
+      const replacePayload = db.prepare("UPDATE headless_link_refs SET payload=? WHERE path='/Target.md'");
+      replacePayload.run("not JSON");
+      await index.refresh(false);
+      await assert.rejects(query("Target.md"), error =>
+        error.details?.reasonCode === "link_snapshot_corrupt" && error.details.retryable === false,
+        "an unchanged corrupt reference must not invite retries");
+      db.exec("UPDATE headless_link_meta SET value='obsolete' WHERE key='version';"
+        + "DROP TABLE headless_link_refs; CREATE TABLE headless_link_refs (obsolete_column TEXT)");
+      await assert.rejects(query("Target.md"), error => error.details?.reasonCode === "link_index_building",
+        "a reader must refuse a built index from a different schema");
+      await assert.doesNotReject(index.refresh(false, "/Target.md"),
+        "reopening after a schema change must recreate the tables and rebuild all notes");
+      assert.equal((await query("Target.md")).indexFreshness.status, "current",
+        "reopening after a schema change must recreate the tables and rebuild all notes");
+
+      for (let i = 0; i < 128; i++) put("/Pending" + i + ".md", "Not yet indexed");
+      put("/ZZZPending.md", "Not yet indexed");
+      const pending = await query("ZZZPending.md");
+      assert.equal(pending.indexFreshness.lagNotes, 129);
+      assert.equal(pending.indexCoverage.incompleteSourcesTotal, 131);
+      assert.equal(pending.indexCoverage.incompleteSources.length, 100, "the incomplete-source sample is bounded");
+      assert.ok(pending.indexCoverage.incompleteSources.some(source => source.path === "ZZZPending.md"),
+        "the queried incomplete source must survive truncation");
+      await index.refresh(false);
+
       await closeHeadlessLinkQueries(databasePath);
       const reopened = new HeadlessLinkIndexer({ databasePath });
       try {
@@ -312,8 +373,10 @@ try {
 
       let active = 0;
       let maximum = 0;
+      const limitsByRole = new Map();
       const originalPost = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function(message) {
+        limitsByRole.set(message.path ? "query" : "index", this.resourceLimits);
         if (message.path) {
           maximum = Math.max(maximum, ++active);
           this.once("message", () => { active--; });
@@ -321,6 +384,7 @@ try {
         return originalPost.call(this, message);
       };
       try {
+        await index.refresh(false);
         const enqueue = i => query(i + ".md");
         const first = enqueue(0);
         assert.equal(enqueue(0), first, "duplicate requests share a promise");
@@ -330,6 +394,10 @@ try {
             && error.details.retryable === true, "the ninth distinct request must be refused");
         } finally { await Promise.all(work); }
         assert.equal(maximum, 1, "query workers must never overlap outstanding requests");
+        for (const role of ["index", "query"]) {
+          assert.equal(limitsByRole.get(role).maxOldGenerationSizeMb, 96, "workers run with a bounded old generation");
+          assert.equal(limitsByRole.get(role).maxYoungGenerationSizeMb, 8, "workers run with a bounded young generation");
+        }
       } finally { Worker.prototype.postMessage = originalPost; }
 
       await closeHeadlessLinkQueries(databasePath);
@@ -339,6 +407,34 @@ try {
         await assert.rejects(query("Target.md"), error => error.details?.reasonCode === "link_snapshot_timeout"
           && error.details.retryable === false, "an unchanged snapshot timeout must not be retried");
       } finally { globalThis.setTimeout = originalTimeout; }
+
+      const richLink = "[**x**](a) ";
+      put("/OOM.md", richLink.repeat(Math.floor(255 * 1024 / richLink.length)));
+      put("/ZZZLast.md", "[[Target]]");
+      db.exec("UPDATE headless_link_meta SET value='obsolete' WHERE key='version'");
+      const observedFailures = [];
+      const observedWorkers = new Set();
+      Worker.prototype.postMessage = function(message) {
+        if (!message.path && !observedWorkers.has(this)) {
+          observedWorkers.add(this);
+          this.once("error", error => observedFailures.push(error.code));
+        }
+        return originalPost.call(this, message);
+      };
+      try { await index.refresh(false); }
+      finally { Worker.prototype.postMessage = originalPost; }
+      assert.deepEqual(observedFailures, ["ERR_WORKER_OUT_OF_MEMORY"], "the synthetic source must exercise actual worker memory exhaustion");
+      const recovered = await query("Target.md");
+      assert.equal(recovered.indexFreshness.status, "current");
+      assert.equal(recovered.indexCoverage.backlinksComplete, false);
+      assert.ok(recovered.indexCoverage.incompleteSources.some(source => source.path === "OOM.md" && source.reason === "parse_failed"),
+        "worker memory exhaustion must name the exact source");
+      assert.equal((await query("ZZZLast.md")).outgoing[0].resolution.targetPath, "Target.md",
+        "a later source must be indexed after a worker runs out of memory");
+      assert.equal((await index.refresh(false)).indexedNotes, 0, "an unchanged failed source must not crash the next refresh");
+      put("/OOM.md", "[[Target]]");
+      await index.refresh(false, "/OOM.md");
+      assert.equal((await query("OOM.md")).indexCoverage.sourceComplete, true, "an edit makes a failed source eligible again");
     } finally {
       await closeHeadlessLinkQueries(databasePath);
       await index.close();

@@ -1,4 +1,10 @@
 export const INDEX_VERSION = "1";
+export const DROP_INDEX = [
+  "DROP TABLE IF EXISTS headless_link_refs",
+  "DROP TABLE IF EXISTS headless_link_sources",
+  "DROP TABLE IF EXISTS headless_link_attachments",
+  "DROP TABLE IF EXISTS headless_link_meta",
+].join(";");
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS headless_link_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS headless_link_sources (path TEXT PRIMARY KEY, hash TEXT NOT NULL, reason TEXT)",

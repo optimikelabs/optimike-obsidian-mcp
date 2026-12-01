@@ -19,12 +19,23 @@ retirent les sources supprimées. Un redémarrage avec le même cache réutilise
 l'index. Le réglage est désactivé par défaut. Il n'affecte ni l'outil Desktop
 ni l'admission des écritures.
 
-L'outil renvoie `link_index_building` pendant la première construction.
+L'outil renvoie `link_index_building` pendant la construction de l'index au
+schéma courant. En cas d'échec, `link_index_refresh_failed` invite à rafraîchir
+le cache filesystem. `link_snapshot_corrupt` demande une nouvelle base de cache.
 Ensuite, `indexFreshness` indique `current` ou `lagging` avec `lagNotes`.
 Cette fraîcheur est relative au cache, dont l'état est indiqué séparément.
 La fraîcheur sur disque et la validation des ancres restent inconnues.
-`incompleteSources` nomme les chemins et les motifs d'une couverture
-partielle. Éviter les réparations de liens à partir d'une source incomplète.
+`incompleteSources` indique jusqu'à 100 chemins et leurs motifs.
+`incompleteSourcesTotal` donne le total. Si une note épuise la mémoire du
+parseur, l'index la marque `parse_failed` et poursuit avec les autres notes.
+Une modification de la note permet de réessayer au prochain rafraîchissement.
+Éviter les réparations de liens à partir d'une source incomplète.
+
+L'index indique `degraded` si un scan est incomplet ou si le montage du coffre
+ne peut pas être vérifié. Les liens en cache restent visibles comme observations
+antérieures. Le cache attend un scan vérifié avant de retirer les notes absentes.
+Si le coffre a été déplacé volontairement vers un autre répertoire, utiliser
+une nouvelle base de cache pour ce coffre.
 
 Une note Markdown du dossier source l'emporte sur les homonymes. La recherche
 de pièces jointes par nom privilégie le dossier source, puis la racine et le
