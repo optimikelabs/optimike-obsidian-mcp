@@ -6,12 +6,12 @@
     "vault-cache",
     "asset-policy"
   ],
-  "toolCount": 113,
+  "toolCount": 117,
   "classificationCounts": {
     "canonical-unique": 51,
     "alias-redundant": 0,
     "compatibility-historical": 1,
-    "governed-operation": 45,
+    "governed-operation": 49,
     "diagnostic": 11,
     "administration": 5
   },
@@ -4610,6 +4610,58 @@
           "hybrid-live"
         ]
       }
+    },
+    {
+      "name": "obsidian_operation_revert_apply",
+      "canonicalName": "obsidian_operation_revert_apply",
+      "classification": "governed-operation",
+      "group": "notes.governed",
+      "family": "operation-revert",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-mutation",
+      "registrationModes": [],
+      "profiles": [],
+      "profileModes": {},
+      "lifecycleRole": "apply"
+    },
+    {
+      "name": "obsidian_operation_revert_plan",
+      "canonicalName": "obsidian_operation_revert_plan",
+      "classification": "governed-operation",
+      "group": "notes.governed",
+      "family": "operation-revert",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-plan",
+      "registrationModes": [],
+      "profiles": [],
+      "profileModes": {},
+      "lifecycleRole": "plan"
+    },
+    {
+      "name": "obsidian_operation_revert_recover",
+      "canonicalName": "obsidian_operation_revert_recover",
+      "classification": "governed-operation",
+      "group": "notes.governed",
+      "family": "operation-revert",
+      "surfaceClass": "canonical",
+      "annotationClass": "governed-mutation",
+      "registrationModes": [],
+      "profiles": [],
+      "profileModes": {},
+      "lifecycleRole": "recover"
+    },
+    {
+      "name": "obsidian_operation_revert_status",
+      "canonicalName": "obsidian_operation_revert_status",
+      "classification": "governed-operation",
+      "group": "notes.governed",
+      "family": "operation-revert",
+      "surfaceClass": "canonical",
+      "annotationClass": "read-only",
+      "registrationModes": [],
+      "profiles": [],
+      "profileModes": {},
+      "lifecycleRole": "status"
     },
     {
       "name": "obsidian_read_note",

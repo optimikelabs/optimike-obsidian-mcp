@@ -646,10 +646,10 @@ assert.match(readmeFr, /\| `tasks`\s+\|\s+38\s+\|/u);
 assert.match(readmeFr, /\| `full`\s+\|\s+106\s+\|/u);
 assert.match(profilesEn, /\| `tasks`\s+\|[^\n]+38 tools/u);
 assert.match(profilesEn, /\| `full`\s+\|[^\n]+106 tools/u);
-assert.match(profilesEn, /113 unique names/u);
+assert.match(profilesEn, /117 unique names/u);
 assert.match(profilesFr, /\| `tasks`\s+\|[^\n]+38 outils/u);
 assert.match(profilesFr, /\| `full`\s+\|[^\n]+106 outils/u);
-assert.match(profilesFr, /113 noms uniques/u);
+assert.match(profilesFr, /117 noms uniques/u);
 
 const backpressureContract = await text(
   "docs/http-concurrency-backpressure.md",

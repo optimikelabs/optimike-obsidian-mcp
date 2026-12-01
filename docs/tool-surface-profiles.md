@@ -32,7 +32,7 @@ Skills already explicitly published to `full` remain visible to `operational` wi
 
 The counts above exclude three optional asset tools: the current local configuration exposes 104 operational and 109 full tools. The local launcher explicitly selects operational; the package-wide unspecified default remains standard.
 
-Counts are projections of the current registry and may be lower in restricted runtimes. `full` means all tools structurally registered by the active runtime, not always 106 tools. The canonical registry covers 113 unique names across all runtimes because four names exist only in `headless-filesystem`. The operation cockpit is live-only because it reads the process-owned governed journals; visibility never substitutes for a write grant.
+Counts are projections of the current registry and may be lower in restricted runtimes. `full` means all tools structurally registered by the active runtime, not always 106 tools. The canonical registry covers 117 unique names across all runtimes because four names exist only in `headless-filesystem` and four more only behind the headless revert opt-in (`obsidian_operation_revert_*`). The operation cockpit is live-only because it reads the process-owned governed journals; visibility never substitutes for a write grant.
 
 `obsidian_note_links` is live/hybrid-live only because its semantics come from Obsidian Desktop's public `MetadataCache`; degraded and headless profiles omit it rather than simulating graph semantics from filesystem state.
 

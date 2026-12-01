@@ -488,6 +488,7 @@ try {
               idempotencyKey = key("crash");
             }
           } finally { await setup.close(); }
+          const witnessCount = witnesses().length;
           const holder = await pausing(point);
           if (!planned) planned = await plan(holder, scenario.kind, relative, idempotencyKey);
           if (after === undefined) after = sealed(planned).afterSha256;
@@ -537,7 +538,7 @@ try {
             assert.ok(!states.includes("intent"), `${label}: intent left open ${states}`);
             if (point === "after_dispatch") assert.equal(states.at(-1), "unconfirmed", label);
             await accounted(label);
-            assert.deepEqual(await stages(), [], label + ": staging left");
+            assert.equal(witnesses().length, witnessCount, label + ": no new witness");
           } finally { await resumed.close(); }
         }
         record(`crash ${scenario.kind}${scenario.source ? "(" + scenario.source + ")" : ""} ${point}`, true, `${trials} trial(s)`);
@@ -569,6 +570,7 @@ try {
           planned = await plan(setup, "replace", relative, idempotencyKey);
         }
       } finally { await setup.close(); }
+      const witnessCount = witnesses().length;
       const holder = await pausing("after_intent");
       const pending = apply(holder, kind, planned, idempotencyKey).catch(() => undefined);
       const worker = Number(await waitFor(holder.marker));
@@ -593,7 +595,8 @@ try {
         assert.equal(result.body.refusal?.mutationMayHaveApplied, false);
         assert.equal(await digestOf(relative), expected, "the refused recover changed nothing");
         assert.equal(intents(relative).at(-1).state, "not_published");
-        assert.deepEqual(await stages(), []);
+        await accounted("resume " + name);
+        assert.equal(witnesses().length, witnessCount, "no new witness");
       } finally { await resumed.close(); }
       record(`resume refused ${kind} ${name}`, true, reason);
     }
