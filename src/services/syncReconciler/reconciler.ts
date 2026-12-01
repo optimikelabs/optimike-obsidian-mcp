@@ -143,8 +143,9 @@ export class SyncReconciler {
       try {
         // A publication already inscribed is not watched again (an acknowledgement that keeps failing never extends
         // the surveillance); a confirmation of one inscribed as unconfirmed upgrades it and schedules a check.
+        // An intent in flight whose operation stopped (no longer in flight) is inscribed again, to be judged.
         const known = this.options.ledger.known(write.operationId);
-        if (!known || (known.unconfirmed && !write.unconfirmed)) this.recordWrite(write);
+        if (!known || (known.unconfirmed && !write.unconfirmed) || (known.inFlight && !write.inFlight)) this.recordWrite(write);
         // An unconfirmed intent stays in the governed journal until its publication is settled: its later confirmation
         // (published, or a verified commit by the recovery) reaches the inscription on a next pass.
         if (!write.unconfirmed || write.settled) this.pending.done(write.operationId);
@@ -176,7 +177,9 @@ export class SyncReconciler {
   recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
     const at = write.committedAtMs ?? this.now();
     this.options.ledger.recordWrite({ ...write, committedAtMs: at });
-    this.options.ledger.watch(write.path, at + this.watchMs, at + this.schedule[0]);
+    // A write stamped ahead of this reader's clock (a clock that went back, a writer's clock ahead) is first checked
+    // from this reader's time, not an hour later.
+    this.options.ledger.watch(write.path, at + this.watchMs, Math.min(at, this.now()) + this.schedule[0]);
   }
 
   operation(operationId: string): OperationReconciliation | undefined {
@@ -240,11 +243,16 @@ export class SyncReconciler {
           // A failed or truncated check is tried again at its due time, not on every pass.
           if (row.lastError !== null && row.nextCheckMs > now) continue;
           const final = await this.check(row);
-          if (!final.error && !final.truncated) this.options.ledger.unwatch(row.path);
+          // The window runs from the first upload Sync shows (a server that stayed off sends late): a check that saw it
+          // later than the write extends the surveillance instead of ending it.
+          const after = this.options.ledger.watched().find(w => w.path === row.path);
+          if (!final.error && !final.truncated && !(after && after.untilMs >= now)) this.options.ledger.unwatch(row.path);
           continue;
         }
         const stamp = await this.localStamp(row.path);
-        const changed = row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= this.minIntervalMs;
+        // A failing path waits for its own backoff, local change or not (its last check time does not move on a failure).
+        const failing = row.lastError !== null && row.lastError !== "history_truncated";
+        const changed = !failing && row.lastCheckedMs !== null && stamp !== row.lastLocalStamp && now - row.lastCheckedMs >= this.minIntervalMs;
         if (row.nextCheckMs <= now || changed) await this.check(row, stamp);
       }
       this.options.ledger.prune(now - this.watchMs - 7 * 24 * 3_600_000);
@@ -335,11 +343,16 @@ export class SyncReconciler {
     const step = Math.min(row.step + 1, this.schedule.length - 1);
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
-      const ledger = this.options.ledger.writesFor(row.path);
+      const inscribed = this.options.ledger.writesFor(row.path);
       // The ledger is in publication order, not clock order: the earliest commit time bounds the history read.
-      const since = (ledger.length ? Math.min(...ledger.map(w => w.committedAtMs)) : now) - this.marginMs;
+      const since = (inscribed.length ? Math.min(...inscribed.map(w => w.committedAtMs)) : now) - this.marginMs;
       const listed = await this.options.history.list(row.path, since);
       const versions = this.bound(listed.versions);
+      const local = await this.localCopy(row.path);
+      const all = this.confirmPublished(inscribed, versions, local);
+      this.extendFromUpload(row.path, all, versions, now);
+      // An intent still in flight (its operation alive) is watched but not judged until its publication is proven.
+      const ledger = all.filter(w => !w.inFlight);
       const truncated = !listed.complete || versions.length < listed.versions.length;
       if (truncated) this.truncatedChecks++;
       const last = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
@@ -352,7 +365,7 @@ export class SyncReconciler {
         ...(versions.some(v => v.deleted) ? { siblingTexts: await this.siblingTexts(row.path) }
           : last && this.servers.has(last.device) && ledger.some(w => Math.abs(last.ts - w.committedAtMs) <= 60_000)
             ? { siblingTexts: await this.siblingTexts(row.path, last.ts) } : {}),
-        ...await this.localCopy(row.path),
+        ...local,
         repairShas: this.options.ledger.proposals({ path: row.path }).filter(p => p.text).map(p => sha256(p.text)),
         ...(last?.deleted && last.relatedpath ? await this.renamedTo(last.relatedpath, since) : {}),
       };
@@ -410,7 +423,7 @@ export class SyncReconciler {
       const next = now + this.schedule[settled ? step : Math.min(row.step, 1)];
       this.options.ledger.updateWatch({
         ...row, untilMs: Math.max(row.untilMs, current?.untilMs ?? row.untilMs), lastCheckedMs: now, lastHeadUid: head?.uid ?? null,
-        lastHeadSha256: head?.sha256 ?? null, lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null,
+        lastHeadSha256: head?.sha256 ?? null, lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null, retrySpent: false,
         // A moving head is checked again soon; a quiet one backs off.
         step: rescheduled ? 0 : settled ? step : Math.min(row.step, 1),
         nextCheckMs: rescheduled ? Math.min(rescheduled.nextCheckMs, next) : next,
@@ -429,7 +442,7 @@ export class SyncReconciler {
       // after the history returns, with at most two attempts per hour and path. Any check that succeeds brings the
       // failed ones due at once (see retryFailedChecks).
       const failStep = row.lastError !== null && row.lastError !== "history_truncated" ? Math.min(row.step + 1, this.schedule.length - 1) : 0;
-      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep,
+      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep, retrySpent: undefined,
         nextCheckMs: now + Math.min(this.schedule[failStep], FAILED_CHECK_RETRY_MAX_MS) });
       // A check that cannot judge is visible as an unverified proposal, never silent.
       const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
@@ -444,6 +457,44 @@ export class SyncReconciler {
       }
       return { path: row.path, headUid: null, findings: [finding], error: message };
     }
+  }
+
+  /**
+   * Unconfirmed writes whose publication is proven: a Sync version uploaded by a server device, or the note on disk,
+   * holds exactly the write's bytes. They are confirmed in the ledger. Another write of the note with the same bytes
+   * makes the evidence ambiguous: such a write stays unconfirmed.
+   */
+  private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">): LedgerWrite[] {
+    return writes.map(write => {
+      if (!write.unconfirmed || write.beforeSha256 === write.afterSha256 ||
+          writes.some(other => other !== write && other.afterSha256 === write.afterSha256)) return write;
+      const uploaded = this.firstUpload(write, versions) !== undefined;
+      const onDisk = typeof local.localText === "string" && !local.localUnreadable && sha256(local.localText) === write.afterSha256;
+      if (!uploaded && !onDisk) return write;
+      this.options.ledger.confirmWrite(write.operationId);
+      const { unconfirmed: _unconfirmed, inFlight: _inFlight, ...confirmed } = write;
+      return confirmed;
+    });
+  }
+
+  /** The first version a server device uploaded with exactly this write's bytes, not older than the write. */
+  private firstUpload(write: LedgerWrite, versions: HistoryVersion[]): HistoryVersion | undefined {
+    return [...versions].sort((a, b) => a.uid - b.uid).find(v => !v.deleted && this.servers.has(v.device) &&
+      v.ts >= write.committedAtMs - this.marginMs &&
+      (v.sha256 === write.afterSha256 || (v.text !== null && sha256(v.text) === write.afterSha256)));
+  }
+
+  /**
+   * The surveillance window runs from the write, or from its first upload Sync shows when that came later (the server
+   * stayed off, with its Sync client): never beyond the current time plus the window.
+   */
+  private extendFromUpload(notePath: string, writes: LedgerWrite[], versions: HistoryVersion[], now: number): void {
+    let until = 0;
+    for (const write of writes) {
+      const upload = this.firstUpload(write, versions);
+      if (upload && upload.ts > write.committedAtMs) until = Math.max(until, Math.min(upload.ts, now) + this.watchMs);
+    }
+    if (until) this.options.ledger.extendWatch(notePath, until);
   }
 
   /** The server's copy of the note: its text, or why it cannot stand for its bytes. */
@@ -503,8 +554,9 @@ export class SyncReconciler {
     const alerts = proposal.findings.filter(f => (f.severity ?? "alert") === "alert");
     if (!alerts.length) return;
     // Uncertain findings of a note are grouped: one notification per note and per day. A proven loss
-    // not notified yet always notifies, even if the note was notified earlier that day.
-    const proven = alerts.filter(provenLoss).flatMap(provenSignatures);
+    // not notified yet always notifies, even if the note was notified earlier that day; so does a loss of a write whose
+    // publication is not confirmed (it may be real: nothing proves it false).
+    const proven = alerts.filter(f => provenLoss(f) || unconfirmedLoss(f)).flatMap(provenSignatures);
     const already = this.options.ledger.provenNotified(proposal.path);
     const fresh = proven.filter(signature => !already.has(signature));
     const last = this.options.ledger.notice(proposal.path);
@@ -550,6 +602,11 @@ function provenSignatures(f: Finding): string[] {
     seen.set(line, n);
     return `${f.kind}|${f.operationId ?? ""}|${line}|${n}`;
   });
+}
+
+/** A loss of server lines whose publication is not confirmed: notified like a proven loss, never grouped. */
+function unconfirmedLoss(f: Finding): boolean {
+  return f.reason === "publication_unconfirmed" && f.missingLines.length > 0;
 }
 
 /** A loss the bytes prove: not a check that could not judge, not an uncertain reading. */

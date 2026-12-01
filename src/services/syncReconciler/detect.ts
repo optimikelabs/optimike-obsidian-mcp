@@ -46,6 +46,8 @@ export type LedgerWrite = {
   sequence?: number;
   /** Its publication was journaled as an intent but never confirmed (a crash in between): it may not have happened. */
   unconfirmed?: boolean;
+  /** An unconfirmed intent whose writing operation is still alive: watched, but silent until its publication is proven. */
+  inFlight?: boolean;
 };
 
 export type FindingKind =

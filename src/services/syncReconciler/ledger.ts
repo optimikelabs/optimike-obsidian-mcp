@@ -19,6 +19,9 @@ export type WatchRow = {
   lastHeadSha256: string | null;
   lastLocalStamp: string | null;
   lastError: string | null;
+  /** The one early retry a successful check elsewhere may give a failing path, spent until the path succeeds again
+   * (left unchanged by an update that does not set it). */
+  retrySpent?: boolean;
 };
 
 export type ProposalRow = {
@@ -135,6 +138,9 @@ export class SyncReconcilerLedger {
     // was confirmed (a crash between intent and confirmation leaves it unconfirmed).
     ensureColumn(this.db, "sync_reconciler_writes", "publication_rank", "ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
     ensureColumn(this.db, "sync_reconciler_writes", "unconfirmed", "ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
+    // An unconfirmed intent whose writing operation is still alive: watched, silent until its publication is proven.
+    ensureColumn(this.db, "sync_reconciler_writes", "in_flight", "ALTER TABLE sync_reconciler_writes ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0");
+    ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
     // Every notification, by proposal (the notice table keeps only the last one of a note).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
       proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
@@ -144,14 +150,21 @@ export class SyncReconcilerLedger {
 
   recordWrite(write: LedgerWrite): void {
     const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
-    // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early); nothing else changes.
+    // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early), and an intent whose
+    // operation stopped replaces one in flight; nothing else changes, and neither ever goes back.
     this.db.prepare(`INSERT INTO sync_reconciler_writes
-      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed, in_flight)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(operation_id) DO UPDATE SET unconfirmed = MIN(sync_reconciler_writes.unconfirmed, excluded.unconfirmed),
+        in_flight = MIN(sync_reconciler_writes.in_flight, excluded.in_flight),
         publication_rank = COALESCE(sync_reconciler_writes.publication_rank, excluded.publication_rank)`)
       .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
-        write.sequence ?? null, write.unconfirmed ? 1 : 0);
+        write.sequence ?? null, write.unconfirmed ? 1 : 0, write.unconfirmed && write.inFlight ? 1 : 0);
+  }
+
+  /** The publication of an unconfirmed write is proven (its exact bytes seen in Sync or on disk): it is confirmed. */
+  confirmWrite(operationId: string): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET unconfirmed = 0, in_flight = 0 WHERE operation_id = ?`).run(operationId);
   }
 
   writesFor(notePath: string): LedgerWrite[] {
@@ -168,13 +181,14 @@ export class SyncReconcilerLedger {
       beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: position + 1,
       ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
+      ...(Number(row.unconfirmed) && Number(row.in_flight) ? { inFlight: true } : {}),
     }));
   }
 
-  /** Whether an operation is already inscribed, and whether it is still unconfirmed. */
-  known(operationId: string): { unconfirmed: boolean } | undefined {
-    const row = this.db.prepare(`SELECT unconfirmed FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
-    return row ? { unconfirmed: Number(row.unconfirmed) === 1 } : undefined;
+  /** Whether an operation is already inscribed, whether it is still unconfirmed, and whether it is still in flight. */
+  known(operationId: string): { unconfirmed: boolean; inFlight: boolean } | undefined {
+    const row = this.db.prepare(`SELECT unconfirmed, in_flight FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    return row ? { unconfirmed: Number(row.unconfirmed) === 1, inFlight: Number(row.unconfirmed) === 1 && Number(row.in_flight) === 1 } : undefined;
   }
 
   setOperationState(operationId: string, state: OperationReconciliation["state"], checkedAtMs: number, proposalId?: string): void {
@@ -206,19 +220,29 @@ export class SyncReconcilerLedger {
       lastHeadSha256: row.last_head_sha256 as string | null,
       lastLocalStamp: row.last_local_stamp as string | null,
       lastError: row.last_error as string | null,
+      retrySpent: Number(row.retry_spent) === 1,
     }));
   }
 
   updateWatch(row: WatchRow): void {
     this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
-      last_head_sha256 = ?, last_local_stamp = ?, last_error = ? WHERE path = ?`)
-      .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError, row.path);
+      last_head_sha256 = ?, last_local_stamp = ?, last_error = ?, retry_spent = COALESCE(?, retry_spent) WHERE path = ?`)
+      .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError,
+        row.retrySpent === undefined ? null : row.retrySpent ? 1 : 0, row.path);
   }
 
-  /** Bring every watch whose last check failed (not a truncated history) due now. */
+  /** Extend a surveillance to `untilMs` (never shortens it). */
+  extendWatch(notePath: string, untilMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET until_ms = max(until_ms, ?) WHERE path = ?`).run(untilMs, notePath);
+  }
+
+  /**
+   * Bring every watch whose last check failed (not a truncated history) due now, once per failure episode: a path that
+   * fails alone is not tried again on every success elsewhere, only along its own backoff.
+   */
   retryFailedChecks(nowMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = 0
-      WHERE last_error IS NOT NULL AND last_error <> 'history_truncated' AND next_check_ms > ?`).run(nowMs, nowMs);
+    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, retry_spent = 1
+      WHERE last_error IS NOT NULL AND last_error <> 'history_truncated' AND next_check_ms > ? AND retry_spent = 0`).run(nowMs, nowMs);
   }
 
   unwatch(notePath: string): void {

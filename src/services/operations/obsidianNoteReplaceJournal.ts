@@ -195,8 +195,11 @@ export type ObsidianNoteReplaceJournalOptions = {
   proposalTraceRetentionMs?: number;
   purgeIntervalMs?: number;
   executionLeaseMs?: number;
-  /** How long an intent of a running owner counts as in flight (this reader's clock) before it is watched. */
+  /** How long an intent of a running owner counts as in flight (this reader's monotonic clock) before it is watched. */
   publicationInFlightMs?: number;
+  /** Clock that never goes back, for the in-flight delay and lease heartbeats (default: `now` when given, else
+   * `performance.now()`). */
+  monotonicNow?: () => number;
   executionSweepIntervalMs?: number;
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
@@ -348,6 +351,9 @@ export type PendingPublication = {
   sequence?: number;
   /** The intent was recorded but its publication on disk was never confirmed (a crash in between). */
   unconfirmed?: boolean;
+  /** An unconfirmed intent whose owner is still running, past the in-flight delay: watched, silent until its
+   * publication is proven (its bytes in Sync or on disk). */
+  inFlight?: boolean;
   /** Its plan is settled without a confirmation (failed or conflict after the publication may have happened): no
    * confirmation will follow, so the intent can leave the journal once inscribed. */
   settled?: boolean;
@@ -373,6 +379,7 @@ export class ObsidianNoteReplaceJournal {
   /** When each intent in flight was first seen (this reader's clock). */
   private readonly inFlightSince = new Map<string, number>();
   private readonly publicationInFlightMs: number;
+  private readonly monotonicNow: () => number;
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
@@ -392,6 +399,7 @@ export class ObsidianNoteReplaceJournal {
     this.purgeIntervalMs = options.purgeIntervalMs ?? 60 * 60 * 1000;
     this.executionLeaseMs = options.executionLeaseMs ?? 30_000;
     this.publicationInFlightMs = options.publicationInFlightMs ?? 120_000;
+    this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
     this.executionSweepIntervalMs = options.executionSweepIntervalMs ?? 1_000;
     this.sqliteBusyTimeoutMs = Math.max(
       1,
@@ -620,12 +628,12 @@ export class ObsidianNoteReplaceJournal {
     const row = this.db.prepare("SELECT heartbeat_at, expires_at FROM obsidian_note_replace_runtime_leases WHERE instance_id = ?")
       .get(owner) as { heartbeat_at: string; expires_at: string | null } | undefined;
     if (!row) return false;
-    const now = this.now();
+    const now = this.monotonicNow();
     const seen = this.ownerHeartbeats.get(owner);
     if (seen?.heartbeat === row.heartbeat_at) return now - seen.seenAt < this.executionLeaseMs;
     if (!seen) {
       const expiresAt = Date.parse(row.expires_at ?? "");
-      if (Number.isFinite(expiresAt) && expiresAt <= now) return false;
+      if (Number.isFinite(expiresAt) && expiresAt <= this.now()) return false;
     }
     this.ownerHeartbeats.set(owner, { heartbeat: row.heartbeat_at, seenAt: now });
     return true;
@@ -643,12 +651,14 @@ export class ObsidianNoteReplaceJournal {
    * verified commit). A failed or conflicting plan proves nothing here (the recovery settles it after a crash that may
    * have followed the exchange or the link): its intent is delivered as unconfirmed and `settled`. Only publish()
    * removes an intent it settled before the exchange or the link. An intent in flight for longer than
-   * `publicationInFlightMs` is delivered as unconfirmed too, even when its owner is alive.
+   * `publicationInFlightMs` (monotonic clock) is delivered too while its owner is alive, as `inFlight`: watched, but
+   * not judged as abandoned until its publication is proven. An owner that stopped makes it an ordinary unconfirmed intent.
    */
   pendingPublications(): PendingPublication[] {
-    const now = this.now();
+    const now = this.monotonicNow();
     const present = new Set<string>();
     const settled = new Set<string>();
+    const inFlight = new Set<string>();
     const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
       const operationId = String(row.operation_id);
       present.add(operationId);
@@ -664,7 +674,9 @@ export class ObsidianNoteReplaceJournal {
       if (owner && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
         const since = this.inFlightSince.get(operationId) ?? now;
         this.inFlightSince.set(operationId, since);
-        return now - since >= this.publicationInFlightMs;
+        if (now - since < this.publicationInFlightMs) return false;
+        inFlight.add(operationId);
+        return true;
       }
       return true;
     });
@@ -674,6 +686,7 @@ export class ObsidianNoteReplaceJournal {
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
       ...(row.state === "intent" ? { unconfirmed: true } : {}),
+      ...(row.state === "intent" && inFlight.has(String(row.operation_id)) ? { inFlight: true } : {}),
       ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
     }));
   }

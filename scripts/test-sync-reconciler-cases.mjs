@@ -546,7 +546,8 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.deepEqual(get11("K-own").ledger.map(([, u]) => u), [false], "K-own: confirmed");
   // K3: the lease is judged with the reader's clock: hidden at most one lease period, then watched.
   assert.deepEqual(get11("K3").first, { visible: [], ledger: [] }, "K3: in flight within the lease");
-  assert.deepEqual(get11("K3").afterLease, { ledger: [["op-k3", true]], watched: 1 }, "K3: watched after a lease period of the reader's clock");
+  // Watched after a lease period; the server's upload of the exact bytes in Sync then confirms it.
+  assert.deepEqual(get11("K3").afterLease, { ledger: [["op-k3", false]], watched: 1 }, "K3: watched after a lease period of the reader's clock");
   // R: the error of a publication that keeps failing to import stays visible; the others are imported.
   const r1 = get11("R1");
   assert.deepEqual(r1.ledger, [["op-r2", false]], "R1: the second publication is inscribed");
@@ -593,13 +594,17 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     assert.equal(x.childExit, 91, `${id}: the writing process stopped inside the confirmation`);
     assert.equal(x.onDiskAfterStop, `${A}\n`, `${id}: the note held the server's bytes`);
     assert.deepEqual(x.ledger.map(([own]) => own), [true], `${id}: the publication is inscribed ${JSON.stringify(x)}`);
-    assert.ok(x.findings.some(f => f[2] === "alert" && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
-    assert.equal(x.notice, true, `${id}: notified`);
+    // X4d, X1: once its upload in Sync proves the publication, a note deleted 90 s after the write follows the rule of
+    // every confirmed write: a deliberate deletion, the server's lines go to the digest (ledger_invariant_deleted).
+    const level = x.alter === "delete" ? "digest" : "alert";
+    assert.ok(x.findings.some(f => f[2] === level && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
+    assert.equal(x.notice, level === "alert", `${id}: notified when an alert`);
   }
-  // A plan the recovery settled `conflict` proves nothing: the intent is watched as unconfirmed, then leaves the journal.
+  // A plan the recovery settled `conflict` proves nothing: the intent is watched, then leaves the journal. The server's
+  // upload of the exact bytes in Sync proves the publication: the write is confirmed and its loss proven.
   for (const id of ["X4", "X4d", "X4a", "X4r", "X1", "X2"]) {
     assert.equal(get12(id).planStatus, "conflict", `${id}: settled conflict by the recovery`);
-    assert.deepEqual(get12(id).ledger, [[true, true]], `${id}: unconfirmed`);
+    assert.deepEqual(get12(id).ledger, [[true, false]], `${id}: confirmed by its upload in Sync`);
     assert.deepEqual(get12(id).pendingAfter, [], `${id}: a settled intent leaves the journal once inscribed`);
   }
   assert.deepEqual(get12("X-ctl-r").ledger, [[true, false]], "X-ctl-r: committed by the recovery, confirmed");
@@ -607,9 +612,22 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   const x5 = get12("X5");
   assert.equal(x5.planStatus, "conflict", "X5: settled conflict after the exchange");
   assert.equal(x5.onDisk, `${A}\n`, "X5: the note held the server's bytes");
-  assert.deepEqual(x5.ledger, [[true, true]], `X5: the intent is kept and watched ${JSON.stringify(x5)}`);
+  assert.deepEqual(x5.ledger, [[true, false]], `X5: the intent is kept, watched, and confirmed by its upload in Sync ${JSON.stringify(x5)}`);
   assert.ok(x5.findings.some(f => f[2] === "alert" && f[3].includes(A)) && x5.notice, "X5: cited and notified");
   for (const id of ["X-ctl-c", "X3"]) assert.deepEqual(get12(id).pendingAfter, [["x.md", true]], `${id}: unsettled, kept pending`);
+  // v13: the note was already notified that day. The server's upload in Sync proves the publication (X4n, X3n): the loss
+  // is proven and notifies. Without that upload (X4ns, X3ns) the write stays unconfirmed, and its loss still notifies,
+  // never grouped. X1n: a deletion follows the deletion rule (digest), as for any confirmed write.
+  for (const id of ["X4n", "X3n", "X4ns", "X3ns", "X1n"]) {
+    const x = get12(id);
+    assert.equal(x.childExit, 91, `${id}: stopped inside the confirmation`);
+    assert.deepEqual(x.ledger, [[true, id.endsWith("ns")]], `${id}: ${id.endsWith("ns") ? "unconfirmed" : "confirmed by its upload in Sync"} ${JSON.stringify(x)}`);
+    const level = id === "X1n" ? "digest" : "alert";
+    assert.ok(x.findings.some(f => f[2] === level && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
+    assert.equal(x.notifiedForThis, level === "alert", `${id}: notified despite the earlier notification of the day ${JSON.stringify(x)}`);
+  }
+  for (const id of ["X4ns", "X3ns"]) assert.ok(get12(id).findings.some(f => f[1] === "publication_unconfirmed"), `${id}: unconfirmed loss`);
+  for (const id of ["X4n", "X3n"]) assert.ok(!get12(id).findings.some(f => f[1] === "publication_unconfirmed"), `${id}: proven loss`);
   // N1: an intent in flight is watched after two minutes, even when its owner is alive.
   assert.ok(get12("N1").firstLedgerAtS <= 130, `N1: watched after the in-flight bound ${JSON.stringify(get12("N1"))}`);
   assert.equal(get12("N1").firstNoticeAtS, 300, "N1: the loss at +300 s is notified at once");
@@ -624,4 +642,51 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.equal(get12("Z3").watchedAtEnd, 1, "Z3: a truncated history keeps the surveillance");
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z)`);
+// v13 cases (counter-check v13): link faults, concurrent settlement, slow writes, clocks, late upload, cost, evidence.
+{
+  const { results: r13 } = await import("./test-support/sync-reconciler-v13-cases.mjs");
+  const g = new Map(r13.map(x => [x.id, x]));
+  const get13 = id => { const x = g.get(id); assert.ok(x, id); assert.ok(!x.crash, `${id}: ${x.crash}`); return x; };
+  // G1, G2, X5c: the note holds the server's bytes whatever the receipt says; the loss at +60 s is cited and notified.
+  for (const id of ["G1", "G2", "X5c"]) {
+    const x = get13(id);
+    assert.equal(x.onDisk, "Contrôle comptable intégral.\n", `${id}: published`);
+    assert.equal(x.ledger.length, 1, `${id}: the publication is inscribed ${JSON.stringify(x)}`);
+    assert.ok(x.cited, `${id}: the server line is cited ${JSON.stringify(x)}`);
+    assert.equal(x.firstNoticeAfterLossAtS, 60, `${id}: notified at the loss ${JSON.stringify(x)}`);
+  }
+  assert.equal(get13("G2").planStatus, "conflict", "G2: the receipt says conflict although the note holds the server's bytes");
+  // S1: a slow legitimate write whose owner is alive is watched but silent until published; the later loss notifies.
+  assert.equal(get13("S1").firstLedgerAtS, 120, "S1: inscribed after the in-flight delay");
+  assert.equal(get13("S1").firstNoticeAtS, 600, `S1: no false alert while in flight, the loss notified ${JSON.stringify(get13("S1"))}`);
+  assert.deepEqual(get13("S1").ledger, [false], "S1: confirmed");
+  // S4: the slow write fails before the exchange, nothing published: watched, silent.
+  assert.equal(get13("S4").firstNoticeAtS, null, `S4: no alert for a write never published ${JSON.stringify(get13("S4"))}`);
+  // S2: a reader clock that goes back an hour delays neither the in-flight delay nor the first check.
+  assert.ok(get13("S2").firstNoticeAtS !== null && get13("S2").firstNoticeAtS <= 330, `S2: notified at the loss ${JSON.stringify(get13("S2"))}`);
+  // W1: the window runs from the first upload Sync shows: the overwrite an hour after the late upload is cited.
+  assert.ok(get13("W1").cited && get13("W1").notice, `W1: cited and notified ${JSON.stringify(get13("W1"))}`);
+  assert.equal(get13("W1").untilAfterUploadH, 168, "W1: watched 168 h from the upload");
+  // P2: a path failing alone follows its own capped backoff (one early retry per failure episode).
+  assert.ok(get13("P2").callsALastTwoHours <= 5, `P2: at most about two attempts per hour ${JSON.stringify(get13("P2"))}`);
+  // P5: a local change during an outage does not bypass the backoff.
+  assert.ok(get13("P5").callsInOneHour <= 10, `P5: backoff kept despite the local change ${JSON.stringify(get13("P5"))}`);
+  // D1: the note on disk proves the publication; D2: another device's version holding the bytes proves nothing.
+  assert.deepEqual(get13("D1").afterFirst, [false], "D1: confirmed by the note on disk");
+  assert.ok(get13("D1").cited && get13("D1").notice, "D1: the later loss is cited and notified");
+  assert.deepEqual(get13("D2").ledger, [true], `D2: unconfirmed ${JSON.stringify(get13("D2"))}`);
+  assert.ok(get13("D2").cited && get13("D2").notice, "D2: the unconfirmed loss is cited and notified");
+  // S5: watched silently while its owner lives; once the owner stopped, the loss of the unconfirmed write notifies.
+  assert.deepEqual(get13("S5").inFlightAt150, [true], `S5: in flight while the owner lives ${JSON.stringify(get13("S5"))}`);
+  assert.ok(get13("S5").firstNoticeAtS !== null && get13("S5").firstNoticeAtS >= 200 && get13("S5").firstNoticeAtS <= 240,
+    `S5: notified once the owner stopped ${JSON.stringify(get13("S5"))}`);
+  assert.deepEqual(get13("S5").ledger, [true], "S5: unconfirmed");
+  // D3: an upload of the same bytes by an earlier write is ambiguous evidence.
+  assert.deepEqual(get13("D3").ledger, [false, true], `D3: the second write stays unconfirmed ${JSON.stringify(get13("D3"))}`);
+  // D4: without any upload in Sync, the governed journal's late confirmation alone confirms the write.
+  assert.deepEqual(get13("D4").before, [true], `D4: unconfirmed first ${JSON.stringify(get13("D4"))}`);
+  assert.deepEqual(get13("D4").ledger, [false], `D4: confirmed by the late confirmation ${JSON.stringify(get13("D4"))}`);
+  assert.ok(get13("D4").cited, "D4: the loss is cited");
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D)`);

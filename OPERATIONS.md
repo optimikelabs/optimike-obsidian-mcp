@@ -654,9 +654,11 @@ detects both cases after the fact. It never applies a repair.
   before ranks existed come first, without reordering ranked ones). An intent
   of a running owner (this process, or another one whose lease heartbeat
   changed within the last lease period, 30 s, measured with the reader's own
-  clock) is a publication in flight: a check leaves it alone, for 2 minutes at
-  most; after that it is watched as unconfirmed, even when its owner is alive.
-  A writer whose clock runs ahead can hide a stopped publication for one lease
+  clock) is a publication in flight: a check leaves it alone for 2 minutes,
+  measured on a monotonic clock (a reader clock set back does not lengthen it).
+  After that it is watched, but not judged while its owner lives and nothing
+  proves the publication: a slow legitimate write raises no alert. Once its
+  owner has stopped, it is watched as unconfirmed. A writer whose clock runs ahead can hide a stopped publication for one lease
   period at most. Its confirmation moves with
   the governed receipt, in one transaction, so a confirmed publication is
   never left in flight. Each pending publication is imported on its own: a
@@ -669,8 +671,10 @@ detects both cases after the fact. It never applies a repair.
   last check that completed (not failed, not truncated); while the history is
   unavailable, it goes on, and a loss is cited as soon as it can be. A check
   that keeps failing is tried again along the same intervals, at most every 30 minutes, so a loss is
-  cited at most 30 minutes after the history returns;
-  any check that succeeds brings the failed ones due at once. A loss episode closes only after a complete check, per
+  cited at most 30 minutes after the history returns. A check that succeeds
+  elsewhere brings a failed one due at once, once per failure episode: a path
+  that fails alone follows its own backoff (at most two attempts per hour once
+  capped), and a local change of a failing note does not bypass it. A loss episode closes only after a complete check, per
   occurrence; an incomplete history gives no repair text. The intent is marked published when
   the publication is confirmed, and removed once the reconciler has inscribed
   it. An intent is removed without inscription only when the publication
@@ -683,9 +687,13 @@ detects both cases after the fact. It never applies a repair.
   and stays in the governed journal until its publication is settled: its
   losses are reported as `check_unverified` with
   `reason: "publication_unconfirmed"`, never repaired, until a confirmation
-  arrives (the publication marked published, or a `committed` plan after the
-  recovery's verified check); the confirmation then replaces "unconfirmed",
-  and a proven loss notifies. Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  arrives: the publication marked published, a `committed` plan after the
+  recovery's verified check, or proof of the publication itself, the write's
+  exact bytes (SHA-256) in a Sync version uploaded by a server device or in
+  the note on disk (another write of the note with the same bytes makes that
+  proof ambiguous, so it is not used). The confirmation then replaces
+  "unconfirmed", and a proven loss notifies. Until then, a loss of an
+  unconfirmed write notifies like a proven loss, never grouped. Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
   note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
   The governed journal keeps each publication until the reconciler has
@@ -848,7 +856,9 @@ detects both cases after the fact. It never applies a repair.
   reception not proven, place not found, kept in a conflict copy, server copy
   different from the head, missing or unreadable) are grouped: at most one
   notification per note per 24 hours. A proven loss not notified yet always
-  notifies, even when the note was notified earlier that day. A digest-only
+  notifies, even when the note was notified earlier that day; so does a loss
+  of a write whose publication is not confirmed (`publication_unconfirmed`):
+  nothing proves it false. A digest-only
   proposal does not notify. A finding's reason, severity and certainty, and
   the proposed text, are part of its identity: when a loss kept in a conflict
   copy becomes a proven loss (the copy was deleted), the proposal is replaced
@@ -960,7 +970,11 @@ Known behaviours to expect:
   was merged), the open proposal is closed with `state: "cleared"` and stays
   listed. Read cleared proposals before concluding nothing happened.
 - **Watching ends.** A note is watched for `MCP_SYNC_RECONCILER_WATCH_HOURS`
-  after the last server write to it (7 days by default). A device that comes
+  after the last server write to it (7 days by default), or after that
+  write's first upload Sync shows when it came later: a server that stayed
+  off with its Sync client sends late, and the window then runs from that
+  upload. It stays bounded: never beyond the upload (or the current time, if
+  Sync dates it in the future) plus the setting. A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
 - **Deleted or renamed.** A note deleted upstream long after a server write is

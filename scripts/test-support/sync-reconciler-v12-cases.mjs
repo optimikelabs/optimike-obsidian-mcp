@@ -65,8 +65,10 @@ const safe=async(id,fn)=>{try{await fn();}catch(e){out(id,{crash:String(e?.stack
 const simple=o=>o.flatMap(x=>x.findings.map(f=>[f.kind,f.reason??null,f.severity??"alert",f.missingLines]));
 const ver=(uid,text,device="desk",ts=T+uid*30000,deleted=false)=>({uid,text,device,ts,sha256:text===null?null:sha(text),deleted});
 
-/* X: stop inside the confirmation, note changed during the stop, recovery at restart. */
-for (const [id,kind,alter,order] of [
+/* X: stop inside the confirmation, note changed during the stop, recovery at restart.
+   v13: "n" variants, the note was already notified that day (one notification per note and day must not hide the loss);
+   "ns" variants, Sync never received the server's upload either (the publication stays unconfirmed). */
+for (const [id,kind,alter,order,variant={}] of [
   ["X-ctl-r","replace","after","recovery-first"],
   ["X4","replace","inplace","recovery-first"],
   ["X4d","replace","delete","recovery-first"],
@@ -76,6 +78,11 @@ for (const [id,kind,alter,order] of [
   ["X1","create","delete","recovery-first"],
   ["X2","create","atomic","recovery-first"],
   ["X3","create","inplace","recovery-first"],
+  ["X4n","replace","inplace","recovery-first",{prior:true}],
+  ["X4ns","replace","inplace","recovery-first",{prior:true,noUpload:true}],
+  ["X1n","create","delete","recovery-first",{prior:true}],
+  ["X3n","create","inplace","recovery-first",{prior:true}],
+  ["X3ns","create","inplace","recovery-first",{prior:true,noUpload:true}],
 ]) await safe(id,async()=>{
   const d=path.join(root,id), v=path.join(d,"vault"), jdb=path.join(d,"g.sqlite"), p="x.md";
   mkdirSync(v,{recursive:true}); settings(v);
@@ -91,8 +98,9 @@ for (const [id,kind,alter,order] of [
   let clock=Date.now();
   const j2=new M.ObsidianNoteReplaceJournal(jdb,{now:()=>clock});
   const l=new M.SyncReconcilerLedger(path.join(d,"r.sqlite"));
+  if (variant.prior) l.recordNotice(p,clock-3_600_000,"prior-notification");
   const headVer=alter==="delete"?ver(4,null,"desk",T+120000,true):ver(4,HUMAN);
-  const versions=[...(kind==="replace"?[ver(1,B0)]:[]),ver(2,A,S),...(alter==="after"?[]:[headVer])];
+  const versions=[...(kind==="replace"?[ver(1,B0)]:[]),...(variant.noUpload?[]:[ver(2,A,S)]),...(alter==="after"?[]:[headVer])];
   const svc=new M.SyncReconciler({vaultRoot:v,ledger:l,now:()=>clock,serverDevices:[S],
     pending:{list:()=>j2.pendingPublications(),done:x=>j2.clearPendingPublication(x)},
     history:{list:async q=>({complete:true,versions:q===p?versions:[]}),close(){},state(){return {available:true};}}});
@@ -107,7 +115,8 @@ for (const [id,kind,alter,order] of [
   const checks=await svc.checkAll();
   out(id,{kind,alter,childExit:child.status,onDiskAfterStop,planStatus:plan?.status,
     pendingAfter:j2.pendingPublications().map(x=>[x.path,!!x.unconfirmed]),
-    ledger:l.writesFor(p).map(x=>[x.operationId===op,!!x.unconfirmed]),findings:simple(checks),notice:!!l.notice(p)});
+    ledger:l.writesFor(p).map(x=>[x.operationId===op,!!x.unconfirmed]),findings:simple(checks),notice:!!l.notice(p),
+    notifiedForThis:!!l.notice(p)&&l.notice(p).proposalId!=="prior-notification"});
   svc.stop(); l.close(); j2.close();
 });
 

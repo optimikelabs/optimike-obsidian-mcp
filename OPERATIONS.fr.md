@@ -639,9 +639,12 @@ après coup. Il n'applique jamais de réparation.
   sans réordonner les autres). Une intention d'un propriétaire encore actif (ce
   processus, ou un autre dont le battement de bail a changé pendant la dernière
   période de bail, 30 s, mesurée avec l'horloge du lecteur) est une publication
-  en vol : un contrôle n'y touche pas, pendant 2 minutes au plus ; au-delà,
-  elle est surveillée comme non confirmée, même si son propriétaire est
-  vivant. Une instance dont l'horloge avance ne peut cacher une publication
+  en vol : un contrôle n'y touche pas pendant 2 minutes, mesurées sur une
+  horloge monotone (une horloge du lecteur qui recule ne les allonge pas).
+  Au-delà, elle est surveillée, mais pas jugée tant que son propriétaire vit
+  et que rien ne prouve la publication : une écriture légitime lente ne
+  déclenche pas d'alerte. Une fois son propriétaire arrêté, elle est surveillée
+  comme non confirmée. Une instance dont l'horloge avance ne peut cacher une publication
   arrêtée que pendant une période de bail au plus. Sa confirmation suit le reçu gouverné, dans une
   même transaction : une publication confirmée ne reste jamais en vol. Chaque
   publication en attente est reprise isolément : une erreur persistante sur
@@ -656,8 +659,11 @@ après coup. Il n'applique jamais de réparation.
   complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
   elle continue, et une perte est citée dès qu'elle peut l'être. Un contrôle
   qui échoue encore est retenté selon les mêmes intervalles, au plus toutes les 30 minutes : une perte
-  est citée au plus 30 minutes après le retour de l'historique ;
-  tout contrôle réussi remet aussitôt à l'heure ceux qui ont échoué.
+  est citée au plus 30 minutes après le retour de l'historique. Un contrôle
+  réussi ailleurs remet aussitôt à l'heure un contrôle en échec, une fois par
+  épisode d'échec : un chemin qui échoue seul suit son propre espacement (au
+  plus deux essais par heure une fois le plafond atteint), et un changement
+  local d'une note en échec ne le contourne pas.
   Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
   occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe
   à publiée quand la publication est confirmée, et disparaît une fois inscrite
@@ -671,9 +677,14 @@ après coup. Il n'applique jamais de réparation.
   intention jamais confirmée est reprise aussi et reste dans le journal
   gouverné jusqu'à ce que sa publication soit réglée : ses pertes sont
   signalées `check_unverified` avec `reason: "publication_unconfirmed"`, jamais
-  réparées, jusqu'à une confirmation (publication marquée publiée, ou plan
-  `committed` après le contrôle vérifié de la reprise) ; la confirmation
-  remplace alors « non confirmée », et une perte prouvée notifie. Les corps sont gardés jusqu'à
+  réparées, jusqu'à une confirmation : publication marquée publiée, plan
+  `committed` après le contrôle vérifié de la reprise, ou preuve de la
+  publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
+  version Sync envoyée par un appareil serveur ou dans la note sur le disque
+  (une autre écriture de la note aux mêmes octets rend cette preuve ambiguë :
+  elle n'est pas retenue). La confirmation remplace alors « non confirmée », et
+  une perte prouvée notifie. D'ici là, une perte d'une écriture non confirmée
+  notifie comme une perte prouvée, sans regroupement. Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
   les empreintes sont gardées et chaque contrôle de la note le signale
   `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné
@@ -862,7 +873,8 @@ après coup. Il n'applique jamais de réparation.
   du serveur différente de la tête, absente ou illisible) sont regroupés : au
   plus une notification par note et par 24 heures. Une perte prouvée pas
   encore notifiée notifie toujours, même si la note a déjà été notifiée dans la
-  journée. Une proposition qui ne contient que des entrées du récapitulatif ne
+  journée ; de même pour une perte d'une écriture dont la publication n'est pas
+  confirmée (`publication_unconfirmed`) : rien ne prouve qu'elle soit fausse. Une proposition qui ne contient que des entrées du récapitulatif ne
   notifie pas. La raison, la gravité et la certitude d'un constat, et le texte
   proposé, font partie de son identité : quand une perte gardée en copie de
   conflit devient une perte prouvée (la copie a été supprimée), la proposition
@@ -988,7 +1000,11 @@ Comportements à connaître :
   avant de conclure qu'il ne s'est rien passé.
 - **La surveillance s'arrête.** Une note est surveillée pendant
   `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture du serveur
-  (7 jours par défaut). Un appareil qui revient en ligne plus tard et envoie
+  (7 jours par défaut), ou après le premier envoi de cette écriture que montre
+  Sync, s'il est venu plus tard : un serveur resté éteint avec son client Sync
+  envoie en retard, et la fenêtre part alors de cet envoi. Elle reste bornée :
+  jamais au-delà de l'envoi (ou de l'heure courante, si Sync le date dans le
+  futur) plus le réglage. Un appareil qui revient en ligne plus tard et envoie
   une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
   restent hors ligne plus longtemps.
 - **Note supprimée ou renommée.** Une note supprimée ailleurs longtemps après
