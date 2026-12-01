@@ -341,6 +341,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "invalid_frontmatter",
   "ambiguous_base_view",
   "base_row_selection_requires_desktop",
+  "base_order_locale_unavailable",
   "base_query_row_disappeared",
   "base_query_selection_unavailable",
   "base_view_not_found",
@@ -793,6 +794,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return BASE_QUERY_FILTER_ERROR;
   if (code === BaseErrorCode.SERVICE_UNAVAILABLE && reasonCode === "base_query_filter_bridge_upgrade_required")
     return "Property-table filters require Bases Bridge 1.3.1 or later. Update the Bridge bundle and retry.";
+  if (reasonCode === "base_order_locale_unavailable")
+    return "Node.js ICU is missing an Obsidian Desktop locale required to verify row order.";
   if (reasonCode === "base_row_selection_requires_desktop")
     return code === BaseErrorCode.CONFLICT
       ? "The vault changed during selection. This is transient; retry the query."

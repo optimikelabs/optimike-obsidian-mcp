@@ -6,8 +6,9 @@ import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { BaseQueryFilterError, compileBaseQueryFilter } from "./baseQueryFilter.js";
 import { compileBaseExclusions, readBaseExclusionSettings } from "./headlessBaseExclusions.js";
 import { compileHeadlessBaseSelection, requiresDesktop } from "./headlessBaseSelectionCompiler.js";
+import { establishNativeTieOrder, nativeFileSort, type OrderedRow } from "./headlessBaseOrder.js";
 import { HeadlessVaultReader } from "./headlessVaultReader.js";
-import type { BaseQueryRequest, BaseQueryResponse, BaseQueryRow } from "./obsidianRestAPI/types.js";
+import type { BaseQueryRequest, BaseQueryResponse } from "./obsidianRestAPI/types.js";
 import { readMarkdownFrontmatter } from "./readMarkdownFrontmatter.js";
 import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
 import {
@@ -154,14 +155,12 @@ export class HeadlessBaseSelectionService {
     if (!definition || definition.excluded) return requiresDesktop("base_identity");
     const reader = new HeadlessVaultReader(root);
     const before = await reader.readBase(definition.diskPath);
-    const selection = compileHeadlessBaseSelection(before.content, request.view);
-    if (selection.hasFormulas && request.evaluate) return requiresDesktop("formulas");
+    const selection = compileHeadlessBaseSelection(before.content, request.view, Boolean(request.evaluate));
 
     // Reuse the Bridge's property-table predicates over the same proven values.
     // Native function expressions and formula references need Desktop.
     const filter = compileBaseQueryFilter(request.filter, true);
     const sort = request.sort ?? [];
-    if (selection.hasViewSort && sort.length === 0) return requiresDesktop("view_sort");
     const references = new Set([...selection.properties, ...sort.map(item => item.prop)]);
     const filterRefs = new Set<string>();
     requestFilterReferences(request.filter, filterRefs);
@@ -176,11 +175,20 @@ export class HeadlessBaseSelectionService {
       path.posix.extname(entry.identity).toLowerCase() === ".md" &&
       selection.matches(entry.diskPath) && !isIgnored(entry.identity));
     if (matched.some(entry => entry.colliding)) return collision();
-    const needsFrontmatter = [...keys.values()].some(key => key !== undefined);
+    const viewKeys = selection.viewSort.map(item => {
+      if (nativeFileSort.has(item.property)) return undefined;
+      if (!item.property.startsWith("note.")) return requiresDesktop("view_sort");
+      return propertyKey(item.property);
+    });
+    const readsViewProperties = viewKeys.some(key => key !== undefined);
+    const needsFrontmatter = selection.filterKeys.size > 0 || readsViewProperties ||
+      [...keys.values()].some(key => key !== undefined);
     const fileOnlyFilter = [...filterRefs].every(ref => fileProperties.has(ref));
     const observed = new Map<string, string>();
     let propertyBytes = 0;
-    const rows: Array<BaseQueryRow & { sortValues: number[] }> = [];
+    const rows: OrderedRow[] = [];
+    const nativeValues: unknown[][] = [];
+    let unseenViewRows = false;
     for (const entry of matched) {
       const extension = path.posix.extname(entry.identity);
       const file = { path: entry.identity, name: path.posix.basename(entry.identity, extension) };
@@ -190,7 +198,11 @@ export class HeadlessBaseSelectionService {
         ["file.ext", extension.slice(1).toLowerCase()], ["file.folder", entry.identity.slice(0, Math.max(0, lastSlash))],
       ]);
       // A file-only request can disqualify a note before checking the MCP path policy.
-      if (fileOnlyFilter && !filter.matches({ read: ref => fileValues.get(ref) })) continue;
+      const passesFileFilter = !fileOnlyFilter || filter.matches({ read: ref => fileValues.get(ref) });
+      if (!passesFileFilter && (!readsViewProperties || entry.excluded)) {
+        unseenViewRows ||= readsViewProperties;
+        continue;
+      }
       if (entry.excluded) return requiresDesktop("excluded_entries");
       let frontmatter: Record<string, unknown> = {};
       if (needsFrontmatter) {
@@ -202,6 +214,19 @@ export class HeadlessBaseSelectionService {
         observed.set(entry.diskPath, sha256(note.content));
         frontmatter = readProvenNoteProperties(note.content);
       }
+      const readNativeProperty = (key: string) => {
+        if (Object.hasOwn(frontmatter, key)) return frontmatter[key];
+        const lower = key.toLowerCase();
+        const match = Object.keys(frontmatter).find(name => name.toLowerCase() === lower);
+        return match === undefined ? undefined : frontmatter[match];
+      };
+      if (!selection.matchesProperties(entry.identity, readNativeProperty)) continue;
+      const viewValues = selection.viewSort.map(({ property }, i) => {
+        const key = viewKeys[i];
+        return key === undefined ? fileValues.get(property) : readNativeProperty(key);
+      });
+      if (readsViewProperties) nativeValues.push(viewValues);
+      if (!passesFileFilter) continue;
       const read = (ref: string) => {
         const key = keys.get(ref);
         return key === undefined ? fileValues.get(ref) :
@@ -216,12 +241,13 @@ export class HeadlessBaseSelectionService {
         file,
         props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
         sortValues,
+        viewValues,
       });
     }
 
-    // Desktop's native order can vary between otherwise equivalent snapshots.
-    // A numeric request sort may override it only when every pair is ordered.
-    const compare = (left: typeof rows[number], right: typeof rows[number]) => {
+    // A finite request sort is stable in the Bridge, so resolve its ties with
+    // the native view order before applying pagination.
+    const compare = (left: OrderedRow, right: OrderedRow) => {
       for (const [index, item] of sort.entries()) {
         const difference = left.sortValues[index]! - right.sortValues[index]!;
         if (difference) return item.dir === "desc" ? -difference : difference;
@@ -229,9 +255,7 @@ export class HeadlessBaseSelectionService {
       return 0;
     };
     rows.sort(compare);
-    if (rows.some((row, index) => index > 0 && compare(row, rows[index - 1]!) === 0)) {
-      return requiresDesktop("native_row_order");
-    }
+    establishNativeTieOrder(rows, compare, selection.viewSort, nativeValues, unseenViewRows);
 
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {
