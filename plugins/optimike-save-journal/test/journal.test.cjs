@@ -1150,7 +1150,7 @@ test("an unknown preimage is recorded with its successful save and remains actio
   } finally { journal.close(); }
 });
 
-test("late evidence is compared to the prior head and unknown incidents are grouped by note", t => {
+test("late proof uses the prior head and handling visible incidents leaves later ones open", t => {
   const { open } = disappearanceFixture(t);
   const journal = open();
   const path = "Note.md";
@@ -1172,14 +1172,21 @@ test("late evidence is compared to the prior head and unknown incidents are grou
   assert.equal(unknown.previousSha256, null);
   const repeated = append(journal, "G", { ...uncertain, preimageEvidence: { captureId: "native:D" } });
   assert.equal(repeated.previousSha256, null);
-  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [unknown.seq]);
+  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [unknown.seq, repeated.seq]);
+  const displayed = journal.checkDisappearances();
+  assert.deepEqual(displayed.map(finding => finding.seq), [unknown.seq, repeated.seq]);
+  journal.markNotified(displayed);
   const reader = openReader(journal.directory);
   try { assert.equal(reader.restore(require("../paths.cjs").sha256(Buffer.from("external"))), null); }
   finally { reader.close(); }
 
-  journal.resolveDisappearance(unknown.seq, unknown.seq, "ignored");
-  const later = append(journal, "H", uncertain);
+  const later = append(journal, "H", { ...uncertain, captureId: "native:H" });
+  assert.equal(append(journal, "H", { ...uncertain, captureId: "native:H" }).seq, later.seq);
+  assert.deepEqual(journal.checkDisappearances().map(finding => finding.seq), [later.seq]);
+  journal.resolveDisappearances(displayed, "ignored");
   assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [later.seq]);
+  assert.deepEqual(journal.closedDisappearances().map(finding => finding.seq).sort((a, b) => a - b),
+    [unknown.seq, repeated.seq]);
 });
 
 function disappearanceFixture(t) {

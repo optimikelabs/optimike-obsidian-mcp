@@ -267,9 +267,6 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
     const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
     const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
-    const openUnknownPreimage = db.prepare(`SELECT 1 FROM entries e JOIN disappearances d ON d.seq = e.seq
-      WHERE e.path = ? AND d.resolvedMs IS NULL AND json_extract(d.report, '$.reasonCode') = 'preimage-unknown'
-      LIMIT 1`);
     const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
       WHERE COALESCE(resolvedRetentionMs, resolvedMs) > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
@@ -458,12 +455,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     function resolveDisappearance(seq, triggerSeq, reason) {
+      resolveDisappearances([{ seq, triggerSeq }], reason);
+    }
+
+    function resolveDisappearances(findings, reason) {
       if (reason !== "ignored" && reason !== "restored") throw new Error("Unknown alert resolution");
       transaction(db, () => {
         const { ageMs } = clock.observe();
         const at = now();
-        if (reason === "ignored") releaseIgnoredSave(seq, triggerSeq, at, ageMs);
-        resolve.run(at, ageMs, reason, seq, triggerSeq);
+        for (const { seq, triggerSeq } of findings) {
+          if (reason === "ignored") releaseIgnoredSave(seq, triggerSeq, at, ageMs);
+          resolve.run(at, ageMs, reason, seq, triggerSeq);
+        }
       });
     }
 
@@ -622,7 +625,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
-          if (unknownPreimage && !openUnknownPreimage.get(name)) {
+          if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
               deviceId, vaultId, actorId: localActor, seq, triggerSeq: seq, path: name, event,
@@ -658,7 +661,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     }
 
     return { append, prune, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
-      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
+      resolveDisappearance, resolveDisappearances, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       unreadablePaths: () => unreadable.all().map(row => row.path),
       rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,

@@ -270,10 +270,12 @@ function start() {
         parentPort.postMessage({ type: "disappearances-notified", sequences: request.findings.map(f => f.seq) });
         return;
       }
-      if (request.type === "resolve-disappearance") {
-        journal.resolveDisappearance(request.seq, request.triggerSeq, request.reason);
+      if (request.type === "resolve-disappearance" || request.type === "resolve-disappearances") {
+        const grouped = request.type === "resolve-disappearances";
+        const findings = grouped ? request.findings : [{ seq: request.seq, triggerSeq: request.triggerSeq }];
+        journal.resolveDisappearances(findings, request.reason);
         parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
-          history: journal.closedDisappearances(), list: true });
+          history: journal.closedDisappearances(), list: true, refresh: grouped });
         return;
       }
       if (request.type === "open-disappearances") {

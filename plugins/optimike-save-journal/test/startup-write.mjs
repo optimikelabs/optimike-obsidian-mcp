@@ -170,28 +170,95 @@ async function unknownPreimage() {
       return finding && group.notice.noticeEl.isConnected && group.notice.noticeEl.textContent;
     }), pluginId);
     assert.match(shown, /Example\.md/);
-      assert.match(shown, /backups|sauvegardes/i);
+    assert.match(shown, /backups|sauvegardes/i);
     assert.doesNotMatch(shown, /\bSync\b/);
-    const buttons = await evaluate(id => {
+    mark("show and handle only the preimage incidents visible in the review");
+    const resultOfReview = await evaluate(async id => {
       const plugin = app.plugins.plugins[id];
-      plugin.lossNotices.get("Example.md").notice.noticeEl.querySelector("button").click();
-      return [...plugin.lossReview.contentEl.querySelectorAll("button")].map(button => button.textContent);
+      plugin.french = () => true;
+      const path = "Example.md";
+      const group = () => plugin.lossNotices.get(path);
+      const incidents = () => [...group().findings.values()];
+      const firstNotice = group().notice;
+      const first = incidents()[0].seq;
+      const view = window.fixtureStartupView;
+      const fs = window.require("node:fs");
+      const filename = app.vault.adapter.getFullPath(path);
+      const submit = plugin.submit;
+      plugin.submit = function (entry, bytes, ...rest) {
+        // Model the external write whose filesystem notification has not
+        // reached the journal. Keep the native editor write and read hooks.
+        if (entry.path === path && entry.origin === "external" && !entry.gapOnly) {
+          bytes?.release?.();
+          return;
+        }
+        return submit.call(this, entry, bytes, ...rest);
+      };
+      async function overwrite(outside, inside, expectedCount) {
+        await journalFixture.advance(1_000);
+        const old = incidents().at(-1).seq;
+        const notified = journalFixture.event(plugin.receipts, "disappearance-notified",
+          message => Array.from(message.sequences).some(seq => seq > old));
+        const stage = plugin.stageSnapshot;
+        const gate = Promise.withResolvers();
+        plugin.stageSnapshot = function (read) {
+          if (!new Error().stack.includes("prepareWritePreimage")) return stage.call(this, read);
+          plugin.stageSnapshot = stage;
+          return stage.call(this, async reserve => {
+            await gate.promise;
+            return read(reserve);
+          });
+        };
+        view.editor.setValue(inside);
+        fs.writeFileSync(filename, outside);
+        try { await view.save(); }
+        finally { plugin.stageSnapshot = stage; gate.resolve(); }
+        await notified;
+        if (incidents().length !== expectedCount) throw new Error("Missing incident for " + outside);
+        return incidents().at(-1).seq;
+      }
+      const second = await overwrite("Externe 1 bis\n", "Local 1 bis\n", 2);
+      const refreshedNotice = group().notice !== firstNotice;
+      const notice = group().notice.noticeEl;
+      const header = notice.querySelector("strong").textContent;
+      const lastDate = notice.querySelector("p").textContent;
+      const dates = [...notice.querySelectorAll("li")].map(li => li.textContent);
+      notice.querySelector("button").click();
+      const contents = plugin.lossReview.contentEl;
+      const buttons = [...contents.querySelectorAll("button")];
+      const displayed = [...contents.querySelectorAll("li")].map(li => li.textContent);
+      const third = await overwrite("Externe 1 ter\n", "Local 1 ter\n", 3);
+      if (!buttons[0]?.isConnected || contents.querySelectorAll("li").length !== 2) {
+        throw new Error("The new incident must not silently change the open review");
+      }
+      buttons[0].click();
+      const remaining = await journalFixture.until(() => {
+        const open = incidents().map(finding => finding.seq);
+        return open.length === 1 && open[0] === third && open;
+      });
+      return { header, lastDate, dates, displayed, refreshedNotice,
+        buttons: buttons.map(button => button.textContent), first, second, third, remaining };
     }, pluginId);
-    assert.equal(buttons.length, 1);
-    assert.match(buttons[0], /Mark as handled|Marquer comme traitée/);
+    assert.equal(resultOfReview.header, "Example.md · 2 alertes de sauvegarde");
+    assert.equal(resultOfReview.refreshedNotice, true);
+    assert.equal(new Set(resultOfReview.dates).size, 2);
+    assert.equal(resultOfReview.lastDate, resultOfReview.dates.at(-1));
+    assert.deepEqual(resultOfReview.displayed, resultOfReview.dates);
+    assert.deepEqual(resultOfReview.buttons, ["Marquer comme traitée"]);
+    assert.deepEqual(resultOfReview.remaining, [resultOfReview.third]);
     await stop("quit");
     const reader = openReader(directory);
     try {
       const saves = [...reader.entries({ path: "Example.md" })].filter(entry => entry.origin === "editor-save");
-      assert.equal(saves.length, 2);
-      assert.deepEqual(reader.restore(saves.at(-1).sha256), Buffer.from(originalText));
+      assert.equal(saves.length, 4);
+      assert.deepEqual(reader.restore(saves.at(-1).sha256), Buffer.from("Local 1 ter\n"));
       assert.equal(reader.restore(createHash("sha256").update(outside).digest("hex")), null);
-      const [alert] = [...reader.disappearances({ path: "Example.md" })];
-      assert.equal(alert.reasonCode, "preimage-unknown");
-      assert.equal(alert.sha256, null);
-      assert.ok(!alert.resolvedAt);
+      const alerts = [...reader.disappearances({ path: "Example.md" })];
+      assert.deepEqual(alerts.map(alert => alert.seq), [resultOfReview.first, resultOfReview.second, resultOfReview.third]);
+      assert.ok(alerts.every(alert => alert.reasonCode === "preimage-unknown" && alert.sha256 === null && alert.notifiedAt));
+      assert.deepEqual(alerts.filter(alert => !alert.resolvedAt).map(alert => alert.seq), [resultOfReview.third]);
     } finally { reader.close(); }
-    console.log(JSON.stringify({ kind: "unknown-preimage", diskMs: result.diskMs, noticeVisible: true, persisted: true }));
+    console.log(JSON.stringify({ kind: "unknown-preimage", diskMs: result.diskMs, noticeVisible: true, persisted: true, incidentsNotified: 3, stillOpen: 1 }));
   }, { ...fixture, prepareVault: (vault, state) => fixture.prepareVault(vault, state, { external: true }) });
 }
 
