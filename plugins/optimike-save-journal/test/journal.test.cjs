@@ -1259,6 +1259,38 @@ test("an intercepted write reports an already journaled external contribution un
   }
 });
 
+test("external contributions survive a rename and a plugin metadata edit in the history", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  let journal = open();
+  const a = "Heading\n";
+  const b = a + "External line\n";
+  const c = b + "Second external line\n";
+  save(journal, a, { path: "Old.md" });
+  const first = put(journal, b, { path: "Old.md", skipIfSame: true });
+  save(journal, b, { path: "New.md", fromPath: "Old.md", event: "rename" });
+  const second = put(journal, c, { path: "New.md", skipIfSame: true });
+  put(journal, c + "Date metadata\n", { path: "New.md", origin: "local", preimageCaptureId: "deduped-c" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an addition after a rename leaves all contributions present");
+  put(journal, a + "Date metadata\n", { path: "New.md", origin: "editor-save",
+    editorBaseSha256: sha256(Buffer.from(a)), preimageCaptureId: "deduped-current" });
+  journal.close();
+  journal = open();
+  const found = journal.checkDisappearances();
+  assert.deepEqual(found.map(f => [f.path, f.seq, f.details.missing]).sort((a, b) => a[1] - b[1]),
+    [["New.md", first.seq, ["External line"]], ["New.md", second.seq, ["Second external line"]]]);
+  assert.deepEqual(read(journal.directory).restore(first.sha256), Buffer.from(b));
+});
+
+test("an additive external write after an editor rename leaves the rename intact", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "Heading\nRetained line\n";
+  save(journal, text, { path: "Old.md" });
+  save(journal, text, { path: "Moved.md", fromPath: "Old.md", event: "rename" });
+  put(journal, text + "Added externally\n", { path: "Moved.md", skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
 test("a paired preimage adds no alert for a surviving external contribution", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();

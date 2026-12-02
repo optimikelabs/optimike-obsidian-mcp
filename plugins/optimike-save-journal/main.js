@@ -473,6 +473,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   previewLoss(finding) {
+    const french = this.french();
+    const explain = reason => french ? ({
+      "A comparison version is missing from the journal": "Une version nécessaire à la comparaison manque dans le journal.",
+      "A version exceeds the 16 MiB comparison limit": "Une version dépasse la limite de comparaison de 16 Mio.",
+      "Journal blob failed its SHA-256 check": "La vérification SHA-256 d’une version enregistrée a échoué.",
+    })[reason] ?? reason : reason;
     if (finding.kind === "verification-impossible") {
       if (finding.reasonCode === "preimage-unknown") {
         const sync = this.app.internalPlugins?.plugins?.sync?.enabled === true;
@@ -486,20 +492,23 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           " before this save. An external edit may have been overwritten. " +
           (sync ? "Check Sync history or another copy of this note." : "Check your backups or another copy of this note.");
       }
-      return "Verification impossible. " + finding.reason;
+      return (french ? "Vérification impossible. " : "Verification impossible. ") + explain(finding.reason);
     }
     const { missing, revived, sourcePresent, savedExcerpt } = finding.details;
+    const warning = finding.comparisonWarning &&
+      (french ? "Vérification incomplète. " : "Verification incomplete. ") + explain(finding.comparisonWarning);
     if (missing.length || revived.length) {
       return [
-        ...missing.map(line => "Missing: " + JSON.stringify(line)),
-        ...revived.map(line => "Reappeared: " + JSON.stringify(line)),
-        ...(finding.comparisonWarning ? ["Verification incomplete. " + finding.comparisonWarning] : []),
+        ...missing.map(line => (french ? "Manquant : " : "Missing: ") + JSON.stringify(line)),
+        ...revived.map(line => (french ? "Réapparu : " : "Reappeared: ") + JSON.stringify(line)),
+        ...(warning ? [warning] : []),
       ].join("\n");
     }
-    if (finding.comparisonWarning) return "Verification incomplete. " + finding.comparisonWarning;
-    const reason = finding.event === "delete" ? "The deleted note reappeared."
-      : sourcePresent ? "The former note path reappeared." : "The saved version is no longer present.";
-    return savedExcerpt ? reason + "\nSaved text: " + savedExcerpt : reason;
+    if (warning) return warning;
+    const reason = finding.event === "delete" ? (french ? "La note supprimée a réapparu." : "The deleted note reappeared.")
+      : sourcePresent ? (french ? "La note a réapparu à son ancien emplacement." : "The former note path reappeared.")
+        : (french ? "La version sauvegardée a disparu." : "The saved version is no longer present.");
+    return savedExcerpt ? reason + (french ? "\nTexte sauvegardé : " : "\nSaved text: ") + savedExcerpt : reason;
   }
 
   findingKey({ seq, triggerSeq }) { return seq + ":" + triggerSeq; }
