@@ -247,12 +247,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.indicator.setAttribute("title", detail ?? value);
   }
 
-  failed(message, lost = false) {
+  failed(message, lost = false, visible = true) {
     if (!this.gapActive) this.gaps++;
-    if (!this.gapActive || (lost && this.notice?.noticeEl?.isConnected === false)) {
+    if (visible && (!this.gapActive || (lost && !this.notice?.noticeEl?.isConnected))) {
       this.notice?.hide();
       this.notice = new Notice("Save journal could not confirm a capture. " + message, 0);
-    } else if (lost) {
+    } else if (visible && lost) {
       this.notice?.setMessage("Save journal could not confirm a capture. " + message);
     }
     this.gapActive = true;
@@ -260,11 +260,33 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.status("capture gap", message + " Episodes: " + this.gaps + ".");
   }
 
-  lost(paths, reason) {
+  lost(paths, reason, visible = true) {
     this.unconfirmedLosses += paths.length;
     this.lastLoss = "Unconfirmed captures discarded: " + this.unconfirmedLosses + ". " + reason +
       ": " + [...new Set(paths)].join(", ") + ".";
-    this.failed(this.lastLoss, true);
+    this.failed(this.lastLoss, true, visible);
+  }
+
+  capacityRefused(entry) {
+    const french = this.french();
+    const editorSave = entry.origin === "editor-save" && ["create", "modify"].includes(entry.event);
+    const outcome = editorSave
+      ? (french ? "Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal."
+        : "Obsidian saved this change, but it has no copy in the journal.")
+      : (french ? "Cette écriture n’a pas de copie dans le journal." : "This write has no copy in the journal.");
+    const steps = french
+      ? "1. À la racine du stockage du journal, augmentez maxBytes dans settings.json, ou libérez de la place sur le disque s’il est plein. " +
+        "2. Rechargez l’extension. 3. Enregistrez de nouveau la note si elle existe encore."
+      : "1. Increase maxBytes in settings.json at the journal storage root, or free disk space if the disk is full. " +
+        "2. Reload the plugin. 3. Save the note again if it still exists.";
+    const title = french ? "Journal de sauvegarde plein." : "Save journal is full.";
+    this.lost([entry.path], title, false);
+    const message = title + " " + entry.path + ". " + outcome + " " + steps;
+    if (this.capacityNotice?.noticeEl?.isConnected) this.capacityNotice.setMessage(message);
+    else {
+      this.capacityNotice = new Notice(message, 0);
+      this.capacityNotice.noticeEl.addEventListener("click", event => event.stopImmediatePropagation(), true);
+    }
   }
 
   abandonPending(reason) {
@@ -665,7 +687,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     window.clearTimeout(generation.watchdog);
     generation.inFlight = undefined;
     this.release(message.id);
-    if (message.type === "error") this.lost([entry.path], message.message);
+    if (message.type === "error") {
+      if (message.code === "JOURNAL_CAPACITY") this.capacityRefused(entry);
+      else this.lost([entry.path], message.message);
+    }
     if (message.type === "receipt" && message.entry) {
       if (message.entry.sha256 === null) {
         this.lost([entry.path], "Deleted Markdown bytes were unavailable (" + message.entry.contentSource + ")");
@@ -683,6 +708,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeCapture?.uninstall();
     this.notice?.hide();
     this.retentionNotice?.hide();
+    this.capacityNotice?.hide();
     this.modeNotice?.hide();
     this.hookNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();

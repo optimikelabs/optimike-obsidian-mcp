@@ -1482,24 +1482,36 @@ if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => 
 if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /: active$/, state.detail);
-  const gap = await evaluate(async id => {
+  const text = "Editor save over the capacity limit\n" + "x".repeat(250_000);
+  const gap = await evaluate(async ({ id, text }) => {
     const plugin = app.plugins.plugins[id];
+    plugin.french = () => true;
     const visible = new Promise(resolve => {
       const observer = new MutationObserver(() => {
-        if (!plugin.indicator.textContent.endsWith("capture gap")) return;
+        if (!plugin.capacityNotice?.noticeEl.isConnected) return;
         observer.disconnect();
-        resolve({ detail: plugin.indicator.title, notice: !!plugin.notice });
+        const notice = plugin.capacityNotice.noticeEl;
+        notice.click();
+        resolve({ text: notice.textContent, attached: notice.isConnected });
       });
       observer.observe(plugin.indicator, { childList: true });
     });
-    await app.vault.createBinary("Too big.md", new Uint8Array(250_000).buffer);
-    return visible;
-  }, id);
-  assert.match(gap.detail, /Journal is full/);
-  assert.ok(gap.notice);
+    const file = app.vault.getFileByPath("Example.md");
+    const leaf = app.workspace.getLeaf(false);
+    await leaf.openFile(file, { active: true });
+    leaf.view.requestSave = () => { leaf.view.dirty = true; };
+    leaf.view.editor.setValue(text);
+    await leaf.view.save();
+    return { notice: await visible, savedOnDisk: await app.vault.read(file) === text };
+  }, { id, text });
+  assert.match(gap.notice.text, /Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal/);
+  assert.match(gap.notice.text, /maxBytes.*settings\.json.*libérez de la place.*Rechargez l’extension/);
+  assert.equal(gap.notice.attached, true);
+  assert.equal(gap.savedOnDisk, true);
   const reader = openReader(state.directory);
   try {
-    assert.equal([...reader.entries({ path: "Too big.md" })].length, 0);
+    assert.equal(reader.restore(hash(text)), null);
+    assert.ok(![...reader.entries({ path: "Example.md" })].some(entry => entry.origin === "editor-save"));
   } finally { reader.close(); }
-  console.log("Capacity refusal: visible notice and no false durable receipt");
+  console.log("Capacity refusal: editor save on disk, persistent localized notice, no journal copy");
 }, { ...options, settings: { maxBytes: 128 * 1024 } });

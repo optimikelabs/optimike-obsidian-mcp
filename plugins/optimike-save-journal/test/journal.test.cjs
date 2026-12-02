@@ -232,6 +232,105 @@ test("an Obsidian deletion starts the 30-day replacement window", t => {
   } finally { reader.close(); journal.close(); }
 });
 
+test("a 45-day clock jump cannot expire replaced editor saves", t => {
+  const config = fixture(t);
+  let wall = start;
+  let elapsed = 0;
+  const advance = ms => { wall += ms; elapsed += ms; };
+  const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
+  let journal = open();
+  const first = append(journal, "A1\n", { origin: "editor-save", observedMs: wall });
+  advance(DAY);
+  const second = append(journal, "A2\n", { origin: "editor-save", observedMs: wall });
+  advance(DAY);
+  const latest = append(journal, "A3\n", { origin: "editor-save", observedMs: wall });
+  const reader = openReader(journal.directory);
+  try {
+    journal.close();
+    wall += 45 * DAY;
+    elapsed = 0;
+    journal = open();
+    journal.prune();
+    assert.equal(journal.takeClockWarning(), false);
+    assert.deepEqual(reader.restore(first.sha256), Buffer.from("A1\n"));
+    assert.deepEqual(reader.restore(second.sha256), Buffer.from("A2\n"));
+
+    advance(29 * DAY - 1);
+    journal.prune();
+    assert.ok([...reader.entries()].some(e => e.seq === first.seq));
+    advance(1);
+    journal.prune();
+    assert.ok(![...reader.entries()].some(e => e.seq === first.seq));
+    // The following receipt still needs A1 as the preimage.
+    assert.deepEqual(reader.restore(first.sha256), Buffer.from("A1\n"));
+    assert.ok([...reader.entries()].some(e => e.seq === second.seq));
+    advance(DAY);
+    journal.prune();
+    assert.ok(![...reader.entries()].some(e => e.seq === second.seq));
+    assert.equal(reader.restore(first.sha256), null);
+    assert.deepEqual(reader.restore(latest.sha256), Buffer.from("A3\n"));
+  } finally { reader.close(); journal.close(); }
+});
+
+test("ignoring external removals releases the last editor saves after 30 verified days", t => {
+  const config = fixture(t);
+  let wall = start;
+  let elapsed = 0;
+  const advance = ms => { wall += ms; elapsed += ms; };
+  const open = () => openJournal({ ...config, now: () => wall, monotonicNow: () => elapsed });
+  let journal = open();
+  const saved = Array.from({ length: 50 }, (_, index) => {
+    const name = "Missing " + index + ".md";
+    const text = "Saved contribution " + index + "\n";
+    const entry = append(journal, text, { path: name, origin: "editor-save" });
+    append(journal, null, { path: name, event: "delete" });
+    return { entry, text };
+  });
+  const reader = openReader(journal.directory);
+  try {
+    advance(400 * DAY);
+    journal.checkDisappearances();
+    journal.prune();
+    const alerts = journal.openDisappearances();
+    assert.equal(alerts.length, saved.length);
+    assert.equal(journal.watchedPaths().size, saved.length);
+    for (const { entry, text } of saved) assert.deepEqual(reader.restore(entry.sha256), Buffer.from(text));
+    for (const { seq, triggerSeq } of alerts) journal.resolveDisappearance(seq, triggerSeq, "ignored");
+    journal.close();
+    wall += 45 * DAY;
+    elapsed = 0;
+    journal = open();
+    advance(30 * DAY - 1);
+    journal.prune();
+    assert.equal(journal.closedDisappearances().length, saved.length);
+    for (const { entry } of saved) assert.ok(reader.restore(entry.sha256));
+    advance(1);
+    journal.prune();
+    assert.deepEqual(journal.closedDisappearances(), []);
+    assert.deepEqual(journal.watchedPaths(), new Set());
+    for (const { entry } of saved) assert.equal(reader.restore(entry.sha256), null);
+  } finally { reader.close(); journal.close(); }
+});
+
+test("ignoring a deletion does not release a save if the note is already back", t => {
+  const config = fixture(t);
+  let wall = start;
+  const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
+  const saved = append(journal, "Recovered before review\n", { origin: "editor-save" });
+  const trigger = append(journal, null, { event: "delete" });
+  journal.checkDisappearances();
+  append(journal, "Recovered before review\n", { event: "create" });
+  journal.resolveDisappearance(saved.seq, trigger.seq, "ignored");
+  const reader = openReader(journal.directory);
+  try {
+    wall += 31 * DAY;
+    journal.prune();
+    assert.deepEqual(journal.closedDisappearances(), []);
+    assert.ok(journal.watchedPaths().has(saved.path));
+    assert.ok(reader.restore(saved.sha256));
+  } finally { reader.close(); journal.close(); }
+});
+
 test("a 45-day clock jump cannot expire the resolved alert for a replaced save", t => {
   const config = fixture(t);
   let wall = start;
@@ -313,7 +412,7 @@ test("a corrected future clock warns once and sparse use and sleep do not block 
     assert.equal(journal.takeClockWarning(), true);
     assert.equal(journal.takeClockWarning(), false);
     journal.close();
-    for (let day = 11; day <= 31; day += 10) {
+    for (let day = 6; day <= 31; day += 5) {
       wall = start + day * DAY;
       journal = open();
       journal.prune();
@@ -379,8 +478,9 @@ test("one unreadable note keeps its own history while healthy notes prune", asyn
   fs.mkdirSync(path.join(config.vault, bad));
   fs.writeFileSync(path.join(config.vault, good), good);
   const directory = journal.directory;
+  wall += 29 * DAY;
   journal.close();
-  wall += 31 * DAY;
+  wall += 2 * DAY;
   const clock = path.join(__dirname, "worker-clock.cjs");
   const script = path.join(__dirname, "../worker.cjs");
   const reader = openReader(directory);
@@ -428,7 +528,8 @@ test("capacity refusal preserves retained saves and exposes an unavailable delet
   const reader = openReader(journal.directory);
   try {
     const kept = append(journal, "kept");
-    assert.throws(() => append(journal, Buffer.alloc(250_000, 23)), /Journal is full/);
+    assert.throws(() => append(journal, Buffer.alloc(250_000, 23)),
+      { code: "JOURNAL_CAPACITY", message: /Journal is full/ });
     const missing = append(journal, null, { path: "Unseen.md", event: "delete" });
     assert.equal(missing.sha256, null);
     assert.equal(missing.size, null);
@@ -579,7 +680,7 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
     registerInterval(timer) { clearInterval(timer); }
   }
   class Notice {
-    noticeEl = { isConnected: true };
+    noticeEl = { isConnected: true, addEventListener() {} };
     constructor(message) { this.setMessage(message); }
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
@@ -605,6 +706,27 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
   new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
   return { create: () => new pluginModule.exports(), window };
 }
+
+test("editor capacity refusal stays visible with localized recovery steps", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  plugin.indicator = plugin.addStatusBarItem();
+  plugin.unconfirmedLosses = 0;
+  plugin.gaps = 0;
+  const entry = { path: "Saved.md", origin: "editor-save", event: "modify" };
+  plugin.french = () => true;
+  plugin.capacityRefused(entry);
+  const notice = plugin.capacityNotice;
+  assert.match(notice.noticeEl.textContent,
+    /Journal de sauvegarde plein.*Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal.*1\..*maxBytes dans settings\.json.*libérez de la place.*2\. Rechargez l’extension.*3\. Enregistrez de nouveau/);
+  plugin.recovered();
+  assert.ok(notice.noticeEl.isConnected);
+  plugin.french = () => false;
+  plugin.capacityRefused(entry);
+  assert.equal(plugin.capacityNotice, notice);
+  assert.match(notice.noticeEl.textContent,
+    /Save journal is full.*Obsidian saved this change, but it has no copy in the journal.*1\..*maxBytes in settings\.json.*free disk space.*2\. Reload the plugin.*3\. Save the note again/);
+});
 
 test("plugin persists real bytes outside the vault without launching any executable", async t => {
   const config = fixture(t);

@@ -52,7 +52,7 @@ async function cdpSession(url, signal) {
 
 export async function desktop(executable, run, { install = true, settings, syncedLocation = false,
   appAsar, expectedVersion, withoutNode = false, offscreen = process.env.SAVE_JOURNAL_TEST_VISIBLE !== "1",
-  initialFiles = {}, prepareVault, manualClock = false } = {}) {
+  initialFiles = {}, prepareVault, manualClock = false, autoEnable = true, pluginSource = plugin } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");
@@ -79,7 +79,7 @@ export async function desktop(executable, run, { install = true, settings, synce
     }
     if (install) {
       for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
-        await copyFile(join(plugin, name), join(pluginDir, name));
+        await copyFile(join(pluginSource, name), join(pluginDir, name));
       }
       if (manualClock) {
         const preload = join(pluginDir, "worker-clock.cjs");
@@ -100,8 +100,8 @@ export async function desktop(executable, run, { install = true, settings, synce
       if (!/^[\w -]+\.md$/.test(name)) throw new Error("Invalid initial fixture filename");
       await writeFile(join(vault, name), text);
     }
-    if (prepareVault) await prepareVault(vault);
-    await jwrite(join(vault, ".obsidian", "community-plugins.json"), install ? [pluginId] : []);
+    if (prepareVault) await prepareVault(vault, { local });
+    await jwrite(join(vault, ".obsidian", "community-plugins.json"), install && autoEnable ? [pluginId] : []);
     await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
     await jwrite(join(profile, "obsidian.json"), {
       vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: epoch, open: true } },
@@ -204,7 +204,7 @@ export async function desktop(executable, run, { install = true, settings, synce
         if (x > -19_000 || y > -19_000) throw new Error("Desktop window is not off screen");
       });
     }
-    if (install) {
+    if (install && autoEnable) {
       await evaluate(async id => {
         if (!app.plugins.isEnabled()) await app.plugins.setEnable(true);
         if (!app.plugins.manifests[id]) await app.plugins.loadManifests();

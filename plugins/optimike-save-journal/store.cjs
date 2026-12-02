@@ -41,7 +41,7 @@ function transaction(db, run) {
   }
 }
 
-// Wall time expires ordinary history. This separate clock only ages resolved
+// Wall time expires ordinary history. This separate clock ages replaced saves and resolved
 // alerts, and never credits a gap for which the journal lacks a credible sample.
 function retentionClock(db, now, monotonicNow) {
   const read = db.prepare("SELECT highWallMs AS lastWallMs, ageMs, uncertain FROM retention_clock");
@@ -73,6 +73,10 @@ function retentionClock(db, now, monotonicNow) {
       .run().changes;
   }
   return { observe, takeWarning, state: () => read.get() };
+}
+
+function capacityError(message, cause) {
+  return Object.assign(new Error(message, { cause }), { code: "JOURNAL_CAPACITY" });
 }
 
 function openJournal({ root, vault, syncRoots, settings, now = Date.now, monotonicNow = () => performance.now() }) {
@@ -155,6 +159,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
       if (!columns.includes("contentSource")) db.exec("ALTER TABLE entries ADD COLUMN contentSource TEXT");
       if (!columns.includes("replacedMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedMs INTEGER");
+      if (!columns.includes("replacedRetentionMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedRetentionMs INTEGER");
       if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
       if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "triggerSeq")) {
         db.exec(`
@@ -173,7 +178,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         db.exec("ALTER TABLE disappearances ADD COLUMN resolvedRetentionMs INTEGER");
       }
 
-      db.exec("CREATE INDEX IF NOT EXISTS entries_expiration ON entries(COALESCE(replacedMs, capturedMs))");
+      db.exec("DROP INDEX IF EXISTS entries_expiration");
+      db.exec("CREATE INDEX IF NOT EXISTS entries_replacement_age ON entries(replacedRetentionMs) WHERE replacedMs IS NOT NULL");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
       db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
     });
@@ -181,32 +187,39 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const active = db.prepare("SELECT seq FROM retention_active WHERE path = ? LIMIT 1");
     const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
     const movePins = db.prepare("UPDATE retention_active SET path = ? WHERE path = ?");
-    const markReplaced = db.prepare("UPDATE entries SET replacedMs = ? WHERE seq IN (SELECT seq FROM retention_active WHERE path = ?)");
+    const markReplaced = db.prepare(`UPDATE entries SET replacedMs = ?, replacedRetentionMs = ?
+      WHERE seq IN (SELECT seq FROM retention_active WHERE path = ?)`);
+    const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
     const unpin = db.prepare("DELETE FROM retention_active WHERE path = ?");
-    function replaceSave(name, at) {
-      markReplaced.run(at, name);
+    function replaceSave(name, at, ageMs) {
+      markReplaced.run(at, ageMs, name);
       unpin.run(name);
     }
-    function trackSave(entry) {
+    function trackSave(entry, ageMs) {
       const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
       if (fromPath && (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation")) {
         const source = active.get(fromPath);
         if (source && fromPath !== name) movePins.run(name, fromPath);
         if (source || (sha256 && (origin === "editor-save" || contentSource === "matched-relocation"))) pin.run(name, seq);
       } else if (origin === "editor-save" && (sha256 || event === "delete")) {
-        replaceSave(name, capturedMs);
-        if (event === "delete") db.prepare("UPDATE entries SET replacedMs = ? WHERE seq = ?").run(capturedMs, seq);
+        replaceSave(name, capturedMs, ageMs);
+        if (event === "delete") markDeletion.run(capturedMs, ageMs, seq);
         else pin.run(name, seq);
       }
     }
     transaction(db, () => {
-      if (db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes) {
-        db.exec("UPDATE retention_clock SET uncertain = NULL");
+      const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
+      if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
+      const { ageMs } = clock.observe();
+      if (initialize) {
         for (const entry of db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
           localWrite, previousSha256 FROM entries WHERE origin = 'editor-save' OR
-          contentSource = 'matched-relocation' OR (localWrite = 1 AND event = 'rename') ORDER BY seq`).all()) trackSave(entry);
+          contentSource = 'matched-relocation' OR (localWrite = 1 AND event = 'rename') ORDER BY seq`).all()) trackSave(entry, ageMs);
       }
-      const { ageMs } = clock.observe();
+      // Existing replacement dates were wall timestamps. Give them a fresh
+      // verified window because their elapsed age cannot be reconstructed.
+      db.prepare(`UPDATE entries SET replacedRetentionMs = ?
+        WHERE replacedMs IS NOT NULL AND replacedRetentionMs IS NULL`).run(ageMs);
       db.prepare(`UPDATE disappearances SET resolvedRetentionMs = ?
         WHERE resolvedMs IS NOT NULL AND resolvedRetentionMs IS NULL`).run(ageMs);
     });
@@ -280,7 +293,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
     const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
       AND (path = ? OR fromPath = ?) AND (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')`);
-    const expire = db.prepare(`DELETE FROM entries AS e WHERE COALESCE(replacedMs, capturedMs) <= ?
+    const expire = db.prepare(`DELETE FROM entries AS e WHERE
+      ((replacedMs IS NULL AND capturedMs <= ?) OR (replacedMs IS NOT NULL AND replacedRetentionMs <= ?))
       AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
       AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
       AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)
@@ -307,7 +321,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
         }
         expireReports.run(ageMs - retentionDays * DAY_MS);
-        const { changes } = expire.run(now() - retentionDays * DAY_MS);
+        const { changes } = expire.run(now() - retentionDays * DAY_MS, ageMs - retentionDays * DAY_MS);
         if (changes) collect.run();
         return changes;
       });
@@ -422,11 +436,30 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       });
     }
 
+    const unresolvedFinding = db.prepare(`SELECT report, triggerSeq FROM disappearances
+      WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
+    const activePath = db.prepare(`SELECT a.path FROM retention_active a WHERE a.seq = ?
+      AND NOT EXISTS (SELECT 1 FROM retention_active other JOIN entries e ON other.seq = e.seq
+        WHERE other.path = a.path AND other.seq <> a.seq AND e.event <> 'rename')`);
+    function releaseIgnoredSave(seq, triggerSeq, at, ageMs) {
+      const row = unresolvedFinding.get(seq, triggerSeq);
+      const owner = row && activePath.get(seq);
+      if (!owner) return;
+      const finding = JSON.parse(row.report);
+      if (finding.kind === "verification-impossible" || finding.path !== owner.path) return;
+      // The note must still be absent at its tracked path. A newer save,
+      // restoration or recognized move can make an old deletion alert stale.
+      if (head.get(owner.path)) return;
+      replaceSave(owner.path, at, ageMs);
+    }
+
     function resolveDisappearance(seq, triggerSeq, reason) {
       if (reason !== "ignored" && reason !== "restored") throw new Error("Unknown alert resolution");
       transaction(db, () => {
         const { ageMs } = clock.observe();
-        resolve.run(now(), ageMs, reason, seq, triggerSeq);
+        const at = now();
+        if (reason === "ignored") releaseIgnoredSave(seq, triggerSeq, at, ageMs);
+        resolve.run(at, ageMs, reason, seq, triggerSeq);
       });
     }
 
@@ -547,7 +580,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
           }
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages) {
-            throw new Error("Journal capacity is below the retained data size");
+            throw capacityError("Journal capacity is below the retained data size");
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
@@ -577,7 +610,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
           trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
-            contentSource, localWrite, previousSha256 });
+            contentSource, localWrite, previousSha256 }, ageMs);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
@@ -599,7 +632,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             ...(contentSource !== null ? { contentSource } : {}) };
         });
       } catch (error) {
-        if (error.errcode === 13) throw new Error("Journal is full; retained versions were preserved", { cause: error });
+        if (error.errcode === 13) throw capacityError("Journal is full; retained versions were preserved", error);
         throw error;
       }
     }

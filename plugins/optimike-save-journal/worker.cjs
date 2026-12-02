@@ -175,7 +175,7 @@ function start() {
     appends = appends.then(async () => {
       if (!closing) await operation();
     }).catch(error => {
-      if (!closing) parentPort.postMessage({ type: "error", id, message: error.message });
+      if (!closing) parentPort.postMessage({ type: "error", id, code: error.code, message: error.message });
     });
   }
 
@@ -315,7 +315,7 @@ function start() {
         if (input.event === "delete" || deletion) scheduleMoves();
       }, request.id);
     } catch (error) {
-      parentPort.postMessage({ type: "error", id: request.id, message: error.message });
+      parentPort.postMessage({ type: "error", id: request.id, code: error.code, message: error.message });
     }
   });
   async function startup() {
