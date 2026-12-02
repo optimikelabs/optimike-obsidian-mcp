@@ -827,7 +827,17 @@ après coup. Il n'applique jamais de réparation.
     plus que la version du serveur, le constat porte
     `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
     d'une personne qui ajoute une ligne à côté de celle du serveur juste après
-    l'avoir reçue : une partie de ces constats sont de fausses alertes.
+    l'avoir reçue : une partie de ces constats sont de fausses alertes. La
+    règle vaut sous toutes ses formes, jamais en silence : une écriture restée
+    non confirmée (signalée, jamais confirmée par ce constat) ; une version
+    précédente de la personne plus ancienne que l'historique lu (comparée aux
+    octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne
+    montre plus l'envoi (un envoi serveur ultérieur qui porte ses lignes sert de
+    référence ; sans lui, la version la plus récente de la personne après
+    l'écriture est jugée comme si elle suivait l'envoi) ; et une chaîne
+    d'écritures (une version qui a changé les voisines d'une des places du
+    serveur met en doute toutes les lignes de la chaîne qu'elle contient alors
+    que sa version précédente ne les contenait pas).
   - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
     propre différence). Une autre valeur pour la même clé, même dans les octets
     d'une écriture suivante du serveur, ne prouve rien : elle peut venir d'une

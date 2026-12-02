@@ -810,4 +810,19 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity)`);
+// Identical insertions merged by Sync, in every form: each witness holds every invariant, I8 judged where typed.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-identical-cases.mjs", import.meta.url))],
+    { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(child.status, 0, `identical insertions: ${child.stderr?.slice(-2000)}`);
+  const rows = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.equal(rows.length, 7, `identical insertions: every case ran ${child.stdout.slice(-500)}`);
+  for (const r of rows) {
+    assert.deepEqual(r.violations, [], `${r.id}: ${JSON.stringify(r.violations)}`);
+    if (r.id !== "carried-304") assert.ok(r.i8 > 0, `${r.id}: I8 judged`);
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity, identical insertions)`);

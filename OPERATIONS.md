@@ -810,7 +810,15 @@ detects both cases after the fact. It never applies a repair.
     the server's line, and holds that line there (its previous version did not)
     but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
     this from a person adding a line next to the server's right after
-    receiving it, so some of these are false alerts.
+    receiving it, so some of these are false alerts. The rule holds in every
+    form, never silent: a write left unconfirmed (reported, never confirmed by
+    it); a person's previous version older than the history read (compared
+    with the bytes the server last synced); a write whose upload Sync no longer
+    shows (a later server upload holding its lines is used; with none, the
+    newest person's version after the write is judged as if it came right after
+    the upload); and a chain of writes (a version that changed the neighbours
+    of one of the server's places puts in doubt every line of the chain it
+    holds while its previous version did not).
   - A value is superseded only when a governed write removed it (its own
     diff). Another value for the same key, even in the server's later bytes,
     proves nothing: it may be a person's.

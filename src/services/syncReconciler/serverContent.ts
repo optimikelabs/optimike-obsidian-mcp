@@ -197,8 +197,14 @@ export function placeAt(text: string, index: number): Place {
 /** The place of a followed position in `text`. */
 export function placeOfAnchored(text: string, a: Anchored): Place {
   const sk = skeleton(text, a.line);
-  const g = sk.fullIdx.findIndex(i => i >= a.down) - 1;
-  return placeOfGap(text, a.line, Math.max(0, g));
+  const last = sk.fullIdx.findIndex(i => i >= a.down) - 1;
+  let g = Math.max(0, last);
+  // A later write may insert other lines inside the anchors' range (its own line right under this one): the range then
+  // spans several gaps, and the line's gap is the last of them that holds it, not merely the last one.
+  if (!sk.gaps[g]) {
+    for (let c = last - 1; c >= 0 && sk.fullIdx[c] >= a.up; c--) if (sk.gaps[c] > 0) { g = c; break; }
+  }
+  return placeOfGap(text, a.line, g);
 }
 
 function placeOfGap(text: string, line: string, g: number): Place {
@@ -210,9 +216,15 @@ function placeOfGap(text: string, line: string, g: number): Place {
   let downOnly = 0;
   let upCandidates = candidates;
   let downCandidates = candidates;
+  let unique = false;
   for (let k = 0; k < MAX_CONTEXT; k++) {
-    const a = upAt(sk, g, k);
-    const b = downAt(sk, g, k);
+    // Once the place is unique, a side that does not identify it alone keeps growing until it does (or ends): a change
+    // on the other side (a person adding a line right next to it) still finds the place by this side. Without it, a
+    // place under a repeated line (several copies of a previous write) is lost as soon as its lower neighbour changes.
+    const wantUp = !unique || !upOnly, wantDown = !unique || !downOnly;
+    if (!wantUp && !wantDown) break;
+    const a = wantUp ? upAt(sk, g, k) : undefined;
+    const b = wantDown ? downAt(sk, g, k) : undefined;
     if (a === undefined && b === undefined) break;
     if (a !== undefined) {
       up.push(a);
@@ -224,10 +236,12 @@ function placeOfGap(text: string, line: string, g: number): Place {
       downCandidates = downCandidates.filter(c => downAt(sk, c, k) === b);
       if (!downOnly && downCandidates.length === 1) downOnly = down.length;
     }
-    candidates = candidates.filter(c => (a === undefined || upAt(sk, c, k) === a) && (b === undefined || downAt(sk, c, k) === b));
-    if (candidates.length === 1) return { line, up, down, upOnly, downOnly, unique: true };
+    if (!unique) {
+      candidates = candidates.filter(c => (a === undefined || upAt(sk, c, k) === a) && (b === undefined || downAt(sk, c, k) === b));
+      if (candidates.length === 1) unique = true;
+    }
   }
-  return { line, up, down, upOnly, downOnly, unique: candidates.length === 1 };
+  return { line, up, down, upOnly, downOnly, unique: unique || candidates.length === 1 };
 }
 
 function lookup(text: string, place: Place): { gaps: number[]; sk: Skeleton; exact: boolean; side?: number[][] } {
