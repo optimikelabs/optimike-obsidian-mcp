@@ -6,13 +6,13 @@
     "vault-cache",
     "asset-policy"
   ],
-  "toolCount": 119,
+  "toolCount": 120,
   "classificationCounts": {
     "canonical-unique": 50,
     "alias-redundant": 0,
     "compatibility-historical": 1,
     "governed-operation": 52,
-    "diagnostic": 11,
+    "diagnostic": 12,
     "administration": 5
   },
   "modes": {
@@ -376,6 +376,7 @@
       "obsidian_read_note",
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
+      "obsidian_sync_alerts",
       "obsidian_text_patch_apply",
       "obsidian_text_patch_plan",
       "obsidian_text_patch_recover",
@@ -468,6 +469,7 @@
       "obsidian_read_note",
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
+      "obsidian_sync_alerts",
       "obsidian_text_patch_apply",
       "obsidian_text_patch_plan",
       "obsidian_text_patch_recover",
@@ -615,6 +617,7 @@
           "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -652,6 +655,7 @@
           "obsidian_operation_revert_status",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -823,6 +827,7 @@
           "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -866,6 +871,7 @@
           "obsidian_operation_revert_status",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -1005,6 +1011,7 @@
           "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_validate_format",
           "operon_find_tasks",
           "operon_get_configuration",
@@ -1028,6 +1035,7 @@
           "obsidian_note_links",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_validate_format",
           "operon_create_task",
           "operon_find_tasks",
@@ -1412,6 +1420,7 @@
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -1504,6 +1513,7 @@
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -1894,6 +1904,7 @@
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -1983,6 +1994,7 @@
           "obsidian_read_note",
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_text_patch_apply",
           "obsidian_text_patch_plan",
           "obsidian_text_patch_recover",
@@ -5518,6 +5530,48 @@
           "obsidian_search_replace"
         ],
         "modes": []
+      }
+    },
+    {
+      "name": "obsidian_sync_alerts",
+      "canonicalName": "obsidian_sync_alerts",
+      "classification": "diagnostic",
+      "group": "runtime.status",
+      "family": "sync-alerts",
+      "surfaceClass": "canonical",
+      "annotationClass": "read-only",
+      "registrationModes": [
+        "headless-guarded",
+        "headless-filesystem"
+      ],
+      "profiles": [
+        "standard",
+        "authoring",
+        "tasks",
+        "full",
+        "operational"
+      ],
+      "profileModes": {
+        "standard": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "authoring": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "tasks": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "full": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "operational": [
+          "headless-guarded",
+          "headless-filesystem"
+        ]
       }
     },
     {

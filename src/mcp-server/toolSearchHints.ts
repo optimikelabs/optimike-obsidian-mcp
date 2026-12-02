@@ -29,6 +29,7 @@ export const TOOL_SEARCH_HINTS: Readonly<Record<string, string>> = {
   obsidian_note_links: "backlinks, incoming, outgoing references, embeds",
   obsidian_get_frontmatter: "read one property value",
   obsidian_runtime_status: "check connection, health, version",
+  obsidian_sync_alerts: "lost lines, overwritten version, missing text, warnings",
 
   // Notes: governed writes.
   obsidian_note_create_plan: "add new, write first version",

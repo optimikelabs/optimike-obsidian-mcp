@@ -43,6 +43,7 @@ import type { PendingOperationSource } from "../../../services/operationCockpit.
 import { mcpSchema } from "../../mcpSchema.js";
 import { config } from "../../../config/index.js";
 import { HeadlessNoteOperations } from "../../../services/operations/headlessNoteOperations.js";
+import { registerSyncAlertsTool } from "../syncAlertsTool/registration.js";
 
 const MaintenanceInputSchema = z.object({
   action: z
@@ -170,6 +171,7 @@ export async function registerRuntimeTools(
     pendingOperationSources.push(governedCanvasRuntime);
   }
   registerOperationCockpitTool(server, pendingOperationSources, governedNoteReplaceRuntime?.isFilesystem === true);
+  if (registrationMode === "headless-guarded" || registrationMode === "headless-filesystem") registerSyncAlertsTool(server);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.isFilesystem ? undefined : governedNoteReplaceRuntime);
   registerFilesystemRevertTools(server, registrationMode === "headless-filesystem" ? governedNoteReplaceRuntime?.filesystemRevert : undefined);
 

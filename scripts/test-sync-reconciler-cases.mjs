@@ -810,4 +810,34 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity)`);
+// Alert notes through the real governed path (headless-guarded): one note per real loss, the same identifier as MCP,
+// no second note after a crash between the governed commit and the ledger or after a restart, closing keeps edits.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-alert-notes.mjs", import.meta.url))],
+    { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+  const line = child.stdout.split(/\r?\n/).find(l => l.startsWith("{"));
+  assert.equal(child.status, 0, `alert notes: ${child.stdout.slice(-3000)} ${child.stderr?.slice(-2000)}`);
+  assert.ok(line && (JSON.parse(line).skipped || JSON.parse(line).ok), `alert notes: ${line}`);
+}
+
+// Alert notes in nominal use (real governed writes, simulated Sync): no note without a loss, even with Sync 20 minutes
+// late or the network down 5 minutes; with 10 real losses, 10 notes, each with its alert's identifier.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const expected = { nominal: 0, slowSync: 0, outage: 0, lossControl: 10 };
+  for (const [variant, notes] of Object.entries(expected)) {
+    const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-alert-noise.mjs", import.meta.url)), variant],
+      { encoding: "utf8", timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
+    assert.equal(child.status, 0, `alert noise ${variant}: ${child.stderr?.slice(-2000)}`);
+    const r = JSON.parse(child.stdout.split(/\r?\n/).find(l => l.startsWith("{")));
+    if (r.skipped) continue;
+    assert.equal(r.alertNotes, notes, `alert noise ${variant}: ${JSON.stringify(r)}`);
+    assert.ok(r.alertNoteIdsMatch, `alert noise ${variant}: identifiers ${JSON.stringify(r)}`);
+    if (variant === "lossControl") assert.equal(r.alertsOpenAtEnd, 10, `alert noise ${variant}: one open alert per loss ${JSON.stringify(r)}`);
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity, alert notes)`);

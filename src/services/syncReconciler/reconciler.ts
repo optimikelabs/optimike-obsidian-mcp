@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
+import { alertFindings, alertIdentity, alertNotePath, inAlertFolder, renderAlertNote, type AlertNoteWriter, type AlertRow, type AlertState } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
@@ -36,6 +37,12 @@ export type SyncReconcilerOptions = {
   maxHistoryBytes?: number;
   /** Governed writes whose inscription failed, kept by the governed journal until imported. */
   pending?: PendingPublications;
+  /** Identity of the vault in alert identifiers (default: a hash of the vault root). */
+  vaultKey?: string;
+  /** Writes the alert notes (none: alerts stay recorded and readable through MCP only). */
+  alertWriter?: AlertNoteWriter;
+  /** Observed time an alert stays open before its note is written (default 30 minutes). */
+  alertStableMs?: number;
   now?: () => number;
 };
 
@@ -64,6 +71,11 @@ export type SyncReconcilerStatus = {
   lastPendingImportError: string | null;
   lastCheckAt: string | null;
   lastError: string | null;
+  /** Alerts recorded and still open; alerts whose note was written (open or closed). */
+  openAlerts: number;
+  alertNotesWritten: number;
+  /** Where alert notes are written (null: not configured), and after how long an open alert is written. */
+  alertNotes: { folder: string | null; stableMinutes: number };
   applyPolicy: "never_automatic";
 };
 
@@ -89,6 +101,8 @@ const UPLOAD_WAIT_MAX_MS = 30 * 24 * 3_600_000;
 /** How much earlier than an in-flight write's time an upload may be and still end "in flight" (clock tolerance): an
  * earlier version with its bytes existed before it and shows nothing. */
 const UNCONFIRMED_UPLOAD_LEAD_MS = 30_000;
+/** An alert is written in its note once it stayed open this long (observed time): a passing finding is never a note. */
+export const ALERT_NOTE_STABLE_MS = 30 * 60_000;
 /** Largest elapsed time counted between two passes: a jump of either clock never counts as more. */
 const OBSERVED_STEP_MAX_MS = 3_600_000;
 /** A difference between the wall and monotonic elapsed times above this is a jump of the wall clock. */
@@ -130,6 +144,9 @@ export class SyncReconciler {
   private pendingErrors = 0;
   /** The last import error of each pending publication, kept until that publication is imported. */
   private readonly pendingImportErrorsByOperation = new Map<string, string>();
+  private readonly vaultKey: string;
+  private alertWriter?: AlertNoteWriter;
+  private readonly alertStableMs: number;
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -148,6 +165,61 @@ export class SyncReconciler {
     this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
     this.longestIntervalMs = Math.max(...this.schedule);
     this.failedRetryMaxMs = Math.min(this.longestIntervalMs, FAILED_CHECK_RETRY_MAX_MS);
+    this.vaultKey = options.vaultKey ?? sha256(path.resolve(options.vaultRoot));
+    this.alertWriter = options.alertWriter;
+    this.alertStableMs = options.alertStableMs ?? ALERT_NOTE_STABLE_MS;
+  }
+
+  /** Where alert notes are written; the reconciler never watches that folder (its own notes would alert on themselves). */
+  setAlertWriter(writer: AlertNoteWriter | undefined): void {
+    this.alertWriter = writer;
+  }
+
+  /** Alerts recorded, newest first: open ones by default. */
+  alerts(state: AlertState | "all" = "open", limit?: number): AlertRow[] {
+    return this.options.ledger.alerts({ ...(state !== "all" ? { state } : {}), ...(limit ? { limit } : {}) });
+  }
+
+  /** The alerts of a note follow its open proposal: each alert finding is one alert, by its stable identifier. */
+  private refreshAlerts(notePath: string, now: number): void {
+    const open = this.options.ledger.openProposal(notePath);
+    const byId = new Map<string, Finding>();
+    for (const finding of alertFindings(open?.findings ?? [])) {
+      const alertId = alertIdentity(this.vaultKey, finding);
+      if (!byId.has(alertId)) byId.set(alertId, finding);
+    }
+    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding })), now);
+  }
+
+  /**
+   * Write the notes of alerts that stayed open `alertStableMs`, and the state of written notes whose alert changed.
+   * Every write goes through the governed path, keyed by the alert identifier (and its revision): a retry, a restart or
+   * a crash between the governed commit and this ledger's update returns the same operation, never a second note.
+   */
+  async deliverAlerts(): Promise<void> {
+    const writer = this.alertWriter;
+    if (!writer) return;
+    for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
+      const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
+      try {
+        const receipt = alert.noteState === "none"
+          ? await writer.create(notePath, renderAlertNote(alert), alert.alertId)
+          : await writer.setState(notePath, alert.state, alert.state === "closed" && alert.closedAtMs !== null
+            ? new Date(alert.closedAtMs).toISOString() : "", `${alert.alertId}:r${alert.revision}`);
+        if (receipt.outcome === "committed") {
+          const state = alert.noteState === "none" ? "open" : alert.state;
+          this.options.ledger.markAlertNote(alert.alertId, { notePath, state, revision: alert.revision,
+            operationId: receipt.operationId, atMs: this.now() });
+        } else if (receipt.outcome === "missing") {
+          // A person removed the note: it is not written again (the alert stays readable through MCP).
+          this.options.ledger.markAlertNote(alert.alertId, { notePath, state: "gone", revision: alert.revision, operationId: receipt.operationId, atMs: this.now() });
+        } else {
+          this.options.ledger.markAlertNoteError(alert.alertId, "alert_note_not_committed");
+        }
+      } catch (error) {
+        this.options.ledger.markAlertNoteError(alert.alertId, String((error as Error)?.message ?? error));
+      }
+    }
   }
 
   /** Where publications whose inscription failed are recovered from (the governed journal). */
@@ -199,6 +271,8 @@ export class SyncReconciler {
 
   /** Called once a governed write is published on the local disk. */
   recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
+    // The server's own alert notes are not watched: an alert note never alerts on itself.
+    if (inAlertFolder(this.alertWriter?.folder, write.path)) return;
     const at = write.committedAtMs ?? this.now();
     // The observed clock starts counting from here, so the new surveillance's observed time runs from its start.
     const observedNow = this.observe();
@@ -242,6 +316,7 @@ export class SyncReconciler {
       lastPendingImportError: [...this.pendingImportErrorsByOperation.values()].at(-1) ?? null,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
+      alertNotes: { folder: this.alertWriter?.folder ?? null, stableMinutes: this.alertStableMs / 60_000 },
       applyPolicy: "never_automatic",
     };
   }
@@ -285,7 +360,10 @@ export class SyncReconciler {
           const after = this.options.ledger.watched().find(w => w.path === row.path);
           if (!final.error && !final.truncated && !(after && !this.ended(after, now, observed))) {
             // At the bound, a write whose upload Sync never showed is abandoned: that is notified, with its lines.
-            if (final.awaitingUpload?.length) this.abandonWithoutUpload(row.path, final.awaitingUpload, now);
+            if (final.awaitingUpload?.length) {
+              this.abandonWithoutUpload(row.path, final.awaitingUpload, now);
+              this.refreshAlerts(row.path, now);
+            }
             this.options.ledger.unwatch(row.path);
           }
           continue;
@@ -296,6 +374,7 @@ export class SyncReconciler {
           (now - row.lastCheckedMs >= this.minIntervalMs || row.lastCheckedMs > now);
         if (due || changed) await this.check(row, stamp);
       }
+      await this.deliverAlerts();
       // Pruned on the earlier of the wall clock and Sync's clock as estimated: a clock that jumped ahead, seen or not,
       // never removes recent proposals or notices.
       this.options.ledger.prune(Math.min(now, now - this.skewMs) - this.watchMs - 7 * 24 * 3_600_000, this.watchMs + 7 * 24 * 3_600_000);
@@ -404,8 +483,14 @@ export class SyncReconciler {
     return copies;
   }
 
-  /** Run detection for one path and record its proposal and operation states. */
+  /** Run detection for one path, record its proposal and operation states, then its alerts. */
   async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
+    const outcome = await this.checkPath(row, stamp);
+    this.refreshAlerts(row.path, this.now());
+    return outcome;
+  }
+
+  private async checkPath(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
     const now = this.now();
     const step = Math.min(row.step + 1, this.schedule.length - 1);
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;

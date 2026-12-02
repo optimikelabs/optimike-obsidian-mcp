@@ -83,12 +83,27 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     versions.push({ uid: ++uid, ts: real, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
   }
   let ledger, journal, service;
+  // Alert notes, kept across restarts like a vault: keyed like the governed path (a key already used returns its
+  // operation). `created` counts the creations per note, so a second note for one alert is visible.
+  const alertNotes = new Map(), alertOps = new Map();
+  const alertWriter = {
+    folder: "Sync alerts",
+    async create(notePath, content, key) {
+      if (!alertOps.has(key)) { alertOps.set(key, "op-" + alertOps.size); alertNotes.set(notePath, { content, created: (alertNotes.get(notePath)?.created ?? 0) + 1 }); }
+      return { operationId: alertOps.get(key), outcome: "committed" };
+    },
+    async setState(notePath, state, closedAt, key) {
+      if (!alertNotes.has(notePath)) return { operationId: null, outcome: "missing" };
+      if (!alertOps.has(key)) alertOps.set(key, "op-" + alertOps.size);
+      return { operationId: alertOps.get(key), outcome: "committed" };
+    },
+  };
   function open() {
     processStart = real;
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
-      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"],
+      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], alertWriter,
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
@@ -273,12 +288,20 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       } else if (watch.unwatchedAt !== undefined) {
         check("I5", 0, false, "watched for a week of real time", `closed without a jump after ${Math.round((watch.unwatchedAt - watch.since) / MINUTE)} min`);
       }
+      // I6: each alert note is created once, and bears the identifier of an alert MCP lists.
+      const alertRows = new Map(ledger.alerts().map(a => [a.alertId, a]));
+      for (const [notePath, { content, created }] of alertNotes) {
+        const alertId = /sync_alert_id: (sra-[0-9a-f]+)/u.exec(content)?.[1];
+        check("I6", alertId ?? notePath, created === 1 && !!alertId && alertRows.get(alertId)?.notePath === notePath,
+          "one note per alert, listed with its identifier", `created ${created}, listed ${alertId ? alertRows.has(alertId) : "no id"}`);
+      }
       // Cost of the rule that bytes never confirm: notified proposals citing a loss whose publication is unconfirmed.
       const notices = ledger.notifiedProposals();
       const notified = ledger.proposals({}).filter(p => notices.has(p.id));
       const noise = { notified: notified.length,
         unconfirmed: notified.filter(p => p.findings.some(f => f.reason === "publication_unconfirmed")).length };
-      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise };
+      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise,
+        alerts: { recorded: alertRows.size, notes: alertNotes.size } };
     };
     if (offline || availableAt === undefined) { inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen }); return finish(); }
     // A write whose producer is still alive and never returned is in flight: the

@@ -885,7 +885,8 @@ detects both cases after the fact. It never applies a repair.
 - **Notifications.** A notification is an alert recorded in the ledger and
   readable through the API (`notified` in `GET /sync-reconciler`; `/statusz`
   counts the open proposals). The reconciler sends no message itself: "notifies" never means
-  that an alert was delivered or read. Uncertain findings of a note (ambiguous occurrence,
+  that an alert was delivered or read; the alert notes below are its only
+  delivery. Uncertain findings of a note (ambiguous occurrence,
   reception not proven, place not found, kept in a conflict copy, server copy
   different from the head, missing or unreadable) are grouped: at most one
   notification per note per 24 hours. A proven loss not notified yet always
@@ -900,6 +901,44 @@ detects both cases after the fact. It never applies a repair.
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
+- **Alerts and alert notes.** Each finding that is not a digest is an alert,
+  with a stable identifier (`sra-` and 24 hex digits) derived from what defines
+  it: the vault, the note's path, the kind, the Sync versions and the governed
+  operation involved, and the lines it cites. The same alert seen again (a
+  restart, a retry, a second pass) keeps its identifier and is never a second
+  alert. Three words, three states:
+  - **recorded**: the alert is in the ledger and readable at once through the
+    MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
+    `state: "closed"` or `"all"`), with its identifier;
+  - **written in the note**: with `MCP_SYNC_RECONCILER_ALERT_FOLDER` set, an
+    alert that stayed open for `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
+    (30 by default, observed time: the server's downtime is not counted) is
+    written as one note, `<folder>/<identifier>.md`, through the governed path
+    (exclusive creation keyed by the identifier, with its plan and receipt).
+    That note says which note, what disappeared, since when, and how to recover;
+    Obsidian Sync carries it to every device. `note.state: "open"` (or
+    `"closed"`) and `note.operationId` in the MCP tool are the receipt of that
+    governed write: this is what "delivered" means here. Nothing tells whether
+    a person read it;
+  - **handled**: the alert closes when a later check finds the note whole (a
+    person restored the lines, or the repair was applied by hand). Its note is
+    then patched (`sync_alert_state: closed`, `sync_alert_closed_at`) by a
+    governed frontmatter patch that changes only these keys: a person's edits
+    of the alert note are kept. The alert stays listed with `state: "closed"`.
+  An alert that closes before the delay (a Sync upload arriving late, a
+  network outage of a few minutes) is never written in a note: it stays
+  readable through MCP. A loss that stays is written at most
+  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after it is
+  recorded, plus one pass. A failed write (for example `alert_folder_missing`:
+  the folder must exist, governed creation never creates folders) is shown in
+  `note.error` and tried again at every pass. A note keyed by the identifier
+  is created once: a retry, a restart, or a crash between the governed commit
+  and the ledger's update returns the same operation. A note a person deleted
+  is not written again (`note.state: "gone"`). The alert folder is never
+  watched by the reconciler, so an alert note never alerts on itself. With
+  the history unreachable for longer than the delay, each watched note gets
+  one "could not be checked" note (`check_unverified`). `/statusz` reports
+  `openAlerts`, `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without
   knowing who changed a line, the server cannot tell a wanted change from a
   loss: an upload time, two consecutive versions of one device or a "format"
@@ -996,6 +1035,9 @@ MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
 MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
 MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
 MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
+# Optional: one note per stable alert, in this existing vault folder.
+MCP_SYNC_RECONCILER_ALERT_FOLDER=Agents/Sync alerts
+MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES=30
 ```
 
 Known behaviours to expect:
