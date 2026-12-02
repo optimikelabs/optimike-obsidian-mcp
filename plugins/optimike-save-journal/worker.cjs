@@ -50,7 +50,9 @@ function start() {
     return;
   }
 
-  const error = ({ path, message }) => parentPort.postMessage({ type: "disappearance-error", path, message });
+  const error = ({ path, message, persisted }) => {
+    if (!persisted) parentPort.postMessage({ type: "disappearance-error", path, message });
+  };
   let scan;
   let queued = false;
   let scanAgain = false;
@@ -136,15 +138,8 @@ function start() {
     // Capture disk differences durably first. The expensive comparison can
     // then run after ready, fenced by the trigger sequence.
     if (workerData.reconcile) {
-      const { readReconciliationSnapshot } = require("./capture.cjs");
-      for (const name of journal.watchedPaths()) {
-        try {
-          journal.reconcile(name, await readReconciliationSnapshot(workerData.vault, name));
-        } catch (failure) {
-          error({ path: name, message: failure.message });
-        }
-        parentPort.postMessage({ type: "startup-progress" });
-      }
+      await reconcileVault(journal, workerData, error,
+        () => parentPort.postMessage({ type: "startup-progress" }));
     }
     parentPort.postMessage({ type: "ready", directory: journal.directory });
     parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances() });
@@ -154,4 +149,92 @@ function start() {
     parentPort.postMessage({ type: "startup-error", message: failure.message });
     try { journal.close(); } finally { parentPort.close(); }
   });
+}
+
+
+async function reconcileVault(journal, { vault, configDir }, onError, progress) {
+  const { readReconciliationSnapshot } = require("./capture.cjs");
+  const missing = new Map();
+  for (const name of journal.watchedPaths()) {
+    try {
+      const bytes = await readReconciliationSnapshot(vault, name);
+      const expected = bytes === null && journal.reconciliationHead(name);
+      if (expected) missing.set(name, expected);
+      else journal.reconcile(name, bytes);
+    } catch (failure) {
+      onError({ path: name, message: failure.message });
+    }
+    progress();
+  }
+  if (!missing.size) return;
+
+  try {
+    const matches = await relocationCandidates(journal, vault, configDir, missing, progress);
+    for (const [source, destination] of matches) {
+      try {
+        const bytes = await readReconciliationSnapshot(vault, destination);
+        if (await readReconciliationSnapshot(vault, source) === null &&
+            journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
+      } catch (failure) {
+        onError({ path: source, message: failure.message });
+      }
+      progress();
+    }
+  } catch (failure) {
+    onError({ path: "startup relocation scan", message: failure.message });
+  }
+
+  for (const name of missing.keys()) {
+    try {
+      journal.reconcile(name, await readReconciliationSnapshot(vault, name));
+    } catch (failure) {
+      onError({ path: name, message: failure.message });
+    }
+    progress();
+  }
+}
+
+async function relocationCandidates(journal, vault, configDir, missing, progress) {
+  const { readdir, stat } = require("node:fs/promises");
+  const { isNote, sha256 } = require("./paths.cjs");
+  const { MAX_CAPTURE_BYTES, readReconciliationSnapshot } = require("./capture.cjs");
+  const sources = new Map();
+  const sizes = new Set();
+  for (const [name, { size, sha256: hash }] of missing) {
+    if (!Number.isInteger(size) || size > MAX_CAPTURE_BYTES) continue;
+    sizes.add(size);
+    sources.set(hash, sources.has(hash) ? null : name);
+  }
+  if (!sizes.size) return [];
+  const matches = new Map();
+  const pending = [""];
+  let visited = 0;
+  let bytesRead = 0;
+  while (pending.length) {
+    const directory = pending.pop();
+    for (const entry of await readdir(path.join(vault, directory), { withFileTypes: true })) {
+      if (++visited > 50_000) throw new Error("Too many paths to identify a unique relocation");
+      const name = directory ? directory + "/" + entry.name : entry.name;
+      if (entry.name.startsWith(".") || name === configDir) continue;
+      if (entry.isDirectory()) {
+        pending.push(name);
+        continue;
+      }
+      if (!entry.isFile() || !isNote(name) || journal.reconciliationHead(name)) continue;
+      try {
+        const { size } = await stat(path.join(vault, name));
+        if (!sizes.has(size)) continue;
+        bytesRead += size;
+        if (bytesRead > 256 * 1024 * 1024) throw new Error("Relocation search exceeded 256 MiB");
+        const bytes = await readReconciliationSnapshot(vault, name);
+        const source = bytes && sources.get(sha256(bytes));
+        if (source) matches.set(source, matches.has(source) ? null : name);
+      } catch (failure) {
+        if (failure.code !== "ENOENT") throw failure;
+      }
+      progress();
+    }
+    progress();
+  }
+  return [...matches].filter(([, name]) => name !== null);
 }

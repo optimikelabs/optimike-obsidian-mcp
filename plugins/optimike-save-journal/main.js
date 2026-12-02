@@ -54,7 +54,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         degraded: () => this.useEventsOnly(),
       };
       try {
-        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath);
+        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, id => Object.hasOwn(this.app.plugins.plugins, id));
       } catch {
         // A non-writable or incompatible adapter still supports Vault events.
       }
@@ -64,7 +64,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const remote = window.require("electron").remote;
       const start = remote.require(path.join(pluginDir, "worker.cjs"));
       const owner = remote.getCurrentWebContents();
-      const config = { root: localRoot(), vault: adapter.getBasePath() };
+      const config = { root: localRoot(), vault: adapter.getBasePath(), configDir: vault.configDir };
       this.launch = (onMessage, onExit) =>
         start(owner, { ...config, reconcile: !this.startedOnce }, onMessage, onExit);
       this.startWorker();
@@ -330,13 +330,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   previewLoss(finding) {
+    if (finding.kind === "verification-impossible") return "Verification impossible. " + finding.reason;
     const { missing, revived, sourcePresent, savedExcerpt } = finding.details;
     if (missing.length || revived.length) {
       return [
         ...missing.map(line => "Missing: " + JSON.stringify(line)),
         ...revived.map(line => "Reappeared: " + JSON.stringify(line)),
+        ...(finding.comparisonWarning ? ["Verification incomplete. " + finding.comparisonWarning] : []),
       ].join("\n");
     }
+    if (finding.comparisonWarning) return "Verification incomplete. " + finding.comparisonWarning;
     const reason = finding.event === "delete" ? "The deleted note reappeared."
       : sourcePresent ? "The former note path reappeared." : "The saved version is no longer present.";
     return savedExcerpt ? reason + "\nSaved text: " + savedExcerpt : reason;
@@ -363,7 +366,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       for (const finding of batch) group.findings.set(this.findingKey(finding), finding);
       const latest = batch.at(-1);
       const body = window.document.createDocumentFragment();
-      body.createEl("strong", { text: name + " · " + group.findings.size + " affected save(s)" });
+      body.createEl("strong", { text: name + " · " + group.findings.size + " save alert(s)" });
       body.createEl("p", { text: new Date(latest.savedAt).toLocaleString() });
       body.createEl("pre", { text: this.previewLoss(latest) });
       const button = body.createEl("button", { text: "Review and recover" });

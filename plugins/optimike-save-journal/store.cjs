@@ -131,10 +131,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       JOIN entries e ON e.seq = c.seq ORDER BY c.seq`);
     const finishCheck = db.prepare("DELETE FROM disappearance_checks WHERE seq = ?");
     const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
-      origin, sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR localWrite = 1) AND capturedMs > ?
+      CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
+      sha256, previousSha256, localWrite FROM entries
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation') AND capturedMs > ?
         AND seq < ? AND (path = ? OR fromPath = ?)`);
-    const watched = db.prepare(`SELECT path, fromPath FROM entries WHERE capturedMs > ? AND origin = 'editor-save'`);
+    const watched = db.prepare(`SELECT path, fromPath FROM entries WHERE capturedMs > ? AND
+      (origin = 'editor-save' OR contentSource = 'matched-relocation')`);
+    const headSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
     const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
@@ -174,6 +177,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     function* checkSteps(reportError = () => {}) {
       for (const trigger of checks.all()) {
         yield;
+        const findings = [];
+        let entries = [];
+        let failure;
         try {
           const cutoff = trigger.capturedMs - retentionDays * DAY_MS;
           const touched = new Set([trigger.path]);
@@ -186,7 +192,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           for (const name of new Set([...histories.values()].map(entry => entry.path))) {
             if (!touched.has(name)) loadHistory(name);
           }
-          const entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
+          entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
           const heads = new Map();
           const beforeHeads = new Map();
           function hashAt(name, seq) {
@@ -200,13 +206,26 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
               beforeHeads.set(name, hashAt(name, trigger.seq - 1));
             }
           }
-          const findings = [];
           for (const finding of disappearanceSteps(entries, heads, restore, {
             beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
           })) {
             if (finding) findings.push(finding);
             yield;
           }
+        } catch (error) {
+          failure = error;
+          const confirmed = new Set(findings.map(f => f.seq));
+          const affected = entries.findLast(entry => entry.origin === "editor-save" &&
+            !confirmed.has(entry.seq));
+          if (affected) {
+            const { deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath } = affected;
+            findings.push({ kind: "verification-impossible", reason: error.message,
+              deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath });
+          } else if (findings.length) {
+            findings[0].comparisonWarning = error.message;
+          }
+        }
+        try {
           const checkedAt = new Date(now()).toISOString();
           transaction(db, () => {
             for (const finding of findings) {
@@ -214,11 +233,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
             }
             finishCheck.run(trigger.seq);
           });
+          if (failure) reportError({ path: trigger.path, message: failure.message, persisted: findings.length > 0 });
         } catch (error) {
+          // Keep the queued trigger when the evidence itself could not be saved.
           reportError({ path: trigger.path, message: error.message });
-          // A damaged history cannot starve independent paths. A later change
-          // can retry this note after the user repairs its journal.
-          finishCheck.run(trigger.seq);
         }
       }
       return unannounced.all().map(row => JSON.parse(row.report));
@@ -262,6 +280,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       return paths;
     }
 
+    function reconciliationHead(name) {
+      const digest = head.get(name)?.sha256;
+      return digest ? { sha256: digest, size: headSize.get(digest)?.size } : null;
+    }
+
+    function reconcileRelocation(source, destination, bytes) {
+      if (!bytes || head.get(destination) || head.get(source)?.sha256 !== sha256(bytes)) return false;
+      append({ path: destination, fromPath: source, origin: "external", event: "rename",
+        matchedRelocation: true, bytes, observedMs: now() });
+      return true;
+    }
+
     function reconcile(name, bytes) {
       const expected = head.get(name)?.sha256 ?? null;
       if (expected === (bytes === null ? null : sha256(bytes))) return;
@@ -270,7 +300,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     function append(input) {
-      const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly } = input;
+      const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly, matchedRelocation } = input;
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
@@ -302,7 +332,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
-          let contentSource = event === "delete" ? "captured" : null;
+          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured" : null;
           if (digest) {
             const { changes } = writeBlob.run(digest, bytes);
             if (!changes && event === "delete" && sha256(storedBlob.get(digest).bytes) !== digest) {
@@ -334,7 +364,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           }
           const scan = (origin === "external" && !localWrite) ||
             (latest?.origin === "editor-save" && latest.actorId !== actorId);
-          if (scan && [name, fromPath].some(target => target &&
+          if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
               localHistory.get(observedMs - retentionDays * DAY_MS, seq, target, target))) queueCheck.run(seq);
           return { deviceId, actorId, vaultId, seq, path: name, savedAt, sha256: hash, size,
             previousSha256, origin, event, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
@@ -348,7 +378,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
 
     prune();
     return { append, prune, checkDisappearances, checkSteps, openDisappearances, markNotified,
-      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, directory, close() { try { db.close(); } finally { device.close(); } } };
+      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation, directory, close() { try { db.close(); } finally { device.close(); } } };
   } catch (error) {
     db?.close();
     device.close();

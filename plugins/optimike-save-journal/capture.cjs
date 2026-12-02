@@ -43,7 +43,8 @@ async function readReconciliationSnapshot(vault, name) {
   }
 }
 
-function installNativeCapture(vault, markdownPrototype, capture, fileManager, normalizePath = name => name) {
+function installNativeCapture(vault, markdownPrototype, capture, fileManager,
+  normalizePath = name => name, knownPlugin = () => false) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
@@ -57,6 +58,30 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
   const localCall = new AsyncLocalStorage();
   const fileAction = new AsyncLocalStorage();
   const restore = [];
+  let dispatchedScope;
+  const hasTrigger = typeof vault.trigger === "function";
+  const watchedEvents = new Set(["create", "modify", "delete", "rename"]);
+
+  function knownLocalCaller(wrapper, method) {
+    const trace = {};
+    Error.captureStackTrace(trace, wrapper);
+    const frame = (trace.stack ?? "").split("\n", 2)[1] ?? "";
+    if (/^\s*at async |\b(?:syncFileDown|syncFile|runSync|syncLoop)\b/.test(frame)) return false;
+    const plugin = /(?:^|[ (])plugin:([\w-]+):\d+:\d+\)?$/.exec(frame);
+    if (plugin) return knownPlugin(plugin[1]);
+    return /\bapp\.js:\d+:\d+\)?$/.test(frame) && (
+      (method === "process" && /\b(?:processFrontMatter|updateInternalLinks)\b/.test(frame)) ||
+      (method === "create" && /\bcreateNewFile\b/.test(frame))
+    );
+  }
+
+  function consumeCall(method, name, data) {
+    const call = localCall.getStore();
+    if (!call || call.used || call.method !== method || call.path !== name) return false;
+    if (method !== "delete" && call.data !== data) return false;
+    call.used = true;
+    return true;
+  }
   function replace(target, key, replacement) {
     const own = Object.getOwnPropertyDescriptor(target, key);
     target[key] = replacement;
@@ -72,6 +97,22 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
   }
 
   try {
+    if (hasTrigger) {
+      const trigger = vault.trigger;
+      replace(vault, "trigger", function (event, ...args) {
+        if (!watchedEvents.has(event)) return trigger.call(this, event, ...args);
+        const prior = dispatchedScope;
+        dispatchedScope = { scope: operation.getStore(), action: fileAction.getStore() };
+        try {
+          // Listeners may start their own I/O. Only the synchronous journal
+          // observer can read this event's attribution, never that later I/O.
+          return operation.exit(() => localCall.exit(() => editor.exit(() =>
+            fileAction.exit(() => trigger.call(this, event, ...args)))));
+        } finally {
+          dispatchedScope = prior;
+        }
+      });
+    }
     const save = markdownPrototype.save;
     const getViewData = markdownPrototype.getViewData;
     const modify = vault.modify;
@@ -85,25 +126,34 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
       if (token?.view === this && !token.used) token.data = data;
       return data;
     });
-    replace(vault, "modify", function (file, data, ...args) {
+    replace(vault, "modify", function modifyWithProvenance(file, data, ...args) {
       const token = editor.getStore();
       if (token?.file !== file || token.data !== data || token.used) {
-        return localCall.run(true, () => modify.call(this, file, data, ...args));
+        const claim = knownLocalCaller(modifyWithProvenance, "modify")
+          ? { method: "write", path: file?.path, data } : null;
+        return localCall.run(claim, () => modify.call(this, file, data, ...args));
       }
       token.used = true;
       const trace = { editorPath: file.path, editorData: data, reachedWrite: false };
       return operation.run(trace, async () => {
-        const result = await localCall.run(true, () => modify.call(this, file, data, ...args));
+        const result = await modify.call(this, file, data, ...args);
         if (!trace.reachedWrite) capture.degraded();
         return result;
       });
     });
 
-    for (const method of ["create", "createBinary", "modifyBinary", "append", "process", "rename", "delete", "trash"]) {
+    for (const [method, target] of [
+      ["create", "write"], ["createBinary", "writeBinary"], ["modifyBinary", "writeBinary"],
+      ["append", "append"], ["process", "process"], ["rename", "rename"], ["delete", "delete"], ["trash", "delete"],
+    ]) {
       const original = vault[method];
       if (typeof original !== "function") continue;
-      replace(vault, method, function (...args) {
-        return localCall.run(true, () => original.apply(this, args));
+      replace(vault, method, function vaultWithProvenance(file, data, ...args) {
+        const name = typeof file === "string" ? file : file?.path;
+        const claim = knownLocalCaller(vaultWithProvenance, method)
+          ? { method: target, path: name === undefined ? undefined : normalizePath(name),
+            data: target === "rename" && typeof data === "string" ? normalizePath(data) : data } : null;
+        return localCall.run(claim, () => original.call(this, file, data, ...args));
       });
     }
 
@@ -168,7 +218,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
           ? context.editorData : undefined;
         const event = method === "append" || Object.hasOwn(adapter.files, name) || editorData !== undefined ? "modify" : "create";
         const trace = editorData === undefined ? undefined : context;
-        const local = Boolean(localCall.getStore() || (fileAction.getStore() && !fileAction.getStore().finished));
+        const local = editorData !== undefined || consumeCall(method, name, args[0]);
         return operation.run({ path: name, event, editorData, trace, local }, () => original.call(this, name, ...args));
       });
     }
@@ -188,6 +238,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
           event, file, source: file.path,
           destination: event === "rename" ? normalizePath(args[0]) : undefined,
         };
+        if (event === "rename" && Array.isArray(file.children)) {
+          action.children = new Map();
+          const pending = [...file.children];
+          for (const child of pending) {
+            if (Array.isArray(child.children)) pending.push(...child.children);
+            else if (isNote(child.path)) action.children.set(child.path, child);
+          }
+        }
         return fileAction.run(action, async () => {
           try {
             return await original.call(this, file, ...args);
@@ -201,14 +259,17 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
     function matchingAction(event, source, destination) {
       const action = fileAction.getStore();
       if (action?.event === event && !action.finished &&
-          action.source === source && action.destination === destination) return action;
+          action.source === source && action.destination === destination) {
+        action.adapterMatched = true;
+        return action;
+      }
     }
 
     const rename = adapter.rename;
     if (typeof rename === "function") {
       replace(adapter, "rename", function (source, destination, ...args) {
         const action = matchingAction("rename", source, destination);
-        const localRename = localCall.getStore() ? { source, destination } : null;
+        const localRename = consumeCall("rename", source, destination) ? { source, destination } : null;
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
         return operation.run({ action, localRename }, async () => {
           await capture.beforeLocalWrite?.();
@@ -257,7 +318,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
         const deleted = new Map();
         const prepareDelete = () => snapshotDeletion(name, deleted);
         const action = matchingAction("delete", name);
-        const localDelete = Boolean(localCall.getStore());
+        const localDelete = consumeCall("delete", name);
         return operation.run({ deleted, action, prepareDelete, localDelete }, async () => {
           if (action || localDelete) await capture.beforeLocalWrite?.();
           try {
@@ -277,8 +338,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
   }
 
   return { uninstall, duringEvent: (name, event, file, oldName) => {
-    const scope = operation.getStore();
-    const action = scope?.action;
+    const scope = hasTrigger ? dispatchedScope?.scope : operation.getStore();
+    const action = scope?.action ?? dispatchedScope?.action;
+    if (event === "rename" && action?.event === "rename" && action.adapterMatched && !action.finished &&
+        action.children?.get(oldName) === file &&
+        name === action.destination + oldName.slice(action.source.length)) {
+      action.children.delete(oldName);
+      return { ...scope, local: true, explicit: true };
+    }
     const local = action?.event === event && !action.finished && !action.recorded && action.file === file &&
       (event === "rename" ? action.source === oldName && action.destination === name : action.source === name);
     if (local) {
@@ -292,7 +359,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
       return action && !action.finished && name.startsWith(action.source + "/")
         ? { ...scope, local: true, explicit: true } : scope;
     }
-    if (event === "rename" && scope?.localRename?.source === oldName && scope.localRename.destination === name) {
+    if (event === "rename" && scope?.localRename && scope.localRename.source === oldName && scope.localRename.destination === name) {
       return { ...scope, local: true };
     }
     return scope?.path === name ? scope : undefined;

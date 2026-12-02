@@ -798,9 +798,12 @@ test("pure order changes alert on exact reversal, while a corrupt note cannot bl
   const reordered = save(journal, "b\na\n");
   put(journal, "a\nb\n");
   const errors = [];
-  assert.deepEqual(journal.checkDisappearances(error => errors.push(error)).map(f => f.seq), [reordered.seq]);
-  assert.deepEqual(errors.map(e => e.path), ["Corrupt.md"]);
-  assert.match(errors[0].message, /SHA-256/);
+  const findings = journal.checkDisappearances(error => errors.push(error));
+  assert.deepEqual(findings.filter(f => !f.kind).map(f => f.seq), [reordered.seq]);
+  const warning = findings.find(f => f.kind === "verification-impossible");
+  assert.equal(warning.path, "Corrupt.md");
+  assert.match(warning.reason, /SHA-256/);
+  assert.deepEqual(errors.map(e => [e.path, e.persisted]), [["Corrupt.md", true]]);
 });
 
 test("a remote overwrite of a moved note reports the live rename, with no report from the local move itself", t => {
@@ -815,4 +818,48 @@ test("a remote overwrite of a moved note reports the live rename, with no report
   put(journal, "New metadata\nTitle\nImportant\n", { path: "Destination.md", origin: "local" });
   put(journal, "New metadata\nTitle\n", { path: "Destination.md" });
   assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [moved.seq]);
+});
+
+test("an oversized comparison stays open across restarts with a reason and exact recovery", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  let journal = open();
+  const version = "\n".repeat(17 * 1024 * 1024);
+  put(journal, "Base\n");
+  const kept = save(journal, version);
+  const external = put(journal, "Truncated\n");
+  const [warning] = journal.checkDisappearances();
+  assert.equal(warning.kind, "verification-impossible");
+  assert.equal(warning.seq, kept.seq);
+  assert.equal(warning.triggerSeq, external.seq);
+  assert.match(warning.reason, /16 MiB/);
+  journal.markNotified([warning]);
+  const directory = journal.directory;
+  journal.close();
+  journal = open();
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.equal(journal.openDisappearances()[0].reason, warning.reason);
+  assert.equal(hex(journal.restoreDisappearance(kept.seq, external.seq)), kept.sha256);
+  const [row] = read(directory).disappearances();
+  assert.ok(row.notifiedAt);
+  assert.equal(row.kind, "verification-impossible");
+});
+
+test("an exact reconciled move records both names and keeps watching the new path", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Old\n");
+  const kept = save(journal, "Old\nImportant\n");
+  const recovered = Buffer.from("Old\nImportant\n");
+  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", Buffer.from("Different\n")), false);
+  assert.equal(journal.reconcileRelocation("Note.md", "Destination.md", recovered), true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.ok(journal.watchedPaths().has("Destination.md"));
+  assert.equal(journal.reconciliationHead("Note.md"), null);
+  const [moved] = read(journal.directory).entries({ path: "Destination.md" });
+  assert.equal(moved.contentSource, "matched-relocation");
+  assert.equal(moved.origin, "external");
+  assert.equal(moved.fromPath, "Note.md");
+  assert.equal(moved.sha256, kept.sha256);
+  put(journal, "Old\n", { path: "Destination.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.path), ["Destination.md"]);
 });

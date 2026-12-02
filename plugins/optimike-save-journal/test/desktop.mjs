@@ -375,7 +375,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     return { text, previews: [...modal.querySelectorAll("pre")].map(el => el.textContent),
       downloads: [...modal.querySelectorAll("button")].filter(button => button.textContent === "Download saved version" && !button.disabled).length };
   }, { id, note });
-  assert.match(shown.text, /Example\.md.*2 affected save/);
+  assert.match(shown.text, /Example\.md.*2 save alert/);
   assert.ok(shown.text.includes(await evaluate(date => new Date(date).toLocaleString(), saves[1].savedAt)));
   assert.match(shown.previews.join(" "), /first local addition.*second local addition/);
   assert.equal(shown.downloads, 2);
@@ -396,7 +396,13 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     await vault.modify(first, "First draft\n");
     await fileManager.renameFile(first, "A named idea.md");
     const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
-    await vault.modify(first, "Edited by a plugin\n");
+    const pluginId = "save-journal-fixture-writer";
+    app.plugins.plugins[pluginId] = {};
+    try {
+      const edit = new Function("vault", "file",
+        'return vault.modify(file, "Edited by a plugin\\n");\n//# sourceURL=plugin:' + pluginId);
+      await edit(vault, first);
+    } finally { delete app.plugins.plugins[pluginId]; }
     return { untitled, reused: replacement.path, named: first.path };
   });
   assert.equal(local.reused, local.untitled);
@@ -455,6 +461,116 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }
 
+async function remoteVaultWrites(session, reader) {
+  const { evaluate, mark, vault } = session;
+  async function saveNote(path, text) {
+    await evaluate(async ({ path, text }) => {
+      const file = await app.vault.create(path, "");
+      const leaf = app.workspace.getLeaf(false);
+      await leaf.openFile(file, { active: true });
+      leaf.view.requestSave = () => { leaf.view.dirty = true; };
+      leaf.view.editor.setValue(text);
+      await leaf.view.save();
+    }, { path, text });
+    return (await receipt(evaluate, hash(text), "modify", "editor-save")).entry;
+  }
+
+  mark("Sync Vault API writes and remote deletion");
+  for (const kind of ["binary", "merge", "delete"]) {
+    const file = "Sync-" + kind + ".md";
+    const kept = await saveNote(file, "Important " + kind + "\n");
+    await evaluate(async ({ file, kind, id, seq }) => {
+      const journal = app.plugins.plugins[id];
+      window.syncAlert = new Promise(resolve => {
+        journal.receipts.addEventListener("disappearance-notified", function done({ detail }) {
+          if (!detail.sequences.includes(seq)) return;
+          journal.receipts.removeEventListener("disappearance-notified", done);
+          resolve();
+        });
+      });
+      const note = app.vault.getFileByPath(file);
+      if (kind === "binary") {
+        await app.vault.modifyBinary(note, new TextEncoder().encode("Other binary\n").buffer, { mtime: Date.now() });
+      } else if (kind === "merge") await app.vault.modify(note, "Other merge\n");
+      else await app.vault.delete(note);
+    }, { file, kind, id, seq: kept.seq });
+    await evaluate(() => window.syncAlert);
+    const findings = [...reader.disappearances({ path: file })];
+    const trigger = [...reader.entries({ path: file })].at(-1);
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq]), [[kept.seq, trigger.seq]]);
+    assert.equal(trigger.origin, "external");
+    assert.equal(trigger.localWrite, undefined);
+  }
+
+  mark("attestation stops at a Vault event");
+  const kept = await saveNote("Listener.md", "Keep this line\n");
+  await evaluate(async ({ id, seq }) => {
+    const { vault, fileManager } = app;
+    const journal = app.plugins.plugins[id];
+    window.listenerAlert = new Promise(resolve => {
+      journal.receipts.addEventListener("disappearance-notified", function done({ detail }) {
+        if (!detail.sequences.includes(seq)) return;
+        journal.receipts.removeEventListener("disappearance-notified", done);
+        resolve();
+      });
+    });
+    const target = vault.getFileByPath("Listener.md");
+    const remoteApplied = new Promise((resolve, reject) => {
+      const ref = vault.on("modify", file => {
+        if (file !== target) return;
+        vault.offref(ref);
+        Promise.resolve().then(() => vault.adapter.write(file.path, "Remote listener content\n"))
+          .then(resolve, reject);
+      });
+    });
+    await fileManager.processFrontMatter(target, properties => { properties.revision = 42; });
+    await remoteApplied;
+  }, { id, seq: kept.seq });
+  await evaluate(() => window.listenerAlert);
+  const listenerEntries = [...reader.entries({ path: "Listener.md" })];
+  assert.ok(listenerEntries.some(e => e.localWrite && e.seq > kept.seq), "frontmatter call was locally attributed");
+  assert.equal(listenerEntries.at(-1).localWrite, undefined);
+
+  mark("explicit folder rename for ten tracked Markdown notes");
+  await evaluate(async () => { await app.vault.createFolder("Old folder"); });
+  const names = Array.from({ length: 10 }, (_, i) => "/N" + i + ".md");
+  for (const [i, name] of names.entries()) await saveNote("Old folder" + name, "Original child " + i + "\n");
+  await saveNote("Folder-index.md", "Index\n[[Old folder/N0]]\n");
+  await evaluate(async () => {
+    app.vault.setConfig("alwaysUpdateLinks", true);
+    await app.fileManager.renameFile(app.vault.getFolderByPath("Old folder"), "New folder");
+  });
+  const { updatedLinks, resolvedPath } = await evaluate(async () => {
+    const index = app.vault.getFileByPath("Folder-index.md");
+    const updatedLinks = await app.vault.read(index);
+    const link = updatedLinks.match(/\[\[([^\]]+)\]\]/)?.[1];
+    return { updatedLinks, resolvedPath: app.metadataCache.getFirstLinkpathDest(link, index.path)?.path };
+  });
+  assert.equal(resolvedPath, "New folder/N0.md");
+  assert.ok(!updatedLinks.includes("Old folder/"));
+  const links = (await receipt(evaluate, hash(updatedLinks), "modify", "external")).entry;
+  assert.equal(links.localWrite, true);
+  for (const [i, name] of names.entries()) {
+    const moved = (await receipt(evaluate, hash("Original child " + i + "\n"), "rename", "editor-save")).entry;
+    assert.equal(moved.fromPath, "Old folder" + name);
+    assert.equal(moved.path, "New folder" + name);
+  }
+  assert.ok([...reader.disappearances()].every(f => !f.path.includes(" folder/") && f.path !== "Folder-index.md"));
+
+  mark("an exact file move while the plugin is stopped");
+  const original = await saveNote("Before-offline.md", "Intact bytes after a move\n");
+  await setEnabled(evaluate, false);
+  await rename(join(vault, original.path), join(vault, "After-offline.md"));
+  await setEnabled(evaluate, true);
+  await ready(evaluate);
+  const moved = [...reader.entries({ path: "After-offline.md" })].find(e => e.event === "rename");
+  assert.equal(moved?.fromPath, original.path);
+  assert.equal(moved.sha256, original.sha256);
+  assert.equal(moved.contentSource, "matched-relocation");
+  assert.deepEqual([...reader.disappearances({ path: original.path })], []);
+  console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
+}
+
 const rounds = [];
 const capture = [];
 const sampleCount = 40;
@@ -466,7 +582,11 @@ await desktop(exe, async session => {
   await startEditor(evaluate);
   const reader = openReader(state.directory);
   try {
-    if (disappearanceOnly) return await disappearanceAlert(session, reader);
+    if (disappearanceOnly) {
+      await disappearanceAlert(session, reader);
+      await remoteVaultWrites(session, reader);
+      return;
+    }
     await deletionPreimages(session, reader);
     await deletionDuringSave(session, reader);
     console.log("Deletion preimages: pristine note, nested folders and queued external deletion restored exactly");
