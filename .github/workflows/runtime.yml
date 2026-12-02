@@ -51,7 +51,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         node: [22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 20 }}
     env:
       RUN_SUITE: ${{ needs.changes.result != 'success' || needs.changes.outputs.code == 'true' }}
     steps:
