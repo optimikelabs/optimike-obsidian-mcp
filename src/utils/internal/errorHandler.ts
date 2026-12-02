@@ -674,7 +674,7 @@ function safeMcpErrorDetails(
 
 const TARGET_BASE_FEATURES = new Set([
   "base_shape", "base_yaml", "base_yaml_structure", "column_size",
-  "evaluate_required", "expression_arity", "expression_context", "expression_depth",
+  "evaluate_required", "expression_arity", "expression_date_literal", "expression_context", "expression_depth",
   "expression_file_reference", "expression_function", "expression_reference", "expression_size_or_type",
   "expression_syntax", "expression_token", "file_date_provenance", "filter_depth",
   "filter_group", "formula_cycle", "formula_depth", "formula_identifier",

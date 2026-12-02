@@ -43,7 +43,9 @@ export async function registerBasesQueryTool(
       server.registerTool(
         TOOL_NAME,
         {
-          description: headlessBaseSelection
+          description: headlessBaseSelection?.targetCompiler
+            ? "Check a targeted Base configuration on disk. Returns an explicit refusal; this experimental path does not serve rows."
+            : headlessBaseSelection
             ? "Read Markdown rows from a supported Base on disk using the live Bases Bridge row scope. Returns warnings and a local Base snapshot. Unsupported selection or ordering requires Desktop. Retry a transient vault change."
             : TOOL_DESCRIPTION,
           inputSchema: {

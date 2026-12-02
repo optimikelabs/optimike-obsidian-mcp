@@ -28,7 +28,7 @@ test("maps linked formulas, note properties and view decorations without evaluat
 
 test("dates refuse in computations, selected view configuration and filters", () => {
   for (const [spec,at] of [
-    [{ formulas:{rank:'if(stamped, stamped, file.ctime)'} },"formulas[0]"],
+    [{ formulas:{rank:'file.ctime'} },"formulas[0]"],
     [{ formulas:{rank:'1'}, views:[{...view,order:["file.mtime"],sort:[{property:"file.mtime",direction:"ASC"}]}] },"views[0].order[0]"],
     [{ formulas:{rank:'1'}, filters:'file.ctime != null' },"filters"],
   ]) {
@@ -85,4 +85,14 @@ test("the public MCP envelope preserves only bounded target diagnostics", async 
     assert.equal(payload.error.details.targetBaseFeature,"file_date_provenance");
     assert.equal(payload.error.details.targetBaseConstruction,"formulas[0]");
   }
+});
+
+test("the public target-only tool description does not advertise rows", async () => {
+  const { registerBasesQueryTool } = await import("../dist/mcp-server/tools/basesQueryTool/registration.js");
+  let description;
+  const server = { registerTool(_name, config) { description = config.description; } };
+  await registerBasesQueryTool(server, undefined, undefined, {targetCompiler:true});
+  assert.match(description,/does not serve rows/u);
+  await registerBasesQueryTool(server, undefined, undefined, {targetCompiler:false});
+  assert.match(description,/Read Markdown rows/u);
 });

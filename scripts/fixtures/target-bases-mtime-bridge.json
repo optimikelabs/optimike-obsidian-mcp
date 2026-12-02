@@ -1,0 +1,36 @@
+{
+  "obsidian": "1.15.1",
+  "bridge": "1.3.2",
+  "locale": "en-US",
+  "source": "engine",
+  "base": "filters: file.inFolder(\"Data\")\nviews:\n  - type: table\n    name: Hidden\n    order: [file.name]\n    sort:\n      - property: file.mtime\n        direction: DESC\n  - type: table\n    name: Visible\n    order: [file.name, file.mtime]\n    sort:\n      - property: file.mtime\n        direction: DESC\n  - type: table\n    name: Baseline\n    order: [file.name]\n",
+  "rows": {
+    "Hidden": [
+      [
+        "Data/Alpha.md",
+        "Data/Beta.md"
+      ],
+      [
+        "Data/Gamma.md"
+      ]
+    ],
+    "Visible": [
+      [
+        "Data/Beta.md",
+        "Data/Gamma.md"
+      ],
+      [
+        "Data/Alpha.md"
+      ]
+    ],
+    "Baseline": [
+      [
+        "Data/Alpha.md",
+        "Data/Beta.md"
+      ],
+      [
+        "Data/Gamma.md"
+      ]
+    ]
+  }
+}
