@@ -4,7 +4,11 @@ const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
+const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
+
 const DAY_MS = 86_400_000;
+const RELOCATION_WINDOW_MS = 120_000;
+const LIVE_DELETION_WAIT_MS = 120_000;
 const DB_NAME = "journal.sqlite";
 
 function openDurable(filename) {
@@ -75,9 +79,25 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         event TEXT NOT NULL CHECK (event IN ('modify','create','rename','delete'))
       );
       CREATE INDEX IF NOT EXISTS entries_path_time ON entries(path, capturedMs);
+      CREATE INDEX IF NOT EXISTS entries_path_seq ON entries(path, seq);
+      CREATE INDEX IF NOT EXISTS entries_from_seq ON entries(fromPath, seq) WHERE fromPath IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS disappearance_checks (
+        seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS live_deletions (
+        seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
+        readyMs INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS live_deletions_ready ON live_deletions(readyMs);
+      CREATE TABLE IF NOT EXISTS disappearances (
+        seq INTEGER NOT NULL REFERENCES entries(seq) ON DELETE CASCADE,
+        triggerSeq INTEGER NOT NULL, report TEXT NOT NULL, notifiedAt TEXT,
+        resolvedMs INTEGER, resolution TEXT, PRIMARY KEY (seq, triggerSeq)
+      );
       CREATE INDEX IF NOT EXISTS entries_time ON entries(capturedMs);
       CREATE INDEX IF NOT EXISTS entries_blob ON entries(sha256);
       CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
+      CREATE INDEX IF NOT EXISTS heads_blob ON heads(sha256);
     `);
     transaction(db, () => {
       const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
@@ -86,7 +106,22 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       }
       if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
       if (!columns.includes("contentSource")) db.exec("ALTER TABLE entries ADD COLUMN contentSource TEXT");
+      if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
+      if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "triggerSeq")) {
+        db.exec(`
+          ALTER TABLE disappearances RENAME TO prior_disappearances;
+          CREATE TABLE disappearances (
+            seq INTEGER NOT NULL REFERENCES entries(seq) ON DELETE CASCADE,
+            triggerSeq INTEGER NOT NULL, report TEXT NOT NULL, notifiedAt TEXT,
+            resolvedMs INTEGER, resolution TEXT, PRIMARY KEY (seq, triggerSeq)
+          );
+          INSERT INTO disappearances (seq, triggerSeq, report, notifiedAt)
+          SELECT seq, json_extract(report, '$.triggerSeq'), report, notifiedAt FROM prior_disappearances;
+          DROP TABLE prior_disappearances;
+        `);
+      }
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
+      db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
     });
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
@@ -95,18 +130,71 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
     const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
-      previousSha256, origin, event, fromPath, contentSource FROM entries WHERE captureId = ?`);
-    const latestAtPath = db.prepare("SELECT event, sha256 FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1");
-    const expire = db.prepare("DELETE FROM entries WHERE capturedMs <= ?");
+      previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
+    const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs
+      FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
+    const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
+    const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
+    const holdDeletion = db.prepare("INSERT INTO live_deletions VALUES (?, ?)");
+    const releaseDeletion = db.prepare("DELETE FROM live_deletions WHERE seq = ?");
+    const pendingDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size, e.capturedMs, d.readyMs
+      FROM live_deletions d JOIN entries e ON e.seq = d.seq WHERE d.readyMs <= ? ORDER BY d.readyMs, e.seq`);
+    const pendingWithHash = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size, e.capturedMs, d.readyMs
+      FROM entries e JOIN live_deletions d ON d.seq = e.seq WHERE e.sha256 = ? LIMIT 2`);
+    const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
+    const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
+      AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
+    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs FROM disappearance_checks c
+      JOIN entries e ON e.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
+      WHERE d.seq IS NULL ORDER BY c.seq`);
+    const finishCheck = db.prepare("DELETE FROM disappearance_checks WHERE seq = ?");
+    const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
+      CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
+      sha256, previousSha256, localWrite FROM entries
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation') AND capturedMs > ?
+        AND seq < ? AND (path = ? OR fromPath = ?)`);
+    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
+      WHERE capturedMs > ? AND (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+        (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
+    const headSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
+    const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
+      WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
+    const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
+    const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
+    const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
+    const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
+      WHERE resolvedMs > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
+    const acknowledge = db.prepare(`UPDATE disappearances SET notifiedAt = ?
+      WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
+    const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
+      WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
+    const recentOpenLoss = `resolvedMs IS NULL AND (json_extract(report, '$.kind') IS NULL OR
+      json_extract(report, '$.kind') <> 'verification-impossible')
+      AND coalesce(notifiedAt, json_extract(report, '$.checkedAt')) BETWEEN ? AND ?`;
+    const recentAlertedDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size FROM entries e
+      WHERE e.sha256 = ? AND e.event = 'delete' AND e.origin = 'external' AND e.localWrite = 0
+      AND e.sha256 = e.previousSha256 AND e.path <> ?
+      AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.path = e.path AND later.seq > e.seq)
+      AND EXISTS (SELECT 1 FROM disappearances d WHERE d.triggerSeq = e.seq AND ${recentOpenLoss})
+      LIMIT 2`);
+    const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
+      WHERE triggerSeq = ? AND ${recentOpenLoss}`);
+    const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
+      WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?) LIMIT 1`);
+    const expireReports = db.prepare("DELETE FROM disappearances WHERE resolvedMs <= ?");
+    const expire = db.prepare(`DELETE FROM entries AS e WHERE capturedMs <= ?
+      AND NOT EXISTS (SELECT 1 FROM disappearance_checks)
+      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)`);
     const collect = db.prepare(`DELETE FROM blobs WHERE
       NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
       AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.previousSha256 = blobs.sha256)`);
 
     function prune() {
       const purged = transaction(db, () => {
+        expireReports.run(now() - retentionDays * DAY_MS);
         const { changes } = expire.run(now() - retentionDays * DAY_MS);
         if (changes) collect.run();
         return changes;
@@ -117,8 +205,203 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       }
     }
 
+    function restore(hash) {
+      return hash ? verifiedBytes(storedBlob.get(hash)?.bytes, hash) : null;
+    }
+
+    function* checkSteps(reportError = () => {}) {
+      for (const trigger of checks.all()) {
+        yield;
+        const findings = [];
+        let entries = [];
+        let failure;
+        try {
+          const cutoff = trigger.capturedMs - retentionDays * DAY_MS;
+          const touched = new Set([trigger.path]);
+          if (trigger.fromPath) touched.add(trigger.fromPath);
+          const histories = new Map();
+          const names = new Set(touched);
+          for (const name of names) {
+            for (const entry of localHistory.iterate(cutoff, trigger.seq, name, name)) {
+              histories.set(entry.seq, entry);
+              names.add(entry.path);
+              if (isAttributedMove(entry)) names.add(entry.fromPath);
+            }
+          }
+          entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
+          const heads = new Map();
+          const beforeHeads = new Map();
+          function hashAt(name, seq) {
+            const row = headAt.get(seq, name, name);
+            return row?.path === name && row.event !== "delete" ? row.sha256 : null;
+          }
+          for (const name of names) {
+            heads.set(name, hashAt(name, trigger.seq));
+            beforeHeads.set(name, hashAt(name, trigger.seq - 1));
+          }
+          for (const entry of entries) {
+            if (!entry.fromPath || heads.has(entry.fromPath)) continue;
+            heads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq));
+            beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
+          }
+          for (const finding of disappearanceSteps(entries, heads, restore, {
+            beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
+          })) {
+            if (finding) findings.push(finding);
+            yield;
+          }
+        } catch (error) {
+          failure = error;
+          const confirmed = new Set(findings.map(f => f.seq));
+          const affected = entries.findLast(entry => entry.origin === "editor-save" &&
+            !confirmed.has(entry.seq));
+          if (affected) {
+            const { deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath } = affected;
+            findings.push({ kind: "verification-impossible", reason: error.message,
+              deviceId, actorId, vaultId, seq, path, savedAt, event, sha256, fromPath });
+          } else if (findings.length) {
+            findings[0].comparisonWarning = error.message;
+          }
+        }
+        try {
+          const checkedAt = new Date(now()).toISOString();
+          transaction(db, () => {
+            for (const finding of findings) {
+              record.run(finding.seq, trigger.seq, JSON.stringify({ ...finding, checkedAt, triggerSeq: trigger.seq }));
+            }
+            finishCheck.run(trigger.seq);
+          });
+          if (failure) reportError({ path: trigger.path, message: failure.message, persisted: findings.length > 0 });
+        } catch (error) {
+          // Keep the queued trigger when the evidence itself could not be saved.
+          reportError({ path: trigger.path, message: error.message });
+        }
+      }
+      return unannounced.all().map(row => JSON.parse(row.report));
+    }
+
+    function checkDisappearances(reportError) {
+      const steps = checkSteps(reportError);
+      for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value;
+    }
+
+    function openDisappearances() {
+      return opened.all().map(row => ({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt }));
+    }
+
+    function closedDisappearances() {
+      return closed.all(now() - retentionDays * DAY_MS).map(row => ({
+        ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
+        resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution,
+      }));
+    }
+
+    function markNotified(items) {
+      const notifiedAt = new Date(now()).toISOString();
+      transaction(db, () => {
+        for (const item of items) {
+          const seq = item.seq ?? item;
+          const triggerSeq = item.triggerSeq ?? null;
+          acknowledge.run(notifiedAt, seq, triggerSeq, triggerSeq);
+        }
+      });
+    }
+
+    function resolveDisappearance(seq, triggerSeq, reason) {
+      if (reason !== "ignored" && reason !== "restored") throw new Error("Unknown alert resolution");
+      resolve.run(now(), reason, seq, triggerSeq);
+    }
+
+    function restoreDisappearance(seq, triggerSeq = null) {
+      return restore(lostBlob.get(seq, triggerSeq, triggerSeq)?.sha256);
+    }
+
+    function watchedPaths() {
+      const paths = new Set();
+      for (const row of watched.iterate(now() - retentionDays * DAY_MS)) {
+        if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
+        if (isNote(row.path)) paths.add(row.path);
+        if (isNote(row.fromPath)) paths.add(row.fromPath);
+      }
+      return paths;
+    }
+
+    function reconciliationHead(name) {
+      const digest = head.get(name)?.sha256;
+      return digest ? { sha256: digest, size: headSize.get(digest)?.size } : null;
+    }
+
+    function reconcileRelocation(source, destination, bytes) {
+      if (!bytes || head.get(destination) || head.get(source)?.sha256 !== sha256(bytes)) return false;
+      append({ path: destination, fromPath: source, origin: "external", event: "rename",
+        matchedRelocation: true, bytes, observedMs: now() });
+      return true;
+    }
+
+    function reconcile(name, bytes) {
+      const expected = head.get(name)?.sha256 ?? null;
+      if (expected === (bytes === null ? null : sha256(bytes))) return;
+      append({ path: name, origin: "external", event: bytes === null ? "delete" : expected ? "modify" : "create",
+        bytes, observedMs: now() });
+    }
+
+    function liveRelocation({ path: source, event, origin, observedMs, bytes, gapOnly, snapshotFailed }) {
+      if (event !== "delete" || origin !== "external" || gapOnly || snapshotFailed) return null;
+      const expected = reconciliationHead(source);
+      if (!expected || expected.size === undefined || (bytes != null && sha256(bytes) !== expected.sha256)) return null;
+      if (pendingWithHash.get(expected.sha256)) return null;
+      return relocationDestination(source, expected, observedMs - RELOCATION_WINDOW_MS, observedMs);
+    }
+
+    function relocationDestination(source, expected, earliest, latest) {
+      const candidates = sameHeads.all(expected.sha256, source);
+      if (candidates.length !== 1) return null;
+      const destination = candidates[0].path;
+      const created = latestAtPath.get(destination);
+      if (created?.event !== "create" || created.origin !== "external" || created.localWrite ||
+          created.previousSha256 !== null || created.capturedMs < earliest || created.capturedMs > latest) return null;
+      return { destination, ...expected };
+    }
+
+    function lateRelocation(entry) {
+      if (entry?.event !== "create" || entry.origin !== "external" || entry.localWrite ||
+          entry.previousSha256 || pendingWithHash.get(entry.sha256) ||
+          latestAtPath.get(entry.path)?.seq !== entry.seq) return null;
+      const observedMs = Date.parse(entry.savedAt);
+      const since = new Date(observedMs - RELOCATION_WINDOW_MS).toISOString();
+      const candidates = recentAlertedDeletions.all(entry.sha256, entry.path, since, entry.savedAt);
+      if (candidates.length !== 1) return null;
+      const [deletion] = candidates;
+      if ((latestMoveAway.get(deletion.path)?.seq ?? 0) > deletion.seq) return null;
+      const candidate = relocationDestination(deletion.path, deletion, observedMs, observedMs);
+      return candidate && { ...candidate, deletion, lateArrival: { since, arrival: entry.savedAt } };
+    }
+
+    function canSettleDeletion(deletion) {
+      return !head.get(deletion.path) && latestAtPath.get(deletion.path)?.seq === deletion.seq &&
+        pendingWithHash.all(deletion.sha256).length === 1;
+    }
+
+    function pendingRelocation(deletion) {
+      if (!canSettleDeletion(deletion)) return null;
+      return relocationDestination(deletion.path, { sha256: deletion.sha256, size: deletion.size },
+        deletion.capturedMs, deletion.readyMs);
+    }
+
+    function reconcilePendingRelocation(deletion, destination, bytes) {
+      if (!bytes || !canSettleDeletion(deletion) || head.get(destination) ||
+          sameHeads.get(deletion.sha256, deletion.path) || sha256(bytes) !== deletion.sha256) return false;
+      append({ path: destination, fromPath: deletion.path, origin: "external", event: "rename", bytes,
+        observedMs: now(), matchedRelocation: true, matchedDeletion: deletion });
+      return true;
+    }
+
     function append(input) {
-      const { event, origin, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed } = input;
+      const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
+        matchedRelocation, matchedDeletion, lateArrival, waitForRelocation } = input;
+      const localWrite = input.origin === "local";
+      // Keep the installed reader and the external judge's enum compatible.
+      const origin = localWrite ? "external" : input.origin;
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
       if ((!isNote(name) && !isNote(fromPath)) ||
@@ -131,11 +414,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
-            const { fromPath, contentSource, ...entry } = prior;
-            return { ...entry, ...(fromPath !== null ? { fromPath } : {}),
+            const { fromPath, contentSource, localWrite, ...entry } = prior;
+            if (localWrite) entry.actorId = "unknown";
+            return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
               ...(contentSource !== null ? { contentSource } : {}) };
           }
-          const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? null;
+          const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
+          if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
+              (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
+          if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
           if (skipIfSame && digest && previousSha256 === digest) {
             const latest = latestAtPath.get(name);
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
@@ -145,7 +432,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
-          let contentSource = event === "delete" ? "captured" : null;
+          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured" : null;
           if (digest) {
             const { changes } = writeBlob.run(digest, bytes);
             if (!changes && event === "delete" && sha256(storedBlob.get(digest).bytes) !== digest) {
@@ -167,15 +454,27 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const { seq, id: deviceId } = nextSequence.get();
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
+          const latest = origin === "editor-save" && latestAtPath.get(name);
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, actorId, captureId, contentSource);
+            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
             setHead.run(name, hash);
           }
+          const scan = (origin === "external" && !localWrite) ||
+            (latest?.origin === "editor-save" && latest.actorId !== actorId);
+          if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
+          if (lateArrival) resolveRelocated.run(now(), "identical content found in " + name,
+            matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
+          if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
+              localHistory.get(observedMs - retentionDays * DAY_MS, seq, target, target))) {
+            queueCheck.run(seq);
+            if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
+                previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);
+          }
           return { deviceId, actorId, vaultId, seq, path: name, savedAt, sha256: hash, size,
-            previousSha256, origin, event, ...(fromPath !== null ? { fromPath } : {}),
+            previousSha256, origin, event, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
             ...(contentSource !== null ? { contentSource } : {}) };
         });
       } catch (error) {
@@ -185,7 +484,18 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     prune();
-    return { append, prune, directory, close() { try { db.close(); } finally { device.close(); } } };
+    return { append, prune, checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
+      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
+      liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
+      pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
+      knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
+      deletionForHash: hash => {
+        const matches = pendingWithHash.all(hash);
+        return matches.length === 1 ? matches[0] : null;
+      },
+      nextDeletion: () => nextDeletion.get().readyMs,
+      releaseDeletion: seq => releaseDeletion.run(seq),
+      directory, close() { try { db.close(); } finally { device.close(); } } };
   } catch (error) {
     db?.close();
     device.close();

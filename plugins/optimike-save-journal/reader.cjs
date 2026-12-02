@@ -1,7 +1,8 @@
 const { DatabaseSync } = require("node:sqlite");
 const { join } = require("node:path");
 const { DB_NAME } = require("./store.cjs");
-const { sha256, notePath } = require("./paths.cjs");
+const { verifiedBytes } = require("./disappearance.cjs");
+const { notePath } = require("./paths.cjs");
 
 function openReader(directory) {
   const db = new DatabaseSync(join(directory, DB_NAME), { readOnly: true });
@@ -12,6 +13,7 @@ function openReader(directory) {
   const actor = columns.includes("actorId") ? "actorId" : "'unknown' AS actorId";
   const content = columns.includes("contentSource") ? "contentSource" : "NULL AS contentSource";
 
+  const local = columns.includes("localWrite") ? "localWrite" : "0 AS localWrite";
   function entries({ path, since, until, deviceId } = {}) {
     const filters = [];
     const args = [];
@@ -28,25 +30,38 @@ function openReader(directory) {
       if (condition.startsWith("(path")) args.push(value);
     }
     const where = filters.length ? " WHERE " + filters.join(" AND ") : "";
-    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event, ${content}
+    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event, ${content}, ${local}
       FROM entries${where} ORDER BY seq`;
     return (function* () {
       for (const row of db.prepare(select).iterate(...args)) {
-        const { fromPath, contentSource, ...entry } = row;
-        yield { ...entry, ...(fromPath !== null ? { fromPath } : {}),
+        const { fromPath, contentSource, localWrite, ...entry } = row;
+        if (localWrite) entry.actorId = "unknown";
+        yield { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
           ...(contentSource !== null ? { contentSource } : {}) };
       }
     })();
   }
 
+  const hasDisappearances = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'disappearances'").get();
+  const alertColumns = db.prepare("PRAGMA table_info(disappearances)").all().map(column => column.name);
+  const resolution = alertColumns.includes("resolution") ? ", d.resolvedMs, d.resolution" : "";
+  function* disappearances({ deviceId, path } = {}) {
+    if (!hasDisappearances) return;
+    const statement = db.prepare(`SELECT d.report, d.notifiedAt${resolution} FROM disappearances d
+      JOIN entries e ON e.seq = d.seq
+      WHERE (? IS NULL OR e.deviceId = ?) AND (? IS NULL OR e.path = ?)
+      ORDER BY d.seq`);
+    const name = path === undefined ? null : notePath(path);
+    for (const row of statement.iterate(deviceId ?? null, deviceId ?? null, name, name)) {
+      yield { ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
+        ...(row.resolution ? { resolution: row.resolution, resolvedAt: new Date(row.resolvedMs).toISOString() } : {}) };
+    }
+  }
+
   const get = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
   function restore(hash) {
     if (!/^[\da-f]{64}$/.test(hash)) throw new Error("Expected a lowercase SHA-256");
-    const result = get.get(hash);
-    if (!result) return null;
-    const bytes = Buffer.from(result.bytes);
-    if (sha256(bytes) !== hash) throw new Error("Journal blob failed its SHA-256 check");
-    return bytes;
+    return verifiedBytes(get.get(hash)?.bytes, hash);
   }
 
   function* exportDevice(deviceId) {
@@ -70,7 +85,7 @@ function openReader(directory) {
     }
   }
 
-  return { entries, restore, exportDevice, close: () => db.close() };
+  return { entries, restore, exportDevice, disappearances, close: () => db.close() };
 }
 
 module.exports = { openReader };
@@ -81,8 +96,8 @@ if (require.main === module) {
     if (!process.stdout.write(data)) await once(process.stdout, "drain");
   }
   async function run([command, directory, ...args]) {
-    if (!directory || !["list", "get", "export"].includes(command)) {
-      throw new Error("Usage: node reader.cjs list|get|export <journal-dir> [path/since/until, sha256 or deviceId]");
+    if (!directory || !["list", "get", "export", "disappearances"].includes(command)) {
+      throw new Error("Usage: node reader.cjs list|get|export|disappearances <journal-dir> [path/since/until, sha256 or deviceId]");
     }
     const reader = openReader(directory);
     try {
@@ -93,7 +108,8 @@ if (require.main === module) {
       } else {
         const records = command === "list"
           ? reader.entries({ path: args[0] || undefined, since: args[1] || undefined, until: args[2] || undefined })
-          : reader.exportDevice(args[0]);
+          : command === "disappearances" ? reader.disappearances({ deviceId: args[0] || undefined })
+            : reader.exportDevice(args[0]);
         for (const record of records) await write(JSON.stringify(record) + "\n");
       }
     } finally {
