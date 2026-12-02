@@ -806,17 +806,18 @@ try {
       // A newer heartbeat whose last pull has aged past the admission bound refuses,
       // before the lock and again in the worker.
       for (const where of ["before the lock", "under the lock"]) {
-        const short = where === "before the lock" ? await server({ OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "4" })
-          : await pausing("before_admission", { OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "4" });
+        const short = where === "before the lock" ? await server({ OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "10" })
+          : await pausing("before_admission", { OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "10" });
         try {
-          const pulled = Date.now() - 1_500;
+          // Margin for a loaded machine: the plan must fit in the 10 s bound.
+          const pulled = Date.now() - 1_300;
           const aged = { lastSuccessfulPull: { startedAt: iso(pulled), completedAt: iso(pulled + 200) } };
           await freshReceipt(aged);
           const relative = `Allowed/AgedPull-${++sequence}.md`;
           const idempotencyKey = key("aged-pull");
           const planned = await plan(short, "create", relative, idempotencyKey);
           assert.ok(!planned.error, JSON.stringify(planned.body));
-          const age = async () => { await delay(5_000); await freshReceipt(aged); };
+          const age = async () => { await delay(11_000); await freshReceipt(aged); };
           const result = where === "before the lock"
             ? (await age(), await apply(short, "create", planned.body, idempotencyKey))
             : await paused(short, "create", planned.body, idempotencyKey, "before_admission", age);
