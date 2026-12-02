@@ -927,46 +927,68 @@ après coup. Il n'applique jamais de réparation.
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
 - **Alertes et notes d'alerte.** Chaque constat qui n'est pas un récapitulatif
   est une alerte, avec un identifiant stable (`sra-` et 24 chiffres
-  hexadécimaux) dérivé de ce qui la définit : le coffre, le chemin de la note,
-  le type, les versions Sync et l'opération gouvernée en cause, et les lignes
-  citées. La même alerte revue (redémarrage, nouvel essai, second passage)
-  garde son identifiant et ne devient jamais une seconde alerte. Trois mots,
-  trois états :
+  hexadécimaux) dérivé de ce qui la définit dans le coffre : le chemin de la
+  note, le type, l'opération gouvernée, les lignes citées, et pour un
+  écrasement les deux versions Sync (les autres constats citent la dernière
+  version, qui change à chaque envoi : elle n'entre pas). Aucune orthographe du
+  chemin du coffre n'y entre : un lien, une autre casse de la lettre de lecteur
+  ou un coffre déplacé donnent le même identifiant. Renommer la note surveillée
+  donne de nouvelles alertes (son chemin fait partie de leur définition). La
+  même alerte revue (redémarrage, nouvel essai, second passage) garde son
+  identifiant et ne devient jamais une seconde alerte. Trois mots, trois états :
   - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
     l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
     avec `state: "closed"` ou `"all"`), avec son identifiant ;
   - **écrite dans la note** : avec `MCP_SYNC_RECONCILER_ALERT_FOLDER` réglé,
-    une alerte restée ouverte pendant `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
-    (30 par défaut, en temps observé : l'arrêt du serveur ne compte pas) est
-    écrite dans une note, `<dossier>/<identifiant>.md`, par le chemin gouverné
-    (création exclusive indexée par l'identifiant, avec son plan et son reçu).
-    Cette note dit quelle note, ce qui a disparu, depuis quand, et comment le
-    récupérer ; Obsidian Sync la porte sur tous les appareils.
-    `note.state: "open"` (ou `"closed"`) et `note.operationId` dans l'outil MCP
-    sont le reçu de cette écriture gouvernée : c'est ce que « livrée » veut dire
-    ici. Rien ne dit si quelqu'un l'a lue ;
+    une alerte dont l'épisode de perte a duré
+    `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps
+    observé : l'arrêt du serveur ne compte pas) est écrite dans une note,
+    `<dossier>/<identifiant>.md`, en français, par le chemin gouverné (création
+    exclusive indexée par l'identifiant, avec son plan et son reçu). C'est
+    l'épisode, pas l'identifiant, qui fixe le délai : une alerte qui remplace,
+    dans le même passage, une alerte de la note partageant son opération ou une
+    partie de ses lignes (une partie des lignes remise) garde le début de cette
+    alerte. La note dit quelle note, ce qui a disparu, depuis quand, et comment
+    le récupérer ; Obsidian Sync la porte sur tous les appareils.
+    `note.state: "open"` (ou `"closed"`), `note.operationId` et
+    `note.receipt: "governed"` dans l'outil MCP sont le reçu de cette écriture
+    gouvernée : c'est ce que « livrée » veut dire ici
+    (`note.receipt: "existing"` : une note déjà présente portait cet
+    identifiant, d'une tentative antérieure dont le reçu s'est perdu). Rien ne
+    dit si quelqu'un l'a lue ;
   - **traitée** : l'alerte se ferme quand un contrôle suivant trouve la note
     entière (quelqu'un a remis les lignes, ou appliqué la réparation à la main).
     Sa note reçoit alors un patch de frontmatter gouverné
     (`sync_alert_state: closed`, `sync_alert_closed_at`) qui ne change que ces
     clés : les modifications d'une personne dans la note d'alerte sont gardées.
-    L'alerte reste listée avec `state: "closed"`.
+    Supprimer la note d'alerte vaut aussi traitement : elle n'est pas réécrite,
+    sauf si la perte revient après la fermeture (un nouvel épisode reçoit une
+    nouvelle note). L'alerte reste listée avec `state: "closed"`.
   Une alerte qui se ferme avant le délai (un envoi Sync arrivé en retard, une
   coupure réseau de quelques minutes) n'est jamais écrite dans une note : elle
   reste consultable par MCP. Une perte qui dure est écrite au plus
-  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` de temps observé après son
-  enregistrement, plus un passage. Une écriture qui échoue (par exemple
-  `alert_folder_missing` : le dossier doit exister, la création gouvernée ne
-  crée jamais de dossier) apparaît dans `note.error` et est retentée à chaque
-  passage. Une note indexée par l'identifiant n'est créée qu'une fois : un
-  nouvel essai, un redémarrage, ou un arrêt entre le commit gouverné et la mise
-  à jour du registre redonne la même opération. Une note supprimée par une
-  personne n'est pas réécrite (`note.state: "gone"`). Le réconciliateur ne
-  surveille jamais le dossier des alertes : une note d'alerte n'alerte jamais
-  sur elle-même. Si l'historique reste injoignable plus longtemps que le délai,
-  chaque note surveillée reçoit une note « contrôle impossible »
-  (`check_unverified`). `/statusz` donne `openAlerts`, `alertNotesWritten` et
-  `alertNotes`.
+  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` de temps observé après le début de
+  son épisode, plus un passage, quand l'écriture réussit. Une écriture qui
+  échoue apparaît dans l'outil MCP (`note.write: "retrying"`, puis `"failing"`
+  après trois échecs de suite, avec `note.error`) et est retentée après 30 s,
+  en doublant jusqu'à toutes les 30 minutes, aussi longtemps que l'alerte le
+  demande. Une tentative terminée sans commit (par exemple un conflit parce
+  qu'une personne a modifié la note entre-temps) ne réutilise jamais sa clé :
+  la suivante replanifie sur la note telle qu'elle est. Une note indexée par
+  l'identifiant n'est créée qu'une fois : un nouvel essai, un redémarrage, ou un
+  arrêt entre le commit gouverné et la mise à jour du registre redonne la même
+  opération, et la création exclusive par chemin n'écrit jamais une seconde
+  note. Le dossier doit exister : la création gouvernée ne crée jamais de
+  dossier (`alert_folder_missing` tant qu'il manque). Il ne devrait contenir
+  que des notes d'alerte : le réconciliateur n'ignore que ses propres notes
+  d'alerte (nommées par un identifiant et le portant dans leur frontmatter) ;
+  toute autre note de ce dossier reste surveillée, et `/statusz` les compte
+  dans `alertNotes.otherEntries`. Les contrôles impossibles qui ne citent
+  aucune ligne (l'historique injoignable) partagent une seule note d'incident
+  par coffre et par coupure, qui liste les notes concernées, écrite après le
+  même délai et fermée quand l'historique répond de nouveau ; les pertes qui
+  citent des lignes gardent leur propre note. `/statusz` donne `openAlerts`,
+  `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un
   changement voulu d'une perte : une heure de téléversement, deux versions

@@ -23,10 +23,13 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
   if (!reconciler) return { reconciler: syncReconcilerStatus(), alerts: [] };
   const status = reconciler.status();
   const proposals = new Map(reconciler.proposals("open").map(p => [p.path, p.id]));
+  const incident = reconciler.alerts("open").find(a => a.grouping === 2)?.alertId ?? null;
   const alerts = reconciler.alerts(params.state, params.limit).map(alert => ({
     alertId: alert.alertId,
     state: alert.state,
-    path: alert.path,
+    ...(alert.grouping === 2 ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
+    // Grouped: a check that could not run, citing no line; the vault's incident note covers it.
+    ...(alert.grouping === 1 ? { groupedIn: alert.state === "open" ? incident : null } : {}),
     kind: alert.kind,
     ...(alert.finding.reason ? { reason: alert.finding.reason } : {}),
     ...(alert.finding.certainty ? { certainty: alert.finding.certainty } : {}),
@@ -38,12 +41,16 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     ...(alert.finding.operationId ? { operationId: alert.finding.operationId } : {}),
     recordedAt: new Date(alert.createdAtMs).toISOString(),
     closedAt: alert.closedAtMs === null ? null : new Date(alert.closedAtMs).toISOString(),
-    proposalId: alert.state === "open" ? proposals.get(alert.path) ?? null : null,
+    proposalId: alert.state === "open" && alert.grouping !== 2 ? proposals.get(alert.path) ?? null : null,
     note: {
       path: alert.notePath,
       state: alert.noteState,
       writtenAt: alert.noteWrittenAtMs === null ? null : new Date(alert.noteWrittenAtMs).toISOString(),
       operationId: alert.noteOperationId,
+      receipt: alert.noteReceipt,
+      // ok: nothing pending or written; retrying: the last attempt failed; failing: three or more in a row.
+      write: alert.noteFailures === 0 ? "ok" : alert.noteFailures >= 3 ? "failing" : "retrying",
+      attempts: alert.noteAttempts,
       error: alert.noteError,
     },
   }));

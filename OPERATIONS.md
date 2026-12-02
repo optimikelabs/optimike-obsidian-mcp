@@ -903,42 +903,62 @@ detects both cases after the fact. It never applies a repair.
   loss stays open.
 - **Alerts and alert notes.** Each finding that is not a digest is an alert,
   with a stable identifier (`sra-` and 24 hex digits) derived from what defines
-  it: the vault, the note's path, the kind, the Sync versions and the governed
-  operation involved, and the lines it cites. The same alert seen again (a
+  it in the vault: the note's path, the kind, the governed operation, the
+  lines it cites, and for an overwrite the two Sync versions (other findings
+  cite the current head, which moves with every upload, so it stays out). No
+  spelling of the vault's path enters it: a link, another drive-letter case or
+  a moved vault give the same identifier. Renaming the watched note gives new
+  alerts (the path is part of what defines them). The same alert seen again (a
   restart, a retry, a second pass) keeps its identifier and is never a second
   alert. Three words, three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
     `state: "closed"` or `"all"`), with its identifier;
   - **written in the note**: with `MCP_SYNC_RECONCILER_ALERT_FOLDER` set, an
-    alert that stayed open for `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
+    alert whose loss episode lasted `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
     (30 by default, observed time: the server's downtime is not counted) is
-    written as one note, `<folder>/<identifier>.md`, through the governed path
-    (exclusive creation keyed by the identifier, with its plan and receipt).
-    That note says which note, what disappeared, since when, and how to recover;
+    written as one note, `<folder>/<identifier>.md`, in French, through the
+    governed path (exclusive creation keyed by the identifier, with its plan and
+    receipt). The episode, not the identifier, sets the delay: an alert that
+    replaces in the same pass an alert of the note sharing its operation or
+    some of its lines (a part of the lines restored) keeps that alert's start.
+    The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
-    `"closed"`) and `note.operationId` in the MCP tool are the receipt of that
-    governed write: this is what "delivered" means here. Nothing tells whether
-    a person read it;
+    `"closed"`), `note.operationId` and `note.receipt: "governed"` in the MCP
+    tool are the receipt of that governed write: this is what "delivered" means
+    here (`note.receipt: "existing"`: a note already there bore this
+    identifier, an earlier attempt whose receipt was lost). Nothing tells
+    whether a person read it;
   - **handled**: the alert closes when a later check finds the note whole (a
     person restored the lines, or the repair was applied by hand). Its note is
     then patched (`sync_alert_state: closed`, `sync_alert_closed_at`) by a
     governed frontmatter patch that changes only these keys: a person's edits
-    of the alert note are kept. The alert stays listed with `state: "closed"`.
+    of the alert note are kept. Deleting the alert note also counts as handled:
+    it is not written again, unless the loss comes back after closing (a new
+    episode gets a new note). The alert stays listed with `state: "closed"`.
   An alert that closes before the delay (a Sync upload arriving late, a
   network outage of a few minutes) is never written in a note: it stays
   readable through MCP. A loss that stays is written at most
-  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after it is
-  recorded, plus one pass. A failed write (for example `alert_folder_missing`:
-  the folder must exist, governed creation never creates folders) is shown in
-  `note.error` and tried again at every pass. A note keyed by the identifier
-  is created once: a retry, a restart, or a crash between the governed commit
-  and the ledger's update returns the same operation. A note a person deleted
-  is not written again (`note.state: "gone"`). The alert folder is never
-  watched by the reconciler, so an alert note never alerts on itself. With
-  the history unreachable for longer than the delay, each watched note gets
-  one "could not be checked" note (`check_unverified`). `/statusz` reports
-  `openAlerts`, `alertNotesWritten` and `alertNotes`.
+  `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after its episode
+  began, plus one pass, when the write succeeds. A write that fails is shown in
+  the MCP tool (`note.write: "retrying"`, then `"failing"` after three failures
+  in a row, with `note.error`) and tried again after 30 s, doubling up to every
+  30 minutes, for as long as the alert needs it. An attempt that ended without
+  a commit (for example a conflict because a person edited the note meanwhile)
+  never reuses its key: the next one plans again on the note as it is. A note
+  keyed by the identifier is created once: a retry, a restart, or a crash
+  between the governed commit and the ledger's update returns the same
+  operation, and the exclusive creation by path never writes a second note.
+  The folder must exist: governed creation never creates folders
+  (`alert_folder_missing` until it does). It should hold alert notes only:
+  the reconciler skips only its own alert notes (named by an identifier and
+  bearing it in their frontmatter); any other note of that folder stays
+  watched, and `/statusz` reports them as `alertNotes.otherEntries`.
+  Checks that could not run and cite no line (the history unreachable) share
+  one incident note per vault and outage, listing the notes concerned, written
+  after the same delay and closed when the history answers again; losses that
+  cite lines keep their own note. `/statusz` reports `openAlerts`,
+  `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without
   knowing who changed a line, the server cannot tell a wanted change from a
   loss: an upload time, two consecutive versions of one device or a "format"

@@ -180,8 +180,9 @@ const EnvSchema = z
     MCP_SYNC_RECONCILER_SCHEDULE_SECONDS: z.string().regex(/^\d+(,\d+)*$/u).optional(),
     // Vault-relative folder where the reconciler writes one note per stable alert (unset: alerts stay in MCP only).
     MCP_SYNC_RECONCILER_ALERT_FOLDER: z.string().min(1).max(200)
-      .refine(value => !path.isAbsolute(value) && !value.replace(/\\/gu, "/").split("/").some(part => part === ".." || part === "." || part.startsWith(".")),
-        "a vault-relative folder without '.', '..' or hidden parts").optional(),
+      .refine(value => !path.isAbsolute(value) && !value.replace(/\\/gu, "/").split("/").some(part => part === ".." || part === "." || part.startsWith(".") ||
+          /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/iu.test(part) || /[. ]$/u.test(part) || /[<>:"|?*\u0000-\u001f]/u.test(part)),
+        "a vault-relative folder without '.', '..', hidden parts or names Windows reserves").optional(),
     MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(30),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()

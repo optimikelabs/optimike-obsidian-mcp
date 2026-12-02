@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
-import { alertFindings, alertIdentity, alertNotePath, inAlertFolder, renderAlertNote, type AlertNoteWriter, type AlertRow, type AlertState } from "./alerts.js";
+import { readdirSync } from "node:fs";
+import { alertFindings, alertIdentity, alertNotePath, groupedInIncident, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
+  type AlertNoteWriter, type AlertRow, type AlertState } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
@@ -37,7 +39,7 @@ export type SyncReconcilerOptions = {
   maxHistoryBytes?: number;
   /** Governed writes whose inscription failed, kept by the governed journal until imported. */
   pending?: PendingPublications;
-  /** Identity of the vault in alert identifiers (default: a hash of the vault root). */
+  /** Separates alert identifiers of test fixtures sharing a process (production: none; the ledger is the vault's own). */
   vaultKey?: string;
   /** Writes the alert notes (none: alerts stay recorded and readable through MCP only). */
   alertWriter?: AlertNoteWriter;
@@ -75,7 +77,7 @@ export type SyncReconcilerStatus = {
   openAlerts: number;
   alertNotesWritten: number;
   /** Where alert notes are written (null: not configured), and after how long an open alert is written. */
-  alertNotes: { folder: string | null; stableMinutes: number };
+  alertNotes: { folder: string | null; stableMinutes: number; folderMissing?: boolean; otherEntries?: number };
   applyPolicy: "never_automatic";
 };
 
@@ -144,7 +146,7 @@ export class SyncReconciler {
   private pendingErrors = 0;
   /** The last import error of each pending publication, kept until that publication is imported. */
   private readonly pendingImportErrorsByOperation = new Map<string, string>();
-  private readonly vaultKey: string;
+  private readonly vaultKey: string | null;
   private alertWriter?: AlertNoteWriter;
   private readonly alertStableMs: number;
 
@@ -165,7 +167,7 @@ export class SyncReconciler {
     this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
     this.longestIntervalMs = Math.max(...this.schedule);
     this.failedRetryMaxMs = Math.min(this.longestIntervalMs, FAILED_CHECK_RETRY_MAX_MS);
-    this.vaultKey = options.vaultKey ?? sha256(path.resolve(options.vaultRoot));
+    this.vaultKey = options.vaultKey ?? null;
     this.alertWriter = options.alertWriter;
     this.alertStableMs = options.alertStableMs ?? ALERT_NOTE_STABLE_MS;
   }
@@ -180,7 +182,10 @@ export class SyncReconciler {
     return this.options.ledger.alerts({ ...(state !== "all" ? { state } : {}), ...(limit ? { limit } : {}) });
   }
 
-  /** The alerts of a note follow its open proposal: each alert finding is one alert, by its stable identifier. */
+  /**
+   * The alerts of a note follow its open proposal: each alert finding is one alert, by its stable identifier. A check
+   * that could not run and cites no line is grouped into the vault's incident (one note per outage, not one per note).
+   */
   private refreshAlerts(notePath: string, now: number): void {
     const open = this.options.ledger.openProposal(notePath);
     const byId = new Map<string, Finding>();
@@ -188,38 +193,55 @@ export class SyncReconciler {
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
-    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding })), now);
+    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding, grouped: groupedInIncident(finding) })), now);
+    this.options.ledger.syncIncident(now, startedAtMs => incidentIdentity(this.vaultKey, startedAtMs));
   }
 
   /**
-   * Write the notes of alerts that stayed open `alertStableMs`, and the state of written notes whose alert changed.
-   * Every write goes through the governed path, keyed by the alert identifier (and its revision): a retry, a restart or
-   * a crash between the governed commit and this ledger's update returns the same operation, never a second note.
+   * Write the notes of alerts whose loss episode lasted `alertStableMs`, and the state of written notes whose alert
+   * changed. Every write goes through the governed path, keyed by the alert identifier (its revision for a state, and
+   * the attempt after a failure): a retry, a restart or a crash between the governed commit and this ledger's update
+   * returns the same operation, and the exclusive creation by path never writes a second note. A key that ended without
+   * a commit is never reused: the next attempt (backoff up to 30 minutes) plans again on the note as it is.
    */
   async deliverAlerts(): Promise<void> {
     const writer = this.alertWriter;
     if (!writer) return;
     for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
       const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
+      const attempt = alert.noteKeySeq ? `:a${alert.noteKeySeq}` : "";
       try {
         const receipt = alert.noteState === "none"
-          ? await writer.create(notePath, renderAlertNote(alert), alert.alertId)
+          ? await writer.create(notePath, renderAlertNote(alert), `${alert.alertId}${attempt}`, alert.alertId)
           : await writer.setState(notePath, alert.state, alert.state === "closed" && alert.closedAtMs !== null
-            ? new Date(alert.closedAtMs).toISOString() : "", `${alert.alertId}:r${alert.revision}`);
-        if (receipt.outcome === "committed") {
+            ? new Date(alert.closedAtMs).toISOString() : "", `${alert.alertId}:r${alert.revision}${attempt}`);
+        if (receipt.outcome === "committed" || receipt.outcome === "existing") {
           const state = alert.noteState === "none" ? "open" : alert.state;
-          this.options.ledger.markAlertNote(alert.alertId, { notePath, state, revision: alert.revision,
-            operationId: receipt.operationId, atMs: this.now() });
+          this.options.ledger.markAlertNote(alert.alertId, { notePath, state, revision: alert.revision, operationId: receipt.operationId,
+            atMs: this.now(), receipt: receipt.outcome === "committed" ? "governed" : "existing" });
         } else if (receipt.outcome === "missing") {
-          // A person removed the note: it is not written again (the alert stays readable through MCP).
-          this.options.ledger.markAlertNote(alert.alertId, { notePath, state: "gone", revision: alert.revision, operationId: receipt.operationId, atMs: this.now() });
+          // A person removed the note: it counts as handled, and is not written again unless the loss comes back.
+          this.options.ledger.markAlertNote(alert.alertId, { notePath, state: "gone", revision: alert.revision, operationId: receipt.operationId,
+            atMs: this.now(), receipt: null });
         } else {
-          this.options.ledger.markAlertNoteError(alert.alertId, "alert_note_not_committed");
+          this.options.ledger.markAlertNoteFailure(alert.alertId, receipt.outcome === "pending" && receipt.reason ? receipt.reason
+            : `alert_note_${receipt.outcome}${receipt.reason ? `: ${receipt.reason}` : ""}`, receipt.outcome === "failed");
         }
       } catch (error) {
-        this.options.ledger.markAlertNoteError(alert.alertId, String((error as Error)?.message ?? error));
+        // A thrown attempt may have planned under its key: the next attempt uses a new one.
+        this.options.ledger.markAlertNoteFailure(alert.alertId, String((error as Error)?.message ?? error), true);
       }
     }
+  }
+
+  /** Entries of the alert folder that are not alert notes (the folder should hold alert notes only), or missing. */
+  private alertFolderState(): { folderMissing?: boolean; otherEntries?: number } {
+    const folder = this.alertWriter?.folder;
+    if (!folder) return {};
+    try {
+      const entries = readdirSync(path.join(this.options.vaultRoot, folder));
+      return { otherEntries: entries.filter(name => !name.startsWith(".") && !isAlertNoteName(name)).length };
+    } catch { return { folderMissing: true }; }
   }
 
   /** Where publications whose inscription failed are recovered from (the governed journal). */
@@ -271,8 +293,8 @@ export class SyncReconciler {
 
   /** Called once a governed write is published on the local disk. */
   recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
-    // The server's own alert notes are not watched: an alert note never alerts on itself.
-    if (inAlertFolder(this.alertWriter?.folder, write.path)) return;
+    // The server's own alert notes are not watched (an alert note never alerts on itself); any other note is, wherever it lives.
+    if (isAlertNoteWrite(this.alertWriter?.folder, write.path, write.afterText)) return;
     const at = write.committedAtMs ?? this.now();
     // The observed clock starts counting from here, so the new surveillance's observed time runs from its start.
     const observedNow = this.observe();
@@ -316,7 +338,7 @@ export class SyncReconciler {
       lastPendingImportError: [...this.pendingImportErrorsByOperation.values()].at(-1) ?? null,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
-      alertNotes: { folder: this.alertWriter?.folder ?? null, stableMinutes: this.alertStableMs / 60_000 },
+      alertNotes: { folder: this.alertWriter?.folder ?? null, stableMinutes: this.alertStableMs / 60_000, ...this.alertFolderState() },
       applyPolicy: "never_automatic",
     };
   }

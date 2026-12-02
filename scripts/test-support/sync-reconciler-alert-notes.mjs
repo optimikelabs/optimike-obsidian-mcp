@@ -4,7 +4,7 @@
 // the alert's keys (a person's edit of the note is kept). Prints one JSON line; exits 1 on a failed check.
 // Needs a native exchange for governed edits (Linux, macOS).
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -34,6 +34,7 @@ const { createGovernedNoteReplaceRuntime } = await import(dist("mcp-server/tools
 const { governedAlertNoteWriter } = await import(dist("mcp-server/tools/governedNoteReplaceTools/alertNoteWriter.js"));
 const { syncAlertsView } = await import(dist("mcp-server/tools/syncAlertsTool/registration.js"));
 const { renderAlertNote } = await import(dist("services/syncReconciler/alerts.js"));
+const { GovernedFrontmatterRuntime } = await import(dist("services/frontmatterProjectionRuntime.js"));
 const { SyncReconciler } = await import(dist("services/syncReconciler/reconciler.js"));
 const { SyncReconcilerLedger } = await import(dist("services/syncReconciler/ledger.js"));
 
@@ -94,7 +95,7 @@ try {
     const note = read(`${alert.alertId}.md`);
     check(`same identifier ${alert.path}`, entry && note.includes(`sync_alert_id: ${alert.alertId}`) && entry.note.state === "open" &&
       entry.note.path === `${FOLDER}/${alert.alertId}.md` && typeof entry.note.operationId === "string", { entry, note });
-    check(`readable ${alert.path}`, note.includes(`[[${alert.path.replace(/\.md$/u, "")}]]`) && note.includes("## What disappeared") && note.includes("## How to recover"), note);
+    check(`readable ${alert.path}`, note.includes(`[[${alert.path.replace(/\.md$/u, "")}]]`) && note.includes("## Ce qui a disparu") && note.includes("## Comment récupérer"), note);
   }
   check("crash retry returns the committed operation", view.alerts.find(a => a.alertId === second.alertId)?.note.operationId === crashed.operationId,
     { crashed, entry: view.alerts.find(a => a.alertId === second.alertId) });
@@ -111,14 +112,37 @@ try {
   histories["Note.md"].push(version("phone", now + 1_000, repaired));
   now += 5_000;
   await reconciler.checkAll();
-  for (let pass = 0; pass < 3; pass++) { now += 60_000; await reconciler.tick(); }
+  // Review of #331 (D): Mike edits the alert note again while the closing patch runs. That attempt ends without a commit;
+  // the next one, under a new key, plans on the note as it is and closes it, keeping both edits.
+  const original = GovernedFrontmatterRuntime.prototype.apply;
+  let raced = 0;
+  GovernedFrontmatterRuntime.prototype.apply = async function (...args) {
+    if (!raced++) appendFileSync(path.join(vault, FOLDER, `${first.alertId}.md`), "Ajouté pendant la fermeture.\n");
+    return original.apply(this, args);
+  };
+  const writes = [];
+  for (let pass = 0; pass < 4; pass++) {
+    now += 60_000; await reconciler.tick();
+    writes.push(syncAlertsView(reconciler, { state: "closed" }).alerts.find(a => a.alertId === first.alertId)?.note.write);
+  }
+  GovernedFrontmatterRuntime.prototype.apply = original;
+  result.closingWrites = writes;
+  check("the race was exercised and retried", raced >= 2 && writes.at(-1) === "ok", { raced, writes });
   const closedNote = read(`${first.alertId}.md`);
   result.closedNote = closedNote;
   check("closed in the note", /sync_alert_state: "?closed"?$/mu.test(closedNote) && /sync_alert_closed_at:/u.test(closedNote), closedNote);
-  check("a person's edit is kept", closedNote.includes("Vu par Mike."), closedNote);
+  check("a person's edits are kept", closedNote.includes("Vu par Mike.") && closedNote.includes("Ajouté pendant la fermeture."), closedNote);
   check("still two notes", alertFiles().length === 2, alertFiles());
   const closedView = syncAlertsView(reconciler, { state: "closed" });
   check("closed through MCP", closedView.alerts.some(a => a.alertId === first.alertId && a.note.state === "closed"), closedView);
+  // Review of #331 (E): an alert folder that is a symbolic link out of the vault is refused; nothing is written outside.
+  const outside = path.join(root, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, path.join(vault, "Linked alerts"));
+  let refused;
+  try { refused = await governedAlertNoteWriter(runtime, vault, "Linked alerts").create(`Linked alerts/${first.alertId}.md`, renderAlertNote(first), "link-test", first.alertId); }
+  catch (error) { refused = { thrown: String(error?.message ?? error).slice(0, 160) }; }
+  check("a linked folder is refused", refused.outcome !== "committed" && readdirSync(outside).length === 0, { refused, outside: readdirSync(outside) });
   result.view = syncAlertsView(reconciler, { state: "all" }).alerts.map(a => ({ alertId: a.alertId, state: a.state, note: a.note.state }));
 } catch (error) {
   failures.push({ name: "crash", detail: String(error?.stack ?? error) });
