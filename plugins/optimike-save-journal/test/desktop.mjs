@@ -563,9 +563,74 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   assert.deepEqual([...reader.disappearances({ path: observedPath })].map(f => [f.seq, f.details.missing]),
     [[seen.seq, ["Already observed external line"]]]);
   for (const path of firstWriteNotes) {
-    assert.deepEqual([...reader.entries({ path })].map(entry => entry.sha256), [hash(firstText)]);
+    const entries = [...reader.entries({ path })];
+    assert.deepEqual(entries.map(entry => entry.sha256), [hash(beforeFirstWrite), hash(firstText)]);
+    assert.equal(entries[0].contentSource, "observed-before-first-write");
     assert.deepEqual([...reader.disappearances({ path })], []);
   }
+
+  mark("an editor only excuses a removal from the version it displayed");
+  for (const mode of ["stale", "reloaded", "plugin"]) {
+    const path = "Editor preimage - " + mode + ".md";
+    const baseline = "Editor baseline " + mode + "\n";
+    const outside = baseline + "External contribution\n";
+    await saveNote(evaluate, path, baseline);
+    if (mode !== "stale") {
+      await evaluate(({ path, outside }) => app.vault.modify(app.vault.getFileByPath(path), outside), { path, outside });
+      await receipt(evaluate, hash(outside), "modify", "external", false, path);
+    }
+    await evaluate(async ({ id, path, baseline, outside, mode }) => {
+      const leaf = app.workspace.getLeaf(false);
+      const view = leaf.view;
+      const plugin = app.plugins.plugins[id];
+      const submit = plugin.submit;
+      if (mode === "stale") plugin.submit = function (entry, bytes, ...rest) {
+        if (entry.path === path && entry.origin === "external" && !entry.gapOnly && bytes?.result) {
+          bytes.release();
+          return;
+        }
+        return submit.call(this, entry, bytes, ...rest);
+      };
+      if (mode === "stale") {
+        window.require("node:fs").writeFileSync(app.vault.adapter.getFullPath(path), outside);
+        if (view.editor.getValue() !== baseline) throw new Error("The stale fixture already displays the external line");
+      } else {
+        // A separate view loads the current disk text, independently of the
+        // original view's watcher or refresh scheduling.
+        const freshLeaf = app.workspace.getLeaf(true);
+        await freshLeaf.openFile(app.vault.getFileByPath(path), { active: true });
+        window.preimageView = freshLeaf.view;
+        if (window.preimageView.editor.getValue() !== outside) throw new Error("The fresh view did not load the external line");
+      }
+      const saving = mode === "stale" ? view : window.preimageView;
+      saving.requestSave = () => { saving.dirty = true; };
+      if (mode === "plugin") {
+        Function("editor", "text", "editor.setValue(text);\n//# sourceURL=plugin:fixture-editor-edit")(saving.editor, baseline);
+      } else saving.editor.setValue(baseline + (mode === "stale" ? "Typed from the stale view\n" : ""));
+      if (mode !== "reloaded") {
+        window.preimageAlert = journalFixture.event(plugin.receipts, "disappearance-notified",
+          () => plugin.lossNotices.has(path));
+      }
+      try { await saving.save(); }
+      finally { plugin.submit = submit; }
+    }, { id, path, baseline, outside, mode });
+    const savedText = baseline + (mode === "stale" ? "Typed from the stale view\n" : "");
+    // The setup save has the same bytes in two cases. Resolve the final save
+    // from its durable sequence instead of accepting the earlier receipt.
+    await evaluate(({ id, path, mode }) => {
+      const plugin = app.plugins.plugins[id];
+      const done = () => window.fixtureReceipts.filter(({ entry }) => entry.path === path && entry.origin === "editor-save").length >= 2;
+      if (mode !== "reloaded") return window.preimageAlert;
+      if (done()) return true;
+      return journalFixture.event(plugin.receipts, "durable", done);
+    }, { id, path, mode });
+    assert.deepEqual(await readFile(join(vault, path)), Buffer.from(savedText));
+    const found = [...reader.disappearances({ path })].filter(f => f.sha256 === hash(outside));
+    assert.equal(found.length, mode === "reloaded" ? 0 : 1, mode);
+  }
+  // The later plugin alert also acknowledges completion of the earlier
+  // reload comparison, including the case where it queued work.
+  assert.deepEqual([...reader.disappearances({ path: "Editor preimage - reloaded.md" })], []);
 
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }

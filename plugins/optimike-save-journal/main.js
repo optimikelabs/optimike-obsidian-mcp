@@ -1,6 +1,6 @@
 const { Notice, Modal, ButtonComponent, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath, getLanguage } = require("obsidian");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 const RESTART_LIMIT = 5;
 const HEALTHY_MS = 60_000;
@@ -91,6 +91,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       };
       this.installCapture = () => installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
           knownPlugin: id => Object.hasOwn(this.app.plugins.plugins, id),
+          openViews: () => this.app.workspace?.getLeavesOfType?.("markdown").map(leaf => leaf.view) ?? [],
           sync: corePlugin("sync"),
           onSyncDownload: () => { quietSince = performance.now(); },
           recovery: corePlugin("file-recovery"),
@@ -346,7 +347,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     };
   }
 
-  submit(entry, bytes, nativeBytes, { latePreimage, nativeCaptureId } = {}) {
+  submit(entry, bytes, nativeBytes, { latePreimage, nativeCaptureId, editorBase } = {}) {
     const staged = bytes?.result ? bytes : null;
     if (staged) {
       if (staged.consumed) return;
@@ -408,10 +409,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         const retainedEvidence = evidence?.bytes?.byteLength > available ? undefined : evidence;
         item.size = size + (retainedEvidence?.bytes?.byteLength ?? 0);
         this.queuedBytes += item.size - reserved;
+        const editorBaseSha256 = editorBase &&
+          (editorBase.sha256 ??= createHash("sha256").update(editorBase.text).digest("hex"));
         item.request = {
           type: "append", id,
           input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id,
-            ...(retainedEvidence ? { preimageEvidence: retainedEvidence } : {}) },
+            ...(retainedEvidence ? { preimageEvidence: retainedEvidence } : {}),
+            ...(editorBaseSha256 ? { editorBaseSha256 } : {}) },
         };
       } catch (error) {
         this.release(id);

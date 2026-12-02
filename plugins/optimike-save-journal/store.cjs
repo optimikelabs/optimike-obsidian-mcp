@@ -241,7 +241,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
-    const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId
+    const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
     const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
@@ -611,7 +611,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           const previous = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
           const proof = input.preimageEvidence;
-          const latest = (checkPreimage || input.preimageCaptureId || origin === "editor-save") && latestAtPath.get(name);
+          const observedChange = skipIfSame && origin === "external" && !localWrite &&
+            (event === "modify" || event === "create");
+          const latest = (checkPreimage || input.preimageCaptureId || observedChange || origin === "editor-save") &&
+            latestAtPath.get(name);
           // Late bytes are proof only. A complete read of a note with no
           // history establishes that this is a first write, not a lost version.
           const verified = checkPreimage && proof && (proof.bytes != null
@@ -619,11 +622,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             : (previous === null && proof.version === null) ||
               (previous && proof.verifiedSha256 === previous) ||
               (proof.captureId && proof.captureId === latest?.captureId && latest.sha256 === previous));
-          const unknownPreimage = checkPreimage && !verified;
+          const unknownPreimage = checkPreimage && latest && latest.contentSource !== "observed-before-first-write" && !verified;
           const previousSha256 = unknownPreimage ? null : previous;
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
-          if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
+          const firstPreimage = gapOnly && input.retainFirstPreimage && !previousSha256 && !latestAtPath.get(name);
+          if (gapOnly && ((!previousSha256 && !firstPreimage) || previousSha256 === digest)) return null;
           if (skipIfSame && digest && previousSha256 === digest) {
             const latest = latestAtPath.get(name);
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
@@ -633,7 +637,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
-          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured" : null;
+          let contentSource = matchedRelocation ? "matched-relocation" : event === "delete" ? "captured"
+            : firstPreimage ? "observed-before-first-write" : null;
           if (digest) {
             const { changes } = writeBlob.run(digest, bytes);
             if (!changes && event === "delete" && sha256(storedBlob.get(digest).bytes) !== digest) {
@@ -680,8 +685,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           // the watcher already captured. Use that live entry for the same check.
           const ownPreimage = input.preimageCaptureId && captured.get(input.preimageCaptureId);
           const preimage = (ownPreimage?.path === name ? ownPreimage : undefined) ??
-            ((input.preimageCaptureId || verified) && latest?.sha256 === previousSha256 ? latest : null);
-          const overwritesPreimage = origin !== "editor-save" && preimage?.origin === "external" &&
+            ((input.preimageCaptureId || verified || observedChange) && latest?.sha256 === previousSha256 ? latest : null);
+          const displaysPreimage = origin === "editor-save" && preimage?.sha256 === input.editorBaseSha256;
+          const overwritesPreimage = !displaysPreimage && preimage?.contentSource !== "observed-before-first-write" &&
+            preimage?.origin === "external" &&
             !preimage.localWrite && preimage.event !== "delete" && preimage.sha256 && hash && preimage.sha256 !== hash;
           if (!matchedRelocation && (overwritesPreimage || (scan && [name, fromPath].some(target => target &&
               localHistory.get(seq, target, target))))) {

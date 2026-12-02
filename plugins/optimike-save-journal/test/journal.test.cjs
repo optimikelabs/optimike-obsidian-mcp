@@ -1241,19 +1241,21 @@ test("the first write does not turn an existing unjournaled file into an externa
   assert.deepEqual(journal.openDisappearances(), []);
 });
 
-test("an intercepted non-editor write reports an already journaled external contribution", t => {
+test("an intercepted write reports an already journaled external contribution unless the editor displayed it", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
-  for (const origin of ["external", "local", "editor-save"]) {
-    const path = origin + ".md";
-    const before = "before:" + origin;
+  for (const [label, origin, displayed] of [["console", "external", false], ["plugin", "local", false],
+    ["stale editor", "editor-save", false], ["reloaded editor", "editor-save", true]]) {
+    const path = label + ".md";
+    const before = "before:" + label;
     save(journal, "One\n", { path });
     const outside = put(journal, "One\nFrom outside\n", { path });
     assert.equal(put(journal, "One\nFrom outside\n", { path, gapOnly: true, captureId: before }), null);
-    const replaced = put(journal, "One\n", { path, origin, preimageCaptureId: before });
+    const replaced = put(journal, "One\n", { path, origin, preimageCaptureId: before,
+      editorBaseSha256: displayed ? outside.sha256 : undefined });
     const found = journal.checkDisappearances().filter(f => f.path === path);
     assert.deepEqual(found.map(f => [f.seq, f.triggerSeq, f.details.missing]),
-      origin === "editor-save" ? [] : [[outside.seq, replaced.seq, ["From outside"]]]);
+      displayed ? [] : [[outside.seq, replaced.seq, ["From outside"]]]);
   }
 });
 
