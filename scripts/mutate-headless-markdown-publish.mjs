@@ -97,6 +97,7 @@ const cases = [
   ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore || displaced.identity !== command.expectedIdentity) {", "if (false) {", "lastminute", { posix: true }],
   ["readback-identity-ignored", "review", publication, "published.identity !== stagedIdentity || ", "", "lastminute"],
   ["recovery-deletes-foreign-stage", "review", publication,
+    // Tranche 14 keeps foreign files through its witness rule: a foreign stage is treated as ours.
     "const expected = ours(witness);", "const expected = ours(witness) ?? (() => true);", "attribution"],
   ["rollback-without-exchange-back", "review", publication, "        exchange(target, stage);", "        void 0;", "lastminute", { posix: true }],
   ["outcome-ignores-intent-state", "review", planner, 'if (publication === "unconfirmed" || publication === "intent" || publication === "published")',
@@ -126,8 +127,8 @@ const cases = [
   ["empty-rule-despite-recorded-identity", "review-2", publication,
     "if (found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {",
     "if (found.nlink === 1n && found.bytes?.byteLength === 0) {", "attribution"],
-  ["base-copy-without-base-identity", "review-2", publication, "\n            && found.identity === publication.baseIdentity && found.digest", "\n            && found.digest",
-    "attribution", { posix: true }],
+  ["base-copy-without-base-identity", "review-2", publication,
+    "\n            && found.identity === publication.baseIdentity && found.digest", "\n            && found.digest", "attribution", { posix: true }],
   ["identity-recorded-after-bytes", "review-2", publication,
     ["                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));\n", '                await pauseAt("stage_written");\n'],
     ["", '                await pauseAt("stage_written");\n                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));\n'], "crashes"],
