@@ -1189,6 +1189,53 @@ test("late proof uses the prior head and handling visible incidents leaves later
     [unknown.seq, repeated.seq]);
 });
 
+test("an intercepted overwrite reports the external preimage and its exact bytes after restart", t => {
+  const { open, save, put, read } = disappearanceFixture(t);
+  let journal = open();
+  const initial = save(journal, "Known line\n");
+  const preimage = put(journal, "Known line\nExternal line\n", {
+    writePreimage: true, gapOnly: true, captureId: "native:before",
+  });
+  const ending = put(journal, "Known line\n", {
+    preimageCaptureId: "native:before", captureId: "native:after",
+  });
+  assert.equal(ending.previousSha256, preimage.sha256);
+  assert.equal(journal.openDisappearances().length, 0);
+  journal.close();
+  journal = open();
+  const [finding, ...other] = journal.checkDisappearances();
+  assert.deepEqual(other, []);
+  assert.equal(finding.seq, preimage.seq);
+  assert.equal(finding.triggerSeq, ending.seq);
+  assert.equal(finding.actorId, "unknown");
+  assert.notEqual(finding.seq, initial.seq);
+  assert.deepEqual(finding.details.missing, ["External line"]);
+  assert.deepEqual(read(journal.directory).restore(finding.sha256), Buffer.from("Known line\nExternal line\n"));
+});
+
+test("post-write echo and late reads cannot hide an unknown external preimage", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const initial = save(journal, "A\n");
+  const uncertain = put(journal, "A\n", { preimageUnknown: true, preimageEvidence: { bytes: Buffer.from("B\n") } });
+  assert.equal(uncertain.previousSha256, null);
+  const verified = put(journal, "C\n", { preimageUnknown: true, preimageEvidence: { verifiedSha256: initial.sha256 } });
+  assert.equal(verified.previousSha256, initial.sha256);
+  assert.deepEqual(journal.openDisappearances().map(f => [f.seq, f.actorId]), [[uncertain.seq, "unknown"]]);
+});
+
+test("a paired preimage adds no alert for a surviving change or an intentional local edit", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  save(journal, "A\n");
+  put(journal, "A\nB\n", { writePreimage: true, gapOnly: true, captureId: "before" });
+  put(journal, "B\n", { origin: "local", preimageCaptureId: "before" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.equal(put(journal, "B\n", { writePreimage: true, gapOnly: true, captureId: "already-known" }), null);
+  put(journal, "C\n", { origin: "local", preimageCaptureId: "already-known" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
 function disappearanceFixture(t) {
   let journal;
   let reader;

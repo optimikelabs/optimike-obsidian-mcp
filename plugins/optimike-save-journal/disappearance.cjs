@@ -86,7 +86,7 @@ function isAttributedMove(entry) {
     entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
-function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads } = {}) {
+function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, preimageSeq } = {}) {
   const contexts = new Map();
   const structural = new Map();
   const destinations = new Map();
@@ -133,7 +133,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (entry.event === "rename") structural.set(actor + entry.fromPath, true);
       if (entry.event !== "modify") structural.set(actor + entry.path, true);
       if (newer || entry.localWrite || !watch(entry)) continue;
-    } else continue;
+    } else if (entry.seq !== preimageSeq) continue;
 
     const hash = heads.get(entry.path) ?? null;
     const prior = beforeHeads?.get(entry.path) ?? null;

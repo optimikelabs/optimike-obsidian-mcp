@@ -378,10 +378,11 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     group.notice.noticeEl.querySelector("button").click();
     const modal = plugin.lossReview.contentEl;
     return { text, previews: [...modal.querySelectorAll("pre")].map(el => el.textContent),
-      downloads: [...modal.querySelectorAll("button")].filter(button => button.textContent === "Download saved version" && !button.disabled).length };
+      downloads: [...modal.querySelectorAll("button")].filter(button => /^(Download saved version|Télécharger la version sauvegardée)$/.test(button.textContent) && !button.disabled).length };
   }, { id, note });
-  assert.match(shown.text, /Example\.md.*2 save alert/);
-  assert.ok(shown.text.includes(await evaluate(date => new Date(date).toLocaleString(), saves[1].savedAt)));
+  assert.match(shown.text, /Example\.md.*2 (save alerts|alertes de sauvegarde)/);
+  assert.ok(shown.text.includes(await evaluate(({ date, id }) =>
+    new Date(date).toLocaleString(app.plugins.plugins[id].french() ? "fr" : "en"), { date: saves[1].savedAt, id })));
   assert.match(shown.previews.join(" "), /first local addition.*second local addition/);
   assert.equal(shown.downloads, 2);
   assert.equal(await readFile(join(vault, note), "utf8"), external);
@@ -479,7 +480,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     app.commands.executeCommandById(id + ":open-disappearances");
     await waitFor(() => plugin.lossReview?.contentEl.querySelectorAll("h3").length === 3);
     const ignore = [...plugin.lossReview.contentEl.querySelectorAll("button")]
-      .find(button => button.textContent === "Ignore alert");
+      .find(button => /^(Ignore alert|Ignorer l’alerte)$/.test(button.textContent));
     ignore.click();
     await waitFor(() => plugin.lossNotices.get(note)?.findings.size === 2);
     return notice.isConnected;
@@ -489,6 +490,39 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   assert.equal(allEvidence.length, 3, "the local rename and plugin update did not add alerts");
   assert.equal(allEvidence.filter(f => f.resolution === "ignored").length, 1);
   assert.ok(allEvidence.some(f => f.seq === third.seq && f.triggerSeq === startupReceipt.seq));
+  mark("a console overwrite retains and reports the external preimage");
+  const consoleNote = "Console overwrite.md";
+  const consoleKnown = "Last journaled version\n";
+  const consoleExternal = consoleKnown + "Unseen external line\n";
+  await saveNote(evaluate, consoleNote, consoleKnown);
+  await evaluate(async ({ id, path, known, outside }) => {
+    const plugin = app.plugins.plugins[id];
+    const { vault } = app;
+    const submit = plugin.submit;
+    plugin.submit = function (entry, bytes, ...rest) {
+      // The filesystem event has not reached the journal. Keep the native
+      // save and its preimage hooks on their real paths.
+      if (entry.path === path && entry.origin === "external" && !entry.gapOnly && bytes?.result) {
+        bytes.release();
+        return;
+      }
+      return submit.call(this, entry, bytes, ...rest);
+    };
+    try {
+      const file = vault.getFileByPath(path);
+      window.require("node:fs").writeFileSync(vault.adapter.getFullPath(path), outside);
+      await vault.modify(file, known);
+    } finally { plugin.submit = submit; }
+  }, { id, path: consoleNote, known: consoleKnown, outside: consoleExternal });
+  const reportedPreimage = await evaluate(({ id, path, digest }) => journalFixture.until(() => {
+    const group = app.plugins.plugins[id].lossNotices.get(path);
+    const finding = group && [...group.findings.values()].find(item => item.sha256 === digest);
+    return finding && { seq: finding.seq, triggerSeq: finding.triggerSeq, missing: Array.from(finding.details.missing) };
+  }), { id, path: consoleNote, digest: hash(consoleExternal) });
+  assert.ok(reportedPreimage.seq < reportedPreimage.triggerSeq);
+  assert.deepEqual(reportedPreimage.missing, ["Unseen external line"]);
+  assert.deepEqual(reader.restore(hash(consoleExternal)), Buffer.from(consoleExternal));
+
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }
 

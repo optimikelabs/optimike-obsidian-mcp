@@ -1,6 +1,7 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const { open, realpath, stat } = require("node:fs/promises");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
@@ -440,10 +441,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         : null;
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        let latePreimage;
-        if (tracked && scope.local && scope.event === "modify") {
-          latePreimage = await prepareWritePreimage(relative, filename);
-        }
+        const { preimageCaptureId, latePreimage } = tracked ? await prepareWritePreimage(relative, filename) : {};
         let result;
         try {
           result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
@@ -465,6 +463,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
                 : scope.local ? "local" : "external",
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
+              ...(preimageCaptureId ? { preimageCaptureId } : {}),
               observedMs: Date.now(),
             }, bytes, undefined, { latePreimage });
           }
@@ -546,13 +545,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
 
     async function prepareWritePreimage(name, filename) {
+      const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
       let writing = false;
       let version;
       let readStartedBeforeWrite = false;
       const readVersion = () => stat(filename, { bigint: true }).then(state =>
-        state.isFile() ? diskVersion(state) : undefined, () => undefined);
+        state.isFile() ? diskVersion(state) : undefined, error => error.code === "ENOENT" ? null : undefined);
       const before = readVersion().then(state => {
-        if (!writing) version ??= state;
+        if (!writing && version === undefined) version = state;
         return state;
       });
       const staged = capture.snapshot(reserve => readSnapshot(filename, reserve, false, state => {
@@ -565,14 +565,15 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       }));
       let timer;
       const deadline = new Promise(resolve => {
-        timer = setTimeout(resolve, PREIMAGE_BUDGET_MS, null);
+        timer = setTimeout(resolve, Math.max(0, expiresAt - performance.now()), null);
       });
       const result = await Promise.race([staged.result, deadline]);
       clearTimeout(timer);
-      if (result && !result.error) {
-        capture.submit({ path: notePath(name), event: result.value === null ? "delete" : "modify",
-          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
-        return;
+      if (result && !result.error && performance.now() < expiresAt) {
+        const present = result.value !== null;
+        const id = capture.submit({ path: notePath(name), event: present ? "modify" : "delete",
+          origin: "external", gapOnly: true, ...(present ? { writePreimage: true } : {}), observedMs: Date.now() }, staged);
+        return { preimageCaptureId: present ? id : undefined };
       }
 
       // A late read cannot become an external entry. Only use it to identify
@@ -586,13 +587,15 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           pending && written && pending !== written ? pending : undefined)
         : Promise.resolve(version);
       return {
-        version,
-        written() { after.resolve(version === undefined ? readVersion() : undefined); },
-        result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
-          bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
-          version: checkedVersion,
-        })),
-        release: staged.release,
+        latePreimage: {
+          version,
+          written() { after.resolve(version === undefined ? readVersion() : undefined); },
+          result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
+            bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
+            version: checkedVersion,
+          })),
+          release: staged.release,
+        },
       };
     }
 

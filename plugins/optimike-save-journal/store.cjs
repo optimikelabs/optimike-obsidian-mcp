@@ -136,6 +136,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       CREATE TABLE IF NOT EXISTS disappearance_checks (
         seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS overwritten_preimages (
+        seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
+        preimageSeq INTEGER NOT NULL REFERENCES entries(seq)
+      );
       CREATE TABLE IF NOT EXISTS live_deletions (
         seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
         readyMs INTEGER NOT NULL
@@ -241,6 +245,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
     const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
+    const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
+    const readPreimage = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, event, origin,
+      sha256, previousSha256 FROM entries WHERE seq = ?`);
     const holdDeletion = db.prepare("INSERT INTO live_deletions VALUES (?, ?)");
     const releaseDeletion = db.prepare("DELETE FROM live_deletions WHERE seq = ?");
     const pendingDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size, e.capturedMs, d.readyMs
@@ -250,8 +257,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
       AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
-    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs FROM disappearance_checks c
-      JOIN entries e ON e.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
+    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite, p.preimageSeq
+      FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
+      LEFT JOIN overwritten_preimages p ON p.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
       WHERE d.seq IS NULL ORDER BY c.seq`);
     const finishCheck = db.prepare("DELETE FROM disappearance_checks WHERE seq = ?");
     const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
@@ -344,38 +352,60 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         let entries = [];
         let failure;
         try {
-          const touched = new Set([trigger.path]);
-          if (trigger.fromPath) touched.add(trigger.fromPath);
-          const histories = new Map();
-          const names = new Set(touched);
-          for (const name of names) {
-            for (const entry of localHistory.iterate(trigger.seq, name, name)) {
-              histories.set(entry.seq, entry);
-              names.add(entry.path);
-              if (isAttributedMove(entry)) names.add(entry.fromPath);
+          if (trigger.preimageSeq !== null) {
+            const preimage = readPreimage.get(trigger.preimageSeq);
+            const beforeHeads = new Map([[trigger.path, preimage.sha256]]);
+            const heads = new Map([[trigger.path, trigger.sha256]]);
+            try {
+              for (const finding of disappearanceSteps([preimage], heads, restore, {
+                beforeHeads, preimageSeq: preimage.seq,
+              })) {
+                if (finding) findings.push(finding);
+                yield;
+              }
+            } catch (error) {
+              failure = error;
+              const { deviceId, actorId, vaultId, seq, path, savedAt, event, sha256 } = preimage;
+              findings.push({ kind: "verification-impossible", reason: error.message,
+                deviceId, actorId, vaultId, seq, path, savedAt, event, sha256 });
             }
           }
-          entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
-          const heads = new Map();
-          const beforeHeads = new Map();
-          function hashAt(name, seq) {
-            const row = headAt.get(seq, name, name);
-            return row?.path === name && row.event !== "delete" ? row.sha256 : null;
-          }
-          for (const name of names) {
-            heads.set(name, hashAt(name, trigger.seq));
-            beforeHeads.set(name, hashAt(name, trigger.seq - 1));
-          }
-          for (const entry of entries) {
-            if (!entry.fromPath || heads.has(entry.fromPath)) continue;
-            heads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq));
-            beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
-          }
-          for (const finding of disappearanceSteps(entries, heads, restore, {
-            beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
-          })) {
-            if (finding) findings.push(finding);
-            yield;
+          // A paired preimage can be checked even for an intentional local
+          // edit. Do not treat that edit as an external overwrite of older saves.
+          if (trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
+            const touched = new Set([trigger.path]);
+            if (trigger.fromPath) touched.add(trigger.fromPath);
+            const histories = new Map();
+            const names = new Set(touched);
+            for (const name of names) {
+              for (const entry of localHistory.iterate(trigger.seq, name, name)) {
+                histories.set(entry.seq, entry);
+                names.add(entry.path);
+                if (isAttributedMove(entry)) names.add(entry.fromPath);
+              }
+            }
+            entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
+            const heads = new Map();
+            const beforeHeads = new Map();
+            function hashAt(name, seq) {
+              const row = headAt.get(seq, name, name);
+              return row?.path === name && row.event !== "delete" ? row.sha256 : null;
+            }
+            for (const name of names) {
+              heads.set(name, hashAt(name, trigger.seq));
+              beforeHeads.set(name, hashAt(name, trigger.seq - 1));
+            }
+            for (const entry of entries) {
+              if (!entry.fromPath || heads.has(entry.fromPath)) continue;
+              heads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq));
+              beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
+            }
+            for (const finding of disappearanceSteps(entries, heads, restore, {
+              beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
+            })) {
+              if (finding) findings.push(finding);
+              yield;
+            }
           }
         } catch (error) {
           failure = error;
@@ -560,8 +590,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
-      const checkPreimage = input.preimageUnknown === true && event === "modify" &&
-        (localWrite || origin === "editor-save");
+      const checkPreimage = input.preimageUnknown === true && (event === "modify" || event === "create");
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
       if ((!isNote(name) && !isNote(fromPath)) ||
@@ -585,13 +614,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const latest = (checkPreimage || origin === "editor-save") && latestAtPath.get(name);
           // Late bytes are proof only. Never store them as an earlier version.
           const verified = checkPreimage && proof && (proof.bytes != null ? sha256(proof.bytes) === previous
-            : (previous && proof.verifiedSha256 === previous) ||
+            : (previous === null && proof.version === null) ||
+              (previous && proof.verifiedSha256 === previous) ||
               (proof.captureId && proof.captureId === latest?.captureId && latest.sha256 === previous));
           const unknownPreimage = checkPreimage && !verified;
           const previousSha256 = unknownPreimage ? null : previous;
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
-          if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
+          if (gapOnly && ((!previousSha256 && !input.writePreimage) || previousSha256 === digest)) return null;
           if (skipIfSame && digest && previousSha256 === digest) {
             const latest = latestAtPath.get(name);
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
@@ -628,7 +658,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
-              deviceId, vaultId, actorId: localActor, seq, triggerSeq: seq, path: name, event,
+              deviceId, vaultId, actorId: localWrite ? localActor : actorId, seq, triggerSeq: seq, path: name, event,
               savedAt, checkedAt: new Date(now()).toISOString(), sha256: null,
             }));
           }
@@ -644,9 +674,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
           if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
-          if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
-              localHistory.get(seq, target, target))) {
+          const preimage = input.preimageCaptureId && captured.get(input.preimageCaptureId);
+          const overwritesPreimage = preimage?.path === name && preimage.origin === "external" &&
+            preimage.sha256 && hash && preimage.sha256 !== hash;
+          if (!matchedRelocation && (overwritesPreimage || (scan && [name, fromPath].some(target => target &&
+              localHistory.get(seq, target, target))))) {
             queueCheck.run(seq);
+            if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);
           }
