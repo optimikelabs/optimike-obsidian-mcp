@@ -62,13 +62,32 @@ budget reaches them; their shapes follow production.
   ledger, whatever bytes a tool or another write later leaves.
 - **I4** A deletion the server's disk received, whose last governed text was
   uploaded after it was written, cites the removed lines in the digest (an
-  alert also counts when the disk had already lost them).
+  alert also counts when the disk had already lost them, or when the deletion
+  arrived at the moment of the server's upload: the person never saw them).
 - **I5** Once a published write is watched, the note stays watched for a week
   of real time. The state is read at every pass, during a jump and after the
   clock comes back.
 - **I6** Each alert note (written by an in-memory writer keyed like the
   governed path, kept across restarts) is created once and bears the
   identifier of an alert the ledger lists, with that note's path.
+- **I7** A line the person's version still holds as often as the server's
+  last governed text is not cited by an alert. Checked when the person keeps
+  the note (`preserve`), the writes are plain appends (no target, revert or
+  restoration), and the person did not type that line too (I8).
+- **I8** A person whose version arrives at the moment of the server's last
+  upload, and who typed the server's very line at the same place, gets an
+  alert citing it: Sync's merge kept one copy of two identical insertions
+  (the contract of cases N1 to N8). Checked in the shape of those cases: one
+  confirmed write, uploaded, no purge, no wait before the write. Outside it
+  the content watch does not cite the line (an unconfirmed write, the
+  person's previous version outside the history read, a purged history, a
+  second write in the chain): known limits, kept as witnesses.
+
+The dimension `simultaneous` (family `ST`) makes the person's version arrive
+at the very moment of the server's last upload: same timestamp (Sync stamps
+versions on arrival), order by UID only. The person cannot have received that
+upload, so they edit the version before it; with `typed`, they also inserted
+the server's very lines at the same place.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it
