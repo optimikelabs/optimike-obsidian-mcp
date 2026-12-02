@@ -433,7 +433,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   previewLoss(finding) {
-    if (finding.kind === "verification-impossible") return "Verification impossible. " + finding.reason;
+    if (finding.kind === "verification-impossible") {
+      if (finding.reasonCode === "preimage-unknown") {
+        return this.french()
+          ? "Impossible de vérifier le contenu de " + finding.path +
+            " avant cette sauvegarde. Une modification faite ailleurs a peut-être été remplacée. Consultez l’historique Sync de cette note."
+          : "Could not verify the contents of " + finding.path +
+            " before this save. An external edit may have been overwritten. Check the Sync history for this note.";
+      }
+      return "Verification impossible. " + finding.reason;
+    }
     const { missing, revived, sourcePresent, savedExcerpt } = finding.details;
     if (missing.length || revived.length) {
       return [

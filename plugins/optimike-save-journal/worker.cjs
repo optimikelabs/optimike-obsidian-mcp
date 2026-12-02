@@ -219,11 +219,13 @@ function start() {
     }
   }
 
-  function fenceDiskCheck(name) {
+  function fenceDiskCheck(name, { startup = false } = {}) {
     if (!workerData.rendererFences || closing) return name ? !closing : [];
     return new Promise(resolve => {
       const id = ++nextFence;
-      const timer = setTimeout(() => fences.get(id)?.(false), 1_000);
+      // During startup, a slow renderer must not turn a recoverable disk
+      // version into a skipped path. Only an explicit answer can defer it.
+      const timer = startup ? undefined : setTimeout(() => fences.get(id)?.(false), 1_000);
       fences.set(id, result => {
         clearTimeout(timer);
         fences.delete(id);
@@ -313,7 +315,7 @@ function start() {
         if (closing) return;
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
         reportRetention();
-        if (entry && !entry.localWrite) enqueueScan();
+        if (entry && (!entry.localWrite || input.preimageUnknown)) enqueueScan();
         if (input.event === "delete" || deletion) scheduleMoves();
       }, request.id);
     } catch (error) {
@@ -337,7 +339,7 @@ function start() {
       }, path => {
         diskVerified(path);
         unverifiedPaths.delete(path);
-      }, progress, fenceDiskCheck, name => unverifiedPaths.add(name));
+      }, progress, name => fenceDiskCheck(name, { startup: true }), name => unverifiedPaths.add(name));
       pruneRequested = true;
     }
     initialized = true;

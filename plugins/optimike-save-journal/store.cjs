@@ -286,7 +286,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
       WHERE triggerSeq = ? AND ${recentOpenLoss}`);
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
-      WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?) LIMIT 1`);
+      WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?)
+        AND json_extract(d.report, '$.reasonCode') IS NOT 'preimage-unknown' LIMIT 1`);
     const expireReports = db.prepare("DELETE FROM disappearances WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ?");
     db.exec("CREATE TEMP TABLE prune_blocked(path TEXT PRIMARY KEY)");
     const blockPath = db.prepare("INSERT OR IGNORE INTO prune_blocked VALUES (?)");
@@ -553,6 +554,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
+      const unknownPreimage = input.preimageUnknown === true && event === "modify" &&
+        (localWrite || origin === "editor-save");
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
       if ((!isNote(name) && !isNote(fromPath)) ||
@@ -571,7 +574,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
               ...(contentSource !== null ? { contentSource } : {}) };
           }
-          const previousSha256 = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
+          const previousSha256 = unknownPreimage ? null
+            : head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
           if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
@@ -609,6 +613,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const latest = origin === "editor-save" && latestAtPath.get(name);
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
+          if (unknownPreimage) {
+            record.run(seq, seq, JSON.stringify({
+              kind: "verification-impossible", reasonCode: "preimage-unknown",
+              deviceId, vaultId, actorId: localActor, seq, triggerSeq: seq, path: name, event,
+              savedAt, checkedAt: new Date(now()).toISOString(), sha256: null,
+            }));
+          }
           trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
             contentSource, localWrite, previousSha256 }, ageMs);
           if (event === "delete") clearHead.run(name);

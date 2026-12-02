@@ -25,7 +25,7 @@ function markdown(i) {
   return bytes;
 }
 
-export async function prepareVault(vault, { local, pluginDir }, base, { watchedExample = false } = {}) {
+export async function prepareVault(vault, { local, pluginDir }, base, { watchedExample = false, notes = count } = {}) {
   const { openJournal, DB_NAME } = require(join(resolve(base), "store.cjs"));
   const { vaultIdFor } = require(join(resolve(base), "paths.cjs"));
   if (profileStartup) {
@@ -36,9 +36,9 @@ export async function prepareVault(vault, { local, pluginDir }, base, { watchedE
   }
   // Seed the same durable editor receipts and exact note bytes in both arms
   // using the base schema. This models an existing vault at plugin activation.
-  for (const folder of folders) await mkdir(join(vault, folder));
-  for (let i = 0; i < count; i += 16) {
-    await Promise.all(Array.from({ length: Math.min(16, count - i) }, (_, offset) => {
+  for (const folder of folders.slice(0, notes)) await mkdir(join(vault, folder));
+  for (let i = 0; i < notes; i += 16) {
+    await Promise.all(Array.from({ length: Math.min(16, notes - i) }, (_, offset) => {
       const index = i + offset;
       const bytes = markdown(index);
       if (!watchedExample && index === changed) bytes.write("# External change");
@@ -62,7 +62,7 @@ export async function prepareVault(vault, { local, pluginDir }, base, { watchedE
     const blob = db.prepare("INSERT INTO blobs VALUES (?, ?)");
     db.exec("BEGIN IMMEDIATE");
     let storedBytes = 0;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < notes; i++) {
       const bytes = markdown(i);
       storedBytes += bytes.length;
       const digest = createHash("sha256").update(bytes).digest("hex");
@@ -71,17 +71,17 @@ export async function prepareVault(vault, { local, pluginDir }, base, { watchedE
       head.run(title(i), digest);
       add.run(i + 1, id, vaultId, title(i), new Date(captured).toISOString(), captured, digest, bytes.length, actorId);
     }
-    assert.equal(storedBytes, totalBytes);
+    if (notes === count) assert.equal(storedBytes, totalBytes);
     if (watchedExample) {
       const bytes = Buffer.from("Initial\n");
       const digest = createHash("sha256").update(bytes).digest("hex");
       blob.run(digest, bytes);
       head.run("Example.md", digest);
-      add.run(count + 1, id, vaultId, "Example.md", new Date(now - day).toISOString(),
+      add.run(notes + 1, id, vaultId, "Example.md", new Date(now - day).toISOString(),
         now - day, digest, bytes.length, actorId);
       db.exec("DELETE FROM retention_policy");
     }
     db.exec("COMMIT");
-    device.prepare("UPDATE device SET seq = ?").run(count + Number(watchedExample));
+    device.prepare("UPDATE device SET seq = ?").run(notes + Number(watchedExample));
   } finally { db.close(); device.close(); }
 }

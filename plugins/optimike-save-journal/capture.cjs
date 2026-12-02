@@ -62,14 +62,14 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
 
 // The adapter can wait for its own queue. Its journal work gets a single
 // budget once that queue starts the operation, regardless of folder size.
-async function boundedPreimages(capture, name, prepare) {
+async function boundedPreimages(capture, prepare, warn) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer;
   const deadline = new Promise(resolve => {
     timer = setTimeout(() => {
       controller.abort();
-      resolve();
+      resolve(false);
     }, PREIMAGE_BUDGET_MS);
   });
   const snapshot = async read => {
@@ -82,10 +82,12 @@ async function boundedPreimages(capture, name, prepare) {
     } finally { signal.removeEventListener("abort", release); }
   };
   try {
-    await Promise.race([prepare(snapshot, signal), deadline]);
-    if (signal.aborted) capture.failed("Pre-write journal check timed out for " + name);
+    const complete = await Promise.race([prepare(snapshot, signal), deadline]);
+    if (signal.aborted) warn?.("Pre-write journal check timed out");
+    return complete !== false;
   } catch (error) {
-    capture.failed("Could not check the preimage of " + name + ". " + error.message);
+    warn?.("Could not check the preimage. " + error.message);
+    return false;
   } finally { clearTimeout(timer); }
 }
 
@@ -437,11 +439,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         : null;
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        if (tracked && scope.local && scope.event === "modify") {
-          await boundedPreimages(capture, relative, async snapshot => {
-            await submitPreimage(relative, filename, snapshot);
-          });
-        }
+        const preimageUnknown = tracked && scope.local && scope.event === "modify" &&
+          !await boundedPreimages(capture, snapshot => submitPreimage(relative, filename, snapshot));
         const result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
         if (tracked) {
           if (scope.trace) scope.trace.reachedWrite = true;
@@ -453,6 +452,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
               origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
                 : scope.local ? "local" : "external",
               event: scope.event,
+              ...(preimageUnknown ? { preimageUnknown: true } : {}),
               observedMs: Date.now(),
             }, bytes);
           }
@@ -542,11 +542,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       const { value, error } = await staged.result;
       if (error) {
         staged.release();
-        capture.failed("Could not check the preimage of " + name + ". " + error.message);
-      } else {
-        capture.submit({ path: notePath(name), event: value === null ? "delete" : "modify",
-          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
+        throw error;
       }
+      capture.submit({ path: notePath(name), event: value === null ? "delete" : "modify",
+        origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
       return true;
     }
 
@@ -557,11 +556,15 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
         const folder = adapter.files[source]?.type === "folder";
         const sources = action?.children?.keys() ?? (isNote(source) ? [source] : []);
-        const prepare = () => boundedPreimages(capture, source, async (snapshot, signal) => {
+        const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
           for (const name of sources) {
-            if (signal.aborted || !await submitPreimage(name, adapter.getFullPath(name), snapshot)) break;
+            try {
+              if (signal.aborted || !await submitPreimage(name, adapter.getFullPath(name), snapshot)) break;
+            } catch (error) {
+              capture.failed("Could not check the preimage of " + name + ". " + error.message);
+            }
           }
-        });
+        }, message => capture.failed(message + ": " + source));
         return operation.run({ action, localRename, prepare }, async () => {
           const finishSource = capture.beginWrite?.(folder ? source + "/" : source);
           const finishDestination = capture.beginWrite?.(folder ? destination + "/" : destination);
@@ -601,7 +604,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         }
         const deleted = new Map();
         const folder = adapter.files[name]?.type === "folder";
-        const prepare = () => boundedPreimages(capture, name, async (snapshot, signal) => {
+        const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
           const names = folder ? Object.keys(adapter.files) : [name];
           for (const child of names) {
             if (signal.aborted) break;
@@ -610,7 +613,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
             const staged = await snapshot(reserve => readSnapshot(adapter.getFullPath(child), reserve));
             if (staged) deleted.set(child, staged);
           }
-        });
+        }, message => capture.failed(message + ": " + name));
         const action = matchingAction("delete", name);
         const localDelete = consumeCall("delete", name);
         return operation.run({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },

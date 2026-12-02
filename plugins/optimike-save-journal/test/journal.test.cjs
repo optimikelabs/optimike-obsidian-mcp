@@ -517,6 +517,43 @@ test("startup leaves a changed path to the queued editor capture without a false
   } finally { reader.close(); await worker.terminate(); }
 });
 
+test("startup waits for the actual renderer reply even after the periodic fence deadline", async t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const saved = append(journal, "Earlier editor text\n", { origin: "editor-save" });
+  const latest = Buffer.from("Survived the previous process\n");
+  fs.writeFileSync(path.join(config.vault, saved.path), latest);
+  const directory = journal.directory;
+  journal.close();
+  const clock = path.join(__dirname, "worker-clock.cjs");
+  const script = path.join(__dirname, "../worker.cjs");
+  const worker = new Worker(`require(${JSON.stringify(clock)})(${start}); require(${JSON.stringify(script)});`,
+    { eval: true, workerData: { ...config, reconcile: true, rendererFences: true } });
+  try {
+    let answered = false;
+    let fence;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "disk-check-fence") {
+        assert.equal(message.path, saved.path);
+        fence = message;
+        worker.postMessage({ type: "fixture-clock", now: start + 1_001 });
+      } else if (message.type === "fixture-clock") {
+        answered = true;
+        worker.postMessage({ type: "disk-check-fence", id: fence.id, result: true });
+      } else if (message.type === "ready") {
+        assert.ok(answered, "a renderer timeout must not make startup ready");
+        const stopped = once(worker, "exit");
+        worker.postMessage({ type: "close" });
+        await stopped;
+        const reader = openReader(directory);
+        try { assert.deepEqual(reader.restore(hex(latest)), latest); }
+        finally { reader.close(); }
+        return;
+      }
+    }
+  } finally { await worker.terminate(); }
+});
+
 test("one unreadable note keeps its own history while healthy notes prune", async t => {
   const config = fixture(t);
   let wall = start;
@@ -1069,10 +1106,42 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       await started[index].result;
     }
     assert.deepEqual(writes, ["save", "rename", "delete"]);
-    assert.equal(warnings.length, 3);
-    assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, bytes]), [["editor-save", "New editor bytes"]]);
+    assert.equal(warnings.length, 2, "the native save reports its gap with the durable capture");
+    assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, entry.preimageUnknown, bytes]),
+      [["editor-save", true, "New editor bytes"]]);
     assert.equal(started.length, 3, "the folder did not get a fresh deadline for its second note");
   } finally { hooks.uninstall(); }
+});
+
+test("an unknown preimage is recorded with its successful save and remains actionable after restart", t => {
+  const config = fixture(t);
+  let journal = openJournal(config);
+  try {
+    const earlier = append(journal, "Earlier journal copy\n", { origin: "editor-save" });
+    // The external bytes were on disk but the stalled read could not verify them.
+    const save = { origin: "editor-save", path: earlier.path, preimageUnknown: true, captureId: "restart:1" };
+    const latest = append(journal, "New editor text\n", save);
+    assert.equal(latest.previousSha256, null);
+    assert.equal(append(journal, "New editor text\n", save).seq, latest.seq);
+    const alert = journal.checkDisappearances()[0];
+    assert.equal(alert.reasonCode, "preimage-unknown");
+    assert.equal(alert.path, earlier.path);
+    assert.equal(alert.sha256, null);
+    journal.markNotified([alert]);
+    journal.close();
+    journal = openJournal(config);
+    assert.deepEqual(journal.openDisappearances().map(f => f.reasonCode), ["preimage-unknown"]);
+    assert.equal(journal.restoreDisappearance(alert.seq, alert.triggerSeq), null);
+    const reader = openReader(journal.directory);
+    try { assert.deepEqual(reader.restore(latest.sha256), Buffer.from("New editor text\n")); }
+    finally { reader.close(); }
+
+    append(journal, "External overwrite\n", { path: earlier.path });
+    assert.ok(journal.checkDisappearances().some(f => f.seq === latest.seq && !f.reasonCode));
+    journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+    assert.equal(journal.closedDisappearances()[0].reasonCode, "preimage-unknown");
+    assert.ok(journal.openDisappearances().every(f => !f.reasonCode));
+  } finally { journal.close(); }
 });
 
 function disappearanceFixture(t) {
