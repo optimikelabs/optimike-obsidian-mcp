@@ -164,6 +164,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
     const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
+    const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
+      WHERE resolvedMs > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
     const acknowledge = db.prepare(`UPDATE disappearances SET notifiedAt = ?
       WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
     const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
@@ -281,6 +283,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
 
     function openDisappearances() {
       return opened.all().map(row => ({ ...JSON.parse(row.report), notifiedAt: row.notifiedAt }));
+    }
+
+    function closedDisappearances() {
+      return closed.all(now() - retentionDays * DAY_MS).map(row => ({
+        ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
+        resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution,
+      }));
     }
 
     function markNotified(items) {
@@ -451,7 +460,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const scan = (origin === "external" && !localWrite) ||
             (latest?.origin === "editor-save" && latest.actorId !== actorId);
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
-          if (lateArrival) resolveRelocated.run(now(), "renamed to " + name,
+          if (lateArrival) resolveRelocated.run(now(), "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
           if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
               localHistory.get(observedMs - retentionDays * DAY_MS, seq, target, target))) {
@@ -470,7 +479,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     prune();
-    return { append, prune, checkDisappearances, checkSteps, openDisappearances, markNotified,
+    return { append, prune, checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),

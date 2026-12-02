@@ -833,17 +833,49 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await remove(late.path);
   await waitForAlert(late.seq);
   assert.ok(Date.now() - deletionStarted >= 5_000, "a quiet or disabled Sync still grants the minimum wait");
+  const originalLanguage = await evaluate(() => {
+    const language = localStorage.getItem("language");
+    localStorage.setItem("language", "fr");
+    return language;
+  });
   await syncDown(lateDestination, lateText);
-  await evaluate(async ({ id, path }) => {
+  const feedback = await evaluate(async ({ id, path, destination, originalLanguage }) => {
     const plugin = app.plugins.plugins[id];
     for (let attempt = 0; attempt < 150; attempt++) {
-      if (!plugin.lossNotices.has(path)) return;
+      if (!plugin.lossNotices.has(path)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    throw new Error("Resolved deletion notice stayed open");
-  }, { id, path: late.path });
+    const notice = [...document.querySelectorAll(".notice")].some(element =>
+      element.textContent === "Alerte close : contenu identique retrouvé dans " + destination);
+    async function readHistory(language, expected) {
+      localStorage.setItem("language", language);
+      app.commands.executeCommandById(id + ":open-disappearances");
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const modal = plugin.lossReview?.contentEl;
+        if (modal?.textContent.includes(expected + destination)) {
+          const label = [...modal.querySelectorAll("h3")].find(element => element.textContent.includes(path));
+          const value = label?.textContent;
+          plugin.lossReview.close();
+          return value;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+    try {
+      return { notice, stillOpen: plugin.lossNotices.has(path),
+        fr: await readHistory("fr", "contenu identique retrouvé dans "),
+        en: await readHistory("en", "identical content found in ") };
+    } finally {
+      if (originalLanguage === null) localStorage.removeItem("language");
+      else localStorage.setItem("language", originalLanguage);
+    }
+  }, { id, path: late.path, destination: lateDestination, originalLanguage });
+  assert.equal(feedback.stillOpen, false);
+  assert.equal(feedback.notice, true, "the transient French notice explains the closure");
+  assert.match(feedback.fr, /^Close · Delayed source\.md/);
+  assert.match(feedback.en, /^Closed · Delayed source\.md/);
   const [lateEvidence] = findings(late.path);
-  assert.equal(lateEvidence.resolution, "renamed to " + lateDestination);
+  assert.equal(lateEvidence.resolution, "identical content found in " + lateDestination);
   assert.ok(lateEvidence.notifiedAt);
   const lateMove = entries(lateDestination).find(entry => entry.contentSource === "matched-relocation");
   assert.equal(lateMove?.fromPath, late.path);
@@ -1099,58 +1131,43 @@ await desktop(exe, async session => {
 
     mark("external filesystem lifecycle");
     const external = "External lifecycle, café\n";
+    const externalHash = hash(external);
     await evaluate(async value => { await app.vault.create("Outside.md", value); }, external);
-    await receipt(evaluate, hash(external), "create");
+    const received = (await receipt(evaluate, externalHash, "create", "external")).entry;
+    assert.deepEqual([received.path, received.actorId, received.localWrite], ["Outside.md", "unknown", undefined]);
+    let previous = received.seq;
     for (const [source, destination] of [
       ["Outside.md", "Outside-renamed.md"],
       ["Outside-renamed.md", "Destination/Outside-renamed.md"],
       ["Destination/Outside-renamed.md", null],
     ]) {
-      if (destination) {
-        await rename(join(vault, source), join(vault, destination));
-        // A filesystem rename is observed by the watcher as a create and delete.
-        await evaluate(async name => {
-          const plugin = app.plugins.plugins["optimike-save-journal"];
-          const matches = item => item.entry.path === name && item.entry.event === "create";
-          if (window.fixtureReceipts.some(matches)) return;
-          await new Promise(resolve => plugin.receipts.addEventListener("durable", function listener(event) {
-            if (!matches(event.detail)) return;
-            plugin.receipts.removeEventListener("durable", listener);
-            resolve();
-          }));
-        }, destination);
-      } else {
-        await unlink(join(vault, source));
+      if (destination) await rename(join(vault, source), join(vault, destination));
+      else await unlink(join(vault, source));
+      // The watcher may journal a matched move or a deletion and creation.
+      // Fence each disk action on both sides before running the next one.
+      let movement;
+      let appeared;
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const sourceEvents = [...reader.entries({ path: source })].filter(entry => entry.seq > previous);
+        movement = sourceEvents.find(entry =>
+          (entry.event === "rename" && entry.fromPath === source && entry.path === destination) ||
+          (entry.event === "delete" && entry.path === source));
+        appeared = destination && [...reader.entries({ path: destination })].find(entry =>
+          entry.seq > previous && entry.path === destination && entry.event === "create");
+        if (movement && (!destination || movement.event === "rename" || appeared)) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
-      await evaluate(async name => {
-        if (!app.vault.getFileByPath(name)) return;
-        await new Promise(resolve => {
-          const ref = app.vault.on("delete", file => {
-            if (file.path !== name) return;
-            app.vault.offref(ref);
-            resolve();
-          });
-        });
-      }, source);
+      assert.ok(movement, "Missing external disk action for " + source);
+      if (destination && movement.event === "delete") assert.ok(appeared, "Missing external creation for " + destination);
+      for (const entry of [movement, appeared].filter(Boolean)) {
+        assert.deepEqual([entry.origin, entry.actorId, entry.localWrite, entry.sha256],
+          ["external", "unknown", undefined, externalHash]);
+      }
+      assert.equal(movement.previousSha256, externalHash);
+      assert.equal(movement.contentSource, movement.event === "rename" ? "matched-relocation" : "last-journaled");
+      previous = Math.max(movement.seq, appeared?.seq ?? 0);
     }
-    await evaluate(async () => {
-      const plugin = app.plugins.plugins["optimike-save-journal"];
-      await plugin.serial;
-      if (!plugin.pending.size) return;
-      await new Promise(resolve => plugin.receipts.addEventListener("durable", function listener() {
-        if (plugin.pending.size) return;
-        plugin.receipts.removeEventListener("durable", listener);
-        resolve();
-      }));
-    });
-    for (const name of ["Outside.md", "Outside-renamed.md", "Destination/Outside-renamed.md"]) {
-      const entries = [...reader.entries({ path: name })];
-      assert.deepEqual(entries.map(entry => [entry.event, entry.origin, entry.actorId]), [
-        ["create", "external", "unknown"], ["delete", "external", "unknown"],
-      ]);
-      assert.equal(entries[1].previousSha256, hash(external));
-      assert.equal(entries[1].contentSource, "last-journaled");
-    }
+    assert.deepEqual(reader.restore(externalHash), Buffer.from(external));
 
     console.log("File-manager and external lifecycle: origins, authors and bytes verified");
     if (lifecycleOnly) return;

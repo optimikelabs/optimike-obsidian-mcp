@@ -150,7 +150,7 @@ function start() {
     const moved = journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
       bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion, lateArrival });
     if (lateArrival && moved) {
-      parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), relocated: true });
+      parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), matchedContent: candidate.destination });
     }
   }
 
@@ -225,11 +225,12 @@ function start() {
       if (request.type === "resolve-disappearance") {
         journal.resolveDisappearance(request.seq, request.triggerSeq, request.reason);
         parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
-          resolution: { seq: request.seq, triggerSeq: request.triggerSeq } });
+          history: journal.closedDisappearances(), list: true });
         return;
       }
       if (request.type === "open-disappearances") {
-        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), list: true });
+        parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(),
+          history: journal.closedDisappearances(), list: true, refresh: request.refresh });
         return;
       }
       if (request.type === "restore-disappearance") {

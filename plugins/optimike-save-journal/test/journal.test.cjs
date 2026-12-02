@@ -920,8 +920,10 @@ test("a late exact external creation resolves only recent deletion alerts and ke
     bytes, observedMs: Date.parse(same.savedAt), matchedRelocation: true, matchedDeletion: late.deletion,
     lateArrival: late.lateArrival });
   assert.deepEqual(journal.openDisappearances(), []);
-  const [retained] = read(journal.directory).disappearances();
-  assert.equal(retained.resolution, "renamed to New.md");
+  const reader = read(journal.directory);
+  const [retained] = reader.disappearances();
+  assert.equal(retained.resolution, "identical content found in New.md");
+  assert.deepEqual(journal.closedDisappearances(), [retained]);
   assert.equal(retained.triggerSeq, deleted.seq);
   assert.ok(retained.notifiedAt);
   assert.deepEqual(journal.restoreDisappearance(source.seq), bytes);
@@ -934,6 +936,10 @@ test("a late exact external creation resolves only recent deletion alerts and ke
   const oldMatch = put(journal, "Old loss\n", { event: "create", path: "After deadline.md" });
   assert.equal(journal.lateRelocation(oldMatch), null);
   assert.deepEqual(journal.openDisappearances().map(f => f.seq), [expired.seq]);
+  advance(30 * 86_400_000);
+  assert.deepEqual(journal.closedDisappearances(), []);
+  journal.prune();
+  assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq));
 });
 
 test("a missing quiet-state reply still releases a deletion at the durable two-minute deadline", async t => {

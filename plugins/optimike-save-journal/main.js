@@ -1,4 +1,4 @@
-const { Notice, Modal, ButtonComponent, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath } = require("obsidian");
+const { Notice, Modal, ButtonComponent, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath, getLanguage } = require("obsidian");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
@@ -18,7 +18,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.checkNotices = new Map();
     this.initialDiskCheck = new Promise(resolve => { this.releaseInitialCheck = resolve; });
     this.addCommand({
-      id: "open-disappearances", name: "Review open save alerts",
+      id: "open-disappearances", name: this.french() ? "Consulter les alertes de sauvegarde" : "Review save alerts",
       callback: () => {
         if (this.directory) this.send({ type: "open-disappearances" });
         else new Notice("Save journal is not ready.");
@@ -427,6 +427,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   findingKey({ seq, triggerSeq }) { return seq + ":" + triggerSeq; }
 
+  french() { return /^fr(?:[-_]|$)/i.test(getLanguage?.() ?? ""); }
+
+  matchingContent(destination) {
+    return (this.french() ? "contenu identique retrouvé dans " : "identical content found in ") + destination;
+  }
+
   showDisappearances(findings, replace = false) {
     const byNote = new Map();
     for (const finding of findings) {
@@ -471,13 +477,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
   }
 
-  reviewLosses(findings, name) {
+  reviewLosses(findings, name, history = []) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
     this.lossReviewName = name;
     modal.onClose = () => { if (this.lossReview === modal) this.lossReview = null; };
-    modal.setTitle(name ? "Saved versions for " + name : "Open save alerts");
+    const french = this.french();
+    modal.setTitle(name ? "Saved versions for " + name : french ? "Alertes de sauvegarde" : "Save alerts");
     modal.contentEl.createEl("p", {
       text: findings.length ? "Download a version for manual recovery, then mark it restored or ignore the alert."
         : "There are no open save alerts.",
@@ -494,6 +501,18 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       for (const [reason, text] of [["restored", "Mark restored"], ["ignored", "Ignore alert"]]) {
         modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
           this.send({ type: "resolve-disappearance", seq: finding.seq, triggerSeq: finding.triggerSeq, reason }));
+      }
+    }
+    if (history.length) {
+      modal.contentEl.createEl("h2", { text: french ? "Alertes closes" : "Closed alerts" });
+      for (const finding of history) {
+        const label = finding.path + " · " + new Date(finding.resolvedAt).toLocaleString();
+        modal.contentEl.createEl("h3", { text: (french ? "Close · " : "Closed · ") + label });
+        // Earlier journal rows used the more specific wording for the same check.
+        const match = /^(?:identical content found in |renamed to )([\s\S]+)$/.exec(finding.resolution);
+        const detail = match ? this.matchingContent(match[1]) : finding.resolution === "restored"
+          ? (french ? "Restaurée" : "Marked restored") : (french ? "Ignorée" : "Ignored");
+        modal.contentEl.createEl("p", { text: detail });
       }
     }
     modal.open();
@@ -576,10 +595,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       if (!this.closing) {
         try {
           this.showDisappearances(message.findings, message.type === "open-disappearances");
-          if (message.resolution || message.list) this.reviewLosses(message.findings);
-          else if (message.relocated && this.lossReview) {
-            const name = this.lossReviewName;
-            this.reviewLosses(name ? message.findings.filter(f => f.path === name) : message.findings, name);
+          if (message.matchedContent) {
+            const prefix = this.french() ? "Alerte close : " : "Alert closed: ";
+            new Notice(prefix + this.matchingContent(message.matchedContent), 5_000);
+            if (this.lossReview) this.send({ type: "open-disappearances", refresh: true });
+          }
+          if (message.list && (!message.refresh || this.lossReview)) {
+            const name = message.refresh ? this.lossReviewName : undefined;
+            const forNote = finding => !name || finding.path === name;
+            this.reviewLosses(message.findings.filter(forNote), name, message.history.filter(forNote));
           }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
