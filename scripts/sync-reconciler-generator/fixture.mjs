@@ -253,7 +253,10 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           // edit the version before it. `typed`: they also inserted the server's very lines at the same place (only
           // when that upload appended to the version before it), so Sync's merge keeps one copy of each.
           const lastServer = versions.filter(v => v.device === "server").at(-1);
-          const simultaneous = e.simultaneous && lastServer && lastServer.uid === versions.at(-1).uid ? lastServer : undefined;
+          // Without any earlier version left (a purged history), nothing says what the person held: the edit is then an
+          // ordinary one, after receiving (a same-timestamp edit from an unknown base cannot be modelled).
+          const simultaneous = e.simultaneous && lastServer && lastServer.uid === versions.at(-1).uid &&
+            versions.some(v => v.uid < lastServer.uid) ? lastServer : undefined;
           const before = simultaneous ? versions.filter(v => v.uid < simultaneous.uid).at(-1) : undefined;
           unseen = !!(simultaneous && before);
           typedSame = !!(simultaneous && e.typed && before?.text != null && simultaneous.text != null &&
@@ -334,14 +337,9 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     const proposals = ledger.proposals({}).filter(p => ofEpisode(p) && createdSeen.get(p.id) <= deadline);
     const latest = ledger.proposals({ state: "open" }).filter(ofEpisode);
     const typedLines = typedSame ? new Set(lastTypedLines) : new Set();
-    // The shape of cases N1 to N8: one published write, uploaded, the history kept whole, and the person's previous
-    // version close enough to be read with the writes (no long wait before the first write). Outside it, the content
-    // watch cannot compare with the person's previous version: a known limit, documented, not checked here.
-    const firstPlan = events.findIndex(e => e.type === "plan");
-    const contractShape = published.size === 1 && !events.some(e => e.type === "purge") &&
-      !events.some((e, i) => (e.type === "lag" || e.type === "suspend") && i < firstPlan) &&
-      [...published.keys()].every(pid => events.some((e, i) => e.type === "send" && e.id === pid && executed[i]));
     const plain = events.every(e => !(e.type === "plan" && (e.target !== undefined || e.revert)) && !["restoreTool", "deviceRestore"].includes(e.type));
+    // A purged history removes the proof of reception: an alert is then the honest outcome (in doubt, alert), not I7's business.
+    const proofKept = !events.some(e => e.type === "purge");
     for (const [id] of published) {
       const line = lineFor(id);
       // Each operation appends its own line. A later governed revert may remove
@@ -359,11 +357,10 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       // appends only (no write aimed at an earlier version, no revert, no restoration), and not a line the person
       // typed too (a real merge of two identical insertions: I8).
       // I8: the person, who had not received the server's upload, typed the server's very line at the same place:
-      // Sync kept one copy of two, a loss the detector must alert (contract N1 to N8, confirmed writes: the content
-      // watch judges only those; an unconfirmed write is left to the ledger floor).
-      const confirmedWrite = ledger.writesFor(note).some(w => w.operationId === String(id) && !w.unconfirmed);
+      // Sync kept one copy of two, a loss the detector must alert (contract N1 to N8), in every form: a write left
+      // unconfirmed, the person's previous version older than the history read, a purged history, a chain of writes.
       if (typedLines.has(line)) {
-        if (action === "preserve" && plain && confirmedWrite && contractShape) {
+        if (action === "preserve" && plain) {
           const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
           check("I8", id, alertCitations > 0, "an alert for two identical insertions merged into one", `${alertCitations} cited`);
         }
@@ -371,7 +368,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         continue;
       }
       if (lost <= 0) {
-        if (action === "preserve" && remote !== null && plain && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
+        if (action === "preserve" && remote !== null && plain && proofKept && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
             [...published.values()].every(w => count(w.write.afterText, line) <= count(remote, line))) {
           const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
           check("I7", id, alertCitations === 0, "no alert on a line still there", `${alertCitations} cited`);

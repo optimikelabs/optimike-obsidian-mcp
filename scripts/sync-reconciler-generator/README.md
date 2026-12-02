@@ -77,11 +77,9 @@ budget reaches them; their shapes follow production.
 - **I8** A person whose version arrives at the moment of the server's last
   upload, and who typed the server's very line at the same place, gets an
   alert citing it: Sync's merge kept one copy of two identical insertions
-  (the contract of cases N1 to N8). Checked in the shape of those cases: one
-  confirmed write, uploaded, no purge, no wait before the write. Outside it
-  the content watch does not cite the line (an unconfirmed write, the
-  person's previous version outside the history read, a purged history, a
-  second write in the chain): known limits, kept as witnesses.
+  (the contract of cases N1 to N8), in every form: a write left unconfirmed,
+  the person's previous version older than the history read, a purged
+  history, a chain of writes.
 
 The dimension `simultaneous` (family `ST`) makes the person's version arrive
 at the very moment of the server's last upload: same timestamp (Sync stamps

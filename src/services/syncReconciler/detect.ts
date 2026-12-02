@@ -697,7 +697,7 @@ function detectNormalized(input: DetectionInput): Detection {
   const serverMissing: MissingOccurrence[] = [];
   const serverMissingFrontmatter: FrontmatterLoss[] = [];
   const watched = [...serverContentWatch(input, head, copies, isManaged, serverMissing),
-    ...frontmatterWatch(input, head, copies, serverMissingFrontmatter)];
+    ...frontmatterWatch(input, head, copies, serverMissingFrontmatter), ...unconfirmedReceptions(input, head)];
   findings.push(...restoredAfterDelete(input, group, isManaged));
   // Another reading of the same server line follows the server-content verdict: once the history proves a
   // person edited the line, that reading goes to the digest too. Anything else it cites stays an alert.
@@ -959,6 +959,29 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       w.operationId;
     // A person's version the server had not received: it adds occurrences to the synced bytes.
     const added = (r: HistoryVersion, p: Place) => Math.max(0, count(r.text!, p) - count(synced, p));
+    // If a person's version changed the neighbours of a place where the server inserted the line, holds the line there
+    // while its previous version did not, and holds no more of it than the server's version, an identical insertion may
+    // have collapsed (Sync keeps one copy of two). Its previous version: its own last one before, else any person's,
+    // else, when the history read shows none (older than the window), the bytes the server last synced.
+    const unproven = (pubText: string, pubUid: number, candidates: HistoryVersion[]) => {
+      for (const v of candidates) {
+        const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
+          versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? synced;
+        // A version that changed the neighbours of one of the server's places was made concurrently: every place of the
+        // chain it holds while its previous version did not is in doubt, even where its neighbours are unchanged.
+        const concurrent = places.some(p => mine(p) > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
+        for (const p of places) {
+          if (!concurrent || mine(p) <= 0 || !placeIntact(pubText, p)) continue;
+          const theirs = count(v.text!, p) - count(ownText, p);
+          // Holding more than the server's version means the person received it and added their own.
+          if (theirs <= 0 || count(v.text!, p) > count(pubText, p)) continue;
+          const want = count(pubText, p) + theirs;
+          const have = count(headText, p) + kept(p, headText);
+          const lost = Math.min(mine(p), theirs, want - have);
+          if (lost > 0) record(p, lost, writer(p), "reception_not_proven");
+        }
+      }
+    };
     const lostAt = (p: Place, r: HistoryVersion, result: string) => {
       const theirs = added(r, p);
       const lost = Math.min(theirs, count(w.afterText!, p) + theirs - count(result, p) - kept(p, result));
@@ -981,25 +1004,21 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
         }
       }
       // A person's version right after the server's, from a device that uploaded nothing since: nothing
-      // proves it received the server's line. If it changed the neighbours of a place where the server
-      // inserted the line, holds the line there while its previous version did not, and holds no more of it
-      // than the server's version, an identical insertion may have collapsed.
-      const after = people.filter(v => v.uid > published.uid && v.ts <= published.ts + deltaMs &&
-        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid));
-      for (const v of after) {
-        const own = versions.filter(x => x.uid < published.uid && x.device === v.device).at(-1) ??
-          versions.filter(x => x.uid < published.uid && !servers.has(x.device)).at(-1);
-        if (!own) continue;
-        for (const p of places) {
-          if (mine(p) <= 0 || !placeIntact(published.text!, p) || placeIntact(v.text!, p)) continue;
-          const theirs = count(v.text!, p) - count(own.text!, p);
-          // Holding more than the server's version means the person received it and added their own.
-          if (theirs <= 0 || count(v.text!, p) > count(published.text!, p)) continue;
-          const want = count(published.text!, p) + theirs;
-          const have = count(headText, p) + kept(p, headText);
-          const lost = Math.min(mine(p), theirs, want - have);
-          if (lost > 0) record(p, lost, writer(p), "reception_not_proven");
-        }
+      // proves it received the server's line.
+      unproven(published.text!, published.uid, people.filter(v => v.uid > published.uid && v.ts <= published.ts + deltaMs &&
+        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid)));
+    } else {
+      // The write's exact upload is not in what was read. A later server upload holding its places carried its lines:
+      // reception is judged from that one. With none (a purged history), nothing can prove that a person's later
+      // version received them: the newest one after the write is judged as if it came right after the upload.
+      const carrier = versions.find(v => servers.has(v.device) && v.ts >= w.committedAtMs - deltaMs &&
+        places.every(p => mine(p) <= 0 || count(v.text!, p) >= count(w.afterText!, p)));
+      if (carrier) {
+        unproven(carrier.text!, carrier.uid, people.filter(v => v.uid > carrier.uid && v.ts <= carrier.ts + deltaMs &&
+          !versions.some(x => x.device === v.device && x.uid > carrier.uid && x.uid < v.uid)));
+      } else {
+        const later = people.filter(v => v.ts >= w.committedAtMs).at(-1);
+        if (later) unproven(w.afterText!, later.uid, [later]);
       }
     }
     // The server copy merged a person's version: the next write started from other bytes than this result.
@@ -1563,6 +1582,57 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
 }
 
 /** Whether line `index` of `lines` is inside the leading frontmatter block (its delimiters included). */
+/**
+ * The server-content watch judges confirmed writes only (an unconfirmed write's bytes may be a tool's). Yet a person may
+ * have typed the very line an unconfirmed write inserted, at the same place, and Sync kept one copy of two: that is
+ * reported, never silenced, and confirms nothing (only the governed journal confirms). The same rule as for a confirmed
+ * write: a person's version right after the write's upload (or, when Sync shows none, the newest after the write) that
+ * changed the place's neighbours, holds the line while its previous version did not, and holds no more than the write.
+ */
+function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Finding[] {
+  const servers = input.serverDevices;
+  const versions = [...input.versions].sort((a, b) => a.uid - b.uid).filter(usable);
+  const people = versions.filter(v => !servers.has(v.device));
+  const content = (line: string, index: number, lines: readonly string[]) => Boolean(line.trim()) &&
+    !inFrontmatter(lines, index) && !frontmatterDelimiter(lines, index);
+  const count = (text: string, p: Place) => placeCount(text, p) ?? 0;
+  const out: Finding[] = [];
+  for (const w of judgedWrites(input, true)) {
+    if (!w.unconfirmed || w.beforeText === null || w.afterText === null) continue;
+    const places = (insertedPlaces(w.beforeText, w.afterText, content) ?? []).filter(ip => ip.inserted > 0).map(ip => ip.place);
+    if (!places.length) continue;
+    // The write's upload, else the first server upload holding its places (a later write carried its lines).
+    const published = versions.find(v => servers.has(v.device) && v.text === w.afterText && v.ts >= w.committedAtMs - input.deltaMs) ??
+      versions.find(v => servers.has(v.device) && v.ts >= w.committedAtMs - input.deltaMs &&
+        places.every(p => count(v.text!, p) >= count(w.afterText!, p)));
+    const candidates = published
+      ? people.filter(v => v.uid > published.uid && v.ts <= published.ts + input.deltaMs &&
+        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid))
+      : people.filter(v => v.ts >= w.committedAtMs).slice(-1);
+    for (const v of candidates) {
+      const pubUid = published?.uid ?? v.uid;
+      const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
+        versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? w.beforeText;
+      const missingLines: string[] = [];
+      const concurrent = places.some(p => count(w.afterText!, p) > count(w.beforeText!, p) && placeIntact(w.afterText!, p) && !placeIntact(v.text!, p));
+      for (const p of places) {
+        const mine = count(w.afterText, p) - count(w.beforeText, p);
+        if (!concurrent || mine <= 0 || !placeIntact(w.afterText, p)) continue;
+        const theirs = count(v.text!, p) - count(ownText, p);
+        if (theirs <= 0 || count(v.text!, p) > count(w.afterText, p)) continue;
+        const lost = Math.min(mine, theirs, count(w.afterText, p) + theirs - count(head.text!, p));
+        for (let n = 0; n < lost; n++) missingLines.push(p.line);
+      }
+      if (missingLines.length) {
+        out.push({ kind: "server_content_missing", path: input.path, operationId: w.operationId, missingLines, revivedLines: [],
+          certainty: "unknown", severity: "alert", reason: "reception_not_proven" });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 function inFrontmatter(lines: readonly string[], index: number): boolean {
   if (lines[0] !== "---") return false;
   const end = lines.indexOf("---", 1);
