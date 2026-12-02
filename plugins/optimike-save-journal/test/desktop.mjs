@@ -767,11 +767,12 @@ async function remoteVaultWrites(session, reader) {
 async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, saveNote) {
   const findings = path => [...reader.disappearances({ path })];
   const entries = path => [...reader.entries({ path })];
-  const localReceipt = async (path, text) => {
+  const localReceipt = async (path, text, losses = []) => {
     const saved = (await receipt(evaluate, hash(text), "modify", "external")).entry;
     assert.equal(saved.path, path);
     assert.equal(saved.localWrite, true, path);
-    assert.deepEqual(findings(path), []);
+    assert.deepEqual(findings(path).map(({ seq, triggerSeq, details }) => [seq, triggerSeq, details.missing]),
+      losses.map(([seq, missing]) => [seq, saved.seq, missing]));
   };
   const waitForAlert = seq => evaluate(async ({ id, seq }) => {
     const plugin = app.plugins.plugins[id];
@@ -1206,9 +1207,11 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     return !plugin.checkCaptureHooks() && app.vault.modify === wrapped && plugin.hookNotice === notice;
   }, id);
   assert.equal(hookStatus, true, "an intact inner hook stays in its chain without a notice");
-  await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
+  const scriptSave = await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
   await evaluate(() => window.fixtureScript(app.vault.getFileByPath("Script.md"), "A checked task\n- [x] Task\n"));
-  await localReceipt("Script.md", "A checked task\n- [x] Task\n");
+  await waitForAlert(scriptSave.seq);
+  await localReceipt("Script.md", "A checked task\n- [x] Task\n",
+    [[scriptSave.seq, ["An unchecked task", "- [ ] Task"]]]);
   const wrapped = await saveNote("Wrapped sync.md", "Local line removed by Sync\n");
   await syncDown(wrapped.path, "Remote version through a wrapper\n");
   await waitForAlert(wrapped.seq);
@@ -1226,7 +1229,7 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   }
 
   const overlap = "Same path during Sync.md";
-  await saveNote(overlap, "A kept line\nLocal draft to remove\n");
+  const overlapSave = await saveNote(overlap, "A kept line\nLocal draft to remove\n");
   await evaluate(async path => {
     const sync = app.internalPlugins.plugins.sync.instance;
     let started;
@@ -1245,7 +1248,8 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
       if (!/Download cancelled because file was changed locally/.test(error.message)) throw error;
     });
   }, overlap);
-  await localReceipt(overlap, "A kept line\n");
+  await waitForAlert(overlapSave.seq);
+  await localReceipt(overlap, "A kept line\n", [[overlapSave.seq, ["Local draft to remove"]]]);
   await evaluate(() => app.plugins.disablePlugin("save-journal-test-wrapper"));
   console.log("Real syncFileDown: delayed moves up to twenty notes, ambiguous copies, timers and MessageChannel");
 }

@@ -224,8 +224,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       return "intentional";
     }
     if (!CORE_WRITES[method]?.test(frame) || !/\bapp\.js:\d+:\d+\)?$/.test(frame)) return false;
-    if (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame) &&
-        !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
+    const coreGesture = method === "modify" ||
+      (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame));
+    if (coreGesture && !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
     return true;
   }
 
@@ -439,8 +440,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const modifyHook = replace(vault, "modify", modify => function modifyWithProvenance(file, data, ...args) {
       const token = editor.getStore();
       if (!token || token.file !== file || token.data !== data || token.used || isRemote()) {
-        const claim = knownLocalCaller(modifyWithProvenance, "modify", file?.path)
-          ? { method: "write", path: file?.path, data } : null;
+        const provenance = knownLocalCaller(modifyWithProvenance, "modify", file?.path);
+        const claim = provenance
+          ? { method: "write", path: file?.path, data, intentional: provenance === "intentional" } : null;
         return localCall.run(claim, () => modify.call(this, file, data, ...args));
       }
       token.used = true;
