@@ -1,5 +1,17 @@
 // A seeded partial order. Publications on one note are serial. Other actions may
 // occur between their boundaries. A history UID belongs to the send, not the read.
+//
+// Weights. Faults are drawn far more often than they happen in production, so a
+// short budget reaches them; their shapes follow production. A governed write
+// sometimes undoes the previous one (a revert puts back bytes the note already
+// had). An intent dies before the exchange as often as it fails cleanly. A tool
+// outside MCP on the server's machine restores one earlier version exactly, most
+// often the one just before the current text (an undo, a backup). The
+// wall clock jumps by one hour to six weeks, on a log scale, forward or back,
+// sometimes while the server is stopped (as Secure Time Seeding does on
+// Windows), and usually comes back later.
+export const JUMP_HOURS = [1, 6, 24, 72, 192, 504, 1008];
+
 export function generate(seed) {
   let state = seed >>> 0;
   const draw = limit => {
@@ -9,18 +21,27 @@ export function generate(seed) {
     return ((x ^ (x >>> 14)) >>> 0) % limit;
   };
   const events = [];
-  const insert = e => events.splice(draw(events.length + 1), 0, e);
+  const insert = (e, from = 0, to = events.length) => {
+    const at = from + draw(to - from + 1);
+    events.splice(at, 0, e);
+    return at;
+  };
   for (let id = 1, total = 1 + draw(3); id <= total; id++) {
-    events.push({ type: "plan", id, copies: 1 + draw(3) });
-    if (draw(6) === 0) {
-      events.push({ type: "failBefore", id });
-      continue;
-    }
+    const plan = { type: "plan", id, copies: 1 + draw(3) };
+    if (id > 1 && draw(3) === 0) plan.revert = true;
+    events.push(plan);
+    const outcome = draw(6);
+    if (outcome === 0) { events.push({ type: "failBefore", id }); continue; }
+    if (outcome === 1) { events.push({ type: "die", id }); continue; }
     events.push({ type: "publish", id });
+    // The last producer may stay alive without ever returning (a stuck call).
+    if (id === total && draw(12) === 0) { if (draw(2)) events.push({ type: "send", id }); continue; }
     const close = { type: draw(5) === 0 ? "failAfter" : "confirm", id };
     if (draw(2)) events.push(close, { type: "send", id });
     else events.push({ type: "send", id }, close);
   }
+  // The restoring tool acts before the person's episode.
+  if (draw(3) === 0) insert({ type: "restoreTool", pick: draw(4) });
   const action = ["overwrite", "edit", "delete", "preserve"][draw(4)];
   events.push({ type: action, device: draw(2) ? "phone" : "tablet" }, { type: "receive" });
   if (draw(2)) insert({ type: "restart" });
@@ -30,6 +51,12 @@ export function generate(seed) {
   if (draw(3) === 0) insert({ type: "purge" });
   if (draw(2)) insert({ type: "offline" });
   if (draw(6) === 0) insert({ type: "lock" });
+  if (draw(4) === 0) {
+    const hours = JUMP_HOURS[draw(JUMP_HOURS.length)] * (draw(2) ? 1 : -1);
+    const jump = { type: "jump", hours, stopped: draw(3) === 0, down: 1 + draw(30) };
+    const at = insert(jump);
+    if (draw(8)) insert({ type: "jumpBack" }, at + 1);
+  }
   events.push({ type: "online" });
   return events;
 }
@@ -37,14 +64,15 @@ export function generate(seed) {
 // Validate dependencies without consulting implementation state. A reduction
 // may drop operations wholesale but cannot keep a receipt without its write.
 export function valid(events) {
-  let pending = null, remote = false, delivered = false;
+  let pending = null, remote = false, delivered = false, jumped = false;
   const writes = new Map();
   for (const e of events) {
-    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send"].includes(e.type)
+    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send", "die"].includes(e.type)
         && (!Number.isInteger(e.id) || e.id < 1 || e.id > 3)) return false;
     switch (e.type) {
       case "plan":
         if (remote || pending !== null || writes.has(e.id) || ![1, 2, 3].includes(e.copies)) return false;
+        if (e.revert !== undefined && e.revert !== true) return false;
         writes.set(e.id, "plan");
         pending = e.id;
         break;
@@ -53,14 +81,18 @@ export function valid(events) {
         writes.set(e.id, "published");
         break;
       case "failBefore":
+      case "die":
       case "confirm":
       case "failAfter":
-        if (pending !== e.id || writes.get(e.id) !== (e.type === "failBefore" ? "plan" : "published")) return false;
+        if (pending !== e.id || writes.get(e.id) !== (["failBefore", "die"].includes(e.type) ? "plan" : "published")) return false;
         writes.set(e.id, e.type);
         pending = null;
         break;
       case "send":
         if (!["published", "confirm", "failAfter"].includes(writes.get(e.id)) || remote) return false;
+        break;
+      case "restoreTool":
+        if (remote || !Number.isInteger(e.pick) || e.pick < 0 || e.pick > 3) return false;
         break;
       case "delete": case "edit": case "overwrite": case "preserve":
         if (remote || !["tablet", "phone"].includes(e.device)) return false;
@@ -73,6 +105,15 @@ export function valid(events) {
       case "lag":
         if (!Number.isInteger(e.minutes) || e.minutes < 1 || e.minutes > 11) return false;
         break;
+      case "jump":
+        if (jumped || !Number.isInteger(e.hours) || e.hours === 0 || Math.abs(e.hours) > 1008
+            || typeof e.stopped !== "boolean" || !Number.isInteger(e.down) || e.down < 1 || e.down > 30) return false;
+        jumped = true;
+        break;
+      case "jumpBack":
+        if (!jumped) return false;
+        jumped = false;
+        break;
       case "lock": case "purge": case "offline": case "online": case "restart": case "sameBytes": case "reorder":
         break;
       default: return false;
@@ -81,22 +122,38 @@ export function valid(events) {
   return delivered;
 }
 
-function* subsequences(events, size, offset = 0, prefix = []) {
-  if (prefix.length === size) { yield prefix.slice(); return; }
-  for (let i = offset; i <= events.length - size + prefix.length; i++) {
-    prefix.push(events[i]);
-    yield* subsequences(events, size, i + 1, prefix);
-    prefix.pop();
-  }
-}
-
-// Cardinality order, not greedy deletion: the first match is a shortest
-// valid subsequence of this particular witness, with its parameters retained.
-export async function shortest(events, reproduces) {
-  for (let n = 1; n < events.length; n++) {
-    for (const candidate of subsequences(events, n)) {
-      if (valid(candidate) && await reproduces(candidate)) return candidate;
+// Removal of one write's whole set of events, or of one event, kept while the
+// same failure persists, until neither applies: a 1-minimal witness (not
+// necessarily the shortest), with event order and parameters retained. Smaller
+// jumps and shorter lags are tried too, so the witness shows the least amplitude.
+export async function reduce(events, reproduces) {
+  let current = events;
+  const attempt = async candidate => valid(candidate) && await reproduces(candidate);
+  for (let changed = true; changed;) {
+    changed = false;
+    const ids = [...new Set(current.filter(e => e.id !== undefined).map(e => e.id))];
+    for (const id of ids) {
+      const candidate = current.filter(e => e.id !== id);
+      if (await attempt(candidate)) { current = candidate; changed = true; }
+    }
+    for (let i = current.length - 1; i >= 0; i--) {
+      const candidate = current.filter((_, j) => j !== i);
+      if (await attempt(candidate)) { current = candidate; changed = true; }
+    }
+    for (let i = 0; i < current.length; i++) {
+      const e = current[i];
+      const simpler = [];
+      if (e.type === "jump") {
+        for (const hours of JUMP_HOURS) if (hours < Math.abs(e.hours)) simpler.push({ ...e, hours: Math.sign(e.hours) * hours });
+        if (e.stopped) simpler.push({ ...e, stopped: false });
+      }
+      if (e.type === "lag" && e.minutes > 1) simpler.push({ ...e, minutes: 1 });
+      if (e.type === "plan" && e.copies > 1) simpler.push({ ...e, copies: 1 });
+      for (const s of simpler) {
+        const candidate = current.map((x, j) => j === i ? s : x);
+        if (await attempt(candidate)) { current = candidate; changed = true; break; }
+      }
     }
   }
-  return events;
+  return current;
 }

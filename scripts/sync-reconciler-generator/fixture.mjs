@@ -2,6 +2,7 @@ import { isolatedStateDirectory } from "../test-support/isolated-state.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
 import { whileLocked } from "./locked-journal.mjs";
 import os from "node:os";
 import path from "node:path";
@@ -10,55 +11,86 @@ process.env.OBSIDIAN_RUNTIME_MODE = "headless-filesystem";
 process.env.OBSIDIAN_VAULT = path.join(isolatedStateDirectory, "vault");
 process.env.OPTIMIKE_VAULT_TIMEZONE = "UTC";
 mkdirSync(process.env.OBSIDIAN_VAULT);
-const { SyncReconcilerLedger } = await import("../../dist/services/syncReconciler/ledger.js");
-const { SyncReconciler } = await import("../../dist/services/syncReconciler/reconciler.js");
-const { ObsidianNoteReplaceJournal } = await import("../../dist/services/operations/obsidianNoteReplaceJournal.js");
+// The build under test: `dist` of this checkout, or the build of another head
+// (calibration compares two builds, each loaded once in this process).
+const builds = new Map();
+async function build(directory = process.env.SYNC_RECONCILER_DIST) {
+  const root = directory ? pathToFileURL(path.resolve(directory) + path.sep).href : new URL("../../dist/", import.meta.url).href;
+  if (!builds.has(root)) {
+    const load = file => import(new URL(file, root).href);
+    builds.set(root, Promise.all([load("services/syncReconciler/ledger.js"), load("services/syncReconciler/reconciler.js"),
+      load("services/operations/obsidianNoteReplaceJournal.js")]).then(([l, r, j]) =>
+      ({ SyncReconcilerLedger: l.SyncReconcilerLedger, SyncReconciler: r.SyncReconciler, ObsidianNoteReplaceJournal: j.ObsidianNoteReplaceJournal })));
+  }
+  return builds.get(root);
+}
+await build();
 
-const MINUTE = 60_000;
+const MINUTE = 60_000, HOUR = 60 * MINUTE, WEEK = 7 * 24 * HOUR;
 const base = "Project inventory.\n";
 const lineFor = id => ["", "Reserve the training room.", "Review the delivery schedule.", "Collect the signed forms."][id];
 const sha = text => createHash("sha256").update(text).digest("hex");
+const count = (text, line) => (text ?? "").split("\n").filter(s => s === line).length;
 
 // Disk writes are the ground truth. The two production SQLite journals and
 // the production poller observe them. Only devices, Sync and time are modeled.
-export async function exercise(events) {
+//
+// Three clocks. `real` is the time that actually passes; Sync stamps versions
+// with it. The wall clock of the server is `real + offset` (a jump moves the
+// offset). The monotonic clock of a process counts from its start and never
+// jumps. Every deadline of the oracle is measured on `real`.
+// `tailMinutes` keeps polling after the deadline (diagnosis of a late finding);
+// `inspect` sees the ledger before it closes.
+export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) {
+  const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal } = await build(dist);
   const root = mkdtempSync(path.join(os.tmpdir(), "sync-scenario-"));
   const vaultRoot = path.join(root, "vault");
   mkdirSync(vaultRoot);
   const note = "Inventory.md";
   const file = path.join(vaultRoot, note);
-  let now = Date.UTC(2026, 0, 4), disk = base, remote, reversed = false, offline = false;
+  let real = Date.UTC(2026, 0, 4), offset = 0, processStart = real, jumped = false;
+  const wall = () => real + offset, mono = () => real - processStart + 1_000;
+  let disk = base, remote, reversed = false, offline = false;
   let episodeAt, availableAt, action, uid = 0, head, pendingId;
+  // The text the server's governed writes last placed on disk: losses are counted against it.
+  let governed = base, governedAt = 0;
   const retired = new Set(), executed = [];
-  const plans = new Map(), published = new Map(), seenIntact = new Map();
-  let beforeEpisode = [];
+  const plans = new Map(), published = new Map(), seenIntact = new Map(), hung = new Set();
+  // Real time at which the oracle first saw each proposal and each notification.
+  const createdSeen = new Map(), notifiedSeen = new Map();
+  let beforeEpisode = [], beforeTexts = [];
   const versions = [];
+  const watch = { since: undefined, unwatchedAt: undefined, during: 0, after: 0, phase: undefined };
   function save(text) {
     disk = text;
     if (text === null) rmSync(file, { force: true });
     else {
       writeFileSync(file, text, "utf8");
-      utimesSync(file, now / 1000, now / 1000);
+      // The file system stamps with the server's wall clock.
+      const stamp = Math.max(0, wall()) / 1000;
+      utimesSync(file, stamp, stamp);
     }
   }
   function upload(text, device) {
-    versions.push({ uid: ++uid, ts: now, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
+    versions.push({ uid: ++uid, ts: real, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
   }
   let ledger, journal, service;
   function open() {
+    processStart = real;
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
-    journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: () => now, monotonicNow: () => now, sqliteBusyTimeoutMs: 1 });
+    journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
-      vaultRoot, ledger, now: () => now, monotonicNow: () => now, serverDevices: ["server"],
+      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"],
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
           if (offline) throw Error("offline fixture");
           const visible = p === note ? versions.filter(v => v.ts >= since) : [];
           if (p === note && episodeAt === undefined) {
-            for (const [id, { copies }] of published) {
-              const intact = text => (text ?? "").split("\n").filter(s => s === lineFor(id)).length >= copies;
-              if (intact(visible.at(-1)?.text) && intact(disk)) seenIntact.set(id, now);
+            for (const [id] of published) {
+              const copies = count(governed, lineFor(id));
+              const intact = text => copies > 0 && count(text, lineFor(id)) >= copies;
+              if (intact(visible.at(-1)?.text) && intact(disk)) seenIntact.set(id, real);
             }
           }
           return { complete: true, versions: reversed ? visible.reverse() : visible };
@@ -67,38 +99,78 @@ export async function exercise(events) {
       },
     });
   }
-  function close() { service?.stop(); journal?.close(); ledger?.close(); }
+  function close() { service?.stop(); journal?.close(); ledger?.close(); service = journal = ledger = undefined; }
+  function retire() {
+    // A stopped producer never resumes its old call stack: its intent stays in the journal.
+    if (pendingId !== undefined) retired.add(pendingId);
+    pendingId = undefined;
+  }
+  async function tick() {
+    await service.tick();
+    const notices = ledger.notifiedProposals();
+    for (const p of ledger.proposals({})) {
+      if (!createdSeen.has(p.id)) createdSeen.set(p.id, real);
+      if (notices.has(p.id) && !notifiedSeen.has(p.id)) notifiedSeen.set(p.id, real);
+    }
+    // I5: once a published write is watched, its surveillance must last its full
+    // week of real time, whatever the wall clock did in between.
+    const watched = ledger.watched().some(r => r.path === note);
+    if (watched && published.size && watch.since === undefined) watch.since = real;
+    if (watch.since !== undefined && watch.unwatchedAt === undefined) {
+      if (jumped) watch.during++; else if (watch.phase) watch.after++;
+      if (!watched && real - watch.since < WEEK) {
+        watch.unwatchedAt = real;
+        watch.closedPhase = jumped ? "during-jump" : watch.phase ? "after-jump" : "no-jump";
+      }
+    }
+  }
   try {
     open();
     save(base);
     upload(base, "desktop");
     for (const e of events) {
-      now += MINUTE;
+      real += MINUTE;
       const op = String(e.id);
-      // A restarted producer never resumes its old call stack. Sync may
-      // still send the last bytes if they were actually published before it stopped.
       if ((retired.has(e.id) && ["publish", "confirm", "failBefore", "failAfter"].includes(e.type))
-          || (e.type === "send" && !published.has(e.id))) { executed.push(false); await service.tick(); continue; }
+          || (e.type === "send" && !published.has(e.id))) { executed.push(false); await tick(); continue; }
       executed.push(true);
       switch (e.type) {
         case "plan": {
-          const after = disk + (lineFor(e.id) + "\n").repeat(e.copies);
+          // A revert undoes the last published write: it puts back the exact bytes it found.
+          const last = [...published.values()].at(-1);
+          const after = e.revert && last ? last.write.beforeText : disk + (lineFor(e.id) + "\n").repeat(e.copies);
           const write = { path: note, operationId: op, beforeText: disk, beforeSha256: sha(disk),
-            afterText: after, afterSha256: sha(after), committedAtMs: now };
-          plans.set(e.id, { write, copies: e.copies });
+            afterText: after, afterSha256: sha(after), committedAtMs: wall() };
+          plans.set(e.id, { write, at: real });
           pendingId = e.id;
           journal.recordPublicationIntent(write);
           break;
         }
         case "publish":
           save(plans.get(e.id).write.afterText);
+          governed = disk;
+          governedAt = uid;
           published.set(e.id, plans.get(e.id));
           break;
         case "confirm": journal.markPublicationPublished(op); pendingId = undefined; break;
         case "failBefore": journal.clearPendingPublication(op); pendingId = undefined; break;
-        case "failAfter": journal.releasePublication(op); pendingId = undefined; break;
+        // Heads before releasePublication existed left such an intent to the journal as is.
+        case "failAfter":
+          if (journal.releasePublication) journal.releasePublication(op); else hung.add(e.id);
+          pendingId = undefined;
+          break;
+        case "die": retire(); close(); open(); break;
         case "send": upload(published.get(e.id).write.afterText, "server"); break;
         case "sameBytes": if (disk !== null) save(disk); break;
+        case "restoreTool": {
+          // A tool outside MCP on the server's machine puts back an earlier version
+          // exactly; the server's Sync client uploads it.
+          const earlier = [...new Set(versions.filter(v => !v.deleted).map(v => v.text))].filter(t => t !== disk);
+          if (!earlier.length) break;
+          save(e.pick < 2 ? earlier.at(-1) : earlier[e.pick % earlier.length]);
+          upload(disk, "server");
+          break;
+        }
         case "lock":
           await whileLocked(path.join(root, "journal.sqlite"), async () => {
             assert.throws(() => journal.renewExecutionLease(), /locked|busy/i);
@@ -106,25 +178,32 @@ export async function exercise(events) {
           });
           journal.renewExecutionLease();
           break;
-        case "restart":
-          if (pendingId !== undefined) retired.add(pendingId);
-          pendingId = undefined;
-          close(); open();
+        case "restart": retire(); close(); open(); break;
+        case "jump":
+          // Secure Time Seeding and similar corrections move the wall clock by
+          // hours or weeks; the server may be stopped while it happens.
+          jumped = true; watch.phase = "jump";
+          if (e.stopped) { retire(); close(); real += e.down * MINUTE; }
+          offset += e.hours * HOUR;
+          if (e.stopped) open();
           break;
-        case "lag": now += e.minutes * MINUTE; break;
+        case "jumpBack": offset = 0; jumped = false; break;
+        case "lag": real += e.minutes * MINUTE; break;
         case "offline": offline = true; break;
         case "online":
-          if (offline && episodeAt !== undefined) availableAt = now;
+          if (offline && episodeAt !== undefined) availableAt = real;
           offline = false;
           break;
         case "purge": versions.splice(0, Math.max(0, versions.length - 1)); break;
         case "reorder": reversed = !reversed; break;
         case "delete": case "edit": case "overwrite": case "preserve": {
           action = e.type;
-          episodeAt = now;
+          episodeAt = real;
           beforeEpisode = ledger.proposals({ state: "open" }).flatMap(p => p.findings);
-          if (!offline) availableAt = now;
+          if (!offline) availableAt = real;
           const previous = versions.at(-1).text;
+          // What the episode itself can remove: the Sync head the device edits, or the server's disk.
+          beforeTexts = [previous, disk];
           if (action === "delete") remote = null;
           if (action === "preserve") remote = previous + "Human annotation.\n";
           if (action === "overwrite") remote = "Independent human draft.\n";
@@ -138,55 +217,96 @@ export async function exercise(events) {
         }
         case "receive": save(remote); break;
       }
-      await service.tick();
+      await tick();
     }
-    if (offline || availableAt === undefined) return { violations: [], checked: {}, executed };
-    const deadline = availableAt + 30 * MINUTE;
-    while (now < deadline) { now += MINUTE; await service.tick(); }
-    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, remote,
-      "A reconciliation may propose a repair but must never edit the note");
-    const notices = ledger.notifiedProposals();
-    const proposals = ledger.proposals({}).filter(p => p.headUid === head && p.createdAtMs <= deadline);
-    const latest = ledger.proposals({ state: "open" }).filter(p => p.headUid === head);
     const violations = [], checked = {};
     let groupedEpisodes = 0;
     const check = (invariant, id, ok, expected, actual) => {
       checked[invariant] = (checked[invariant] ?? 0) + 1;
       if (!ok) violations.push({ invariant, id, expected, actual });
     };
-    for (const [id, { copies, write }] of published) {
+    const finish = () => {
+      // I3: an operation that never reached the disk is never confirmed, whatever
+      // bytes another tool or device later leaves behind.
+      const rows = ledger.writesFor(note);
+      for (const [id] of plans) {
+        if (published.has(id)) continue;
+        const row = rows.find(w => w.operationId === String(id));
+        check("I3", id, !row || !!row.unconfirmed, "unconfirmed or absent", row ? "confirmed" : "absent");
+      }
+      // I5: no surveillance closes early (the full week is never reached here).
+      if (watch.since !== undefined && watch.phase) {
+        check("I5", 0, watch.unwatchedAt === undefined, "watched for a week of real time",
+          watch.unwatchedAt === undefined ? "watched" : `closed ${watch.closedPhase} after ${Math.round((watch.unwatchedAt - watch.since) / MINUTE)} min`);
+      } else if (watch.unwatchedAt !== undefined) {
+        check("I5", 0, false, "watched for a week of real time", `closed without a jump after ${Math.round((watch.unwatchedAt - watch.since) / MINUTE)} min`);
+      }
+      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after } };
+    };
+    if (offline || availableAt === undefined) { inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen }); return finish(); }
+    // A write whose producer is still alive and never returned is in flight: the
+    // documented bound judges it 30 minutes after it was first seen, so its loss
+    // is due by then (one more minute for the check), if that is later.
+    if (pendingId !== undefined) hung.add(pendingId);
+    const deadlineFor = id => Math.max(availableAt + 30 * MINUTE, hung.has(id) ? plans.get(id).at + 31 * MINUTE : 0);
+    const deadline = Math.max(...[...published.keys()].map(deadlineFor), availableAt + 30 * MINUTE);
+    while (real < deadline + tailMinutes * MINUTE) { real += MINUTE; await tick(); }
+    inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen, episodeAt, deadline });
+    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, remote,
+      "A reconciliation may propose a repair but must never edit the note");
+    // A proposal belongs to the episode when it judged the person's version, or
+    // when it came after it: a check may cite the loss from the disk while the
+    // history does not show that version (it filters by its own clock).
+    const ofEpisode = p => p.headUid === head || createdSeen.get(p.id) >= episodeAt;
+    const proposals = ledger.proposals({}).filter(p => ofEpisode(p) && createdSeen.get(p.id) <= deadline);
+    const latest = ledger.proposals({ state: "open" }).filter(ofEpisode);
+    for (const [id] of published) {
       const line = lineFor(id);
-      // Unique text per operation, including identical occurrences inside one
-      // write. No later governed write removes anything in this grammar.
-      const lost = copies - (remote ?? "").split("\n").filter(s => s === line).length;
+      // Each operation appends its own line. A later governed revert may remove
+      // it legitimately, or put it back (it then also owns it): the server's last
+      // governed text is the reference, and any owner's finding cites it.
+      const lost = count(governed, line) - count(remote, line);
       if (lost <= 0) continue;
+      const owners = new Set([String(id), ...[...published].filter(([, w]) => count(w.write.afterText, line) > 0).map(([o]) => String(o))]);
       function citations(p, severity) {
-        return p.findings.filter(f => (!severity || (f.severity ?? "alert") === severity) && (!f.operationId || f.operationId === String(id)))
+        return p.findings.filter(f => (!severity || (f.severity ?? "alert") === severity) && (!f.operationId || owners.has(f.operationId)))
           .flatMap(f => f.missingLines).filter(s => s === line).length;
       }
       const cited = Math.max(0, ...latest.map(p => citations(p)));
       check("I1", id, cited >= lost, lost, cited);
+      // Occurrences already gone before the person's episode (a restoring tool)
+      // are I1's business; I2 and I4 judge what the episode removed.
+      const removed = Math.min(lost, Math.max(...beforeTexts.map(t => count(t, line))) - count(remote, line));
+      if (removed <= 0) continue;
       // A late intentional deletion with its upload in history is digest-only.
       // An absent upload is ambiguous and can instead warrant an alert.
-      const uploadKnown = versions.some(v => v.device === "server" && v.text === write.afterText);
+      // Both uploads must be in history: the operation's own, and that of the
+      // server's last governed text after it was written (an older upload of the
+      // same bytes proves nothing). Otherwise an alert is allowed instead.
+      const uploadKnown = versions.some(v => v.device === "server" && v.text === published.get(id).write.afterText)
+        && versions.some(v => v.device === "server" && v.text === governed && v.uid > governedAt);
       if (action === "delete" && uploadKnown) {
-        const digest = Math.max(0, ...latest.map(p => citations(p, "digest")));
-        check("I4", id, digest >= lost, lost, digest);
+        // An alert also counts when the disk had already lost the line before the
+        // deletion (a restoring tool): it was reported as a loss first.
+        const earlier = count(beforeTexts[1], line) < count(governed, line);
+        const digest = Math.max(0, ...latest.map(p => citations(p, "digest") + (earlier ? citations(p, "alert") : 0)));
+        check("I4", id, digest >= removed, removed, digest);
       } else if (action !== "delete") {
-        const timely = proposals.some(p => notices.has(p.id) && p.createdAtMs >= episodeAt && citations(p, "alert") >= lost);
+        const timely = proposals.some(p => (notifiedSeen.get(p.id) ?? Infinity) <= deadlineFor(id) && createdSeen.get(p.id) >= episodeAt
+          && citations(p, "alert") >= removed);
         // The fixed IF6 case documents grouping within a still-open episode.
         // An older notice counts only for the very same kind, operation and
         // occurrence count, with no intervening intact read of disk AND Sync.
-        const alerted = ledger.proposals({}).filter(p => notices.has(p.id) && p.createdAtMs < episodeAt
-          && p.createdAtMs > (seenIntact.get(id) ?? -Infinity));
-        const count = f => f.missingLines.filter(s => s === line).length;
+        const alerted = ledger.proposals({}).filter(p => notifiedSeen.has(p.id) && createdSeen.get(p.id) < episodeAt
+          && createdSeen.get(p.id) > (seenIntact.get(id) ?? -Infinity));
+        const occurrences = f => f.missingLines.filter(s => s === line).length;
         const persistedEpisode = latest.flatMap(p => p.findings).some(f =>
-          (f.severity ?? "alert") === "alert" && f.operationId === String(id) && count(f) >= lost && [beforeEpisode, alerted.flatMap(p => p.findings)].every(list =>
-            list.some(old => (old.severity ?? "alert") === "alert" && old.kind === f.kind && old.operationId === f.operationId && count(old) >= lost)));
+          (f.severity ?? "alert") === "alert" && owners.has(f.operationId) && occurrences(f) >= removed && [beforeEpisode, alerted.flatMap(p => p.findings)].every(list =>
+            list.some(old => (old.severity ?? "alert") === "alert" && old.kind === f.kind && old.operationId === f.operationId && occurrences(old) >= removed)));
         if (!timely && persistedEpisode) groupedEpisodes++;
         else check("I2", id, timely, true, timely);
       }
     }
-    return { violations, checked, executed, groupedEpisodes };
+    return finish();
   } finally { close(); rmSync(root, { recursive: true, force: true }); }
 }
