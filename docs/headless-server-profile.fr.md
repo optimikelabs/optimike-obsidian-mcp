@@ -352,10 +352,21 @@ temporaire du processus, même partiel, reconnu à son identité inscrite. Le
 processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
 statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
 note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
-base. Il garde tout autre fichier trouvé sous ce nom et le signale par
-`displaced_external_change`. Sous Linux et macOS, l'identité inclut la date de
-création du fichier ; un système de fichiers qui n'en fournit pas refuse la
-publication avec `headless_stage_identity_unavailable`. Une
+base. Avant de supprimer un fichier, le processus le déplace sous un nom
+`.optimike-<uuid>.quarantine` à côté de la note et le revérifie sous ce nom :
+identité, nombre de liens, et taille ou SHA-256. Il ne le supprime que s'il
+correspond encore. Sinon, il le remet sous son nom si ce nom est libre, ou le
+laisse sous le nom de quarantaine, et le signale par
+`displaced_external_change` ; une telle publication n'est jamais `committed`.
+Un fichier impossible à déplacer, par exemple ouvert sous Windows, est gardé.
+Tout autre fichier trouvé sous le nom du fichier temporaire est gardé et
+signalé de la même façon. Seul cas non couvert : un processus qui tenait déjà
+le fichier ouvert et y écrit entre la seconde vérification et la suppression.
+Sous Linux et macOS, l'identité inclut la date de création du fichier ; un
+système de fichiers qui n'en fournit pas refuse la publication avec
+`headless_stage_identity_unavailable`. Sous Docker, placez le coffre sur un
+volume nommé ou sur le disque Linux : un montage depuis un chemin Windows ne
+fournit pas de date de création et il est refusé. C'est voulu. Une
 publication impossible à confirmer se termine en `failed` avec
 `mutationMayHaveApplied: true`. Les intentions restent lisibles dans l'ordre
 pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le

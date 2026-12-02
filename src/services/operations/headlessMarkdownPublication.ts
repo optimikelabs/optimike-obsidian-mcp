@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, writeFileSync, type BigIntStats } from "node:fs";
-import { link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
+import { link, lstat, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -11,7 +11,7 @@ import { operationDigest } from "./contract.js";
 import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { blockedFile, clearStage, digest, observe } from "./filesystemWriteObservation.js";
+import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
 import {
   MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationState, type HeadlessRow,
 } from "./headlessOperationJournal.js";
@@ -191,6 +191,44 @@ async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPub
   return { ...located, current, sync };
 }
 
+/** Bytes this worker wrote into its own stage: a prefix of the sealed bytes. */
+function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
+  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
+    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
+}
+
+type Removal = "removed" | "absent" | "kept";
+
+/**
+ * Remove a file found under the stage name only after moving it to a
+ * quarantine name of the MCP and checking it again there: the first check and
+ * the removal are otherwise separate, and a writer could change or replace the
+ * file in between. A file that no longer matches is never removed: it goes back
+ * to its name when that name is free, or stays under the quarantine name.
+ * A file that cannot be moved (held open on Windows) is kept. The only window
+ * left is a writer that already held the file open between the recheck and
+ * the unlink.
+ */
+async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
+  point: string): Promise<Removal> {
+  await pauseAt(point);
+  const quarantine = path.join(path.dirname(stage), ".optimike-" + randomUUID() + ".quarantine");
+  try { await rename(stage, quarantine); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "kept";
+  }
+  await pauseAt(point + "_quarantined");
+  const observed = await inspect(quarantine, relative).catch(() => undefined);
+  if (observed && observed.identity === checked && expected(observed)) {
+    try { await rm(quarantine); return "removed"; } catch { return "kept"; }
+  }
+  // Never overwrite: link back only if the stage name is still free.
+  try {
+    await link(quarantine, stage);
+    await rm(quarantine);
+  } catch { /* The stage name is taken, or links are unavailable: it stays in quarantine. */ }
+  return "kept";
+}
+
 function changedStage() {
   return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
 }
@@ -262,7 +300,7 @@ export async function publishMarkdown(
   await pauseAt("after_intent");
 
   // Until the exchange or link succeeds in this run, nothing was published.
-  let stagedIdentity: string;
+  let stagedIdentity: string | undefined;
   try {
     const file = await open(stage, "wx", image.mode);
     try {
@@ -273,8 +311,9 @@ export async function publishMarkdown(
       if (!birthIdentityAvailable(created)) {
         throw refused(STAGE_IDENTITY_UNAVAILABLE, "This filesystem reports no file birth time, so the stage file cannot be identified safely.");
       }
-      stagedIdentity = filesystemIdentity(created);
-      journal.transaction(tx => tx.recordPublicationStage(row.id, stagedIdentity));
+      const identity = filesystemIdentity(created);
+      stagedIdentity = identity;
+      journal.transaction(tx => tx.recordPublicationStage(row.id, identity));
       await pauseAt("stage_created");
       await file.writeFile(command.bytes);
       await pauseAt("stage_written");
@@ -300,7 +339,13 @@ export async function publishMarkdown(
     if (exchange) exchange(admitted.target, stage);
     else await link(stage, admitted.target);
   } catch (error) {
-    await clearStage(stage, command.relativePath).catch(() => {});
+    // Nothing was published: remove our stage only if it is still ours.
+    const staged = await inspect(stage, command.relativePath).catch(() => undefined);
+    if (staged) {
+      await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n && (stagedIdentity === undefined
+        ? observed.bytes?.byteLength === 0 : observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes)),
+      "publish_before_clear").catch(() => "kept");
+    }
     const code = (error as NodeJS.ErrnoException)?.code;
     const reason = code === "EEXIST" ? "headless_create_target_exists"
       : error instanceof McpError && typeof error.details?.reasonCode === "string" ? error.details.reasonCode as string
@@ -319,22 +364,30 @@ export async function publishMarkdown(
 
   // From here the note may hold the publication. No path below may conclude
   // "never published"; a failure keeps the intent unconfirmed.
+  const ownStage = stagedIdentity!;
+  let removal: Removal = "absent";
   if (exchange) {
     const displaced = await inspect(stage, command.relativePath);
     if (!displaced || displaced.digest !== command.expectedBefore) {
-      return rollbackExchange(context, journal, applying, command, admitted.target, stage, stagedIdentity, exchange);
+      return rollbackExchange(context, journal, applying, command, admitted.target, stage, ownStage, exchange);
+    }
+    // The displaced original keeps the base identity and the CAS-verified bytes.
+    removal = await removeVerified(stage, command.relativePath, displaced.identity, observed => observed.nlink === 1n
+      && observed.identity === command.expectedIdentity && observed.digest === command.expectedBefore, "publish_before_clear");
+  } else {
+    // The stage is the second link of the created note: remove only that name.
+    const second = await inspect(stage, command.relativePath).catch(() => undefined);
+    if (second?.identity === ownStage) {
+      // Still a link of the note, or our own file alone once the note name was replaced.
+      removal = await removeVerified(stage, command.relativePath, ownStage,
+        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear");
     }
   }
-  if (exchange) await clearStage(stage, command.relativePath);
-  else {
-    // The stage is the second link of the created note: remove only that name.
-    const second = await lstat(stage, { bigint: true }).catch(() => undefined);
-    if (second && filesystemIdentity(second) === stagedIdentity) await rm(stage);
-  }
+  if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
   await syncDirectory(admitted.directory);
   const published = await inspect(admitted.target, command.relativePath);
   assertVaultBinding(context.root, context.binding);
-  if (!published || published.digest !== after || published.identity !== stagedIdentity || published.nlink !== 1n) {
+  if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
   await pauseAt("after_check");
@@ -356,7 +409,10 @@ async function rollbackExchange(
     assertVaultBinding(context.root, context.binding);
     try { exchange(target, stage); } catch { /* Classify the observed names below. */ }
     const witness = await inspect(stage, command.relativePath).catch(() => undefined);
-    if (witness?.identity === stagedIdentity && witness.digest === after) await clearStage(stage, command.relativePath);
+    if (witness?.identity === stagedIdentity && witness.digest === after) {
+      await removeVerified(stage, command.relativePath, stagedIdentity, observed => observed.nlink === 1n && observed.digest === after,
+        "publish_before_clear").catch(() => "kept");
+    }
     await syncDirectory(path.dirname(target));
   }
   return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back");
@@ -396,23 +452,26 @@ export async function resolvePublication(
   let current = await inspect(target, image.relativePath);
   const witness = await inspect(stage, image.relativePath);
   if (witness) {
+    const after = image.after;
+    let expected: ((observed: Observed) => boolean) | undefined;
     if (ownStage !== null && witness.identity === ownStage) {
-      if (publication.kind === "create" && current?.identity === ownStage) {
+      expected = publication.kind === "create" && current?.identity === ownStage
         // An interrupted creation left the stage as a second link of the note.
-        await rm(stage);
-      } else {
+        ? observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, after))
         // Our stage, never left under the note's name: remove it, even partial.
-        await clearStage(stage, image.relativePath);
-      }
-    } else if (witness.nlink === 1n && ((publication.stageIdentity === null && witness.bytes?.byteLength === 0)
-      || (publication.kind === "replace" && usableIdentity(publication.baseIdentity)
-        && witness.identity === publication.baseIdentity && witness.digest === publication.beforeSha256))) {
+        : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
+    } else if (witness.nlink === 1n && publication.stageIdentity === null && witness.bytes?.byteLength === 0) {
       // The worker writes no byte before recording the stage identity, so an
-      // unrecorded stage of ours is empty. The original note displaced by our
-      // exchange keeps its own identity and the CAS-verified base bytes.
-      await clearStage(stage, image.relativePath);
-    } else {
-      // Anything else under the stage name came from another writer: keep it.
+      // unrecorded stage of ours is empty.
+      expected = observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
+    } else if (witness.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
+      && witness.identity === publication.baseIdentity && witness.digest === publication.beforeSha256) {
+      // The original note displaced by our exchange: base identity and CAS-verified bytes.
+      expected = observed => observed.nlink === 1n && observed.digest === publication.beforeSha256;
+    }
+    // Anything else under the stage name came from another writer, and so does
+    // a file that changed between the check and the removal: keep it.
+    if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     await syncDirectory(directory);

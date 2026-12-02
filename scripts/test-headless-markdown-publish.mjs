@@ -974,6 +974,116 @@ try {
     finally { await resumed.close(); }
   };
 
+  /** Stop the server and its worker at a point, then settle by status on a
+   * server whose recovery pauses at `pause`, acting on the vault there. */
+  const stopAndRecoverPaused = async (kind, point, label, pause, act) => {
+    await freshReceipt();
+    const relative = kind === "create" ? `Allowed/${label}-${++sequence}.md` : await newNote(label);
+    const idempotencyKey = key(label);
+    const holder = await pausing(point);
+    const planned = await plan(holder, kind, relative, idempotencyKey);
+    const row = sealed(planned.body);
+    const pending = apply(holder, kind, planned.body, idempotencyKey).catch(() => undefined);
+    const worker = Number(await waitFor(holder.marker));
+    kill(holder.pid);
+    kill(worker);
+    await Promise.all([gone(holder.pid), gone(worker), pending]);
+    started.delete(holder.pid);
+    const stageName = stageNameOf(relative);
+    const resumed = await pausing(pause);
+    try {
+      const first = status(resumed, kind, planned.body);
+      await waitFor(resumed.marker);
+      await act({ relative, row, stageName });
+      await rm(resumed.marker, { force: true });
+      await first;
+      return { relative, row, stageName, body: await settled(resumed, kind, planned.body) };
+    } finally { await resumed.close(); }
+  };
+
+  /** Remove every staging or quarantine file left by a test case. */
+  const clearLeftovers = async () => { for (const name of await stages()) await rm(path.join(vault, name)); };
+
+  if (section("quarantine")) {
+    // Recovery checks a file under the stage name, then removes it. A writer
+    // acting between the two must lose nothing: the file is moved to a
+    // quarantine name, checked again there, and removed only if it still matches.
+    const keptUnderStage = async (label, kind, point, pause, act, expectedBytes, note) => {
+      const { relative, row, stageName, body } = await stopAndRecoverPaused(kind, point, label, pause, act);
+      assert.notEqual(body.outcome, "committed", label + " " + JSON.stringify(body));
+      assert.equal(body.outcome, "failed", label + " " + JSON.stringify(body));
+      assert.equal(body.refusal?.reasonCode, "displaced_external_change", label + " " + JSON.stringify(body));
+      const kept = await bytes(stageName);
+      assert.ok(kept && Buffer.from(expectedBytes).equals(kept), label + ": the file is back under its name, byte for byte");
+      assert.equal(await digestOf(relative), note(row), label + ": note");
+      assert.deepEqual(intents(relative).map(item => item.state), ["unconfirmed"]);
+      await clearLeftovers();
+      record("quarantine " + label + " " + kind, true, "kept, not committed");
+    };
+    const absent = () => null;
+    const late = "Late bytes.\n", foreign = "Foreign file.\n";
+    const renameOnto = async (stageName, content) => {
+      const target = path.join(vault, stageName);
+      await writeFile(target + ".foreign", content);
+      await rename(target + ".foreign", target);
+    };
+    // N6: bytes written into the empty, unrecorded stage between the check and the removal.
+    await keptUnderStage("N6 bytes into the empty stage", "create", "stage_opened", "recovery_before_clear",
+      ({ stageName }) => writeFile(path.join(vault, stageName), late, { flag: "a" }), late, absent);
+    // N6b: a foreign file renamed onto the empty stage's name.
+    await keptUnderStage("N6b foreign file renamed onto the empty stage", "create", "stage_opened", "recovery_before_clear",
+      ({ stageName }) => renameOnto(stageName, foreign), foreign, absent);
+    // N6c: a foreign empty file renamed onto the empty stage: same content, another file.
+    await keptUnderStage("N6c foreign empty file renamed onto the empty stage", "create", "stage_opened", "recovery_before_clear",
+      ({ stageName }) => renameOnto(stageName, ""), "", absent);
+    // N8: a foreign file renamed onto the MCP's own stage.
+    await keptUnderStage("N8 foreign file renamed onto our stage", "create", "stage_created", "recovery_before_clear",
+      ({ stageName }) => renameOnto(stageName, foreign), foreign, absent);
+    // N9: the quarantined file changes and a new file takes the stage name: neither is removed.
+    {
+      const { relative, stageName, body } = await stopAndRecoverPaused("create", "stage_created", "N9", "recovery_before_clear_quarantined",
+        async ({ stageName }) => {
+          const [quarantine] = (await stages()).filter(name => name.endsWith(".quarantine"));
+          assert.ok(quarantine, "quarantine file expected");
+          await writeFile(path.join(vault, quarantine), late, { flag: "a" });
+          await writeFile(path.join(vault, stageName), foreign, { flag: "wx" });
+        });
+      assert.equal(body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(body));
+      assert.equal((await bytes(stageName)).toString(), foreign, "the new file keeps the stage name");
+      const [quarantine] = (await stages()).filter(name => name.endsWith(".quarantine"));
+      assert.ok(quarantine && (await bytes(quarantine)).toString().endsWith(late), "the changed file stays in quarantine");
+      assert.equal(await bytes(relative), undefined);
+      await clearLeftovers();
+      record("quarantine N9 name taken while quarantined create", true, "both kept");
+    }
+    if (replaceable) {
+      // N7: the displaced original rewritten in place after the check: kept, never committed.
+      await keptUnderStage("N7 displaced original rewritten", "replace", "after_exchange", "recovery_before_clear",
+        ({ stageName }) => writeFile(path.join(vault, stageName), foreign), foreign, row => row.afterSha256);
+      // The same race on the publishing path, before any crash.
+      await freshReceipt();
+      const relative = await newNote("N7-live");
+      const idempotencyKey = key("n7-live");
+      const holder = await pausing("publish_before_clear");
+      try {
+        const planned = await plan(holder, "replace", relative, idempotencyKey);
+        const row = sealed(planned.body);
+        let stageName;
+        const result = await paused(holder, "replace", planned.body, idempotencyKey, "publish_before_clear", async () => {
+          stageName = stageNameOf(relative);
+          await writeFile(path.join(vault, stageName), foreign);
+        });
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(result.body));
+        assert.equal(result.body.refusal.mutationMayHaveApplied, true);
+        assert.equal((await bytes(stageName)).toString(), foreign, "the rewritten original is kept");
+        assert.equal(await digestOf(relative), row.afterSha256);
+        await clearLeftovers();
+        record("quarantine N7 on the publishing path replace", true, "kept, not committed");
+      } finally { await holder.close(); }
+    }
+  }
+
   if (section("attribution")) {
     /** A foreign file is placed under the stage name (new inode) during the stop. */
     const foreignStage = async (kind, point, label, content, removed) => {
