@@ -60,7 +60,9 @@ const cases = [
   // The plan is authorized without content, the apply with the real bytes.
   ["revert-apply-unauthorized", revert, "        if (row.status === \"planned\")\n            this.authorize(\"apply\", row, row.headlessMarkdown.revert === \"absence\");\n",
     "", recovery, "policy"],
-  ["revert-before-image-unchecked", planner, "hash(restored) !== origin.basis.sha256", "false", recovery, "policy"],
+  // The source seal recheck also covers the retained image: both checks are removed together.
+  ["revert-before-image-unchecked", planner, ["if (sourceDigest !== this.sealDigest(sourceSeal, source.afterSha256)) {", "hash(restored) !== origin.basis.sha256"],
+    ["if (false) {", "false"], recovery, "policy"],
   // Second independent review: each case of the "review2" section.
   ["quarantine-witness-refused", journal, "\.(?:tmp|quarantine)$/u.test(witness.name)", "\.tmp$/u.test(witness.name)", recovery, "review2"],
   ["parked-same-identity-any", publication,
