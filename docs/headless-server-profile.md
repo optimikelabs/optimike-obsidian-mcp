@@ -364,7 +364,13 @@ call that removes a name only if it still designates a given file, so the last
 identity check and the removal run back to back, synchronously: a file renamed
 onto the quarantine name between those two calls is the window left there:
 both calls together took a median of about 30 microseconds on ext4, and up to
-a few hundred. A file that no longer matches is moved back to its name when
+a few hundred. A process that watches the folder and renames its own file onto
+the quarantine name as soon as it appears lost it in 0 of 80 local runs on
+ext4 and 0 of 20 on tmpfs, but in 1 of 5 on a loaded CI runner, where the
+worker can be descheduled between the two calls. Such a loss is never reported
+as `committed`. Closing it would need a primitive Linux lacks: an unlink
+always goes by name and needs write access to the folder, so another process of
+the same user can always rename a file onto that name in between. A file that no longer matches is moved back to its name when
 that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
 that cannot be moved or held is kept. Status also judges a file left under the
