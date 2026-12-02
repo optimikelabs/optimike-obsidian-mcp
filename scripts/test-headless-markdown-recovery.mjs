@@ -927,6 +927,34 @@ try {
       record("displaced human note " + (free ? "restored" : "kept"), true, free ? "displaced_external_change_restored" : "displaced_external_change");
     }
   }
+
+  if (section("parked")) {
+    // The revert of a creation stops for real while the moved note sits under its
+    // quarantine name. Recover judges that file by the shared rule: ours is
+    // removed and the removal committed; a changed file is kept and recorded.
+    for (const changed of [false, true]) {
+      const label = changed ? "Parked-changed" : "Parked";
+      const { relative, planned, idempotencyKey } = await interrupted("revert", label, "publish_before_clear_quarantined");
+      const parked = path.posix.join(path.posix.dirname(relative), stageName(relative).replace(/\.tmp$/u, ".quarantine"));
+      assert.ok(await bytes(parked), "the moved note is under its quarantine name");
+      if (changed) await writeFile(path.join(vault, parked), "Changed in quarantine.\n", { flag: "a" });
+      const resumed = await server();
+      try {
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.equal(await bytes(relative), undefined, label + ": the note stays removed");
+        if (changed) {
+          assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+          assert.ok((await stages()).some(name => name.endsWith(".tmp") || name.endsWith(".quarantine")), "the changed file is kept");
+          assert.ok(witnesses().some(item => item.state === "retained" && item.sha256 !== undefined));
+        } else {
+          assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
+          assert.equal(await bytes(parked), undefined, "our moved note left the quarantine");
+        }
+        await accounted(label);
+      } finally { await resumed.close(); }
+      record("parked revert(create) " + (changed ? "changed file kept" : "own note removed"), true, changed ? "kept, recorded" : "committed, nothing left");
+    }
+  }
 } catch (error) {
   record("failure", false, error instanceof Error ? error.stack ?? error.message : String(error));
   process.exitCode = 1;

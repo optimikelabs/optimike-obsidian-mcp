@@ -49,6 +49,9 @@ const cases = [
   // The quarantine is the shared #311 helper: its rechecks are mutated by the tranche 13 runner;
   // here they must also hold on the tranche 14 paths.
   ["shared-quarantine-recheck-skipped", publication, "if (observed && observed.identity === checked && expected(observed)) {", "if (true) {", recovery, "window"],
+  // The moved note of a removal, stopped in quarantine, must be judged ours and removed.
+  ["parked-removal-not-ours", publication, "return ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest",
+    "return false && ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest", recovery, "parked"],
   ["revert-unverified-source", revert, "if (source.status !== \"committed\") {", "if (false) {", recovery, "revert"],
   ["recover-exposed-without-opt-in", policy, "return config.headlessMarkdownRecovery && publicationFamilies().length > 0;",
     "return publicationFamilies().length > 0;", recovery, "inert", true],

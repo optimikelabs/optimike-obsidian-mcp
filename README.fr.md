@@ -81,7 +81,7 @@ Pré-requis :
 
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
-cd optimike-obsidian-mcp
+cd optimike-obsidian-mcp; git checkout "$(git describe --tags --abbrev=0)"  # dernière version publiée, pas main
 npm install
 npm run build
 node dist/stdio-proxy.js --tool-profile standard

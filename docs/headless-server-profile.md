@@ -18,16 +18,26 @@ Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
 
-The disk selector supports table views with path and extension comparisons,
-`file.inFolder()`, and nested `and`, `or` and single-operand `not` lists.
-Additional request filters can use the Bridge's JSON property tables on
-supported file values and a restricted subset of YAML frontmatter, including
-simple strings, dates returned as strings, and simple lists.
-Multi-row results require an explicit numeric request sort with no remaining
-ties before pagination. This request sort can override a supported stored
-view sort. Table column widths do not affect selection. Unused formula
-declarations are allowed when evaluation is off. Unsupported expressions,
-formula evaluation, stored view limits and ambiguous identities require Desktop.
+The disk selector supports table views, path and extension comparisons,
+`file.inFolder()`, simple saved property equality and inequality, and nested
+`and`, `or` and single-operand `not` lists. Request filters can use the
+Bridge's JSON property tables on supported file values and a restricted subset
+of YAML frontmatter. Dates and links in saved comparisons require Desktop.
+
+A request's numeric sort takes precedence. Ties use the native order when it
+can be established. The selector checks natural path order and then the saved
+view sort, or the default filename sort. Supported saved sorts use filenames,
+paths or numeric properties with missing values last. The local selector
+requires an unambiguous ASCII path order that agrees across the checked Desktop
+collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+If Node.js ICU lacks any of those locales, the selector returns
+`base_order_locale_unavailable`. Pagination follows sorting.
+
+Desktop parses all views, so a malformed view still causes a refusal.
+Selection checks apply to the requested view. With formula evaluation disabled,
+table, card and list presentation options and unused formula columns are
+supported. Active formula sorts, grouped row selection, stored view limits and
+ambiguous identities require Desktop.
 
 The selector checks Obsidian's Excluded files setting in
 `.obsidian/app.json` before and after the query. It applies path prefixes and
@@ -324,15 +334,18 @@ stage file, even partial, recognized by its recorded identity. The worker
 writes no byte before recording that identity, so without it status removes
 only an empty file. For a replacement it also removes the displaced original,
 recognized by the base note identity and SHA-256. Before removing a file, the
-worker moves it to a `.optimike-<uuid>.quarantine` name next to the note and
-checks it again there: identity, link count, and size or SHA-256. It removes
-the file only if it still matches. Otherwise it moves the file back to its name
-when that name is free, or leaves it under the quarantine name, and reports
+worker moves it, without ever overwriting, to the stage's quarantine name
+(`.optimike-<uuid>.quarantine`, the same UUID as the stage) and checks it again
+there: identity, link count, and size or SHA-256. It removes the file only if
+it still matches. Otherwise it moves the file back to its name when that name
+is free, or leaves it under the quarantine name, and reports
 `displaced_external_change`; such a publication is never `committed`. A file
-that cannot be moved, for example one held open on Windows, is kept. Any other
-file found under the stage name is kept and reported the same way. The only
-case not covered is a process that already held the file open and writes to it
-between the second check and the removal. On Linux and macOS the identity
+that cannot be moved, for example one held open on Windows, is kept. Status
+also judges a file left under the quarantine name by an interruption, with the
+same rules. Any other file found under the stage name is kept and reported the
+same way. The only case not covered is a process that already held the file
+open and writes to it between the second check and the removal, a window of
+about one millisecond. On Linux and macOS the identity
 includes the file birth time; a filesystem that reports none refuses
 publication with `headless_stage_identity_unavailable`. Under Docker, keep the
 vault on a named volume or on the Linux disk: a bind mount from a Windows path

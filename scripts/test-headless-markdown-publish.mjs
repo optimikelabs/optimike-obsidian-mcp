@@ -1086,7 +1086,73 @@ try {
       await clearLeftovers();
       record("quarantine N9 name taken while quarantined create", true, "both kept");
     }
+    const quarantineOf = stageName => stageName.replace(/\.tmp$/u, ".quarantine");
+    // Q3c: a stop while the second link of a creation is in quarantine. Status
+    // finds the derived quarantine name and removes our link: committed, nothing left.
+    {
+      const { relative, row, body } = await stopAndResume("create", "publish_before_clear_quarantined", "Q3c", async () => {});
+      assert.equal(body.outcome, "committed", "Q3c " + JSON.stringify(body));
+      assert.equal(await digestOf(relative), row.afterSha256);
+      assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "Q3c: the note keeps a single link");
+      assert.deepEqual(await stages(), [], "Q3c: no stage or quarantine left");
+      assert.deepEqual(intents(relative).map(item => item.state), ["published"]);
+      record("quarantine Q3c stop during quarantine create", true, "committed, nothing left");
+    }
+    // Q1: a foreign file already holds the quarantine name. It is never overwritten.
+    {
+      let foreignName;
+      const { relative, body } = await stopAndResume("create", "stage_created", "Q1-recovery", async relative => {
+        foreignName = quarantineOf(stageNameOf(relative));
+        await writeFile(path.join(vault, foreignName), foreign);
+      });
+      assert.equal(body.refusal?.reasonCode, "displaced_external_change", "Q1 " + JSON.stringify(body));
+      assert.equal((await bytes(foreignName)).toString(), foreign, "Q1: the foreign quarantine file is intact");
+      assert.equal(await bytes(relative), undefined);
+      await clearLeftovers();
+      record("quarantine Q1 name taken before recovery create", true, "not overwritten");
+    }
+    {
+      await freshReceipt();
+      const relative = `Allowed/Q1-publish-${++sequence}.md`;
+      const idempotencyKey = key("q1-publish");
+      const holder = await pausing("publish_before_clear");
+      try {
+        const planned = await plan(holder, "create", relative, idempotencyKey);
+        let foreignName;
+        const result = await paused(holder, "create", planned.body, idempotencyKey, "publish_before_clear", async () => {
+          foreignName = quarantineOf(stageNameOf(relative));
+          await writeFile(path.join(vault, foreignName), foreign);
+        });
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(result.body));
+        assert.equal((await bytes(foreignName)).toString(), foreign, "Q1: the foreign quarantine file is intact");
+        await clearLeftovers();
+        record("quarantine Q1 name taken on the publishing path create", true, "not overwritten");
+      } finally { await holder.close(); }
+    }
     if (replaceable) {
+      // Q3b: a stop while the displaced original is in quarantine, nothing changed: committed, nothing left.
+      {
+        const { relative, row, body } = await stopAndResume("replace", "publish_before_clear_quarantined", "Q3b", async () => {});
+        assert.equal(body.outcome, "committed", "Q3b " + JSON.stringify(body));
+        assert.equal(await digestOf(relative), row.afterSha256);
+        assert.deepEqual(await stages(), [], "Q3b: nothing left");
+        record("quarantine Q3b stop during quarantine replace", true, "committed, nothing left");
+      }
+      // Q3d: the quarantined original holds another writer's bytes at the stop: reported, never committed.
+      {
+        let stageName;
+        const { relative, row, body } = await stopAndResume("replace", "publish_before_clear_quarantined", "Q3d", async relative => {
+          stageName = stageNameOf(relative);
+          await writeFile(path.join(vault, quarantineOf(stageName)), foreign);
+        });
+        assert.notEqual(body.outcome, "committed", "Q3d " + JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "displaced_external_change", "Q3d " + JSON.stringify(body));
+        assert.equal((await bytes(stageName)).toString(), foreign, "Q3d: the other writer's bytes are back under the stage name");
+        assert.equal(await digestOf(relative), row.afterSha256);
+        await clearLeftovers();
+        record("quarantine Q3d foreign bytes in quarantine replace", true, "reported, not committed");
+      }
       // N7: the displaced original rewritten in place after the check: kept, never committed.
       await keptUnderStage("N7 displaced original rewritten", "replace", "after_exchange", "recovery_before_clear",
         ({ stageName }) => writeFile(path.join(vault, stageName), foreign), foreign, row => row.afterSha256);

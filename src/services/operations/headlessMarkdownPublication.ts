@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, writeFileSync, type BigIntStats } from "node:fs";
-import { link, lstat, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -88,61 +88,26 @@ function ownStageEntry(entry: Observed | undefined, recorded: string | null | un
   return recorded ? usableIdentity(recorded) && entry.identity === recorded : entry.bytes?.byteLength === 0;
 }
 
-/** Bytes this worker wrote into its own stage: a prefix of the sealed bytes. */
-function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
-  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
-    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
-}
+type Cleared = { removed: true } | { removed: false; name: string; observed: Observed | undefined };
 
-type RemovalState = "removed" | "absent" | "kept";
-
-/**
- * Remove a file found under the stage name only after moving it to a
- * quarantine name of the MCP and checking it again there: the first check and
- * the removal are otherwise separate, and a writer could change or replace the
- * file in between. A file that no longer matches is never removed: it goes back
- * to its name when that name is free, or stays under the quarantine name.
- * A file that cannot be moved (held open on Windows) is kept. The only window
- * left is a writer that already held the file open between the recheck and
- * the unlink.
- */
-async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
-  point: string): Promise<RemovalState> {
-  await pauseAt(point);
-  const quarantine = path.join(path.dirname(stage), ".optimike-" + randomUUID() + ".quarantine");
-  try { await rename(stage, quarantine); } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "kept";
-  }
-  await pauseAt(point + "_quarantined");
-  const observed = await inspect(quarantine, relative).catch(() => undefined);
-  if (observed && observed.identity === checked && expected(observed)) {
-    try { await rm(quarantine); return "removed"; } catch { return "kept"; }
-  }
-  // Never overwrite: link back only if the stage name is still free.
-  try {
-    await link(quarantine, stage);
-    await rm(quarantine);
-  } catch { /* The stage name is taken, or links are unavailable: it stays in quarantine. */ }
-  return "kept";
-}
-
-type Removal = { removed: true } | { removed: false; name: string; observed: Observed | undefined };
-
-/** Tranche 14 deletions go through the shared removeVerified of #311 above. A
- * kept entry, put back under its name when that name is free, is observed again
- * so the caller can record it as a witness; the outcome is never verified. */
+/** Tranche 14 deletions go through the shared removeVerified of #311 below. A
+ * kept entry, under its own name when that name was free, otherwise under the
+ * quarantine name, is observed again so the caller can record it as a witness;
+ * the outcome is never verified. */
 async function quarantineRemove(filename: string, relative: string, expected: (entry: Observed) => boolean,
-  point = "recovery_before_clear"): Promise<Removal> {
-  const checked = (await inspect(filename, relative).catch(() => undefined))?.identity;
+  point = "recovery_before_clear", known?: string): Promise<Cleared> {
+  const checked = known ?? (await inspect(filename, relative).catch(() => undefined))?.identity;
   if (checked === undefined) return { removed: true };
   const state = await removeVerified(filename, relative, checked, expected, point).catch(() => "kept" as const);
   await syncDirectory(path.dirname(filename));
   if (state !== "kept") return { removed: true };
-  return { removed: false, name: path.basename(filename), observed: await inspect(filename, relative).catch(() => undefined) };
+  const parked = await inspect(quarantineName(filename), relative).catch(() => undefined);
+  return parked ? { removed: false, name: path.basename(quarantineName(filename)), observed: parked }
+    : { removed: false, name: path.basename(filename), observed: await inspect(filename, relative).catch(() => undefined) };
 }
 
 /** Witness record for an entry quarantineRemove kept. */
-function kept(tracked: boolean, id: string, removal: Removal): Journaled | undefined {
+function kept(tracked: boolean, id: string, removal: Cleared): Journaled | undefined {
   return removal.removed ? undefined : retain(tracked, id, removal.name, removal.observed, "displaced_external_change");
 }
 
@@ -280,6 +245,57 @@ async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPub
     throw refused("headless_markdown_plan_changed", "The note changed since planning.", { sealRefusal: "basis" });
   }
   return { ...located, current, sync };
+}
+
+/** Bytes this worker wrote into its own stage: a prefix of the sealed bytes. */
+function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
+  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
+    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
+}
+
+type Removal = "removed" | "absent" | "kept";
+
+/** The quarantine name of a stage: derived from it, so a recovery finds it. */
+export function quarantineName(stage: string) {
+  return stage.replace(/\.tmp$/u, ".quarantine");
+}
+
+/** Move without ever overwriting: a link to the new name, then the old name removed. */
+async function moveNoReplace(from: string, to: string) {
+  await link(from, to);
+  try { await rm(from); } catch (error) {
+    // Leave the file as it was found: a single name, no extra link.
+    await rm(to).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Remove a file found under the stage name only after moving it to the stage's
+ * quarantine name and checking it again there: the first check and the removal
+ * are otherwise separate, and a writer could change or replace the file in
+ * between. The move never overwrites an existing quarantine file. A file that
+ * no longer matches is never removed: it goes back to its name when that name
+ * is free, or stays under the quarantine name, where a recovery judges it again.
+ * A file that cannot be moved (held open on Windows) is kept. The window left
+ * is a writer that already held the file open and writes between the recheck
+ * and the unlink: about one millisecond.
+ */
+async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
+  point: string): Promise<Removal> {
+  await pauseAt(point);
+  const quarantine = quarantineName(stage);
+  try { await moveNoReplace(stage, quarantine); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" && !await lstat(quarantine).catch(() => undefined) ? "absent" : "kept";
+  }
+  await pauseAt(point + "_quarantined");
+  const observed = await inspect(quarantine, relative).catch(() => undefined);
+  if (observed && observed.identity === checked && expected(observed)) {
+    try { await rm(quarantine); return "removed"; } catch { return "kept"; }
+  }
+  // Never overwrite: back to its name only if that name is still free.
+  try { await moveNoReplace(quarantine, stage); } catch { /* The stage name is taken: it stays in quarantine. */ }
+  return "kept";
 }
 
 function changedStage() {
@@ -579,7 +595,67 @@ export async function resolvePublication(
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
   let current = await inspect(target, image.relativePath);
-  const witness = await inspect(stage, image.relativePath);
+  const after = image.after;
+  /** The rule a file under the stage or quarantine name must keep to be removed. */
+  const ours = (found: Observed): ((observed: Observed) => boolean) | undefined => {
+    if (publication.kind === "remove") {
+      // The note this worker moved aside: its identity and the CAS-verified bytes.
+      return ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest === publication.beforeSha256
+        ? observed => observed.nlink === 1n && observed.identity === ownStage && observed.digest === publication.beforeSha256
+        : undefined;
+    }
+    if (ownStage !== null && found.identity === ownStage) {
+      return publication.kind === "create" && current?.identity === ownStage
+        // An interrupted creation left the stage as a second link of the note.
+        ? observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, after))
+        // Our stage, never left under the note's name: remove it, even partial.
+        : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
+    }
+    if (found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
+      // The worker writes no byte before recording the stage identity, so an
+      // unrecorded stage of ours is empty.
+      return observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
+    }
+    if (found.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
+      && found.identity === publication.baseIdentity && found.digest === publication.beforeSha256) {
+      // The original note displaced by our exchange: base identity and CAS-verified bytes.
+      return observed => observed.nlink === 1n && observed.digest === publication.beforeSha256;
+    }
+    return undefined;
+  };
+  const quarantine = quarantineName(stage);
+  let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
+  let witness = await inspect(stage, image.relativePath);
+  if (parked && witness && parked.identity === witness.identity) {
+    // A move into quarantine stopped between its link and its unlink: the stage
+    // name still holds the file, so the extra name loses nothing.
+    await rm(quarantine);
+    parked = undefined;
+    witness = await inspect(stage, image.relativePath);
+  }
+  // Set when the moved note of a removal was found ours in quarantine and removed.
+  let parkedOurs = false;
+  if (parked) {
+    // A removal stopped while the file was in quarantine: judge it by the same
+    // rules. A file that is not ours goes back to the stage name when it is free.
+    const expected = ours(parked);
+    await pauseAt("recovery_quarantine_check");
+    const recheck = await inspect(quarantine, image.relativePath).catch(() => undefined);
+    if (expected && recheck && recheck.identity === parked.identity && expected(recheck)) {
+      await rm(quarantine);
+      parkedOurs = true;
+    } else {
+      if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
+      await syncDirectory(directory);
+      const left = await inspect(quarantine, image.relativePath).catch(() => undefined);
+      const back = left ? undefined : await inspect(stage, image.relativePath).catch(() => undefined);
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", left
+        ? retain(tracked !== undefined, row.id, path.basename(quarantine), left, "displaced_external_change")
+        : retain(tracked !== undefined, row.id, image.stageName, back, "displaced_external_change"));
+    }
+    await syncDirectory(directory);
+    current = await inspect(target, image.relativePath);
+  }
   const keep = retain(tracked !== undefined, row.id, image.stageName, witness, "displaced_external_change");
   const untouchedSettle = (untouched: boolean) => {
     // No dispatch was recorded: whatever the note holds now, this run never changed it.
@@ -593,18 +669,17 @@ export async function resolvePublication(
   if (publication.kind === "remove") {
     // Absence is the published state. The moved note is removed only if it is ours.
     if (!current) {
-      const ours = ownStage !== null && witness?.identity === ownStage && witness.nlink === 1n
-        && witness.digest === publication.beforeSha256;
-      if (ours) {
-        const removal = await quarantineRemove(stage, image.relativePath, entry => entry.nlink === 1n
-          && entry.identity === ownStage && entry.digest === publication.beforeSha256);
+      const expected = witness ? ours(witness) : undefined;
+      if (witness && expected) {
+        const removal = await quarantineRemove(stage, image.relativePath, expected, "recovery_before_clear", witness.identity);
         if (!removal.removed) {
           return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
         }
       }
       // Absence is attributed to the MCP only through its moved note or its verified mark.
-      if (ours || publication.reason === "removal_verified") {
-        return settle(journal, row, "committed", "published", undefined, ours ? undefined : keep);
+      const mine = parkedOurs || expected !== undefined;
+      if (mine || publication.reason === "removal_verified") {
+        return settle(journal, row, "committed", "published", undefined, mine ? undefined : keep);
       }
       if (witness?.nlink === 1n) {
         // The move took another writer's note: put it back at its path when
@@ -623,32 +698,13 @@ export async function resolvePublication(
     return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", keep);
   }
   if (witness) {
-    if (ownStage !== null && witness.identity === ownStage) {
-      // Our stage (an interrupted creation may leave it as a second link of the
-      // note), never left under the note's name: remove it, even partial.
-      const after = image.after;
-      const linked = publication.kind === "create" && current?.identity === ownStage;
-      const removal = await quarantineRemove(stage, image.relativePath, entry => linked
-        ? entry.nlink === 2n || (entry.nlink === 1n && prefixOf(entry.bytes, after))
-        : entry.nlink === 1n && prefixOf(entry.bytes, after));
-      if (!removal.removed) {
-        return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
-      }
-    } else if (witness.nlink === 1n && ((publication.stageIdentity === null && witness.bytes?.byteLength === 0)
-      || (publication.kind === "replace" && usableIdentity(publication.baseIdentity)
-        && witness.identity === publication.baseIdentity && witness.digest === publication.beforeSha256))) {
-      // The worker writes no byte before recording the stage identity, so an
-      // unrecorded stage of ours is empty. The original note displaced by our
-      // exchange keeps its own identity and the CAS-verified base bytes.
-      const empty = publication.stageIdentity === null && witness.bytes?.byteLength === 0;
-      const removal = await quarantineRemove(stage, image.relativePath, entry => entry.nlink === 1n && (empty
-        ? entry.bytes?.byteLength === 0 : entry.identity === publication.baseIdentity && entry.digest === publication.beforeSha256));
-      if (!removal.removed) {
-        return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
-      }
-    } else {
-      // Anything else under the stage name came from another writer: keep it.
-      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", keep);
+    const expected = ours(witness);
+    // Anything else under the stage name came from another writer, and so does
+    // a file that changed between the check and the removal: keep it.
+    if (!expected) return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", keep);
+    const removal = await quarantineRemove(stage, image.relativePath, expected, "recovery_before_clear", witness.identity);
+    if (!removal.removed) {
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
     }
     await syncDirectory(directory);
     current = await inspect(target, image.relativePath);
@@ -749,6 +805,8 @@ async function resumePublication(
     return resolvePublication(context, journal, row, control);
   }
   const { image, stage, publication } = located;
+  // A file left under the quarantine name is judged by the settlement, never resumed over.
+  if (await inspect(quarantineName(stage), image.relativePath).catch(() => undefined)) return resolvePublication(context, journal, row, control);
   const leftover = await inspect(stage, image.relativePath);
   if (leftover && (command.bytes === null || !ownStageBytes(leftover, publication.stageIdentity, command.bytes))) {
     return resolvePublication(context, journal, row, control);

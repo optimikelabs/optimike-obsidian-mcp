@@ -3,7 +3,9 @@ import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "y
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
-type Predicate = (notePath: string) => boolean;
+type ReadProperty = (key: string) => unknown;
+type Predicate = (notePath: string, read?: ReadProperty) => boolean | undefined;
+export type StoredSort = { property: string; direction: "ASC" | "DESC" };
 
 export function requiresDesktop(feature: string): never {
   throw new McpError(BaseErrorCode.FORBIDDEN, "This Base selection requires the Obsidian Desktop engine.",
@@ -13,11 +15,17 @@ export function requiresDesktop(feature: string): never {
 const quote = String.raw`"[^"\\\u0000-\u001f]*"`;
 const inFolder = new RegExp(String.raw`^file\.inFolder\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`, "u");
+const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
+const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*)\s*(==|!=)\s*(${literal})$`, "u");
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const everyRow: Predicate = () => true;
 const rootKeys = new Set(["filters", "properties", "views", "formulas"]);
 const viewKeys = new Set(["type", "name", "filters", "order", "sort", "limit", "columnSize"]);
+const displayKeys = new Set(["columns", "indentProperties", "rowHeight", "image", "imageAspectRatio",
+  "imageFit", "cardSize", "bullets", "default", "options", "markers", "separator", "summaries"]);
+const propertyDisplayKeys = new Set(["displayName", "name", "label", "kind", "key", "type", "valueType"]);
+const reservedIdentifiers = new Set(["note", "file", "formula", "this", "true", "false", "null", "and", "or", "not"]);
 const checkLiteral = (value: string) => {
   if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
@@ -34,8 +42,64 @@ function unsupportedExpression(expression: string): never {
   requiresDesktop("filter_expression");
 }
 
-function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicate {
+function combine(operator: "and" | "or" | "not", predicates: Predicate[]): Predicate {
+  return (note, read) => {
+    let unresolved = false;
+    for (const predicate of predicates) {
+      const result = predicate(note, read);
+      if (result === undefined) unresolved = true;
+      else if (operator === "and" ? !result : result) return operator === "or";
+    }
+    return unresolved ? undefined : operator !== "or";
+  };
+}
+
+function filterGroup(value: unknown) {
+  if (!record(value)) return requiresDesktop("filter_shape");
+  const [operator, ...otherKeys] = Object.keys(value);
+  if (otherKeys.length || (operator !== "and" && operator !== "or" && operator !== "not")) {
+    return requiresDesktop("filter_shape");
+  }
+  const parts = value[operator];
+  if (!Array.isArray(parts)) return requiresDesktop("filter_shape");
+  return { operator, parts } as const;
+}
+
+function checkFilterBudget(budget: { nodes: number }, depth: number) {
   if (++budget.nodes > 128 || depth > 12) return requiresDesktop("filter_complexity");
+}
+
+/** These views are parsed by Desktop even when their filters never run. */
+function validateInactiveFilter(value: unknown, budget: { nodes: number }, depth = 0): void {
+  checkFilterBudget(budget, depth);
+  if (typeof value === "string" && value.length <= 1024) return;
+  for (const part of filterGroup(value).parts) validateInactiveFilter(part, budget, depth + 1);
+}
+
+function comparableString(value: string) {
+  // Desktop interprets these frontmatter strings as dates, Markdown or links.
+  return /^[a-zA-Z0-9 _-]*$/u.test(value) && !/^\d{4}-\d{2}-\d{2}/u.test(value);
+}
+
+function validateComparisonValue(value: unknown): void {
+  if (value == null || typeof value === "boolean" || typeof value === "number") return;
+  if (typeof value === "string" && comparableString(value)) return;
+  if (Array.isArray(value)) {
+    for (const item of value) validateComparisonValue(item);
+    return;
+  }
+  return requiresDesktop("note_comparison_type");
+}
+
+function looseEquals(actual: unknown, expected: string | number | boolean | null): boolean {
+  if (Array.isArray(actual)) return actual.length === 1 && looseEquals(actual[0], expected);
+  if (actual == null || expected === null) return actual == null && expected === null;
+  if (typeof actual === typeof expected) return actual === expected;
+  return Number(actual) === Number(expected);
+}
+
+function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, depth = 0): Predicate {
+  checkFilterBudget(budget, depth);
   if (typeof value === "string" && value.length <= 1024) {
     const expression = value.trim();
     const folder = inFolder.exec(expression);
@@ -49,8 +113,8 @@ function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicat
     }
     const comparison = compare.exec(expression);
     if (comparison) {
-      const [, field, operator, literal] = comparison;
-      const expected = JSON.parse(literal!) as string;
+      const [, field, operator, raw] = comparison;
+      const expected = JSON.parse(raw!) as string;
       checkLiteral(expected);
       return note => {
         const extension = path.posix.extname(note);
@@ -58,26 +122,77 @@ function compile(value: unknown, budget: { nodes: number }, depth = 0): Predicat
         return operator === "==" ? actual === expected : actual !== expected;
       };
     }
+    const property = propertyComparison.exec(expression);
+    if (property) {
+      const [, prefix, key, operator, raw] = property;
+      const lower = key!.toLowerCase();
+      if ((!prefix && reservedIdentifiers.has(lower)) || lower === "tags" || lower === "position" ||
+          Object.hasOwn(Object.prototype, key!)) return unsupportedExpression(expression);
+      const expected = JSON.parse(raw!) as string | number | boolean | null;
+      if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
+      keys.add(key!);
+      return (_note, read) => {
+        if (!read) return undefined;
+        const actual = read(key!);
+        validateComparisonValue(actual);
+        return looseEquals(actual, expected) === (operator === "==");
+      };
+    }
     return unsupportedExpression(expression);
   }
-  if (!record(value)) return requiresDesktop("filter_shape");
-  const keys = Object.keys(value);
-  const operator = keys[0];
-  if (keys.length !== 1 || (operator !== "and" && operator !== "or" && operator !== "not")) {
-    return requiresDesktop("filter_shape");
-  }
-  const parts = value[operator];
-  if (!Array.isArray(parts) || !parts.length || operator === "not" && parts.length !== 1) {
-    return requiresDesktop("filter_shape");
-  }
-  // Compile every branch before evaluating any selected row.
-  const predicates = parts.map(part => compile(part, budget, depth + 1));
-  if (operator === "not") return note => !predicates[0]!(note);
-  if (operator === "and") return note => predicates.every(predicate => predicate(note));
-  return note => predicates.some(predicate => predicate(note));
+  const { operator, parts } = filterGroup(value);
+  if (!parts.length || operator === "not" && parts.length !== 1) return requiresDesktop("filter_shape");
+  // Check all branches before evaluating any row.
+  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1)));
 }
 
-export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
+function validStoredOrder(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string" && item.length > 0);
+}
+
+function normalizeColumn(value: string): string {
+  if (value === "file") return "file.file";
+  return /^(?:file|note|formula)\./u.test(value) ? value : "note." + value;
+}
+
+function readViewSort(view: Record<string, unknown>): StoredSort[] {
+  if (!Object.hasOwn(view, "sort")) return [];
+  if (!Array.isArray(view.sort)) return requiresDesktop("view_sort");
+  const order = new Set(((view.order as string[] | undefined) ?? ["file.name"]).map(normalizeColumn));
+  const result: StoredSort[] = [];
+  for (const item of view.sort) {
+    if (!record(item) || Object.keys(item).some(key => key !== "property" && key !== "direction") ||
+        typeof item.property !== "string" || !item.property ||
+        (item.direction !== "ASC" && item.direction !== "DESC")) return requiresDesktop("view_sort");
+    const property = normalizeColumn(item.property);
+    if (order.has(property)) result.push({ property, direction: item.direction });
+  }
+  return result;
+}
+
+function validateViews(views: unknown[]) {
+  const names = new Set<string>();
+  const budget = { nodes: 0 };
+  return views.map(view => {
+    if (!record(view) || typeof view.name !== "string" || !view.name || names.has(view.name) ||
+        typeof view.type !== "string" || !view.type ||
+        Object.hasOwn(view, "order") && !validStoredOrder(view.order)) return requiresDesktop("base_view");
+    names.add(view.name);
+    if (Object.hasOwn(view, "filters")) validateInactiveFilter(view.filters, budget);
+    if (Array.isArray(view.sort) && view.sort.some(item => item == null)) return requiresDesktop("base_view");
+    if (Object.hasOwn(view, "groupBy") && (!record(view.groupBy) ||
+        !Object.hasOwn(view.groupBy, "property") || !Object.hasOwn(view.groupBy, "direction"))) {
+      return requiresDesktop("base_view");
+    }
+    if (Object.hasOwn(view, "summaries") && (!record(view.summaries) ||
+        Object.values(view.summaries).some(summary => typeof summary !== "string"))) {
+      return requiresDesktop("base_view");
+    }
+    return view;
+  });
+}
+
+export function compileHeadlessBaseSelection(yaml: string, viewName?: string, evaluate = false) {
   let parsed: unknown;
   try {
     const doc = parseDocument(yaml, { merge: false, uniqueKeys: true });
@@ -86,7 +201,8 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
       if (isAlias(node) || ((isMap(node) || isSeq(node) || isScalar(node)) && (node.anchor || node.tag))) {
         requiresDesktop("base_structure");
       }
-      if (isPair(node) && (!isScalar(node.key) || typeof node.key.value !== "string" || node.key.value === "<<")) {
+      if (isPair(node) && (!isScalar(node.key) || typeof node.key.value !== "string" ||
+          node.key.value === "<<" || node.key.value === "__proto__")) {
         requiresDesktop("base_structure");
       }
     });
@@ -97,54 +213,62 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string) {
   }
   if (!record(parsed) || !Array.isArray(parsed.views)) return requiresDesktop("base_view");
   const formulas = Object.hasOwn(parsed, "formulas") ? parsed.formulas : {};
-  if (!record(formulas) || Object.values(formulas).some(value => typeof value !== "string")) {
-    return requiresDesktop("formulas");
+  if (!record(formulas) || Object.values(formulas).some(value => typeof value !== "string") ||
+      evaluate && Object.keys(formulas).length > 0) return requiresDesktop("formulas");
+  if (Object.keys(parsed).some(key => !rootKeys.has(key))) return requiresDesktop("base_structure");
+
+  // All views must parse. Only the queried view must be supported for selection.
+  const views = validateViews(parsed.views);
+  const view = viewName ? views.find(candidate => candidate.name === viewName) : views[0];
+  if (!view) return requiresDesktop("base_view");
+  const displayGrouping = !evaluate && Object.hasOwn(view, "groupBy") && !Array.isArray(view.groupOrder);
+  if (Object.keys(view).some(key => key === "groupBy" && displayGrouping ? false :
+      !viewKeys.has(key) && (evaluate || !displayKeys.has(key)))) {
+    return requiresDesktop("base_structure");
   }
-  if (Object.keys(parsed).some(key => !rootKeys.has(key)) || parsed.views.some(view =>
-    !record(view) || Object.keys(view).some(key => !viewKeys.has(key)))) return requiresDesktop("base_structure");
-  // Match Desktop's default and exact view name. Duplicate names are ambiguous.
-  const views = parsed.views as Record<string, unknown>[];
-  if (views.length === 0 || views.some(view => typeof view.name !== "string" ||
-      !view.name || view.type !== "table" ||
-      (Object.hasOwn(view, "order") && (!Array.isArray(view.order) ||
-        view.order.some(item => typeof item !== "string" || !item || item.startsWith("formula.")))))) {
+  const displayView = !evaluate && (view.type === "cards" || view.type === "list");
+  if (view.type !== "table" && !displayView ||
+      evaluate && (view.order as string[] | undefined)?.some(item => item.startsWith("formula."))) {
     return requiresDesktop("base_view");
   }
+  if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
+  const viewSort = readViewSort(view);
+  if (viewSort.some(item => item.property.startsWith("formula."))) return requiresDesktop("view_sort");
+  if (Object.hasOwn(view, "columnSize") && (!record(view.columnSize) ||
+      Object.values(view.columnSize).some(size => typeof size !== "number" || !Number.isFinite(size)))) {
+    return requiresDesktop("base_structure");
+  }
+
   const properties = Object.hasOwn(parsed, "properties") ? parsed.properties : {};
   if (!record(properties) || Object.entries(properties).some(([key, value]) =>
-    key.startsWith("formula.") || !record(value) ||
+    (evaluate && key.startsWith("formula.")) || !record(value) ||
     Object.entries(value).some(([option, setting]) =>
-      !["displayName", "name", "label"].includes(option) || typeof setting !== "string"))) {
+      !(evaluate ? ["displayName", "name", "label"].includes(option) : propertyDisplayKeys.has(option)) ||
+      typeof setting !== "string"))) {
     return requiresDesktop("base_properties");
   }
+  const projection = Object.keys(properties).filter(key => !key.startsWith("formula."));
+  // The CLI uses display names as JSON keys, so a column named "path" can replace the row identity.
+  if (((view.order as string[] | undefined) ?? ["file.name"]).some(column => {
+    const qualified = normalizeColumn(column);
+    const setting = properties[qualified];
+    const label = record(setting) && typeof setting.displayName === "string" && setting.displayName;
+    return (label || qualified.slice(qualified.indexOf(".") + 1)) === "path" && qualified !== "file.path";
+  })) return requiresDesktop("view_column_identity");
+
   const budget = { nodes: 0 };
-  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget) : everyRow;
-  const viewFilters = new Map<string, Predicate>();
-  for (const view of views) {
-    const name = view.name as string;
-    if (viewFilters.has(name)) return requiresDesktop("base_view");
-    if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
-    if (Object.hasOwn(view, "sort") && (!Array.isArray(view.sort) || view.sort.some(item =>
-      !record(item) || Object.keys(item).some(key => key !== "property" && key !== "direction") ||
-      typeof item.property !== "string" || item.property.startsWith("formula.") ||
-      (item.direction !== "ASC" && item.direction !== "DESC")))) return requiresDesktop("view_sort");
-    if (Object.hasOwn(view, "columnSize") && (!record(view.columnSize) ||
-      Object.values(view.columnSize).some(size => typeof size !== "number" || !Number.isFinite(size)))) {
-      return requiresDesktop("base_structure");
-    }
-    viewFilters.set(name, Object.hasOwn(view, "filters") ? compile(view.filters, budget) : everyRow);
-  }
-  const viewFilter = viewFilters.get(viewName ?? views[0]!.name as string);
-  if (!viewFilter) return requiresDesktop("base_view");
-  const matches = (note: string) => rootFilter(note) && viewFilter(note);
+  const filterKeys = new Set<string>();
+  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget, filterKeys) : everyRow;
+  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys) : everyRow;
+  const matches = combine("and", [rootFilter, viewFilter]);
   return {
-    hasFormulas: Object.keys(formulas).length > 0,
-    hasViewSort: Object.hasOwn(views.find(view => view.name === (viewName ?? views[0]!.name))!, "sort"),
-    properties: Object.keys(properties),
+    properties: projection,
+    filterKeys,
+    viewSort,
     matches: (diskPath: string) => {
-      // Exclude hidden entries and ancestors even for negated filters.
       if (diskPath.split("/").some(component => component.startsWith("."))) return false;
-      return matches(normalizeVaultPathIdentity(diskPath));
+      return matches(normalizeVaultPathIdentity(diskPath)) !== false;
     },
+    matchesProperties: (notePath: string, read: ReadProperty) => matches(notePath, read) === true,
   };
 }
