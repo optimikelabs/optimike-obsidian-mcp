@@ -1158,6 +1158,17 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
       throw new Error("Hook repair did not restore the Vault hook and surface the incident");
     }
   }, id);
+  mark("retention warning after an unverified clock advance");
+  const warning = await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    const held = journalFixture.event(plugin.receipts, "retention-status", detail => detail.reason === "clock-forward");
+    await journalFixture.advance(45 * 86_400_000);
+    plugin.send({ type: "prune" });
+    await held;
+    return plugin.retentionNotice?.noticeEl.isConnected && plugin.retentionNotice.noticeEl.textContent;
+  }, id);
+  assert.match(warning, /pruning is paused|purge du journal de sauvegarde est suspendue/);
+  assert.deepEqual(reader.restore(saved.sha256), Buffer.from("A recognized save outside the observer\n"));
 }
 
 const rounds = [];
@@ -1451,7 +1462,8 @@ if (disappearanceOnly) {
     try { await verifyDiskCheck(session, reader); }
     finally { reader.close(); }
     console.log("Disk checks: freshness, pending captures, missed observer event and hook repair");
-  }, { expectedVersion, appAsar, withoutNode: true, settings: { actorId: "fixture-author" } });
+  }, { expectedVersion, appAsar, withoutNode: true, manualClock: true,
+    settings: { actorId: "fixture-author" } });
   process.exit(0);
 }
 

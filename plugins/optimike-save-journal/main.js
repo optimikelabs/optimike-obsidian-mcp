@@ -616,6 +616,21 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.receipts.dispatchEvent(new CustomEvent("disappearance-notified", { detail: message }));
       return;
     }
+    if (message.type === "retention-status") {
+      this.retentionNotice?.hide();
+      this.retentionNotice = undefined;
+      if (message.reason && !this.closing) {
+        const backward = message.reason === "clock-backward";
+        const text = this.french()
+          ? (backward ? "L’horloge a reculé." : "L’horloge a avancé d’un intervalle non vérifié.") +
+            " La purge du journal de sauvegarde est suspendue."
+          : (backward ? "The clock moved backward." : "The clock advanced by an unverified interval.") +
+            " Save journal pruning is paused.";
+        this.retentionNotice = new Notice(text, 0);
+      }
+      this.receipts.dispatchEvent(new CustomEvent(message.type, { detail: message }));
+      return;
+    }
     if (message.type === "disk-check" || message.type === "relocation") {
       this.receipts.dispatchEvent(new CustomEvent(message.type, { detail: message }));
       return;
@@ -658,6 +673,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     window.clearTimeout(this.restartTimer);
     this.nativeCapture?.uninstall();
     this.notice?.hide();
+    this.retentionNotice?.hide();
     this.modeNotice?.hide();
     this.hookNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();

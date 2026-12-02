@@ -64,6 +64,10 @@ function start() {
   let moveTimer;
   let diskTimer;
   let checkingDisk = false;
+  let initialized = false;
+  let pruneRequested = false;
+  let pruneAfterDisk = false;
+  let lastRetentionStatus;
   let nextFence = 0;
   const fences = new Map();
   const diskState = new Map();
@@ -95,6 +99,18 @@ function start() {
           scan = undefined;
           if (step.value.length) parentPort.postMessage({ type: "disappearances", findings: step.value });
           if (scanAgain) enqueueScan();
+          else if (initialized && pruneRequested && !checkingDisk) {
+            pruneRequested = false;
+            serialize(() => {
+              if (checkingDisk || scan || scanAgain) {
+                pruneRequested = true;
+                return;
+              }
+              const result = journal.prune();
+              pruneRequested = result.deferred === "checks-pending";
+              reportRetention(journal.retentionStatus(), result.purged);
+            });
+          }
           return;
         }
       } while (performance.now() < until);
@@ -104,6 +120,12 @@ function start() {
       scan = undefined;
       error(failure);
     }
+  }
+
+  function reportRetention(reason, purged) {
+    if (reason === lastRetentionStatus && !purged) return;
+    lastRetentionStatus = reason;
+    parentPort.postMessage({ type: "retention-status", reason, purged });
   }
 
   function scheduleMoves() {
@@ -165,8 +187,13 @@ function start() {
       const counts = await reconcileChanged(journal, workerData.vault, diskState, asOfMs,
         new Set(activeWrites || []), fenceDiskCheck, () => appends, () => closing, error);
       if (closing) return;
+      if (pruneAfterDisk && !counts.deferred && !counts.errors) {
+        pruneAfterDisk = false;
+        pruneRequested = true;
+      }
       enqueueScan();
-      parentPort.postMessage({ type: "disk-check", ...counts, elapsedMs: performance.now() - started });
+      parentPort.postMessage({ type: "disk-check", paths: counts.paths, read: counts.read,
+        elapsedMs: performance.now() - started });
     } catch (failure) {
       if (!closing) error({ path: "periodic disk check", message: failure.message });
     } finally {
@@ -214,8 +241,8 @@ function start() {
         return;
       }
       if (request.type === "prune") {
-        journal.prune();
-        enqueueScan();
+        pruneAfterDisk = true;
+        void diskCheck();
         return;
       }
       if (request.type === "notified") {
@@ -278,9 +305,16 @@ function start() {
     // Capture disk differences durably first. The expensive comparison can
     // then run after ready, fenced by the trigger sequence.
     if (workerData.reconcile) {
-      await reconcileVault(journal, workerData, diskState, error,
-        () => parentPort.postMessage({ type: "startup-progress" }));
+      let reconciled = true;
+      await reconcileVault(journal, workerData, diskState, failure => {
+        reconciled = false;
+        error(failure);
+      }, () => parentPort.postMessage({ type: "startup-progress" }));
+      pruneRequested = reconciled;
+      if (!reconciled) pruneAfterDisk = true;
     }
+    initialized = true;
+    reportRetention(journal.retentionStatus());
     parentPort.postMessage({ type: "ready", directory: journal.directory });
     parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances() });
     scheduleMoves();
@@ -321,28 +355,43 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
   const { sha256 } = require("./paths.cjs");
   const paths = [...journal.watchedPaths()];
   let read = 0;
+  let deferred = 0;
+  let errors = 0;
   const check = async name => {
-    if (activeWrites.has(name)) return;
+    if (activeWrites.has(name)) {
+      deferred++;
+      return;
+    }
     try {
       const state = await readReconciliationSnapshot(vault, name, "metadata");
       if (closing() || (previous.has(name) && previous.get(name) === state)) return;
       if (state !== null) {
         const [, mtime, ctime] = state.split(":", 3);
         const now = asOfMs ?? Date.now();
-        if ([mtime, ctime].some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) return;
+        if ([mtime, ctime].some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) {
+          deferred++;
+          return;
+        }
       }
       const before = journal.reconciliationHead(name)?.sha256;
       read += Number(state !== null);
       const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot");
       const changed = before !== (snapshot ? sha256(snapshot.bytes) : undefined);
-      if (changed && !await fence(name)) return;
+      if (changed && !await fence(name)) {
+        deferred++;
+        return;
+      }
       const verified = await readReconciliationSnapshot(vault, name, "metadata");
       await drain();
       if (closing() || state !== verified || state !== (snapshot?.version ?? null) ||
-          before !== journal.reconciliationHead(name)?.sha256) return;
+          before !== journal.reconciliationHead(name)?.sha256) {
+        deferred++;
+        return;
+      }
       if (changed) journal.reconcile(name, snapshot?.bytes ?? null);
       previous.set(name, state);
     } catch (failure) {
+      errors++;
       if (!closing()) onError({ path: name, message: failure.message });
     }
   };
@@ -352,7 +401,7 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
   }
   const watched = new Set(paths);
   for (const name of previous.keys()) if (!watched.has(name)) previous.delete(name);
-  return { paths: paths.length, read };
+  return { paths: paths.length, read, deferred, errors };
 }
 
 
