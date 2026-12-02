@@ -105,7 +105,7 @@ type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 export class HeadlessBaseSelectionService {
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
 
-  constructor(private readonly vault: string, private readonly targetCompiler = false) {}
+  constructor(private readonly vault: string, readonly targetCompiler = false) {}
 
   private async inventory(root: string) {
     const paths = new Map<string, InventoryEntry>();

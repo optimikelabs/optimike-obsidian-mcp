@@ -87,7 +87,7 @@ jobs:
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-direct-read.mjs
       - if: env.RUN_SUITE == 'true'
-        run: node --test scripts/test-headless-bases-selection.mjs scripts/test-headless-target-base-compiler.mjs
+        run: node --test scripts/test-headless-bases-selection.mjs scripts/test-headless-target-base-compiler.mjs scripts/test-headless-target-base-evaluator.mjs
       - if: env.RUN_SUITE == 'true'
         run: node scripts/test-headless-read-provenance.mjs
       - if: env.RUN_SUITE == 'true'

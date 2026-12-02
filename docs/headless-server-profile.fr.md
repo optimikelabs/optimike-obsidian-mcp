@@ -80,7 +80,7 @@ Le réglage est désactivé par défaut et reste sans effet dans les autres mode
 `headless-readonly` et prend la priorité sur la sélection stricte des Bases.
 Cette option est désactivée par défaut. Cette étape ne renvoie aucune ligne.
 Une configuration admise renvoie `target_execution_unavailable` tant que
-l'évaluateur est absent.
+l'exécution publique n'est pas activée.
 
 Le compilateur relève les dépendances des filtres globaux et de la vue choisie,
 des colonnes, tris, regroupements, propriétés configurées et formules renvoyées.
@@ -92,6 +92,24 @@ Toute référence active à `file.ctime` ou `file.mtime` renvoie
 repli des formules, tant que la provenance des dates sur une copie synchronisée
 reste à qualifier. Une clé de tri absente de l'ordre des colonnes est
 relevée comme inactive.
+
+
+L'évaluateur ciblé fonctionne en interne pour les filtres par ligne et les
+formules calculées. Les requêtes publiques renvoient toujours un refus à
+cette étape. L'ordre, la pagination, la projection des résultats et la
+confirmation du snapshot restent nécessaires pour servir des lignes.
+L'évaluateur suit le contrat `base:query` du Bridge. L'ancienne API
+BasesView reste hors périmètre. Un contrôle natif dédié confirme qu'un
+tri masqué sur `file.mtime` est ignoré sur les deux pages du Bridge.
+Les dépendances actives aux dates et les dates utilisées par une formule
+restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
+
+Les dates de formule acceptent les jours calendaires ISO validés. Les
+chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
+L'égalité des liens exige une cible prouvée dans le même inventaire
+Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
+les suffixes ambigus et les contextes de formule non prouvés sont refusés.
+Un alias d'affichage conserve l'identité de la cible.
 
 
 ## Liens filesystem facultatifs
