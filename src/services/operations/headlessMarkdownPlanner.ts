@@ -12,19 +12,35 @@ import { createPolicyDigest, type NoteCreatePolicy } from "../noteCreateContract
 import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
+import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
-import { operationDigest } from "./contract.js";
+import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import type { FilesystemWriteAuthority } from "./headlessWriteAuthority.js";
-import { headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
+import { publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
+import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
+import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
 import type { NoteCreateBackend } from "./noteCreateOperationAdapter.js";
 import type { AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import type { ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 const MAX_NOTE_BYTES = 5 * 1024 * 1024;
+export const HEADLESS_PUBLICATION_PROOF = "headless-markdown-publication";
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, fields: [] };
+
+/** Why a sealed plan no longer verifies. Returned to callers as a reason code. */
+export type HeadlessSealRefusal = "seal" | "binding" | "vault_root" | "permission" | "policy" | "sync_receipt" | "basis"
+  | "target_missing" | "protected_field" | "publication_disabled"
+  /** Sync is running right now: the plan stays applicable, retry the same apply. */
+  | "sync_running";
+export type HeadlessPublicationOutcome =
+  | { status: "committed"; proof?: OperationProof }
+  | { status: "pending" }
+  | { status: "outcome_unknown"; reason: string }
+  | { status: "retry"; reason: string }
+  | { status: "conflict" | "rejected" | "failed"; reason: string; mutationMayHaveApplied: boolean };
 
 type PlanBasis = { path: string; identity: string; sha256: string | null };
 export type HeadlessMarkdownSeal = {
@@ -34,9 +50,17 @@ export type HeadlessMarkdownSeal = {
   basis: PlanBasis;
   policyDigest: string;
   syncReceiptFingerprint: string;
+  /** The bound facts of the sealed receipt. A newer receipt from the same vault
+   * and Sync client, fresh and `ok`, with a pull that started no earlier, still
+   * admits the plan. Absent in seals made before this field existed. */
+  syncReceipt?: { vaultBinding: string; clientBinding: string; pullStartedAt: string | null };
   projectedSha256: string;
   digest: string;
 };
+
+function sealedSyncReceipt(seal: Omit<HeadlessMarkdownSeal, "digest">): SealedSyncReceipt {
+  return { fingerprint: seal.syncReceiptFingerprint, ...(seal.syncReceipt ?? {}) };
+}
 
 function changed(): never {
   throw new McpError(BaseErrorCode.CONFLICT, "The Markdown plan target or base changed.",
@@ -131,6 +155,13 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     } finally { await handle.close(); }
   }
 
+  /** Frontmatter keys the engine itself fills from the date policy. A seal
+   * refuses any of them in the caller's content, so in a sealed creation they
+   * were written by the engine, not supplied by the caller. */
+  async engineDateKeys(): Promise<string[]> {
+    return (await this.datePolicy()).keys;
+  }
+
   private datePolicy() {
     return readFilesystemDatePolicy(async (relative, optional) => {
       try { return (await this.snapshot(relative, 1024 * 1024)).content; }
@@ -180,12 +211,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
 
   private async requireFreshSync() {
     const verdict = await checkConfiguredHeadlessSyncWrite(this.authority);
-    if (verdict.refusal || !verdict.receiptFingerprint) {
+    if (verdict.refusal || !verdict.receiptFingerprint || !verdict.receipt) {
       throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Fresh, bound Sync evidence is required to seal a headless Markdown plan.",
         { reasonCode: "upstream_sync_write_blocked", syncWriteRefusal: verdict.refusal ?? "evidence_unavailable",
           mutationMayHaveApplied: false });
     }
-    return verdict.receiptFingerprint;
+    return verdict;
   }
 
   private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
@@ -219,9 +250,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (Buffer.byteLength(content, "utf8") > MAX_NOTE_BYTES) changed();
     if (!isDeepStrictEqual(basis, await this.observeBasis(basis)) ||
         datePolicy.digest !== (await this.datePolicy()).digest) changed();
+    const { receipt } = await this.requireFreshSync();
     const seal = {
       family, composedFrontmatter, intentDigest, basis, policyDigest: operationDigest({ permissions, datePolicy: datePolicy.digest }),
-      syncReceiptFingerprint: await this.requireFreshSync(), projectedSha256: hash(proposed),
+      syncReceiptFingerprint: receipt!.fingerprint,
+      syncReceipt: { vaultBinding: receipt!.vaultBinding, clientBinding: receipt!.clientBinding, pullStartedAt: receipt!.pullStartedAt },
+      projectedSha256: hash(proposed),
     };
     return { content, proof: { ...seal, digest: this.sealDigest(seal, hash(content)) } };
   }
@@ -236,9 +270,17 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return operationDigest({ version: 1, ...seal, binding: this.authority.binding, result });
   }
 
-  /** Observation only. A future executor must repeat the checks under its effect lock. */
+  /** Observation only. Publication repeats the checks under its effect lock. */
   async matchesSeal(plan: ObsidianNoteReplacePlan): Promise<boolean> {
-    if (!plan.headlessMarkdown || plan.bindingFingerprint !== this.authority.binding) return false;
+    return !("refusal" in await this.sealRefusal(plan, true));
+  }
+
+  /** The first reason why a sealed plan no longer verifies, in a fixed order. */
+  async sealRefusal(plan: ObsidianNoteReplacePlan, sameReceipt: boolean):
+    Promise<{ refusal: HeadlessSealRefusal } | { datePolicy: Awaited<ReturnType<HeadlessMarkdownPlanner["datePolicy"]>> }> {
+    if (!plan.headlessMarkdown) return { refusal: "seal" };
+    if (plan.bindingFingerprint !== this.authority.binding) return { refusal: "binding" };
+    try { this.assertVault(); } catch { return { refusal: "vault_root" }; }
     const { digest, ...seal } = plan.headlessMarkdown;
     const beforeSha256 = seal.basis.sha256 ?? operationDigest({
       kind: "observed-absence", path: plan.path, bindingFingerprint: plan.bindingFingerprint,
@@ -246,14 +288,136 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     if (seal.basis.path !== plan.path || beforeSha256 !== plan.beforeSha256
         || seal.intentDigest !== (plan.idempotencyIdentity ?? seal.projectedSha256)
         || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
-        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return false;
+        || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
+    let permissions;
+    try { permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
+    catch { return { refusal: "permission" }; }
+    let datePolicy;
+    try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
+    if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
+    if (sameReceipt) {
+      try { if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal))) return { refusal: "sync_receipt" }; }
+      catch (error) {
+        return { refusal: error instanceof McpError && error.details?.syncWriteRefusal === "running" ? "sync_running" : "sync_receipt" };
+      }
+    }
     try {
-      const permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter);
-      const datePolicy = await this.datePolicy();
-      return seal.policyDigest === operationDigest({ permissions, datePolicy: datePolicy.digest })
-        && seal.syncReceiptFingerprint === await this.requireFreshSync()
-        && isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis));
-    } catch { return false; }
+      if (!isDeepStrictEqual(seal.basis, await this.observeBasis(seal.basis))) return { refusal: "basis" };
+    } catch (error) {
+      return { refusal: error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND ? "target_missing" : "basis" };
+    }
+    return { datePolicy };
+  }
+
+  /** Pre-lock admission of a publication. The worker repeats the root, Sync,
+   * date policy, identity and CAS checks under the vault lock. */
+  async publicationRefusal(plan: ObsidianNoteReplacePlan):
+    Promise<{ refusal: HeadlessSealRefusal } | { command: MarkdownPublication }> {
+    if (!headlessMarkdownPublishable(plan.headlessMarkdown)) return { refusal: "publication_disabled" };
+    const checked = await this.sealRefusal(plan, true);
+    if ("refusal" in checked) return checked;
+    const seal = plan.headlessMarkdown!;
+    const managed = new Set(checked.datePolicy.keys.map(normalizeDateKey));
+    const protectedKeys = [...new Set(config.mcpProtectedFrontmatterKeys.map(normalizeDateKey))].filter(key => !managed.has(key));
+    try {
+      const before = seal.basis.sha256 === null ? {} : frontmatter((await this.snapshot(plan.path)).content);
+      const after = frontmatter(plan.nextContent);
+      for (const key of protectedKeys) {
+        const entries = (value: Record<string, unknown>) => Object.entries(value).filter(([name]) => normalizeDateKey(name) === key);
+        if (!isDeepStrictEqual(entries(before), entries(after))) return { refusal: "protected_field" };
+      }
+    } catch { return { refusal: "basis" }; }
+    const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
+    if (maximumAge === undefined) return { refusal: "sync_receipt" };
+    return { command: {
+      relativePath: plan.path, expectedBefore: seal.basis.sha256, expectedIdentity: seal.basis.identity,
+      bytes: Buffer.from(plan.nextContent, "utf8"), datePolicyDigest: checked.datePolicy.digest,
+      sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
+    } };
+  }
+
+  publicationId(plan: ObsidianNoteReplacePlan) {
+    return operationDigest({ headlessMarkdownPublication: plan.operationId, binding: this.authority.binding });
+  }
+
+  /** Durable authority row for one plan. The worker refuses a row it cannot match. */
+  private publicationRow(plan: ObsidianNoteReplacePlan, command: MarkdownPublication) {
+    const id = this.publicationId(plan);
+    const now = new Date().toISOString();
+    const planDigest = publicationPlanDigest(command.relativePath, command.expectedBefore, plan.afterSha256);
+    return new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id) ?? tx.insert({
+      id, key: id, phase: "planned", createdAt: now, updatedAt: now,
+      payload: { planDigest, ...(command.expectedBefore ? { beforeHash: command.expectedBefore } : {}), afterHash: plan.afterSha256 },
+    }));
+  }
+
+  /** Map the authority journal to a public outcome. Only a verified commit is success. */
+  private outcome(result: FilesystemWriteResult): HeadlessPublicationOutcome {
+    if (result.phase === "committed") {
+      // The application receipt names the Sync receipt admitted before the effect.
+      const intent = new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId));
+      return { status: "committed", ...(intent?.state === "published" ? { proof: {
+        kind: HEADLESS_PUBLICATION_PROOF, digest: intent.afterSha256,
+        details: { publicationRank: intent.rank, syncReceiptFingerprint: intent.syncReceiptFingerprint,
+          syncReceiptRenewed: intent.syncReceiptRenewed },
+      } } : {}) };
+    }
+    if (result.phase === "idle") return { status: "pending" };
+    const publication = result.publication
+      ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;
+    const reason = result.reason ?? "publication_not_started";
+    if (publication === "unconfirmed" || publication === "intent" || publication === "published") {
+      return { status: "failed", reason: publication === "published" ? "publication_unconfirmed" : reason, mutationMayHaveApplied: true };
+    }
+    return { status: result.phase === "conflict" ? "conflict" : "rejected", reason, mutationMayHaveApplied: false };
+  }
+
+  private afterFailure(id: string, error: unknown): HeadlessPublicationOutcome {
+    // The worker answered that Sync was running before any intent and left
+    // its row planned: nothing ran, and the same apply may be sent again.
+    if (error instanceof McpError && error.details?.reasonCode === SYNC_RUNNING_RETRY) {
+      try {
+        if (new HeadlessOperationJournal(this.authority).transaction(tx => tx.read(id))?.phase === "planned") {
+          return { status: "retry", reason: SYNC_RUNNING_RETRY };
+        }
+      } catch { return { status: "outcome_unknown", reason: "publication_unverified" }; }
+    }
+    let row;
+    try {
+      row = new HeadlessOperationJournal(this.authority).transaction(tx => {
+        const current = tx.read(id);
+        // A worker that never recorded an intent cannot have changed the note.
+        // Fence the row so no late worker can start this publication.
+        if (current?.phase === "planned") return tx.settle(current, "rejected", "publication_not_started");
+        return current;
+      });
+    } catch { return { status: "outcome_unknown", reason: "publication_unverified" }; }
+    const reason = error instanceof McpError && typeof error.details?.reasonCode === "string"
+      && /^[a-z][a-z0-9_]{0,95}$/u.test(error.details.reasonCode) ? error.details.reasonCode : "publication_not_started";
+    if (!row || row.phase === "rejected") {
+      return { status: error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "rejected",
+        reason, mutationMayHaveApplied: false };
+    }
+    if (row.phase === "applying") return { status: "outcome_unknown", reason: "publication_unverified" };
+    return this.outcome({ operationId: row.id, phase: row.phase as FilesystemWriteResult["phase"], reason: row.reason });
+  }
+
+  async publish(plan: ObsidianNoteReplacePlan, command: MarkdownPublication): Promise<HeadlessPublicationOutcome> {
+    let row;
+    try { row = this.publicationRow(plan, command); }
+    catch { return { status: "rejected", reason: "headless_publication_intent_unavailable", mutationMayHaveApplied: false }; }
+    try {
+      return this.outcome(await this.authority.lock.run({ kind: "publish", operationId: row.id, ...command }));
+    } catch (error) { return this.afterFailure(row.id, error); }
+  }
+
+  /** Status reconciliation, under the lock, without any new write. */
+  async reconcile(plan: ObsidianNoteReplacePlan, abandonUnstarted: boolean): Promise<HeadlessPublicationOutcome> {
+    try {
+      return this.outcome(await this.authority.lock.run({
+        kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted,
+      }));
+    } catch { return { status: "pending" }; }
   }
 
   async inspect(relative: string) {

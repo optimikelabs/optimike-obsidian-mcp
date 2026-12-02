@@ -1,0 +1,681 @@
+import { randomUUID } from "node:crypto";
+import {
+  appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
+  type BigIntStats,
+} from "node:fs";
+import { link, lstat, open, readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { assertNoFoldedSibling } from "../noteNameMcp.js";
+import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
+import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { operationDigest } from "./contract.js";
+import {
+  ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRenameNoReplace, nativeWriterLease,
+} from "./filesystemAtomicExchange.js";
+import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
+import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
+import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
+import {
+  MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationState, type HeadlessRow,
+} from "./headlessOperationJournal.js";
+import {
+  overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext, type MarkdownPublication,
+} from "./headlessWriteAuthority.js";
+
+type Control = { cancelled: () => boolean; prepared: () => void };
+type Publish = Extract<FilesystemWriteCommand, { kind: "publish" }>;
+type Settled = Exclude<HeadlessPublicationState, "intent">;
+export const PUBLICATION_INTENT_UNAVAILABLE = "headless_publication_intent_unavailable";
+export const PUBLICATION_UNCONFIRMED = "publication_unconfirmed";
+/** The note holds the sealed bytes but is not the file this worker staged:
+ * the MCP may have published and another writer rewritten the same bytes, or
+ * another writer brought them. Treat it as possibly published. */
+export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
+/** Sync was running when the worker checked it, before any intent: the plan
+ * stays applicable and the same apply can be sent again. */
+export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
+export const STAGE_IDENTITY_UNAVAILABLE = "headless_stage_identity_unavailable";
+const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
+
+export function publicationPlanDigest(relativePath: string, expectedBefore: string | null, after: string) {
+  return operationDigest(["publish", expectedBefore === null ? "create" : "replace", relativePath, expectedBefore, after]);
+}
+
+/** Test seam: pause at a named point until the marker disappears or the
+ * process is killed. Inert unless NODE_ENV=test sets the variable. */
+async function pauseAt(point: string) {
+  const setting = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_PUBLISH_PAUSE : undefined;
+  if (!setting) return;
+  const split = setting.indexOf(":");
+  if (setting.slice(0, split) !== point) return;
+  const marker = setting.slice(split + 1);
+  writeFileSync(marker, String(process.pid));
+  for (;;) {
+    await delay(20);
+    if (!await lstat(marker).catch(() => undefined)) return;
+  }
+}
+
+/** Test seam: mark the effect in a trace file, so a test spy can check that the
+ * stage was synced before it. Inert unless NODE_ENV=test sets the variable. */
+function trace(step: string) {
+  const file = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE : undefined;
+  if (file) appendFileSync(file, step + "\n");
+}
+
+/** On POSIX the stage identity includes the birth time: without it, an inode
+ * reused under the same name would look like the worker's own file. */
+function birthIdentityAvailable(stat: BigIntStats) {
+  if (process.platform === "win32") return true;
+  if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_NO_BIRTHTIME === "1") return false;
+  return stat.birthtimeNs !== 0n;
+}
+
+function usableIdentity(identity: string | null) {
+  return identity !== null && (process.platform === "win32" || !identity.endsWith(":0"));
+}
+
+function refused(reason: string, message: string, extra: Record<string, unknown> = {}, code = BaseErrorCode.CONFLICT) {
+  return new McpError(code, message, { reasonCode: reason, mutationMayHaveApplied: false, retryable: false, ...extra });
+}
+
+async function syncDirectory(directory: string) {
+  if (process.platform === "win32") return;
+  const handle = await open(directory, "r");
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
+/** Exact physical spelling, ordinary directories and an absent or single-link
+ * regular target. A creation also refuses any sibling of the same identity. */
+async function locate(root: string, relative: string, create: boolean) {
+  const parts = relative.split("/");
+  if (!relative.toLowerCase().endsWith(".md") || relative.length > 1024
+    || parts.some(part => !part || part === "." || part === ".." || part.startsWith(".") || /[:\\\x00-\x1f]/u.test(part))) {
+    throw refused("headless_markdown_plan_changed", "The sealed Markdown path is invalid.");
+  }
+  let directory = root;
+  for (const [index, segment] of parts.entries()) {
+    const names = await readdir(directory);
+    const name = uniqueVaultDiskName(names, segment);
+    const last = index === parts.length - 1;
+    if (last && create) {
+      if (name !== undefined) {
+        throw name === segment ? refused("headless_create_target_exists", "The create target already exists.")
+          : refused(PATH_NORMALIZATION_COLLISION, "A sibling uses this vault path identity.");
+      }
+      assertNoFoldedSibling(segment, names);
+      const parent = await lstat(directory, { bigint: true });
+      if (!parent.isDirectory()) throw refused("headless_markdown_plan_non_ordinary_path", "The parent is not an ordinary directory.");
+      return { target: path.join(directory, segment), directory, identity: filesystemIdentity(parent) };
+    }
+    if (name === undefined) throw refused("headless_markdown_plan_target_missing", "The sealed Markdown target no longer exists.");
+    if (name !== segment) throw refused("headless_note_path_spelling", "The physical spelling of the sealed path changed.");
+    const filename = path.join(directory, name);
+    const entry = await lstat(filename, { bigint: true });
+    if (last) {
+      if (!entry.isFile() || entry.nlink !== 1n) {
+        throw refused("headless_markdown_plan_non_ordinary_path", "Governed filesystem paths require single-link regular files.");
+      }
+      return { target: filename, directory, identity: filesystemIdentity(entry) };
+    }
+    if (!entry.isDirectory()) throw refused("headless_markdown_plan_non_ordinary_path", "Governed filesystem paths require ordinary directories.");
+    directory = filename;
+  }
+  throw refused("headless_markdown_plan_changed", "The sealed Markdown path is invalid.");
+}
+
+async function datePolicyDigest(root: string) {
+  const policy = await readFilesystemDatePolicy(async (relative, optional) => {
+    try {
+      const filename = await resolveUniqueVaultDiskPath(root, relative);
+      if (path.relative(root, filename).split(path.sep).join("/") !== relative) throw new Error("Date configuration spelling.");
+      const entry = await lstat(filename);
+      if (!entry.isFile() || entry.nlink !== 1 || entry.size > 1024 * 1024) throw new Error("Date configuration entry.");
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(filename));
+    } catch (error) {
+      if (optional && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) return undefined;
+      throw error;
+    }
+  });
+  return policy.digest;
+}
+
+type Observed = { bytes: Uint8Array | undefined; digest: string; mode: number; identity: string; nlink: bigint };
+
+async function inspect(filename: string, relative: string): Promise<Observed | undefined> {
+  let entry: BigIntStats;
+  try { entry = await lstat(filename, { bigint: true }); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (!entry.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+  if (entry.nlink !== 1n) return { bytes: undefined, digest: "", mode: 0, identity: filesystemIdentity(entry), nlink: entry.nlink };
+  try {
+    const state = await observe(filename, relative);
+    return { ...state, identity: filesystemIdentity(entry), nlink: 1n };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** The Sync receipt read now under the lock must admit the seal: the recorded
+ * receipt, or a newer one from the same vault and client, `ok`, fresh, with a
+ * pull that started no earlier. */
+async function admitSync(context: FilesystemWriteWorkerContext, command: MarkdownPublication) {
+  const verdict = await readHeadlessSyncWriteVerdict(context.root, command.sync.file, command.sync.maximumAge);
+  const admitted = syncReceiptAdmitsSeal(verdict, command.sync.sealed);
+  if (!admitted) {
+    throw refused("upstream_sync_write_blocked", "A fresh Sync receipt that admits the seal is required before publishing a headless Markdown plan.",
+      { syncWriteRefusal: verdict.refusal ?? (verdict.receiptFingerprint ? "receipt_changed" : "evidence_unavailable") },
+      BaseErrorCode.SERVICE_UNAVAILABLE);
+  }
+  return { fingerprint: verdict.receipt!.fingerprint, renewed: admitted === "renewed" };
+}
+
+/** Admission under the vault lock, in the order required before any effect. */
+async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPublication) {
+  assertVaultBinding(context.root, context.binding);
+  const sync = await admitSync(context, command);
+  if (await datePolicyDigest(context.root) !== command.datePolicyDigest) {
+    throw refused("headless_markdown_plan_changed", "The date policy changed after planning.", { sealRefusal: "date_policy" });
+  }
+  const create = command.expectedBefore === null;
+  const located = await locate(context.root, command.relativePath, create);
+  assertVaultBinding(context.root, context.binding);
+  if (located.identity !== command.expectedIdentity) {
+    throw refused("headless_markdown_plan_changed", "The sealed basis changed identity.", { sealRefusal: "basis" });
+  }
+  if (create) return { ...located, current: undefined, sync };
+  const current = await inspect(located.target, command.relativePath);
+  if (!current || current.nlink !== 1n || current.digest !== command.expectedBefore || current.identity !== command.expectedIdentity) {
+    throw refused("headless_markdown_plan_changed", "The note changed since planning.", { sealRefusal: "basis" });
+  }
+  return { ...located, current, sync };
+}
+
+/** Bytes this worker wrote into its own stage: a prefix of the sealed bytes. */
+function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
+  return bytes !== undefined && bytes.byteLength <= sealed.byteLength
+    && Buffer.from(sealed.buffer, sealed.byteOffset, bytes.byteLength).equals(bytes);
+}
+
+type Removal = "removed" | "absent" | "kept";
+
+/** The quarantine name of a stage: derived from it, so a recovery finds it. */
+export function quarantineName(stage: string) {
+  return stage.replace(/\.tmp$/u, ".quarantine");
+}
+
+/** A changed or blocked file is not ours: `inspect` reports it as an McpError.
+ * Any other error (access, I/O) is thrown, so the caller retries later. */
+function foreignOnly(error: unknown): undefined {
+  if (error instanceof McpError) return undefined;
+  throw error;
+}
+
+/** Test seam, inert unless NODE_ENV=test: right after the last check, queue a
+ * rename of a foreign file onto the removed name. It lands after a synchronous
+ * removal, and before it if an `await` ever slips between the two. */
+function queueRenameOnto(file: string) {
+  const spare = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_RENAME_ONTO_REMOVED : undefined;
+  if (spare) queueMicrotask(() => { try { renameSync(spare, file); } catch { /* Gone or refused. */ } });
+}
+
+function busy() {
+  return Object.assign(new Error("Another process holds the file open for writing."), { code: "EBUSY" });
+}
+
+/**
+ * Remove `file` only while it still designates `identity` and, when given,
+ * passes `check`. Never a file that another process renamed onto the name, nor
+ * one held open for writing. `kept` means the file is not ours (changed or
+ * replaced); a writer that holds the file, and any error (access, I/O), are
+ * thrown instead, so the publication stays unsettled and a later recovery
+ * tries again.
+ * - Windows: a handle that admits readers only holds the name, so no other
+ *   process can replace, rename or delete it, nor open it for writing, until
+ *   the file is deleted through that handle. A writer that already holds the
+ *   file open makes the hold fail.
+ * - Linux: a read lease fails while any writer holds the file open. A process
+ *   that opens it for writing during the lease breaks it and waits; the last
+ *   step sees the broken lease and keeps the file. The kernel grants the lease
+ *   only to the file owner or to a process with `CAP_LEASE`. No call removes a
+ *   name only if it still designates a given file, so the last identity check
+ *   and the unlink run back to back, synchronously: a rename onto the name
+ *   between those two calls (tens of microseconds) is the window left.
+ * - Without the native runtime, or where leases are refused: the same
+ *   synchronous check and unlink, without writer detection.
+ */
+async function removeIfSame(file: string, identity: string, check?: () => Promise<boolean>): Promise<Removal> {
+  const pin = nativeRemovalPin();
+  if (pin) {
+    let held;
+    try { held = pin(file); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+      throw error;
+    }
+    try {
+      if (filesystemIdentity(await lstat(file, { bigint: true })) !== identity) return "kept";
+      if (check && !await check()) return "kept";
+      await pauseAt("remove_before_unlink");
+      queueRenameOnto(file);
+      held.remove();
+      return "removed";
+    } finally { held.close(); }
+  }
+  let fd: number;
+  try { fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "absent";
+    // A symbolic link or a special file under our name is not ours.
+    if (code === "ELOOP" || code === "ENXIO") return "kept";
+    throw error;
+  }
+  let lease;
+  try {
+    lease = nativeWriterLease()?.(fd);
+    if (filesystemIdentity(fstatSync(fd, { bigint: true })) !== identity) return "kept";
+    if (check && !await check()) return "kept";
+    await pauseAt("remove_before_unlink");
+    // Back to back, no await in between: the window left on this path.
+    let entry;
+    try { entry = lstatSync(file, { bigint: true }); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+      throw error;
+    }
+    queueRenameOnto(file);
+    if (filesystemIdentity(entry) !== identity) return "kept";
+    if (lease?.writerWaiting()) throw busy();
+    unlinkSync(file);
+    return "removed";
+  } finally {
+    lease?.release();
+    closeSync(fd);
+  }
+}
+
+/**
+ * Move a file without ever overwriting, in one native rename that refuses an
+ * existing target. Without that call (no FFI runtime, or a filesystem that
+ * lacks it), link the new name, then remove the old name only if it still
+ * designates the linked file (see `removeIfSame`); otherwise undo the link,
+ * only while the new name still designates that file, and refuse.
+ */
+async function moveNoReplace(from: string, to: string) {
+  const native = process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME === "1"
+    ? undefined : nativeRenameNoReplace();
+  if (native) {
+    try { native(from, to); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EMOVEFAILED") {
+        // Windows reports failure only: classify it from the two names.
+        if (await lstat(to).catch(() => undefined)) throw Object.assign(new Error("The target name exists."), { code: "EEXIST" });
+        if (!await lstat(from).catch(() => undefined)) throw Object.assign(new Error("The source name is gone."), { code: "ENOENT" });
+        throw Object.assign(new Error("The rename was refused."), { code: "EPERM" });
+      }
+      if (code !== "ENOTSUP") throw error;
+    }
+  }
+  const moving = filesystemIdentity(await lstat(from, { bigint: true }));
+  await link(from, to);
+  await pauseAt("move_after_link");
+  const changed = () => Object.assign(new Error("A name changed during the move."), { code: "ECHANGED" });
+  const linked = await lstat(to, { bigint: true }).catch(() => undefined);
+  // Another file took the new name after the link: it is not ours to remove.
+  if (!linked || filesystemIdentity(linked) !== moving) throw changed();
+  const source = await lstat(from, { bigint: true }).catch(() => undefined);
+  let removal: Removal | Error = "kept";
+  if (source && filesystemIdentity(source) === moving) removal = await removeIfSame(from, moving).catch((error: Error) => error);
+  if (removal !== "removed") {
+    // Another file took the old name, the file is held, or an error: undo our own link only.
+    await removeIfSame(to, moving).catch(() => undefined);
+    throw removal instanceof Error ? removal : changed();
+  }
+}
+
+/**
+ * Remove a file found under the stage name only after moving it to the stage's
+ * quarantine name and checking it again there: the first check and the removal
+ * are otherwise separate, and a writer could change or replace the file in
+ * between. The move never overwrites an existing quarantine file, and the
+ * removal goes through `removeIfSame`. A file that no longer matches is never
+ * removed: it goes back to its name when that name is free, or stays under the
+ * quarantine name, where a recovery judges it again. A file that cannot be
+ * moved is kept. A file held by a writer, or an error, is thrown with the file
+ * left in quarantine, where a later recovery judges it.
+ */
+async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
+  point: string): Promise<Removal> {
+  await pauseAt(point);
+  const quarantine = quarantineName(stage);
+  try { await moveNoReplace(stage, quarantine); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" && !await lstat(quarantine).catch(() => undefined) ? "absent" : "kept";
+  }
+  await pauseAt(point + "_quarantined");
+  const removal = await removeIfSame(quarantine, checked, async () => {
+    const observed = await inspect(quarantine, relative).catch(foreignOnly);
+    return Boolean(observed && observed.identity === checked && expected(observed));
+  });
+  if (removal === "removed") return "removed";
+  // Never overwrite: back to its name only if that name is still free.
+  try { await moveNoReplace(quarantine, stage); } catch { /* The stage name is taken: it stays in quarantine. */ }
+  return "kept";
+}
+
+function changedStage() {
+  return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
+}
+
+function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
+  phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string): FilesystemWriteResult {
+  journal.transaction(tx => {
+    tx.finishWrite(row, phase, reason);
+    tx.setPublicationState(row.id, publication, reason);
+  }, true);
+  return { operationId: row.id, phase, ...(reason ? { reason } : {}), publication };
+}
+
+function failBeforeAdmission(journal: HeadlessOperationJournal, row: HeadlessRow, error: unknown): never {
+  // A Sync run seen before any intent leaves the row planned: the same apply can run again.
+  if (error instanceof McpError && error.details?.reasonCode === "upstream_sync_write_blocked"
+    && error.details.syncWriteRefusal === "running") {
+    error.details = { ...error.details, reasonCode: SYNC_RUNNING_RETRY, retryable: true, mutationMayHaveApplied: false };
+    throw error;
+  }
+  const reason = error instanceof McpError && typeof error.details?.reasonCode === "string"
+    && /^[a-z][a-z0-9_]{0,95}$/u.test(error.details.reasonCode) ? error.details.reasonCode : "publication_refused";
+  try { journal.transaction(tx => tx.settle(row, "rejected", reason)); } catch { /* The row stays planned and unpublished. */ }
+  throw error;
+}
+
+/** One sealed Markdown publication under the vault lock. Every check runs before
+ * the ranked intent, and the intent is durable before the note can change. */
+export async function publishMarkdown(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow,
+  command: Publish, control: Control,
+): Promise<FilesystemWriteResult> {
+  const create = command.expectedBefore === null;
+  const after = digest(command.bytes);
+  if (row.payload.planDigest !== publicationPlanDigest(command.relativePath, command.expectedBefore, after)
+    || !(command.bytes instanceof Uint8Array) || command.bytes.byteLength > MAX_RECOVERY_NOTE_BYTES) {
+    throw refused("headless_markdown_plan_changed", "The publication does not match its journaled plan.");
+  }
+  const exchange = create ? undefined : nativeFilesystemExchange();
+  let admitted: Awaited<ReturnType<typeof admit>>;
+  await pauseAt("before_admission");
+  try {
+    if (!create && !exchange) throw atomicExchangeUnavailable();
+    admitted = await admit(context, command);
+    if (control.cancelled()) throw overdue();
+  } catch (error) { failBeforeAdmission(journal, row, error); }
+  await pauseAt("before_intent");
+
+  const stageName = ".optimike-" + randomUUID() + ".tmp";
+  const stage = path.join(admitted.directory, stageName);
+  const image: BeforeWrite = { id: row.id, relativePath: command.relativePath, stageName,
+    before: admitted.current?.bytes ?? new Uint8Array(), after: command.bytes, mode: admitted.current?.mode ?? 0o600 };
+  let applying: HeadlessRow;
+  try {
+    if (!create && !admitted.current?.bytes) {
+      throw refused("headless_before_image_capacity", "The original note exceeds the 2 MiB recovery limit.");
+    }
+    applying = journal.prepareWrite(row, image, { path: command.relativePath, kind: create ? "create" : "replace",
+      beforeSha256: command.expectedBefore, afterSha256: after, baseIdentity: create ? null : command.expectedIdentity });
+  } catch (error) {
+    // Fail closed: a publication whose intent is not durable never happens.
+    const intentError = error instanceof McpError && error.details?.reasonCode === "headless_before_image_capacity" ? error
+      : refused(PUBLICATION_INTENT_UNAVAILABLE, "The publication intent could not be recorded durably. The note was not changed.",
+        {}, BaseErrorCode.SERVICE_UNAVAILABLE);
+    intentError.cause = error;
+    failBeforeAdmission(journal, row, intentError);
+  }
+  control.prepared();
+  await pauseAt("after_intent");
+
+  // Until the exchange or link succeeds in this run, nothing was published.
+  let stagedIdentity: string | undefined;
+  try {
+    const file = await open(stage, "wx", image.mode);
+    try {
+      await pauseAt("stage_opened");
+      // The stage identity is durable before its first byte, so a recovery can
+      // recognize this file, even partial, and attribute only it to the MCP.
+      const created = await file.stat({ bigint: true });
+      if (!birthIdentityAvailable(created)) {
+        throw refused(STAGE_IDENTITY_UNAVAILABLE, "This filesystem reports no file birth time, so the stage file cannot be identified safely.");
+      }
+      const identity = filesystemIdentity(created);
+      stagedIdentity = identity;
+      journal.transaction(tx => tx.recordPublicationStage(row.id, identity));
+      await pauseAt("stage_created");
+      await file.writeFile(command.bytes);
+      await pauseAt("stage_written");
+      await file.chmod(image.mode);
+      await file.sync();
+      if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
+    } finally { await file.close(); }
+    await syncDirectory(admitted.directory);
+    await pauseAt("after_stage");
+    // The last admission before the effect: root, Sync receipt, date policy,
+    // identity and CAS again. The admitted receipt is recorded durably.
+    const last = await admit(context, command);
+    if (control.cancelled()) throw overdue();
+    journal.transaction(tx => tx.recordPublicationSync(row.id, last.sync.fingerprint, last.sync.renewed));
+    await pauseAt("before_exchange");
+    // Sync publishes `running` without the vault lock: read it once more right
+    // before the system call. The remaining window is that call alone.
+    if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {
+      throw refused("upstream_sync_write_blocked", "The Sync receipt changed just before publishing.",
+        { syncWriteRefusal: "receipt_changed" }, BaseErrorCode.SERVICE_UNAVAILABLE);
+    }
+    trace("effect");
+    if (exchange) exchange(admitted.target, stage);
+    else await link(stage, admitted.target);
+  } catch (error) {
+    // Nothing was published: remove our stage only if it is still ours.
+    const staged = await inspect(stage, command.relativePath).catch(() => undefined);
+    if (staged) {
+      await removeVerified(stage, command.relativePath, staged.identity, observed => observed.nlink === 1n && (stagedIdentity === undefined
+        ? observed.bytes?.byteLength === 0 : observed.identity === stagedIdentity && prefixOf(observed.bytes, command.bytes)),
+      "publish_before_clear").catch(() => "kept");
+    }
+    const code = (error as NodeJS.ErrnoException)?.code;
+    const reason = code === "EEXIST" ? "headless_create_target_exists"
+      : error instanceof McpError && typeof error.details?.reasonCode === "string" ? error.details.reasonCode as string
+      : "publication_not_started";
+    const unavailable = error instanceof McpError && error.details?.reasonCode === ATOMIC_EXCHANGE_UNAVAILABLE;
+    const result = settle(journal, applying, unavailable || reason === "upstream_sync_write_blocked" ? "abandoned" : "conflict",
+      "not_published", /^[a-z][a-z0-9_]{0,95}$/u.test(reason) ? reason : "publication_not_started");
+    if (error instanceof McpError) {
+      error.details = { ...error.details, mutationMayHaveApplied: false };
+      throw error;
+    }
+    if (code === "EEXIST") throw refused("headless_create_target_exists", "The create target already exists.");
+    return result;
+  }
+  await pauseAt("after_exchange");
+
+  // From here the note may hold the publication. No path below may conclude
+  // "never published"; a failure keeps the intent unconfirmed.
+  const ownStage = stagedIdentity!;
+  let removal: Removal = "absent";
+  if (exchange) {
+    const displaced = await inspect(stage, command.relativePath);
+    if (!displaced || displaced.digest !== command.expectedBefore) {
+      return rollbackExchange(context, journal, applying, command, admitted.target, stage, ownStage, exchange);
+    }
+    // The displaced original keeps the base identity and the CAS-verified bytes.
+    removal = await removeVerified(stage, command.relativePath, displaced.identity, observed => observed.nlink === 1n
+      && observed.identity === command.expectedIdentity && observed.digest === command.expectedBefore, "publish_before_clear");
+  } else {
+    // The stage is the second link of the created note: remove only that name.
+    const second = await inspect(stage, command.relativePath).catch(() => undefined);
+    if (second?.identity === ownStage) {
+      // Still a link of the note, or our own file alone once the note name was replaced.
+      removal = await removeVerified(stage, command.relativePath, ownStage,
+        observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, command.bytes)), "publish_before_clear");
+    }
+  }
+  if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
+  await syncDirectory(admitted.directory);
+  const published = await inspect(admitted.target, command.relativePath);
+  assertVaultBinding(context.root, context.binding);
+  if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
+    return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
+  }
+  await pauseAt("after_check");
+  const result = settle(journal, applying, "committed", "published");
+  await pauseAt("after_receipt");
+  return result;
+}
+
+/** A writer replaced the note between the last CAS and the exchange. Put its
+ * bytes back when our staged note still holds the target, and keep anything
+ * unexpected in the witness. Our bytes were visible, so stay unconfirmed. */
+async function rollbackExchange(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, command: Publish,
+  target: string, stage: string, stagedIdentity: string, exchange: (target: string, stage: string) => void,
+) {
+  const after = digest(command.bytes);
+  const current = await inspect(target, command.relativePath).catch(() => undefined);
+  if (current?.identity === stagedIdentity && current.digest === after && current.nlink === 1n) {
+    assertVaultBinding(context.root, context.binding);
+    try { exchange(target, stage); } catch { /* Classify the observed names below. */ }
+    const witness = await inspect(stage, command.relativePath).catch(() => undefined);
+    if (witness?.identity === stagedIdentity && witness.digest === after) {
+      await removeVerified(stage, command.relativePath, stagedIdentity, observed => observed.nlink === 1n && observed.digest === after,
+        "publish_before_clear").catch(() => "kept");
+    }
+    await syncDirectory(path.dirname(target));
+  }
+  return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back");
+}
+
+/** Settle an interrupted publication from the observed names only. A proof of
+ * the published bytes confirms it. Anything else stays unconfirmed. */
+export async function resolvePublication(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, control: Control,
+): Promise<FilesystemWriteResult> {
+  let image: BeforeWrite | undefined;
+  try { image = journal.transaction(tx => tx.beforeWrite(row.id), true); }
+  catch (error) { if (!journal.discardCorruptRecovery(row.id, error)) throw error; }
+  const publication = journal.transaction(tx => tx.publication(row.id));
+  if (!image || !publication || typeof image.stageName !== "string" || !STAGE.test(image.stageName)
+    || !(image.after instanceof Uint8Array) || image.relativePath !== publication.path
+    || digest(image.after) !== publication.afterSha256
+    || row.payload.planDigest !== publicationPlanDigest(publication.path, publication.beforeSha256, publication.afterSha256)) {
+    return settle(journal, row, "conflict", "unconfirmed", "recovery_image_unavailable");
+  }
+  const parts = image.relativePath.split("/");
+  const parentRelative = parts.slice(0, -1).join("/");
+  let directory: string;
+  try {
+    directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative) : context.root;
+  } catch (error) {
+    if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
+      return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change");
+    }
+    throw error;
+  }
+  assertVaultBinding(context.root, context.binding);
+  const target = path.join(directory, parts.at(-1)!);
+  const stage = path.join(directory, image.stageName);
+  control.prepared();
+  const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
+  let current = await inspect(target, image.relativePath);
+  const after = image.after;
+  /** The rule a file under the stage or quarantine name must keep to be removed. */
+  const ours = (found: Observed): ((observed: Observed) => boolean) | undefined => {
+    if (ownStage !== null && found.identity === ownStage) {
+      return publication.kind === "create" && current?.identity === ownStage
+        // An interrupted creation left the stage as a second link of the note.
+        ? observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, after))
+        // Our stage, never left under the note's name: remove it, even partial.
+        : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
+    }
+    if (found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
+      // The worker writes no byte before recording the stage identity, so an
+      // unrecorded stage of ours is empty.
+      return observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
+    }
+    if (found.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
+      && found.identity === publication.baseIdentity && found.digest === publication.beforeSha256) {
+      // The original note displaced by our exchange: base identity and CAS-verified bytes.
+      return observed => observed.nlink === 1n && observed.digest === publication.beforeSha256;
+    }
+    return undefined;
+  };
+  const quarantine = quarantineName(stage);
+  let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
+  let witness = await inspect(stage, image.relativePath);
+  if (parked && witness && parked.identity === witness.identity) {
+    // A move into quarantine stopped between its link and its unlink: the stage
+    // name still holds the file, so the extra name loses nothing.
+    if (await removeIfSame(quarantine, parked.identity) === "kept") {
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+    }
+    parked = undefined;
+    witness = await inspect(stage, image.relativePath);
+  }
+  if (parked) {
+    // A removal stopped while the file was in quarantine: judge it by the same
+    // rules. A file that is not ours goes back to the stage name when it is free.
+    const expected = ours(parked);
+    await pauseAt("recovery_quarantine_check");
+    const parkedIdentity = parked.identity;
+    const removal = expected ? await removeIfSame(quarantine, parkedIdentity, async () => {
+      const recheck = await inspect(quarantine, image.relativePath).catch(foreignOnly);
+      return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));
+    }) : "kept";
+    if (removal === "kept") {
+      if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+    }
+    await syncDirectory(directory);
+    current = await inspect(target, image.relativePath);
+  }
+  if (witness) {
+    const expected = ours(witness);
+    // Anything else under the stage name came from another writer, and so does
+    // a file that changed between the check and the removal: keep it.
+    if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+    }
+    await syncDirectory(directory);
+    current = await inspect(target, image.relativePath);
+  }
+  if (current?.nlink === 1n && current.digest === publication.afterSha256) {
+    // Matching bytes are attributed to the MCP only when the note is the file it staged.
+    return ownStage !== null && current.identity === ownStage
+      ? settle(journal, row, "committed", "published")
+      : settle(journal, row, "conflict", "unconfirmed", MATCHING_BYTES_UNATTRIBUTED);
+  }
+  const untouched = publication.kind === "create" ? !current : current?.digest === publication.beforeSha256;
+  return settle(journal, row, untouched ? "abandoned" : "conflict", "unconfirmed",
+    untouched ? PUBLICATION_UNCONFIRMED : "aborted_external_change");
+}
+
+/** Status reconciliation of one publication, without any new write. */
+export async function reconcilePublication(
+  context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, operationId: string,
+  abandonUnstarted: boolean, control: Control,
+): Promise<FilesystemWriteResult> {
+  assertVaultBinding(context.root, context.binding);
+  const { row, pending, publication } = journal.transaction(tx => ({
+    row: tx.read(operationId), pending: tx.pending(), publication: tx.publication(operationId),
+  }));
+  if (!row) return { operationId, phase: "idle" };
+  if (row.phase === "planned") {
+    // No intent can exist before the reservation, so this plan never changed the note.
+    if (!abandonUnstarted) return { operationId, phase: "idle" };
+    journal.transaction(tx => tx.settle(row, "abandoned", "publication_not_started"));
+    return { operationId, phase: "abandoned", reason: "publication_not_started", publication: "not_published" };
+  }
+  if (row.phase === "applying" && pending === row.id) return resolvePublication(context, journal, row, control);
+  return { operationId, phase: row.phase === "applying" ? "idle" : row.phase as FilesystemWriteResult["phase"],
+    ...(row.reason ? { reason: row.reason } : {}),
+    ...(publication && publication.state !== "intent" ? { publication: publication.state } : {}) };
+}

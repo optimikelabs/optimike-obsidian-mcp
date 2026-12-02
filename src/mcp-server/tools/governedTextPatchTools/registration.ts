@@ -163,7 +163,7 @@ export async function registerGovernedTextPatchTools(
     async (params: GovernedTextPatchPlanInput) =>
       runTool("obsidian_text_patch_plan", params, () => runtime.plan(params)),
   );
-  if (!noteRuntime.planningOnly) {
+  if (!noteRuntime.planningOnly || noteRuntime.publishes("text-patch")) {
     server.registerTool(
       "obsidian_text_patch_apply",
       {

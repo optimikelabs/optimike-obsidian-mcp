@@ -359,16 +359,146 @@ frontmatter exige les deux familles. Respectez le nom et la casse du chemin sur
 le disque.
 
 Les familles activées exposent le plan et son statut. Le plan enregistre son
-sceau dans un journal privé hors du coffre, avec `applyAllowed: false`. Les
+sceau dans un journal privé hors du coffre. Sans la publication en option
+ci-dessous, chaque reçu porte `applyAllowed: false`. Les
 réglages de Frontmatter Date Manager et le fuseau du coffre servent à préparer
 les dates dans le contenu scellé. Chaque fichier du coffre reste intact. Un
 reçu Sync absent, périmé ou en cours bloque tout nouveau plan et ne fournit
 aucune référence. Un reçu de plan existant reste consultable par sa référence.
-Chaque nouveau reçu Sync invalide tous les plans en attente, même si le pull
-laisse le coffre intact. C’est voulu. Un sceau reste valide uniquement pour le
-reçu Sync qu’il a enregistré.
+Le sceau enregistre le reçu Sync, sa liaison au coffre, sa liaison au client
+et le début de son pull. Un reçu plus récent garde un plan valide seulement si
+tout ceci tient au moment de l’application : même coffre et même client Sync,
+état `ok` (jamais `running` ni `error`), un dernier pull réussi dans la limite
+de `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` et commencé au plus tôt avec celui du
+sceau, et une note de base, une politique, des permissions et une racine du
+coffre inchangées. Tout autre reçu refuse le plan avec
+`headless_markdown_seal_sync_receipt`. Un reçu qui montre Sync `running` au
+moment de l'application n'est pas définitif : la note reste intacte, le plan
+reste `planned`, et le reçu renvoie `headless_markdown_sync_running_retry` avec
+`retryable: true`. Renvoyez le même apply plus tard, sans nouveau plan ni
+nouvelle validation. Cela vaut tant que le processus n'a pas inscrit son
+intention de publication ; un Sync vu seulement juste avant l'échange ou le
+lien termine la tentative en `not_published`.
 L'argument `proposal` du plan texte permet aussi de vérifier l'empreinte du
 coffre et la version de base d'une proposition de patch préparée hors ligne.
+
+### Publication Markdown en option
+
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` choisit, avec les mêmes noms, les
+familles de plans dont les plans scellés peuvent être appliqués. Il est vide par
+défaut. Une famille sans plan est ignorée. Un remplacement, un patch de texte
+ou de frontmatter exige aussi un échange atomique natif des noms : `renameat2`
+sous Linux ou `renamex_np` sous macOS. Windows n'en a pas : seule
+`note-create` peut y être publiée. Une famille choisie expose l'application.
+La reprise reste indisponible.
+
+L'application vérifie d'abord le sceau et nomme la première raison pour
+laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
+processus dédié prend ensuite le verrou du coffre. Il vérifie la racine du
+coffre, relit le reçu Sync selon la règle ci-dessus, la politique de dates,
+l'identité de la note et son SHA-256. Il inscrit une intention de publication
+numérotée dans le journal privé avant de créer un fichier temporaire à côté de
+la note, puis inscrit l'identité de ce fichier avant d'y écrire le premier
+octet. Il refait les contrôles de racine, de reçu, de politique de dates et de
+note, et inscrit le reçu admis. Il relit le reçu une dernière fois juste avant
+d'échanger les deux noms. Une création passe par un lien, qui n'écrase jamais
+rien. Le processus relit la note. Le reçu dit `committed` seulement si les
+octets et l'identité sont vérifiés. Sa preuve nomme le reçu Sync utilisé et
+indique s'il était plus récent que celui du sceau.
+
+Le battement Sync écrit son reçu sans le verrou du coffre. Un pull qui
+commence après cette dernière lecture et avant l'appel système d'échange ou de
+lien n'est pas vu. L'échange vérifie quand même que la note déplacée est la base
+vérifiée, et un lien ne remplace jamais une note existante.
+
+Le statut règle une publication interrompue à partir du journal et des
+fichiers, sans réécrire. Il ne confirme une publication que si la note est le
+fichier même que le processus a préparé. Une note qui porte les octets scellés
+dans un autre fichier se termine en `failed` avec le motif
+`matching_bytes_unattributed` : un autre processus, Sync par exemple, les a
+apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
+octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
+temporaire du processus, même partiel, reconnu à son identité inscrite. Le
+processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
+statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
+note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
+base. Avant de supprimer un fichier, le processus le déplace sous le nom de
+quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
+UUID) par un seul renommage natif qui ne remplace jamais un nom existant :
+`renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
+`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins
+préfixés pour que les chemins de plus de 259 caractères fonctionnent. Il le
+revérifie ensuite sous ce nom : identité, nombre de liens, et taille ou
+SHA-256. Il ne le supprime que s'il correspond encore, et seulement tant que le
+nom de quarantaine désigne encore le fichier vérifié. Sous Windows, le
+processus tient d'abord le fichier par un handle qui n'admet que des lecteurs :
+tant qu'il le tient, aucun autre processus ne peut renommer un fichier sur le
+nom de quarantaine, ni renommer ou supprimer ce fichier, ni l'ouvrir en
+écriture, et le processus supprime le fichier par ce même handle, attribut
+lecture seule compris. Un processus qui tenait déjà le fichier ouvert en
+écriture fait échouer cette prise. Sous Linux, un bail de lecture, que le noyau
+refuse tant qu'un processus tient le fichier ouvert en écriture, détecte cet
+écrivain de la même façon ; un processus qui ouvre le fichier en écriture
+pendant le bail attend, et la dernière étape voit qu'il attend et garde le
+fichier. Dans ces deux cas, et pour toute erreur pendant une suppression (accès
+refusé, dossier en lecture seule, erreur d'entrée-sortie), le fichier reste en
+quarantaine et la publication reste non réglée (`outcome_unknown`) : le statut
+suivant réessaie et juge le fichier avec les mêmes règles, si bien qu'un fichier
+modifié par un écrivain est gardé et signalé. Le noyau n'accorde le bail qu'au
+propriétaire du fichier ou à un processus qui a `CAP_LEASE` ; sinon, la
+suppression continue sans détection d'écrivain, et sans erreur. Lancez le
+serveur sous le même uid que le propriétaire des notes, ou accordez-lui
+`CAP_LEASE` (Docker : `--cap-add LEASE` ; le root d'un conteneur ne l'a pas par
+défaut). `obsidian_runtime_status` l'indique sous
+`headlessMarkdownPlans.removalWriterDetection` quand la publication est activée
+(`available: false` avec un motif quand le serveur n'est pas propriétaire de la
+racine du coffre et n'a pas `CAP_LEASE`) ; une note qui appartient à un autre
+uid que la racine du coffre n'a pas non plus de détection. Linux n'offre aucun
+appel qui supprime un nom
+seulement s'il désigne encore un fichier donné : le dernier contrôle
+d'identité et la suppression s'enchaînent donc sans attente, en appels
+synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels
+reste la seule fenêtre de ce côté : les deux appels ont pris ensemble environ
+30 microsecondes en médiane sur ext4, et jusqu'à quelques centaines. Un
+processus qui surveille le dossier et renomme son propre fichier sur le nom de
+quarantaine dès qu'il apparaît l'a perdu 0 fois sur 80 en local sur ext4 et 0
+fois sur 20 sur tmpfs, mais 1 fois sur 5 sur une machine d'intégration chargée,
+où le processus peut être suspendu entre les deux appels. Une telle perte n'est
+jamais annoncée `committed`. La fermer demanderait une primitive que Linux
+n'offre pas : une suppression passe toujours par le nom et exige le droit
+d'écrire dans le dossier, si bien qu'un autre processus du même utilisateur
+peut toujours renommer un fichier sur ce nom entre les deux. Un fichier qui ne
+correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
+nom de quarantaine, et signalé par `displaced_external_change` ; une telle
+publication n'est jamais `committed`. Un fichier impossible à déplacer est
+gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
+sous le nom de quarantaine par une interruption. Tout autre fichier trouvé sous
+le nom du fichier temporaire est gardé et signalé de la même façon. Sous macOS,
+et sans module FFI, ni prise ni bail : le même contrôle synchrone suivi de la suppression
+reste, et un écrivain qui tenait déjà le fichier ouvert perd ce qu'il écrit
+après le contrôle. Sur un système de fichiers Linux qui refuse les baux (par
+exemple un montage réseau ou 9p), le cas de l'écrivain reste ouvert de la même
+façon. Sans le renommage natif (pas de module FFI, ou un système de fichiers
+qui ne le permet pas), le processus relève l'identité du fichier, crée un lien
+vers le nouveau nom et ne supprime l'ancien que s'il désigne encore ce fichier,
+par la même suppression contrôlée ; si un autre fichier a pris le nouveau nom
+après le lien, il n'y touche pas, et il ne retire que son propre lien quand ce
+nom le désigne encore. Un fichier étranger déposé sous le nom de quarantaine
+d'un fichier temporaire fait annoncer `displaced_external_change` même quand la
+publication est faite, et une note créée peut alors garder un second lien
+jusqu'à la suppression de ce fichier. Sur un système de fichiers sans liens
+physiques, la création est impossible, et une suppression qui passe par le lien
+laisse le fichier temporaire caché en place.
+Sous Linux et macOS, l'identité inclut la date de création du fichier ; un
+système de fichiers qui n'en fournit pas refuse la publication avec
+`headless_stage_identity_unavailable`. Sous Docker, placez le coffre sur un
+volume nommé ou sur le disque Linux : un montage depuis un chemin Windows ne
+fournit pas de date de création et il est refusé. C'est voulu. Une
+publication impossible à confirmer se termine en `failed` avec
+`mutationMayHaveApplied: true`. Les intentions restent lisibles dans l'ordre
+pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
+reçu admis et le motif du règlement. `not_published` n'est inscrit que si le
+processus s'est arrêté avant son échange ou son lien.
 
 ## Provenance des horodatages sur activation
 

@@ -1,0 +1,83 @@
+import { createHash } from "node:crypto";
+import { lstat, open, rm } from "node:fs/promises";
+import path from "node:path";
+import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
+import { MAX_RECOVERY_NOTE_BYTES } from "./headlessOperationJournal.js";
+
+/** Observation helpers shared by the filesystem write effects. Moved unchanged
+ * from filesystemWriteEffect.ts so Markdown publication can reuse them. */
+export const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+export function changed() {
+  return new McpError(BaseErrorCode.CONFLICT, "The file does not match the verified state for this operation.",
+    { reasonCode: "headless_operation_file_changed", retryable: false });
+}
+
+export function blockedFile(name: string, action: string) {
+  return new McpError(BaseErrorCode.CONFLICT, `Recovery is blocked by "${name}". ${action} Then run recovery again.`,
+    { reasonCode: "headless_recovery_path_blocked", retryable: false, filePath: name });
+}
+
+export async function observe(target: string, relative: string) {
+  const stat = await lstat(target);
+  if (!stat.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+  if (stat.nlink !== 1) throw blockedFile(relative, "Remove the extra hard link or replace this entry with an independent file.");
+  const file = await open(target, "r");
+  try {
+    const entry = await file.stat();
+    if (entry.ino !== stat.ino || entry.dev !== stat.dev || entry.nlink !== 1 || !entry.isFile()) throw changed();
+    const keep = entry.size <= MAX_RECOVERY_NOTE_BYTES;
+    const buffer = Buffer.alloc(keep ? entry.size + 1 : 64 * 1024);
+    const hash = createHash("sha256");
+    let bytesRead = 0;
+    for (;;) {
+      const offset = keep ? bytesRead : 0;
+      const available = keep ? buffer.length - offset : buffer.length;
+      const result = await file.read(buffer, offset, available, bytesRead);
+      if (result.bytesRead === 0) break;
+      bytesRead += result.bytesRead;
+      if (bytesRead > entry.size) throw changed();
+      hash.update(buffer.subarray(offset, offset + result.bytesRead));
+    }
+    const after = await file.stat();
+    if (bytesRead !== entry.size || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs) throw changed();
+    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777 };
+  } finally {
+    await file.close();
+  }
+}
+
+export async function clearStage(stage: string, notePath: string) {
+  const relative = path.posix.join(path.posix.dirname(notePath), path.basename(stage));
+  const entry = await lstat(stage).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!entry) return;
+  if (!entry.isFile() || entry.nlink !== 1) throw blockedFile(relative,
+    "Move the unexpected staging entry aside without touching the note.");
+  try { await rm(stage); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (["EACCES", "EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw blockedFile(relative, "Close processes using the staging file and check its permissions.");
+    }
+    throw error;
+  }
+}
+
+export type Observation = Awaited<ReturnType<typeof observe>>;
+
+export async function currentFile(root: string, relative: string): Promise<{ target: string; state: Observation } | undefined> {
+  try {
+    const target = await resolveUniqueVaultDiskPath(root, relative);
+    return { target, state: await observe(target, relative) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT"
+      || (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND)) return undefined;
+    if (error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN) {
+      throw blockedFile(relative, "Restore the note under ordinary vault directories and remove the junction or symbolic link.");
+    }
+    throw error;
+  }
+}

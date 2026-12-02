@@ -328,15 +328,130 @@ only its descendants. Combined text and frontmatter plans require both families.
 Using the exact on-disk spelling is required.
 
 The selected families expose plan and status. A plan writes its seal to a private
-journal outside the vault. Each receipt has `applyAllowed: false`. The existing
+journal outside the vault. Without the publication opt-in below, each receipt
+has `applyAllowed: false`. The existing
 Frontmatter Date Manager settings and vault timezone are used to prepare dates
 in the sealed content. The planner leaves every vault file unchanged. A missing,
 expired or running Sync receipt refuses a new plan without a reference. A
-previous receipt can still be consulted by reference. Each new Sync receipt
-invalidates all pending plans, even when the pull leaves the vault unchanged.
-This is intentional. A seal is valid only for the Sync receipt it recorded.
+previous receipt can still be consulted by reference. The seal records the
+Sync receipt and its vault binding, client binding and pull start. A newer
+receipt keeps a pending plan valid only when all of these hold at apply time:
+same vault and same Sync client, state `ok` (never `running` or `error`), a last
+successful pull within `OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS` that started no
+earlier than the sealed one, and an unchanged base note, policy, permissions
+and vault root. Any other receipt refuses the plan with
+`headless_markdown_seal_sync_receipt`. A receipt that shows Sync `running` at
+apply time is not final: the note is not changed, the plan stays `planned`, and
+the receipt returns `headless_markdown_sync_running_retry` with
+`retryable: true`. Send the same apply again later, without a new plan or
+validation. This holds until the worker records its publication intent; a Sync
+run first seen right before the exchange or link ends the attempt as
+`not_published`.
 Offline body proposals can also bind the original vault fingerprint and base
 SHA-256 through the text plan tool's `proposal` argument.
+
+### Optional Markdown publication
+
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` selects, with the same names, the
+planning families whose sealed plans can be applied. It is empty by default.
+A family that does not plan is ignored. A replacement, text patch or
+frontmatter patch also needs a native atomic name exchange: `renameat2` on
+Linux or `renamex_np` on macOS. Windows has none, so only `note-create` can be
+published there. A selected family exposes apply. Recover stays unavailable.
+
+Apply first checks the seal and names the first reason it no longer holds, as
+`headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.
+It checks the vault root, rereads the Sync receipt with the rule above, the
+date policy, the note identity and its SHA-256. It records a ranked publication
+intent in the private journal before it creates a stage file next to the note,
+and records that file's identity before writing its first byte. It repeats the
+root, receipt, date policy and note checks and records the admitted receipt. It
+reads the receipt once more right before exchanging the two names. A creation
+uses a link, which never overwrites. The worker reads the note back. The
+receipt says `committed` only when the bytes and identity are verified. Its
+proof names the Sync receipt used and whether it was newer than the sealed one.
+
+The Sync heartbeat writes its receipt without the vault lock. A pull that
+starts after that last read and before the exchange or link system call is
+not seen. The exchange still checks that the displaced note is the verified
+base, and a link never replaces an existing note.
+
+Status settles an interrupted publication from the journal and the files,
+without writing again. It confirms a publication only when the note is the very
+file the worker staged. A note that holds the sealed bytes in another file ends
+as `failed` with reason `matching_bytes_unattributed`: another writer such as
+Sync brought them, or the MCP published and another writer then rewrote the
+same bytes. Treat it as possibly published. Status removes the worker's own
+stage file, even partial, recognized by its recorded identity. The worker
+writes no byte before recording that identity, so without it status removes
+only an empty file. For a replacement it also removes the displaced original,
+recognized by the base note identity and SHA-256. Before removing a file, the
+worker moves it to the stage's quarantine name (`.optimike-<uuid>.quarantine`,
+the same UUID as the stage) with one native rename that never replaces an
+existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
+on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, with
+namespaced paths so that paths longer than 259 characters work. It then checks
+the file again there: identity, link count, and size or SHA-256. It removes the
+file only if it still matches, and only while the quarantine name still
+designates the checked file. On Windows the worker first holds the file with a
+handle that admits readers only: while that hold lasts, no other process can
+rename a file onto the quarantine name, rename or delete it, or open it for
+writing, and the worker deletes the file through that same handle, read-only
+attribute included. A process that already holds the file open for writing
+makes the hold fail. On Linux a read lease, which the kernel refuses while any
+process holds the file open for writing, detects such a writer the same way; a
+process that opens the file for writing during the lease waits, and the last
+step sees that it waits and keeps the file. In both cases, and on any error
+during a removal (access refused, read-only folder, I/O), the file stays in
+quarantine and the publication stays unsettled (`outcome_unknown`): the next
+status tries again and judges the file by the same rules, so a file a writer
+changed is kept and reported. The kernel grants the lease only to the owner of
+the file or to a process with `CAP_LEASE`; otherwise the removal goes on
+without writer detection, with no error. Run the server under the same uid as
+the owner of the notes, or grant `CAP_LEASE` (Docker: `--cap-add LEASE`; a
+container's root does not have it by default). `obsidian_runtime_status`
+reports it under `headlessMarkdownPlans.removalWriterDetection` when
+publication is enabled (`available: false` with a reason when the server does
+not own the vault root and lacks `CAP_LEASE`); a note owned by another uid
+than the vault root also lacks detection. Linux has no
+call that removes a name only if it still designates a given file, so the last
+identity check and the removal run back to back, synchronously: a file renamed
+onto the quarantine name between those two calls is the window left there:
+both calls together took a median of about 30 microseconds on ext4, and up to
+a few hundred. A process that watches the folder and renames its own file onto
+the quarantine name as soon as it appears lost it in 0 of 80 local runs on
+ext4 and 0 of 20 on tmpfs, but in 1 of 5 on a loaded CI runner, where the
+worker can be descheduled between the two calls. Such a loss is never reported
+as `committed`. Closing it would need a primitive Linux lacks: an unlink
+always goes by name and needs write access to the folder, so another process of
+the same user can always rename a file onto that name in between. A file that no longer matches is moved back to its name when
+that name is free, or left under the quarantine name, and reported as
+`displaced_external_change`; such a publication is never `committed`. A file
+that cannot be moved is kept. Status also judges a file left under the
+quarantine name by an interruption, with the same rules. Any other file found
+under the stage name is kept and reported the same way. On macOS, and without
+the FFI runtime, there is no hold or lease: the same synchronous check and removal remain, and a
+writer that already held the file open loses what it writes after the check.
+On a Linux filesystem that refuses leases (for example a network or 9p mount)
+the writer case stays open the same way. Without the native rename (no FFI
+runtime, or a filesystem that lacks it), the worker records the file identity,
+links the new name, and removes the old name only if it still designates that
+file, through the same checked removal; if another file took the new name after
+the link, it is left alone, and the worker undoes only a link that still
+designates its own file. A foreign file placed under a stage's quarantine name
+makes status report `displaced_external_change` even when the publication was
+made, and a created note can then keep a second link until that file is
+removed. On a filesystem without hard links, creation is not possible and a
+removal that falls back to linking leaves the hidden stage file in place.
+On Linux and macOS the identity
+includes the file birth time; a filesystem that reports none refuses
+publication with `headless_stage_identity_unavailable`. Under Docker, keep the
+vault on a named volume or on the Linux disk: a bind mount from a Windows path
+reports no birth time and is refused, by design. A publication that cannot be confirmed ends as `failed`
+with `mutationMayHaveApplied: true`. The intents stay readable in rank order for
+a later Sync reconciler, with the stage identity, the admitted receipt and the
+settlement reason. `not_published` is recorded only when the worker stopped
+before its exchange or link.
 
 ## Opt-in note timestamp provenance
 

@@ -286,9 +286,21 @@ try {
   config.headlessMarkdownPlanAllowedPaths = ["Elsewhere", "Allowed"];
   assert.equal(await planner.matchesSeal(text), false, "path policy changed");
   config.headlessMarkdownPlanAllowedPaths = ["Allowed"];
+  // A newer receipt from the same vault and client, `ok` and fresh, keeps the
+  // plan valid when its last pull started no earlier than the sealed one.
   for (const [label, shift] of [["newer", 1_000], ["older", -1_000]]) {
     await put({ ...evidence, heartbeatAt: iso(heartbeat + shift) });
-    assert.equal(await planner.matchesSeal(text), false, label + " fresh receipt with the same bindings invalidates the plan");
+    assert.equal(await planner.matchesSeal(text), true, label + " heartbeat with the same pull keeps the plan valid");
+    await put(evidence);
+    assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
+  }
+  {
+    const pull = evidence.lastSuccessfulPull;
+    const moved = shift => ({ startedAt: iso(Date.parse(pull.startedAt) + shift), completedAt: iso(Date.parse(pull.completedAt) + shift) });
+    await put({ ...evidence, lastSuccessfulPull: moved(-1_000) });
+    assert.equal(await planner.matchesSeal(text), false, "an older pull invalidates the plan");
+    await put({ ...evidence, state: "running" });
+    assert.equal(await planner.matchesSeal(text), false, "a running Sync invalidates the plan");
     await put(evidence);
     assert.ok(await planner.matchesSeal(text), "restoring the receipt verifies the original seal");
   }

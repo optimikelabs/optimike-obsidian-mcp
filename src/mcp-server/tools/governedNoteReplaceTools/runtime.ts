@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
-import { configuredHeadlessMarkdownPlans, headlessMarkdownPolicy, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
@@ -796,6 +796,11 @@ export type GovernedNoteReplacePlanView = {
 export class GovernedNoteReplaceRuntime {
   get planningOnly() { return Boolean(this.backend.headlessPlanner); }
 
+  /** A headless family whose sealed plans can be published under the explicit apply opt-in. */
+  publishes(family: HeadlessMarkdownFamily) {
+    return this.planningOnly && configuredHeadlessMarkdownPublications().includes(family);
+  }
+
   authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
     if (this.planningOnly) headlessMarkdownPolicy(family, path);
   }
@@ -1328,7 +1333,8 @@ export function createGovernedNoteReplaceRuntime(
     backend,
     journal,
     undefined,
-    { modifiedTimeProtectedKeys: config.mcpProtectedFrontmatterKeys, headlessPlanner: planner },
+    { modifiedTimeProtectedKeys: config.mcpProtectedFrontmatterKeys, headlessPlanner: planner,
+      headlessPublishable: headlessMarkdownPublishable },
   );
   const runtime = new GovernedNoteReplaceRuntime(
     backend,

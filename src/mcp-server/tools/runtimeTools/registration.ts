@@ -4,7 +4,8 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
-import { configuredHeadlessMarkdownPlans } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { removalWriterDetection } from "../../../services/operations/filesystemAtomicExchange.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
 import { registerNativeNoteMoveTools } from "../nativeNoteMoveTools/index.js";
@@ -115,6 +116,7 @@ export async function registerRuntimeTools(
         profile,
         registrationMode,
         headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
+        headlessMarkdownPublicationFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
@@ -144,7 +146,11 @@ export async function registerRuntimeTools(
                   headlessSearch: { source: "filesystem-direct", available: Boolean(searchAvailable) },
                 }),
                 ...(governedNoteReplaceRuntime?.planningOnly && {
-                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(), publicationAvailable: false },
+                  headlessMarkdownPlans: { families: configuredHeadlessMarkdownPlans(),
+                    publicationAvailable: configuredHeadlessMarkdownPublications().length > 0,
+                    ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications(),
+                      // Whether removals can see a process that holds a file open for writing.
+                      removalWriterDetection: removalWriterDetection(config.obsidianVaultPath ?? "") } : {}) },
                 }),
                 capabilityManifest,
               },
