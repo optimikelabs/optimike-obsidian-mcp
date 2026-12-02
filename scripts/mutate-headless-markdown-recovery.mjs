@@ -14,9 +14,10 @@ const planner = dist("headlessMarkdownPlanner");
 const journal = dist("headlessOperationJournal");
 const policy = dist("headlessMarkdownPlanPolicy");
 const revert = dist("headlessMarkdownRevert");
+const applyModule = dist("headlessMarkdownApply");
 const recovery = "scripts/test-headless-markdown-recovery.mjs";
 const exchangeOnly = process.platform === "win32";
-// [name, file(s), search(es), replacement(s), test, sections, needs an atomic exchange]
+// [name, file, search(es), replacement(s), test, sections, needs an atomic exchange]
 const cases = [
   ["status-resumes-publication", planner, "            return this.outcome(await this.authority.lock.run({\n                kind: \"reconcile-publication\"",
     "            if (hold) return this.recover(plan);\n            return this.outcome(await this.authority.lock.run({\n                kind: \"reconcile-publication\"", recovery, "crashes --points=after_intent,after_dispatch,after_exchange"],
@@ -32,7 +33,7 @@ const cases = [
     "if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {",
     "if (!moved) {", recovery, "external"],
   ["removal-not-rolled-back", publication, "            if (moved)\n                move(stage, target);", "", recovery, "external"],
-  ["witness-not-recorded", publication, "if (!tracked || !observed || observed.nlink !== 1n)", "if (true)", recovery, "witness"],
+  ["witness-not-recorded", publication, "if (!tracked || !observed || !/^[0-9a-f]{64}$/u.test(observed.digest))", "if (true)", recovery, "witness"],
   ["witness-deleted", publication, "        const left = await inspect(stage, command.relativePath).catch(() => undefined);",
     "        await rm(stage).catch(() => {});\n        const left = await inspect(stage, command.relativePath).catch(() => undefined);", recovery, "witness"],
   ["revert-identity-unchecked", planner,
@@ -60,6 +61,21 @@ const cases = [
   ["revert-apply-unauthorized", revert, "        if (row.status === \"planned\")\n            this.authorize(\"apply\", row, row.headlessMarkdown.revert === \"absence\");\n",
     "", recovery, "policy"],
   ["revert-before-image-unchecked", planner, "hash(restored) !== origin.basis.sha256", "false", recovery, "policy"],
+  // Second independent review: each case of the "review2" section.
+  ["quarantine-witness-refused", journal, "\.(?:tmp|quarantine)$/u.test(witness.name)", "\.tmp$/u.test(witness.name)", recovery, "review2"],
+  ["parked-same-identity-any", publication,
+    ["if (parked && witness && parked.identity === witness.identity) {", "if (again && still && again.identity === parked.identity && still.identity === parked.identity) {"],
+    ["if (parked && witness) {", "if (again && still) {"], recovery, "review2"],
+  ["parked-recheck-skipped", publication, "if (expected && recheck && recheck.identity === parked.identity && expected(recheck)) {", "if (expected) {", recovery, "review2"],
+  ["removal-ours-without-identity", publication,
+    "found.identity === ownStage && found.nlink === 1n && found.digest === publication.beforeSha256\n                ? observed => observed.nlink === 1n && observed.identity === ownStage && observed.digest",
+    "found.nlink === 1n && found.digest === publication.beforeSha256\n                ? observed => observed.nlink === 1n && observed.digest", recovery, "review2"],
+  ["multi-link-witness-unrecorded", publication, "if (!tracked || !observed || !/^[0-9a-f]{64}$/u.test(observed.digest))",
+    "if (!tracked || !observed || observed.nlink !== 1n)", recovery, "review2"],
+  ["foreign-stage-unrecorded-after-removal", publication, "undefined, expected ? undefined : keep);", "undefined, undefined);", recovery, "review2"],
+  ["apply-bypasses-hold", applyModule, "return reconcileHeadlessMarkdown(journal, planner, plan, recovery);",
+    "return reconcileHeadlessMarkdown(journal, planner, plan);", recovery, "review2"],
+  ["source-seal-unchecked", planner, "if (sourceDigest !== this.sealDigest(sourceSeal, source.afterSha256)) {", "if (false) {", recovery, "review2"],
   ["revert-unverified-source", revert, "if (source.status !== \"committed\") {", "if (false) {", recovery, "revert"],
   ["recover-exposed-without-opt-in", policy, "return config.headlessMarkdownRecovery && publicationFamilies().length > 0;",
     "return publicationFamilies().length > 0;", recovery, "inert", true],
@@ -76,8 +92,14 @@ for (const [name, file, search, replacement, test, sections, needsExchange] of c
   const target = path.join(root, file);
   const original = readFileSync(target, "utf8");
   try {
-    if (!original.includes(search)) throw new Error(`${name}: anchor not found in ${file}`);
-    writeFileSync(target, original.replace(search, replacement));
+    // Several anchors in one file are mutated together.
+    const searches = [search].flat(), replacements = [replacement].flat();
+    let mutated = original;
+    searches.forEach((anchor, index) => {
+      if (mutated.split(anchor).length !== 2) throw new Error(`${name}: anchor not unique in ${file}`);
+      mutated = mutated.replace(anchor, replacements[index]);
+    });
+    writeFileSync(target, mutated);
     const args = [test, ...(sections ? [`--only=${sections}`.split(" ")].flat() : [])];
     const run = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;

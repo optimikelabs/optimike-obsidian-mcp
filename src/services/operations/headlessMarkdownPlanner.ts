@@ -284,6 +284,13 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
   async sealRevert(source: ObsidianNoteReplacePlan, intentDigest: string) {
     const origin = source.headlessMarkdown;
     if (!origin || source.bindingFingerprint !== this.authority.binding) changed();
+    // The retained image is used only under the source seal, recomputed here:
+    // an image and its basis digest rewritten together in the journal never restore.
+    const { digest: sourceDigest, ...sourceSeal } = origin;
+    if (sourceDigest !== this.sealDigest(sourceSeal, source.afterSha256)) {
+      throw new McpError(BaseErrorCode.CONFLICT, "The source operation no longer matches its seal.",
+        { reasonCode: "headless_revert_source_unverified", mutationMayHaveApplied: false });
+    }
     const restoreAbsence = origin.basis.sha256 === null;
     const restored = origin.revertBefore === undefined ? undefined : Buffer.from(origin.revertBefore, "base64");
     if (!restoreAbsence && (!restored || hash(restored) !== origin.basis.sha256)) {

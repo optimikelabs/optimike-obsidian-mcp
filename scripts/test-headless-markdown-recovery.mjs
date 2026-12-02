@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -154,7 +154,7 @@ function stageName(relative) {
 }
 
 /** A publication (or a revert of a creation) stopped for real at one point. */
-async function interrupted(kind, label, point) {
+async function interrupted(kind, label, point, overrides = {}) {
   const setup = await server();
   let relative, planned, idempotencyKey;
   try {
@@ -179,7 +179,7 @@ async function interrupted(kind, label, point) {
       planned = await plan(setup, "replace", relative, idempotencyKey);
     }
   } finally { await setup.close(); }
-  const holder = await pausing(point);
+  const holder = await pausing(point, overrides);
   const pending = apply(holder, kind === "rerevert" ? "revert" : kind, planned, idempotencyKey).catch(() => undefined);
   const worker = Number(await waitFor(holder.marker));
   kill(holder.pid);
@@ -980,6 +980,179 @@ try {
       assert.equal(await bytes(damaged.relative), undefined, "nothing was restored");
     } finally { await after.close(); }
     record("policy damaged before image never restored", true, "revert plan refused");
+  }
+
+  if (section("review2")) {
+    // Cases of the second independent review of the tranche 14 recovery.
+    const names = relative => {
+      const stage = path.posix.join(path.posix.dirname(relative), stageName(relative));
+      return { stage, quarantine: stage.replace(/\.tmp$/u, ".quarantine") };
+    };
+    const probe = async label => {
+      const instance = await server();
+      try { await published(instance, "create", label); } finally { await instance.close(); }
+    };
+
+    // N3b: the moved note stops in quarantine, then another writer changes it
+    // and takes the stage name. Recover settles honestly, keeps and records both
+    // files, and the vault accepts the next write (before: outcome_unknown
+    // forever and every later publication refused).
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "N3b", "publish_before_clear_quarantined");
+      const { stage, quarantine } = names(relative);
+      await writeFile(path.join(vault, quarantine), "Changed in quarantine.\n", { flag: "a" });
+      await writeFile(path.join(vault, stage), "Another writer.\n");
+      const resumed = await server();
+      try {
+        for (const attempt of [1, 2]) {
+          const result = await recover(resumed, "revert", planned, idempotencyKey);
+          assert.equal(result.body.outcome, "failed", `N3b recover ${attempt}: ${JSON.stringify(result.body)}`);
+          assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(result.body));
+        }
+        assert.ok((await bytes(quarantine)).toString().endsWith("Changed in quarantine.\n"), "N3b: the changed file is kept");
+        assert.equal((await bytes(stage)).toString(), "Another writer.\n", "N3b: the other file is kept");
+        await accounted("N3b");
+      } finally { await resumed.close(); }
+      await probe("N3b-probe");
+      record("review2 N3b changed quarantine and taken stage name", true, "failed, both kept and recorded, next write committed");
+    }
+
+    // The file changes while recover checks it again in quarantine: it is kept.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "Recheck", "publish_before_clear_quarantined");
+      const { stage, quarantine } = names(relative);
+      const holder = await pausing("recovery_quarantine_check");
+      try {
+        const result = await paused(holder, "revert", planned, idempotencyKey,
+          () => writeFile(path.join(vault, quarantine), "Written during the recheck.\n", { flag: "a" }), recover);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        const kept = [await bytes(quarantine), await bytes(stage)].find(Boolean);
+        assert.ok(kept?.toString().endsWith("Written during the recheck.\n"), "the changed file is kept");
+        await accounted("recheck");
+      } finally { await holder.close(); }
+      record("review2 file changed during the quarantine recheck", true, "kept, recorded, not committed");
+    }
+
+    // A foreign file with the exact bytes of the moved note takes the stage name
+    // before recovery: same bytes, another file. It is never removed.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "Same-bytes", "after_exchange");
+      const { stage } = names(relative);
+      const moved = await bytes(stage);
+      assert.ok(moved, "the moved note is under its stage name");
+      await writeFile(path.join(vault, stage + ".copy"), moved);
+      await rename(path.join(vault, stage + ".copy"), path.join(vault, stage));
+      const resumed = await server();
+      try {
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.ok((await bytes(relative))?.equals(moved) || (await bytes(stage))?.equals(moved), "the same-bytes file is kept");
+        await accounted("same-bytes");
+      } finally { await resumed.close(); }
+      record("review2 same-bytes foreign file under the stage name", true, "kept, not committed");
+    }
+
+    // Without the native rename, a move into quarantine stops between its link
+    // and its unlink. Another writer then replaces the quarantine name: recover
+    // checks both names again and never unlinks that file.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "Link", "move_after_link",
+        { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1" });
+      const { stage, quarantine } = names(relative);
+      assert.ok(await bytes(stage) && await bytes(quarantine), "both names hold the moved note");
+      const holder = await pausing("recovery_quarantine_link_check");
+      try {
+        const result = await paused(holder, "revert", planned, idempotencyKey, async () => {
+          await writeFile(path.join(vault, quarantine + ".other"), "Foreign quarantine.\n");
+          await rename(path.join(vault, quarantine + ".other"), path.join(vault, quarantine));
+        }, recover);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal((await bytes(quarantine))?.toString(), "Foreign quarantine.\n", "the foreign file keeps the quarantine name");
+        await accounted("link");
+      } finally { await holder.close(); }
+      record("review2 quarantine name replaced between link and unlink", true, "kept, recorded, not committed");
+    }
+
+    // N3a: our note is removed from quarantine and the removal commits; a foreign
+    // file left under the stage name is kept and recorded as a witness.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "N3a", "publish_before_clear_quarantined");
+      const { stage } = names(relative);
+      await writeFile(path.join(vault, stage), "Foreign stage.\n");
+      const resumed = await server();
+      try {
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal((await bytes(stage))?.toString(), "Foreign stage.\n");
+        await accounted("N3a");
+      } finally { await resumed.close(); }
+      record("review2 N3a foreign stage after our removal", true, "committed, foreign file recorded");
+    }
+
+    // N2d: another writer hard-links the note in quarantine. It is kept, and its
+    // remaining hidden name is recorded with its bytes.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "N2d", "publish_before_clear_quarantined");
+      const { quarantine } = names(relative);
+      const outside = path.join(scratch, "n2d-hard-link");
+      await link(path.join(vault, quarantine), outside);
+      const resumed = await server();
+      try {
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        await accounted("N2d");
+        const linked = sha(await readFile(outside));
+        assert.ok(witnesses().some(item => item.state === "retained" && item.sha256 === linked), "the linked file is recorded");
+      } finally { await resumed.close(); await rm(outside, { force: true }); }
+      record("review2 N2d hard link to the quarantined note", true, "kept and recorded");
+    }
+
+    // N3e: apply sent again on a held publication only observes, like status.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "N3e", "after_stage");
+      const before = await vaultState(relative);
+      const resumed = await server();
+      try {
+        const again = await apply(resumed, "revert", planned, idempotencyKey);
+        assert.equal(again.body.outcome, "outcome_unknown", JSON.stringify(again.body));
+        assert.equal(await vaultState(relative), before, "apply sent again writes nothing");
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.equal(result.body.outcome, "committed", JSON.stringify(result.body));
+      } finally { await resumed.close(); }
+      record("review2 N3e apply sent again on a held publication", true, "observes only, recover commits");
+    }
+
+    // N7a: a retained image and its basis digest rewritten together in the plan
+    // journal no longer match the source seal: the revert is refused.
+    {
+      const prepare = await server();
+      let source, removal;
+      try {
+        source = await published(prepare, "create", "N7a");
+        const first = key("n7a-removal");
+        removal = await plan(prepare, "revert", source.relative, first, { operationRef: source.planned.planRef });
+        assert.equal((await apply(prepare, "revert", removal, first)).body.outcome, "committed");
+      } finally { await prepare.close(); }
+      const file = path.join(authorityDirectory, readdirSync(authorityDirectory).find(name => name.endsWith(".markdown-plans")));
+      const db = new DatabaseSync(file);
+      try {
+        const row = db.prepare("SELECT rowid, payload_json FROM obsidian_note_replace_plans").all()
+          .find(item => removal.planRef.endsWith(JSON.parse(item.payload_json).operationId));
+        const payload = JSON.parse(row.payload_json);
+        const forged = Buffer.from("Never published.\n");
+        payload.headlessMarkdown.revertBefore = forged.toString("base64");
+        payload.headlessMarkdown.basis.sha256 = sha(forged);
+        db.prepare("UPDATE obsidian_note_replace_plans SET payload_json = ? WHERE rowid = ?").run(JSON.stringify(payload), row.rowid);
+      } finally { db.close(); }
+      const after = await server();
+      try {
+        await freshReceipt();
+        const result = await call(after, tool.revert + "_plan", { path: source.relative, idempotencyKey: key("n7a"), operationRef: removal.planRef });
+        assert.ok(result.error || result.body.applyAllowed === false, JSON.stringify(result.body));
+        assert.equal(await bytes(source.relative), undefined, "nothing was written");
+      } finally { await after.close(); }
+      record("review2 N7a image and digest rewritten together", true, "revert refused, nothing written");
+    }
   }
 
   if (section("parked")) {

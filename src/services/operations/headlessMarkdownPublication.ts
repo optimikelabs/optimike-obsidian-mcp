@@ -100,8 +100,16 @@ async function quarantineRemove(filename: string, relative: string, expected: (e
   await syncDirectory(path.dirname(filename));
   if (state !== "kept") return { removed: true };
   const parked = await inspect(quarantineName(filename), relative).catch(() => undefined);
-  return parked ? { removed: false, name: path.basename(quarantineName(filename)), observed: parked }
-    : { removed: false, name: path.basename(filename), observed: await inspect(filename, relative).catch(() => undefined) };
+  return parked ? { removed: false, name: path.basename(quarantineName(filename)), observed: await witnessed(quarantineName(filename), parked) }
+    : { removed: false, name: path.basename(filename),
+      observed: await witnessed(filename, await inspect(filename, relative).catch(() => undefined)) };
+}
+
+/** A kept entry with its bytes digest, also when another writer linked it
+ * elsewhere (inspect reads a single-link file only), for its witness record. */
+async function witnessed(filename: string, observed: Observed | undefined): Promise<Observed | undefined> {
+  if (!observed || observed.nlink === 1n) return observed;
+  try { return { ...observed, digest: digest(await readFile(filename)) }; } catch { return observed; }
 }
 
 /** Witness record for an entry quarantineRemove kept. */
@@ -340,7 +348,7 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
 /** Keep an entry holding bytes this publication did not write as evidence. Only
  * a tracked publication (recovery opt-in) records it. */
 function retain(tracked: boolean, id: string, name: string, observed: Observed | undefined, reason: string): Journaled | undefined {
-  if (!tracked || !observed || observed.nlink !== 1n) return undefined;
+  if (!tracked || !observed || !/^[0-9a-f]{64}$/u.test(observed.digest)) return undefined;
   return tx => tx.retainWitness(id, { name, sha256: observed.digest, identity: observed.identity, reason });
 }
 
@@ -653,10 +661,19 @@ export async function resolvePublication(
   let witness = await inspect(stage, image.relativePath);
   if (parked && witness && parked.identity === witness.identity) {
     // A move into quarantine stopped between its link and its unlink: the stage
-    // name still holds the file, so the extra name loses nothing.
-    await rm(quarantine);
-    parked = undefined;
-    witness = await inspect(stage, image.relativePath);
+    // name still holds the file, so the extra name loses nothing. Both names are
+    // checked again just before the unlink; anything else is judged below.
+    await pauseAt("recovery_quarantine_link_check");
+    const again = await inspect(quarantine, image.relativePath).catch(() => undefined);
+    const still = await inspect(stage, image.relativePath).catch(() => undefined);
+    if (again && still && again.identity === parked.identity && still.identity === parked.identity) {
+      await rm(quarantine);
+      parked = undefined;
+      witness = await inspect(stage, image.relativePath);
+    } else {
+      parked = again;
+      witness = still;
+    }
   }
   // Set when the moved note of a removal was found ours in quarantine and removed.
   let parkedOurs = false;
@@ -672,16 +689,17 @@ export async function resolvePublication(
     } else {
       if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
       await syncDirectory(directory);
-      const left = await inspect(quarantine, image.relativePath).catch(() => undefined);
-      const back = left ? undefined : await inspect(stage, image.relativePath).catch(() => undefined);
-      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", left
-        ? retain(tracked !== undefined, row.id, path.basename(quarantine), left, "displaced_external_change")
-        : retain(tracked !== undefined, row.id, image.stageName, back, "displaced_external_change"));
+      // Record every file kept: the one under the quarantine name and the one under the stage name.
+      const left = await witnessed(quarantine, await inspect(quarantine, image.relativePath).catch(() => undefined));
+      const back = await witnessed(stage, await inspect(stage, image.relativePath).catch(() => undefined));
+      const records = [retain(tracked !== undefined, row.id, path.basename(quarantine), left, "displaced_external_change"),
+        retain(tracked !== undefined, row.id, image.stageName, back, "displaced_external_change")];
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", tx => records.forEach(record => record?.(tx)));
     }
     await syncDirectory(directory);
     current = await inspect(target, image.relativePath);
   }
-  const keep = retain(tracked !== undefined, row.id, image.stageName, witness, "displaced_external_change");
+  const keep = retain(tracked !== undefined, row.id, image.stageName, await witnessed(stage, witness), "displaced_external_change");
   const untouchedSettle = (untouched: boolean) => {
     // No dispatch was recorded: whatever the note holds now, this run never changed it.
     if (tracked === "unsent") {
@@ -704,7 +722,8 @@ export async function resolvePublication(
       // Absence is attributed to the MCP only through its moved note or its verified mark.
       const mine = parkedOurs || expected !== undefined;
       if (mine || publication.reason === "removal_verified") {
-        return settle(journal, row, "committed", "published", undefined, mine ? undefined : keep);
+        // A foreign file left under the stage name is recorded even when the removal is ours.
+        return settle(journal, row, "committed", "published", undefined, expected ? undefined : keep);
       }
       if (witness?.nlink === 1n) {
         // The move took another writer's note: put it back at its path when

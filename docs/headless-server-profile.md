@@ -374,7 +374,8 @@ moment just before each exchange, link or move. It exposes recover for the
 replacement, text and frontmatter families, and for reverts. Creation has no
 recover tool and keeps the publication status above. For the other families,
 status only observes: it never touches the vault, never resumes and never
-settles an interrupted publication. It answers `outcome_unknown` with
+settles an interrupted publication. An apply sent again on a started plan
+observes in the same way. It answers `outcome_unknown` with
 `recoveryAllowed: true`. Recover then decides. When the journal proves that
 the publication never reached its exchange, recover resumes the same sealed
 bytes under the same intent, after every check of a first apply under the
@@ -383,8 +384,9 @@ lock. A running Sync is a retry
 can be sent again. Any other refusal ends as `rejected` with
 `mutationMayHaveApplied: false`. A file found under the stage name is removed
 only if it carries the stage identity recorded in the journal, or, while none
-is recorded, if it is empty. Anything else stays next to the note and is
-recorded as a witness. Recover and revert remove files only through the
+is recorded, if it is empty. Anything else stays next to the note, under the
+stage name or the quarantine name, and is recorded as a witness with its
+bytes digest, also when another writer linked it elsewhere. Recover and revert remove files only through the
 quarantine described above, and a file they keep is never reported as
 `committed`. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
@@ -397,7 +399,8 @@ confirmed.
 operation and seals its exact inverse at the same path. A replacement gets back
 its earlier bytes, including BOM and line endings. A creation is removed by an
 exclusive move, and a revert can itself be reverted. The plan reads the note
-first. If the note no longer holds the published bytes, the plan is refused
+first, and recomputes the seal of the source operation before it uses the
+retained bytes. If the note no longer holds the published bytes, the plan is refused
 with `headless_revert_target_changed`. If it holds them but is not the very
 file the operation published (another writer recreated or rewrote it), the
 plan is refused with `headless_revert_identity_mismatch`. Apply goes through

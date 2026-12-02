@@ -440,7 +440,8 @@ class HeadlessJournalTransaction {
   }
 
   retainWitness(id: string, witness: Pick<HeadlessPublicationWitness, "name" | "sha256" | "identity" | "reason">): void {
-    if (!/^\.optimike-[0-9a-f-]{36}\.tmp$/u.test(witness.name) || !DIGEST.test(witness.sha256)
+    // A kept file stays under the stage name or under its derived quarantine name.
+    if (!/^\.optimike-[0-9a-f-]{36}\.(?:tmp|quarantine)$/u.test(witness.name) || !DIGEST.test(witness.sha256)
       || !/^[a-z][a-z0-9_]{0,95}$/u.test(witness.reason) || typeof witness.identity !== "string" || witness.identity.length > 256) {
       throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid headless publication witness.");
     }

@@ -64,9 +64,11 @@ export async function recoverHeadlessMarkdown(
 /** Apply one sealed headless Markdown plan. A refused seal names its reason
  * and leaves the note untouched; only a verified publication commits. */
 export async function applyHeadlessMarkdown(
-  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan,
+  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan, recovery = false,
 ): Promise<ObsidianNoteReplacePlan> {
-  if (plan.status !== "planned") return reconcileHeadlessMarkdown(journal, planner, plan);
+  // Sent again on a started plan, apply only observes, like status: with
+  // recovery, settling a held publication is left to recover.
+  if (plan.status !== "planned") return reconcileHeadlessMarkdown(journal, planner, plan, recovery);
   const admitted = await planner.publicationRefusal(plan);
   if ("refusal" in admitted && admitted.refusal === "sync_running") return retryLater(plan);
   if ("refusal" in admitted) {

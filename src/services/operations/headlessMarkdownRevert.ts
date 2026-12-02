@@ -80,7 +80,7 @@ export class HeadlessMarkdownRevert {
   async apply(ref: string, key: string) {
     let row = this.require(ref, key);
     if (row.status === "planned") this.authorize("apply", row, row.headlessMarkdown!.revert === "absence");
-    row = await applyHeadlessMarkdown(this.journal, this.planner, row);
+    row = await applyHeadlessMarkdown(this.journal, this.planner, row, this.recovery());
     return this.receipt(row);
   }
 

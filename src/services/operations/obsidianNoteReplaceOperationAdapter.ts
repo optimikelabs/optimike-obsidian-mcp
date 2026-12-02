@@ -901,7 +901,8 @@ export class ObsidianNoteReplaceOperationAdapter
       if (!planner || this.options.headlessPublishable?.(plan.headlessMarkdown) !== true) {
         throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
       }
-      return receipt(this.profile, this.options, await applyHeadlessMarkdown(this.journal, planner, plan));
+      return receipt(this.profile, this.options, await applyHeadlessMarkdown(this.journal, planner, plan,
+        this.options.headlessRecovery?.() === true));
     }
     if (plan.status === "committed") return receipt(this.profile, this.options, plan);
     if (plan.status !== "planned") {
