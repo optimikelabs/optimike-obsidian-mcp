@@ -404,22 +404,27 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     const { vault, fileManager } = app;
     const first = await fileManager.createNewMarkdownFile(vault.getRoot());
     const untitled = first.path;
-    await vault.modify(first, "First draft\n");
-    await fileManager.renameFile(first, "A named idea.md");
-    const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
     const pluginId = "save-journal-fixture-writer";
     app.plugins.plugins[pluginId] = {};
     try {
-      const edit = new Function("vault", "file",
-        'return vault.modify(file, "Edited by a plugin\\n");\n//# sourceURL=plugin:' + pluginId);
-      await edit(vault, first);
+      const edit = new Function("vault", "file", "text",
+        "return vault.modify(file, text);\n//# sourceURL=plugin:" + pluginId);
+      // The setup write stands for a local draft, with the same attribution
+      // as the plugin update. An anonymous Vault call represents an external edit.
+      await edit(vault, first, "First draft\n");
+      await fileManager.renameFile(first, "A named idea.md");
+      const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
+      await edit(vault, first, "Edited by a plugin\n");
+      return { untitled, reused: replacement.path, named: first.path };
     } finally { delete app.plugins.plugins[pluginId]; }
-    return { untitled, reused: replacement.path, named: first.path };
   });
   assert.equal(local.reused, local.untitled);
+  const draft = (await receipt(evaluate, hash("First draft\n"), "modify", "external")).entry;
+  assert.equal(draft.localWrite, true);
   const localWrite = (await receipt(evaluate, hash("Edited by a plugin\n"), "modify", "external")).entry;
   assert.equal(localWrite.localWrite, true);
-  assert.equal([...reader.disappearances()].length, 2);
+  assert.deepEqual([...reader.disappearances()].map(finding => [finding.path, finding.seq]),
+    sequences.map(seq => [note, seq]));
 
   mark("startup reconciliation before the next editor save");
   const watched = external + "Offline guard\n";
