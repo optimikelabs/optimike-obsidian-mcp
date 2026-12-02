@@ -66,6 +66,24 @@ Successful responses report `source: filesystem-selection`,
 disk observation and upstream Sync freshness remains unknown. The setting is
 off by default and has no effect in the other runtime modes.
 
+### Experimental targeted configuration compiler
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` opts into compilation in
+`headless-readonly` and takes precedence over strict Bases selection. It is
+off by default. This stage never serves rows. An admitted configuration
+returns `target_execution_unavailable` until an evaluator is shipped.
+
+The compiler maps dependencies in global and selected view filters, stored
+columns, sorts, grouping, configured properties and all emitted formulas.
+It requires `evaluate:true` and refuses additional request filters and sorts.
+Refusals identify the rejected construction using a structural position and,
+where applicable, an expression offset. They omit the expression and view name.
+Any active use of `file.ctime` or `file.mtime` returns
+`file_date_provenance`. This includes visible stored sort keys and formula fallback
+branches until timestamp provenance on a synchronized copy is qualified. A stored
+sort key absent from the view's order is recorded as inactive.
+
+
 ## Optional filesystem links
 
 Set `OBSIDIAN_HEADLESS_LINK_INDEX=true` in `headless-readonly` with the
