@@ -28,7 +28,7 @@ test("maps linked formulas, note properties and view decorations without evaluat
 
 test("dates refuse in computations, selected view configuration and filters", () => {
   for (const [spec,at] of [
-    [{ formulas:{rank:'if(stamped, stamped, file.ctime)'} },"formulas[0]"],
+    [{ formulas:{rank:'file.ctime'} },"formulas[0]"],
     [{ formulas:{rank:'1'}, views:[{...view,order:["file.mtime"],sort:[{property:"file.mtime",direction:"ASC"}]}] },"views[0].order[0]"],
     [{ formulas:{rank:'1'}, filters:'file.ctime != null' },"filters"],
   ]) {

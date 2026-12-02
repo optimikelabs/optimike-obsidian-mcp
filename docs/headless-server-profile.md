@@ -78,10 +78,11 @@ columns, sorts, grouping, configured properties and all emitted formulas.
 It requires `evaluate:true` and refuses additional request filters and sorts.
 Refusals identify the rejected construction using a structural position and,
 where applicable, an expression offset. They omit the expression and view name.
-Any active use of `file.ctime` or `file.mtime` returns
-`file_date_provenance`. This includes visible stored sort keys and formula fallback
-branches until timestamp provenance on a synchronized copy is qualified. A stored
-sort key absent from the view's order is recorded as inactive.
+An unconditional `file.ctime` or `file.mtime` dependency returns
+`file_date_provenance` at compilation. Inside an `if` result branch, the
+evaluator refuses only if that branch reads the file date. A row refusal
+invalidates the entire view. A stored sort key absent from the view's
+order is recorded as inactive.
 
 
 The targeted evaluator is available internally for row filters and computed
@@ -93,7 +94,10 @@ confirmed that a hidden `file.mtime` sort is ignored across both Bridge pages.
 Visible timestamp dependencies and timestamp dependencies of formulas remain
 blocked. `columnSize` keys are mapped as display-only.
 
-Formula dates accept validated ISO calendar days. Clock-dependent strings
+Formula dates accept validated ISO calendar days. Note properties also
+admit ISO local date-times with explicit Paris or Los Angeles timezone
+context on days away from offset transitions. Offset-bearing values remain
+unqualified. Clock-dependent strings
 such as `now` and `today` are refused. Link equality uses a proven target
 from the same complete Markdown inventory. Missing targets, aliases as
 targets, ambiguous suffixes and unproven formula link contexts are refused.

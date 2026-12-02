@@ -16,7 +16,7 @@ export type TargetProgram = {
   formulas: ReadonlyMap<string, TargetExpression>;
 };
 
-type Dependency = { active?: false; kind: "note" | "file" | "formula" | "function"; key: string; at: string };
+type Dependency = { active?: false; conditional?: true; kind: "note" | "file" | "formula" | "function"; key: string; at: string };
 class Unsupported extends Error {
   constructor(readonly feature: string, readonly at: string, readonly offset?: number) {
     super(feature);
@@ -59,7 +59,14 @@ function scan(value: unknown, at: string, deps: Dependency[]) {
     if (!arities) return fail("expression_function");
     const args: TargetExpression[] = [];
     if (peek() !== ")") {
-      do { args.push(expression(0, depth + 1)); } while (take(","));
+      do {
+        const firstDependency = deps.length;
+        const conditional = name === "if" && args.length > 0;
+        args.push(expression(0, depth + 1));
+        if (conditional) {
+          for (let i = firstDependency; i < deps.length; i++) deps[i]!.conditional = true;
+        }
+      } while (take(","));
     }
     expect(")");
     if (!arities.includes(args.length)) return fail("expression_arity");
@@ -283,7 +290,7 @@ type Compilation = { program?: TargetProgram; viewIndex?: number; dependencies?:
 export function compileTargetBase(yaml: string, request: BaseQueryRequest): Compilation {
   try {
     const plan = compile(yaml, request);
-    const clocks = plan.dependencies.filter(dep => dep.active !== false && dep.kind === "file" && clockFields.has(dep.key));
+    const clocks = plan.dependencies.filter(dep => dep.active !== false && !dep.conditional && dep.kind === "file" && clockFields.has(dep.key));
     return clocks.length ? {
       viewIndex:plan.viewIndex, dependencies:plan.dependencies,
       refusal:{ feature:"file_date_provenance", at:clocks[0]!.at },

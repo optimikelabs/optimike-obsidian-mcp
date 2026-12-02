@@ -87,11 +87,11 @@ des colonnes, tris, regroupements, propriétés configurées et formules renvoy�
 Il exige `evaluate:true` et refuse les filtres et tris ajoutés par la requête.
 Les refus indiquent la position de la construction et, selon le cas, la
 position dans l'expression. Ils omettent l'expression et le nom de la vue.
-Toute référence active à `file.ctime` ou `file.mtime` renvoie
-`file_date_provenance`, y compris dans les tris portant sur des colonnes affichées et les branches de
-repli des formules, tant que la provenance des dates sur une copie synchronisée
-reste à qualifier. Une clé de tri absente de l'ordre des colonnes est
-relevée comme inactive.
+Une dépendance inconditionnelle à `file.ctime` ou `file.mtime` renvoie
+`file_date_provenance` à la compilation. Dans une branche de résultat de
+`if`, l'évaluateur refuse seulement si cette branche lit la date du fichier.
+Le refus d'une ligne invalide toute la vue. Une clé de tri absente de
+l'ordre des colonnes est relevée comme inactive.
 
 
 L'évaluateur ciblé fonctionne en interne pour les filtres par ligne et les
@@ -105,7 +105,9 @@ Les dépendances actives aux dates et les dates utilisées par une formule
 restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
 
 Les dates de formule acceptent les jours calendaires ISO validés. Les
-chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
+propriétés de note admettent aussi les dates-heures ISO locales avec un
+fuseau explicite Paris ou Los Angeles, hors changement de décalage. Les
+valeurs avec décalage restent refusées. Les chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
 L'égalité des liens exige une cible prouvée dans le même inventaire
 Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
 les suffixes ambigus et les contextes de formule non prouvés sont refusés.

@@ -6,11 +6,11 @@ class Refusal extends Error {
 }
 function refuse(feature: string): never { throw new Refusal(feature); }
 
-type Atom = null | boolean | number | string | { kind: "date" | "prefix"; value: string }
+type Atom = null | boolean | number | string | { kind: "date" | "datetime" | "prefix"; value: string }
   | { kind: "link" | "wikilink"; target: string; spelling: string; display: string }
   | { kind: "file"; target: string };
 type Value = Atom | Value[];
-type Input = { file: string; properties: Readonly<Record<string, unknown>> };
+type Input = { file: string; properties: Readonly<Record<string, unknown>>; timeZone?: string };
 
 // Callers must supply the complete, identity-checked Markdown inventory from
 // the same snapshot. No filesystem reads or resolution outside this inventory.
@@ -140,15 +140,16 @@ function literal(token: string): Value {
     return refuse("literal_escape");
   }
 }
-function property(value: unknown, resolve: ResolveLink, file: string, depth = 0): Value {
+function property(value: unknown, resolve: ResolveLink, file: string, timeZone: string | undefined, depth = 0): Value {
   if (depth > 8) return refuse("value_depth");
   if (value == null || typeof value === "boolean") return value ?? null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value) && value.length <= 256) return value.map(item=>property(item,resolve,file,depth+1));
+  if (Array.isArray(value) && value.length <= 256) return value.map(item=>property(item,resolve,file,timeZone,depth+1));
   if (typeof value === "string" && value.length <= 4096) {
     const wikilink = /^\[\[([^|\]]+)(?:\|([^\]]*))?\]\]$/u.exec(value);
     if (wikilink) return { ...resolve(wikilink[1]!,file,wikilink[2]), kind:"wikilink" };
     if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return date(value);
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/u.test(value)) return localDateTime(value,timeZone);
     // Other date-like or link-like forms need separate evidence.
     if (!/[\[\]<>\r\n]/u.test(value) && !/^\d{4}-\d{2}-\d{2}/u.test(value)) return value;
   }
@@ -161,13 +162,30 @@ function date(value: Value): Atom {
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== value) return refuse("date_value_unproven");
   return { kind:"date", value };
 }
+function localDateTime(value: string, timeZone: string | undefined): Atom {
+  if (timeZone !== "Europe/Paris" && timeZone !== "America/Los_Angeles") return refuse("datetime_zone_unproven");
+  const civil = value.length === 16 ? value + ":00" : value;
+  const epoch = Date.parse(civil + "Z");
+  if (!Number.isFinite(epoch) || new Date(epoch).toISOString().slice(0,19) !== civil) {
+    return refuse("date_value_unproven");
+  }
+  // Admit civil times only away from offset transitions. A gap or overlap
+  // would otherwise depend on the native parser's local-time disambiguation.
+  const formatter = new Intl.DateTimeFormat("en-US",{timeZone,timeZoneName:"longOffset"});
+  const offset = (time: number) => formatter.formatToParts(time).find(part=>part.type==="timeZoneName")?.value;
+  const day = 86_400_000;
+  const before = offset(epoch-day);
+  if (!before || before !== offset(epoch) || before !== offset(epoch+day)) return refuse("datetime_zone_unproven");
+  return { kind:"datetime", value:civil };
+}
+
 function display(value: Value): string | null {
   if (value === null) return null;
   if (Array.isArray(value)) return refuse("formula_output_unproven");
   if (typeof value !== "object") return String(value);
   if (value.kind === "link" || value.kind === "wikilink") return value.display;
   if (value.kind === "file") return value.target;
-  if (value.kind === "date") return value.value;
+  if (value.kind === "date" || value.kind === "datetime") return value.value;
   return refuse("formula_output_unproven");
 }
 
@@ -194,7 +212,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         if (node.space === "note") {
           const keys = Object.keys(input.properties).filter(key=>fold(key)===fold(node.key));
           if (keys.length > 1 || keys.length === 1 && keys[0] !== node.key) return refuse("note_key_unproven");
-          return property(keys.length ? input.properties[node.key] : null,resolveLink,input.file);
+          return property(keys.length ? input.properties[node.key] : null,resolveLink,input.file,input.timeZone);
         }
         switch (node.key) {
           case "file": return { kind:"file", target:input.file };
@@ -230,6 +248,10 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         if (node.name === "if") return read(truth(read(args[0]!)) ? args[1]! : args[2]!);
         if (node.name === "and") return args.every(arg=>truth(read(arg)));
         if (node.name === "or") return args.some(arg=>truth(read(arg)));
+        // Native null receivers have no membership. Do not resolve a
+        // link argument that cannot affect the result.
+        const membershipReceiver = node.name === ".contains" && node.receiver ? read(node.receiver) : undefined;
+        if (membershipReceiver === null) return null;
         const values = args.map(read);
         const first = values[0]!;
         if (node.name === "number") return numeric(first);
@@ -250,7 +272,11 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
           return input.file.startsWith(prefix+"/");
         }
         if (!node.receiver) return refuse("value_method_receiver");
-        const receiver = read(node.receiver);
+        // The native type name "array" never matches a property value.
+        // Expression receivers still run, since their evaluation can fail.
+        if (node.name === ".isType" && first === "array" &&
+            node.receiver.kind === "reference" && node.receiver.space === "note") return false;
+        const receiver = membershipReceiver === undefined ? read(node.receiver) : membershipReceiver;
         switch (node.name) {
           case ".contains":
             return Array.isArray(receiver) ? receiver.some(item=>equal(item,first)) : containsText(plain(receiver),plain(first));
@@ -278,10 +304,11 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
           }
           case ".isType": {
             const kind = plain(first);
+            if (kind === "array") return false;
             if (!["list","string","date"].includes(kind)) return refuse("value_type_unproven");
             if (kind === "list") return Array.isArray(receiver);
             if (kind === "string") return typeof receiver === "string" || isLink(receiver) && receiver.kind === "wikilink";
-            return receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" && receiver.kind === "date";
+            return receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" && (receiver.kind === "date" || receiver.kind === "datetime");
           }
           default: return refuse("value_method_unproven");
         }
@@ -294,7 +321,11 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
     if (!program.filters.every(filter=>truth(evaluate(filter)))) return { status:"excluded" as const };
     // Normalize the final Bridge value while preserving empty strings in expressions.
     const computed = Object.fromEntries([...program.formulas.keys()].map(key=>{
-      const rendered = display(formula(key));
+      const value = formula(key);
+      const rendered = Array.isArray(value) ? value.map(item=>{
+        if (item === null || Array.isArray(item)) return refuse("formula_output_unproven");
+        return display(item);
+      }).join(", ") : display(value);
       return [key, rendered === "" ? null : rendered];
     }));
     return { status:"matched" as const, computed };

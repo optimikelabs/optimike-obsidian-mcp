@@ -123,3 +123,51 @@ test("unqualified case mappings and empty affix searches are explicit refusals",
   assert.deepEqual(run({formulas:{value:'v.endsWith("")'}},{v:"example"}),
     {status:"refused",feature:"value_affix_unproven"});
 });
+
+test("coverage regressions replay native membership, type names, and flat list output", async () => {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/target-bases-coverage-bridge.json",import.meta.url),"utf8"));
+  const resolve = createTargetLinkResolver(Object.keys(fixture.files));
+  const read = text => readMarkdownFrontmatter(text).frontmatter;
+  for (const {zone,cases,datetime} of fixture.corpus) {
+    for (const {id,kind,base,rows} of cases) {
+      const plan = compileTargetBase(base,{evaluate:true,view:"V"});
+      assert.ok(plan.program,id);
+      for (const [file,text] of Object.entries(fixture.files).filter(([file])=>file.startsWith("Lot/"))) {
+        const input = {file,properties:read(text)};
+        const result = evaluateTargetRow(plan.program,input,resolve);
+        const label = id+" "+file;
+        if (id === "G072") assert.deepEqual(result,{status:"matched",computed:{x:"false"}},label);
+        if (!Object.hasOwn(input.properties,"p") && (id === "H015" || id === "G058")) {
+          assert.deepEqual(result,kind==="filter"?{status:"excluded"}:{status:"matched",computed:{x:null}},label);
+        }
+        if (id === "G001" && ["Lot/m024.md","Lot/m061.md","Lot/m021.md"].includes(file)) {
+          assert.deepEqual(result,{status:"matched",computed:{x:rows[file]}},label);
+        }
+        if (result.status !== "refused") {
+          assert.equal(result.status,Object.hasOwn(rows,file)?"matched":"excluded",label);
+          if (kind === "formula" && result.status==="matched") assert.equal(result.computed.x,rows[file],label);
+        }
+      }
+    }
+    const dates = compileTargetBase(fixture.datetimeBase,{evaluate:true});
+    assert.ok(dates.program);
+    assert.ok(dates.dependencies.some(dep=>dep.key==="file.ctime"&&dep.conditional));
+    const dateLinks = createTargetLinkResolver(Object.keys(fixture.datetimeFiles));
+    for (const [file,computed] of Object.entries(datetime)) {
+      const result=evaluateTargetRow(dates.program,{file,properties:read(fixture.datetimeFiles[file]),timeZone:zone},dateLinks);
+      if (file.includes("Utc") || file.includes("Offset")) assert.equal(result.status,"refused",file);
+      else assert.deepEqual(result,{status:"matched",computed},file);
+    }
+    assert.deepEqual(evaluateTargetRow(dates.program,{file:"Data/Bare.md",properties:{},timeZone:zone},dateLinks),
+      {status:"refused",feature:"file_date_provenance"});
+    assert.equal(evaluateTargetRow(dates.program,{file:"Data/Bare.md",properties:{recorded:"2025-01-03T10:20"}},dateLinks).status,"refused");
+  }
+});
+
+test("conditional file dates are refused only when the branch is actually read", () => {
+  for (const clock of ["file.ctime","file.mtime"]) {
+    const spec={formulas:{value:"if(recorded, recorded, "+clock+")"}};
+    assert.deepEqual(run(spec,{recorded:"2025-01-03"}),{status:"matched",computed:{value:"2025-01-03"}});
+    assert.deepEqual(run(spec),{status:"refused",feature:"file_date_provenance"});
+  }
+});
