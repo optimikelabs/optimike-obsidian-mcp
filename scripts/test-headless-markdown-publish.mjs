@@ -1281,14 +1281,18 @@ try {
     }
     // V6c: the same race without any pause point. A watcher renames a foreign
     // file onto the quarantine name after a short spin, from 0 to 1000 us.
+    // Windows holds the name: nothing may be lost. Linux has no call that
+    // unlinks a name only if it still designates a file: a rename landing
+    // between the last synchronous check and the unlink is the documented
+    // window left. It is counted, and such a loss is never `committed`.
     {
-      let lost = 0, fired = 0;
+      let lost = 0, fired = 0, lostCommitted = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
         const content = foreign + "V6c " + trial + "\n";
         const spin = [0, 100, 300, 600, 1000][trial % 5];
         const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
         let watcher;
-        await stopAndResume("create", "stage_written", `V6c-${trial}`, async () => {
+        const { body } = await stopAndResume("create", "stage_written", `V6c-${trial}`, async () => {
           await writeFile(spare, content);
           let done = false;
           watcher = watch(path.join(vault, "Allowed"), (event, name) => {
@@ -1300,12 +1304,17 @@ try {
           });
         });
         watcher.close();
-        if (!(await holding(content)).length) lost++;
+        if (!(await holding(content)).length) {
+          lost++;
+          if (body.outcome === "committed") lostCommitted++;
+        }
         await rm(spare, { force: true });
         await clearLeftovers();
       }
-      assert.equal(lost, 0, `V6c: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
-      record("quarantine V6c watcher race onto the quarantine name create", true, `0/${raceTrials} lost, ${fired} renames fired`);
+      assert.equal(lostCommitted, 0, `V6c: a lost foreign file was reported committed (${lostCommitted})`);
+      if (process.platform === "win32") assert.equal(lost, 0, `V6c: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
+      record("quarantine V6c watcher race onto the quarantine name create", true,
+        `${lost}/${raceTrials} lost${lost ? " (Linux residual window, never committed)" : ""}, ${fired} renames fired`);
     }
     // Q10: a writer that already holds the stage open appends as soon as the
     // quarantine name appears, after a short spin. Its bytes are never removed.
