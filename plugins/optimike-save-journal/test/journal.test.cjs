@@ -1605,6 +1605,65 @@ test("an existing journal keeps pending comparisons when it learns to check orde
     [[saved.seq, ["B", "A"]]]);
 });
 
+test("the same file keeps one history across filesystem case aliases and NFC spellings", t => {
+  const { open, put, save, read, config } = disappearanceFixture(t);
+  const writePath = path.join(config.vault, "Note.md");
+  const alias = path.join(config.vault, "note.md");
+  fs.writeFileSync(writePath, "A\nB\n");
+  const alternate = fs.statSync(alias, { bigint: true, throwIfNoEntry: false });
+  const sameFile = alternate && alternate.ino === fs.statSync(writePath, { bigint: true }).ino;
+  const journal = open();
+  const reader = read(journal.directory);
+  put(journal, "A\nB\n", { path: "Note.md" });
+  const saved = save(journal, "B\nA\n", { path: "Note.md" });
+  fs.writeFileSync(writePath, "B\nA\n");
+  fs.writeFileSync(alias, "A\nB\nX\n");
+  journal.reconcile("note.md", fs.readFileSync(alias));
+  const alerts = journal.checkDisappearances();
+  if (sameFile) {
+    assert.deepEqual(fs.readFileSync(writePath), fs.readFileSync(alias));
+    assert.deepEqual(alerts.map(f => [f.seq, f.details.reordered]), [[saved.seq, ["B", "A"]]]);
+    assert.deepEqual([...reader.entries({ path: "note.md" })].map(entry => entry.path), ["Note.md", "Note.md", "Note.md"]);
+    assert.deepEqual([...reader.disappearances({ path: "note.md" })].map(f => f.seq), [saved.seq]);
+    assert.deepEqual(reader.restore(saved.sha256), Buffer.from("B\nA\n"));
+  } else {
+    assert.deepEqual(fs.readFileSync(writePath), Buffer.from("B\nA\n"));
+    assert.deepEqual(alerts, []);
+    assert.deepEqual([...reader.entries({ path: "note.md" })].map(entry => entry.path), ["note.md"]);
+  }
+  journal.markNotified(alerts);
+  put(journal, "A\nB\n", { path: "Café.MD" });
+  const unicode = save(journal, "B\nA\n", { path: "Café.MD" });
+  put(journal, "A\nB\nX\n", { path: "Cafe\u0301.MD" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]), [[unicode.seq, ["B", "A"]]]);
+});
+
+test("opening a case-insensitive vault unifies legacy case aliases without replacing saved bytes", t => {
+  const { open, put, save, read, config } = disappearanceFixture(t);
+  const note = path.join(config.vault, "Note.md");
+  fs.writeFileSync(note, "A\nB\n");
+  if (!fs.existsSync(path.join(config.vault, "note.md"))) return;
+  let journal = open();
+  put(journal, "A\nB\n", { path: "Note.md" });
+  const original = save(journal, "B\nA\n", { path: "Note.md" });
+  const adjunct = put(journal, "B\nA\nX\n", { path: "Note.md" });
+  const dbPath = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("DROP TABLE note_names");
+    db.prepare("UPDATE entries SET path = 'note.md' WHERE seq = ?").run(adjunct.seq);
+    db.prepare("INSERT INTO heads VALUES ('note.md', ?)").run(adjunct.sha256);
+    db.prepare("UPDATE heads SET sha256 = ? WHERE path = 'Note.md'").run(original.sha256);
+  } finally { db.close(); }
+  journal = open();
+  assert.equal(journal.reconciliationHead("NOTE.md").sha256, adjunct.sha256);
+  const overwritten = put(journal, "A\nB\nX\n", { path: "note.md" });
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]), [[original.seq, overwritten.seq, ["B", "A"]]]);
+  assert.deepEqual(read(journal.directory).restore(original.sha256), Buffer.from("B\nA\n"));
+});
+
 test("a lost order can involve non-adjacent lines and coexist with a lost addition", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();

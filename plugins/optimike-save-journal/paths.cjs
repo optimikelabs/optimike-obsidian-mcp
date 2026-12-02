@@ -16,6 +16,39 @@ function notePath(input) {
   return name;
 }
 
+function noteKey(name) {
+  return notePath(name).toLowerCase().normalize("NFC");
+}
+
+function caseInsensitiveVault(vault) {
+  const physical = fs.realpathSync.native(vault);
+  function alias(parent, name) {
+    const alternative = name.replace(/[a-z]/i, letter =>
+      letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase());
+    if (alternative === name) return undefined;
+    try {
+      const original = fs.lstatSync(path.join(parent, name), { bigint: true });
+      const alternate = fs.lstatSync(path.join(parent, alternative), { bigint: true });
+      return original.dev === alternate.dev && original.ino === alternate.ino;
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  }
+  // Probe an existing entry inside the vault, without creating a test file.
+  // An empty vault has no child to probe, so use its directory on the volume.
+  const directory = fs.opendirSync(physical);
+  try {
+    for (let i = 0; i < 64; i++) {
+      const entry = directory.readSync();
+      if (!entry) break;
+      const result = alias(physical, entry.name);
+      if (result !== undefined) return result;
+    }
+  } finally { directory.closeSync(); }
+  return alias(path.dirname(physical), path.basename(physical)) ?? false;
+}
+
 function isNote(name) {
   return typeof name === "string" && /\.md$/i.test(name);
 }
@@ -126,4 +159,4 @@ function settingsFor(root) {
   return { retentionDays, maxBytes, actorId };
 }
 
-module.exports = { sha256, notePath, isNote, localRoot, inside, validateLocation, safeFile, vaultIdFor, settingsFor };
+module.exports = { sha256, notePath, noteKey, caseInsensitiveVault, isNote, localRoot, inside, validateLocation, safeFile, vaultIdFor, settingsFor };
