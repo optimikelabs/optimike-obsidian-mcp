@@ -1335,6 +1335,44 @@ try {
       assert.equal(lost, 0, `Q10: appends lost ${lost}/${raceTrials} (written ${wrote})`);
       record("quarantine Q10 writer holding the stage open create", true, `0/${raceTrials} lost`);
     }
+    // Q10b: the same writer, without timing luck. It holds the stage open and
+    // writes only if the removal reaches its last step, after every check. The
+    // hold (Windows) or the read lease (Linux) must keep the file before that.
+    {
+      await freshReceipt();
+      const relative = `Allowed/Q10b-${++sequence}.md`;
+      const idempotencyKey = key("q10b");
+      const holder = await pausing("stage_written");
+      const planned = await plan(holder, "create", relative, idempotencyKey);
+      const pending = apply(holder, "create", planned.body, idempotencyKey).catch(() => undefined);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      const fd = openSync(path.join(vault, stageNameOf(relative)), "a");
+      const late = "Late append after the last check.\n";
+      const resumed = await pausing("remove_before_unlink");
+      let reached = false, body;
+      try {
+        const first = status(resumed, "create", planned.body);
+        const step = await Promise.race([first.then(() => "settled"), waitFor(resumed.marker, 30_000).then(() => "paused", () => "settled")]);
+        if (step === "paused") {
+          reached = true;
+          writeSync(fd, late);
+          await rm(resumed.marker, { force: true });
+        }
+        await first;
+        body = await settled(resumed, "create", planned.body);
+      } finally { await resumed.close(); }
+      if (!reached) writeSync(fd, late);
+      closeSync(fd);
+      assert.equal(reached, false, "Q10b: the removal never reaches its last step while a writer holds the file");
+      assert.notEqual(body.outcome, "committed", "Q10b " + JSON.stringify(body));
+      assert.ok((await holding(late)).length, "Q10b: the writer's bytes survive");
+      await clearLeftovers();
+      record("quarantine Q10b writer holding the stage open, kept before the last step create", true, "kept, not committed");
+    }
     if (replaceable) {
       // Q3b: a stop while the displaced original is in quarantine, nothing changed: committed, nothing left.
       {
