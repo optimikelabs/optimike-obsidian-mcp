@@ -80,7 +80,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     let disk = initial;
     let displayed = initial;
     let receivedOutside = false;
-    const contributions = new Map();
+    const contributions = new Set();
     const append = (text, traits = {}) => journal.append({
       path, bytes: Buffer.from(text), origin: "external", event: "modify", observedMs: ++now, ...traits,
     });
@@ -93,7 +93,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
       receivedOutside = delay >= (route === "fs" ? 30 : 5);
       if (receivedOutside) {
         append(disk, { skipIfSame: true });
-        contributions.set(externalLine, sha(disk));
+        contributions.add(externalLine);
       }
       if (reload) displayed = disk;
     }
@@ -101,7 +101,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
       // The rename hook reads the old path before it moves the file.
       if (known && external && !receivedOutside) {
         append(disk, { gapOnly: true });
-        contributions.set(externalLine, sha(disk));
+        contributions.add(externalLine);
       }
       const source = path;
       path = "Moved " + i + ".md";
@@ -114,7 +114,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
       const second = "Second external " + i;
       disk += second + "\n";
       append(disk, { skipIfSame: true });
-      contributions.set(second, sha(disk));
+      contributions.add(second);
       if (reload) displayed = disk;
     } else if (extra === "reopen") {
       reopen();
@@ -131,7 +131,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
       // The former flag also lets this replay drive the initial-copy path in
       // the older store. The current capture adapter uses retainFirstPreimage.
       append(before, { gapOnly: true, retainFirstPreimage: true, writePreimage: true, captureId: baselineId });
-      if (known && external && !receivedOutside && extra !== "rename") contributions.set(externalLine, sha(before));
+      if (known && external && !receivedOutside && extra !== "rename") contributions.add(externalLine);
       preimage = { preimageCaptureId: baselineId };
     } else if (route !== "fs") {
       preimage = { preimageUnknown: true };
@@ -148,6 +148,11 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     const findings = journal.checkDisappearances().filter(finding => finding.path === path);
     journal.markNotified(findings.map(finding => finding.seq));
     const uncertain = findings.some(finding => finding.reasonCode === "preimage-unknown");
+    const namesRecoverableLine = line => findings.some(finding => {
+      if (!finding.details?.missing.includes(line) || !/^[\da-f]{64}$/.test(finding.sha256 ?? "")) return false;
+      // The alert can point to the earlier version that introduced the line.
+      return reader.restore(finding.sha256)?.toString("utf8").split("\n").includes(line);
+    });
     const failed = (label, condition) => {
       if (!condition && !failures.has(label)) failures.set(label, { i, ...scenario });
     };
@@ -167,7 +172,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     } else if (unverified) {
       failed("unverified overwrite must be visible", uncertain);
     } else if (!writtenByMike) {
-      for (const [effect, hash] of contributions) {
+      for (const effect of contributions) {
         if (changed.split("\n").includes(effect)) continue;
         if (extra === "rename") checks.F1++;
         if (extra === "chain-local") checks.F2++;
@@ -176,7 +181,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
           : route === "editor" ? "R1: stale editor" : route === "plugin-editor" ? "E: plugin editor"
           : route === "fs" ? "observed direct writes" : receivedOutside ? "D2: observed external version"
             : route === "console" ? "console race" : "external loss";
-        failed(label, findings.some(finding => finding.sha256 === hash && finding.details?.missing.includes(effect)));
+        failed(label, namesRecoverableLine(effect));
       }
     } else {
       failed("intentional removal stays silent", findings.length === 0);
@@ -187,7 +192,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     }
     if (checkMikeEdits && known && !external && !unverified && ["vault", "adapter", "plugin-editor"].includes(route) &&
         !changed.split("\n").includes(line)) {
-      failed("F4: plugin removal of Mike's text", findings.some(finding => finding.details?.missing.includes(line)));
+      failed("F4: plugin removal of Mike's text", namesRecoverableLine(line));
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));
