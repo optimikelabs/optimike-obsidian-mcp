@@ -1,20 +1,22 @@
+const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
 
 const EXCERPT_LINES = 4;
 const EXCERPT_BYTES = 160;
-const CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_COMPARISON_BYTES = 16 * 1024 * 1024;
+const EMPTY = Buffer.alloc(0);
 
 function lineCounts(bytes) {
-  const counts = new Map();
-  // Latin-1 is a reversible byte key. Like bytes.splitlines(keepends=True),
-  // CR, LF and CRLF remain part of a line, including on invalid UTF-8 input.
+  // A reversible byte key retains the entire line, so hash collisions in the
+  // map cannot merge different lines. This also preserves CR, LF and CRLF.
   const text = bytes.toString("latin1");
+  const counts = new Map();
   let start = 0;
-  for (const { index, 0: ending } of text.matchAll(/\r\n?|\n/g)) {
-    const end = index + ending.length;
-    const line = text.slice(start, end);
+  const endings = /\r\n?|\n/g;
+  while (endings.exec(text)) {
+    const line = text.slice(start, endings.lastIndex);
     counts.set(line, (counts.get(line) ?? 0) + 1);
-    start = end;
+    start = endings.lastIndex;
   }
   if (start < text.length) {
     const line = text.slice(start);
@@ -23,123 +25,176 @@ function lineCounts(bytes) {
   return counts;
 }
 
-function change(before, after) {
-  const added = new Map();
-  const removed = new Map();
-  for (const [line, count] of after) if (count > (before.get(line) ?? 0)) added.set(line, count);
-  for (const [line, count] of before) {
-    const remaining = after.get(line) ?? 0;
-    if (count > remaining) removed.set(line, remaining);
+function shared(a, b, suffix) {
+  let lo = 0;
+  let hi = Math.min(a.length, b.length);
+  while (lo < hi) {
+    const size = Math.ceil((lo + hi) / 2);
+    const offsetA = suffix ? a.length - size : 0;
+    const offsetB = suffix ? b.length - size : 0;
+    if (a.subarray(offsetA, offsetA + size).equals(b.subarray(offsetB, offsetB + size))) lo = size;
+    else hi = size - 1;
   }
-  return { added, removed };
+  return lo;
 }
 
-function excerpt(bytes) {
+function changedLines(before, after) {
+  // Discard only shared whole lines. Most saves of a large note touch a small region.
+  const prefix = shared(before, after, false);
+  const start = prefix ? before.lastIndexOf(10, prefix - 1) + 1 : 0;
+  const a = before.subarray(start);
+  const b = after.subarray(start);
+  const suffix = shared(a, b, true);
+  let tail = 0;
+  if (suffix === a.length && suffix === b.length) tail = suffix;
+  else if (suffix) {
+    const newline = a.indexOf(10, a.length - suffix);
+    if (newline !== -1) tail = a.length - newline - 1;
+  }
+  const old = lineCounts(a.subarray(0, a.length - tail));
+  const next = lineCounts(b.subarray(0, b.length - tail));
+  const delta = [];
+  for (const [line, count] of next) if (count > (old.get(line) ?? 0)) delta.push([line, 1]);
+  for (const [line, count] of old) if (count > (next.get(line) ?? 0)) delta.push([line, -1]);
+  return delta;
+}
+
+function fingerprint(line) {
+  return crc32(Buffer.from(line, "latin1"));
+}
+
+function countLine(bytes, line) {
+  const pattern = Buffer.from(line, "latin1");
+  let count = 0;
+  for (let i = bytes.indexOf(pattern); i !== -1; i = bytes.indexOf(pattern, i + 1)) {
+    const start = i === 0 || bytes[i - 1] === 10 || (bytes[i - 1] === 13 && bytes[i] !== 10);
+    const end = i + pattern.length;
+    const complete = end === bytes.length || pattern.at(-1) === 10 ||
+      (pattern.at(-1) === 13 && bytes[end] !== 10);
+    if (start && complete) count++;
+  }
+  return count;
+}
+
+function excerpt(bytes = EMPTY) {
   const length = Math.min(bytes.length, EXCERPT_BYTES);
   return bytes.toString("utf8", 0, length).trimEnd() + (length < bytes.length ? "…" : "");
 }
 
-function details(effect, current, bytes, sourcePresent) {
-  const missing = [];
-  const revived = [];
-  if (effect) {
-    for (const [line, count] of effect.added) {
-      if ((current?.get(line) ?? 0) < count) missing.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
-      if (missing.length === EXCERPT_LINES) break;
-    }
-    for (const [line, count] of effect.removed) {
-      if ((current?.get(line) ?? 0) > count) revived.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
-      if (revived.length === EXCERPT_LINES) break;
-    }
+function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads } = {}) {
+  const contexts = new Map();
+  const structural = new Map();
+  let priorSaveHash;
+  let priorSaveBytes;
+  function bytes(hash) {
+    if (!hash) return EMPTY;
+    if (hash === priorSaveHash) return priorSaveBytes;
+    const blob = readBlob(hash);
+    if (!blob) throw new Error("A comparison version is missing from the journal");
+    if (blob.length > MAX_COMPARISON_BYTES) throw new Error("A version exceeds the 16 MiB comparison limit");
+    return blob;
   }
-  return { missing, revived, sourcePresent, savedExcerpt: bytes ? excerpt(bytes) : "" };
-}
-
-/**
- * Compare journal receipts to observed heads (path -> SHA-256, absent -> null).
- * The caller supplies only the recent path histories and the verified blobs.
- */
-function findDisappearances(entries, heads, readBlob, { watch = () => true } = {}) {
-  const cache = new Map();
-  const empty = new Map();
-  let cachedBytes = 0;
-  let currentHash;
-  let currentCounts;
-
-  function counts(hash) {
-    if (!hash) return empty;
-    if (hash === currentHash) return currentCounts;
-    const cached = cache.get(hash);
-    if (cached) {
-      cache.delete(hash);
-      cache.set(hash, cached);
-      return cached.lines;
+  function context(name) {
+    if (contexts.has(name)) return contexts.get(name);
+    const before = lineCounts(bytes(beforeHeads?.get(name)));
+    const after = lineCounts(bytes(heads.get(name)));
+    const depleted = new Set();
+    const revived = new Set();
+    for (const [line, count] of before) {
+      if ((after.get(line) ?? 0) < count) depleted.add(fingerprint(line));
     }
-    const bytes = readBlob(hash);
-    if (!bytes) return empty;
-    const result = lineCounts(bytes);
-    if (bytes.length <= CACHE_BYTES) {
-      while (cachedBytes + bytes.length > CACHE_BYTES || cache.size >= 16) {
-        const [oldHash, old] = cache.entries().next().value;
-        cache.delete(oldHash);
-        cachedBytes -= old.size;
-      }
-      cache.set(hash, { lines: result, size: bytes.length });
-      cachedBytes += bytes.length;
+    for (const [line, count] of after) {
+      if ((before.get(line) ?? 0) < count) revived.add(fingerprint(line));
     }
+    const result = { before, after, depleted, revived };
+    contexts.set(name, result);
     return result;
   }
 
-  function visible(entry, effect, hash) {
-    if (entry.event === "delete") return !hash;
-    if (!hash || !entry.sha256) return false;
-    if (hash === entry.sha256) return true;
-    if (!effect || (!effect.added.size && !effect.removed.size)) return false;
-    const actual = counts(hash);
-    for (const [line, count] of effect.added) if ((actual.get(line) ?? 0) < count) return false;
-    for (const [line, count] of effect.removed) if ((actual.get(line) ?? 0) > count) return false;
-    return true;
-  }
+  for (const entry of [...entries].reverse()) {
+    yield;
+    const actor = entry.deviceId + "\0" + entry.actorId + "\0";
+    if (entry.localWrite || entry.origin === "editor-save") {
+      const newer = structural.has(actor + entry.path);
+      if (entry.event === "rename") structural.set(actor + entry.fromPath, true);
+      if (entry.event !== "modify") structural.set(actor + entry.path, true);
+      if (newer || entry.localWrite || !watch(entry)) continue;
+    } else continue;
 
-  const findings = [];
-  for (const [index, entry] of entries.entries()) {
-    if (entry.origin !== "editor-save" || !watch(entry)) continue;
     const hash = heads.get(entry.path) ?? null;
-    const fromHeadSha256 = entry.fromPath ? heads.get(entry.fromPath) ?? null : null;
-    if (entry.event === "delete" ? !hash : hash === entry.sha256 && hash && !fromHeadSha256) continue;
-
-    const effect = entry.sha256 && (entry.event === "modify" || entry.event === "create")
-      ? change(counts(entry.previousSha256), counts(entry.sha256)) : null;
-    if (effect && hash && hash !== currentHash) {
-      currentCounts = counts(hash);
-      currentHash = hash;
+    const prior = beforeHeads?.get(entry.path) ?? null;
+    const from = entry.fromPath ? heads.get(entry.fromPath) ?? null : null;
+    const priorFrom = entry.fromPath ? beforeHeads?.get(entry.fromPath) ?? null : null;
+    if (beforeHeads && hash === prior && from === priorFrom) continue;
+    const missing = [];
+    const revived = [];
+    let saved;
+    if (entry.event === "delete") {
+      if (!hash || (beforeHeads && prior)) continue;
+    } else if (entry.event === "rename") {
+      if (hash === entry.sha256 && hash && !from) continue;
+      if (beforeHeads && (priorFrom || !prior)) continue;
+      if (beforeHeads && !from && hash && prior !== entry.sha256) {
+        const { before, after, depleted } = context(entry.path);
+        if (!depleted.size) continue;
+        saved = bytes(entry.sha256);
+        // The rename may have survived a local properties update. Only bytes
+        // still shared with that renamed version can disappear now.
+        for (const [line, count] of lineCounts(saved)) {
+          if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
+          missing.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
+          if (missing.length === EXCERPT_LINES) break;
+        }
+        if (!missing.length) continue;
+      }
+    } else {
+      if (!entry.sha256 || hash === entry.sha256 || (beforeHeads && !prior)) continue;
+      const previous = bytes(entry.previousSha256);
+      saved = bytes(entry.sha256);
+      priorSaveHash = entry.previousSha256;
+      priorSaveBytes = previous;
+      const delta = changedLines(previous, saved);
+      if (!delta.length) {
+        // An order-only edit has evidence of reversal when the external write
+        // puts back the exact preimage. Other edits may preserve that ordering.
+        if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 ||
+            hash !== entry.previousSha256 || (beforeHeads && prior !== entry.sha256)) continue;
+      } else {
+        const { before, after, depleted, revived: gained } = context(entry.path);
+        // Fingerprints shortlist potential losses. Exact keys and multiplicities
+        // below decide them, including if two different lines hash alike.
+        const relevant = delta.filter(([line, direction]) => {
+          if (!beforeHeads) return true;
+          const shortlist = direction > 0 ? depleted : gained;
+          return shortlist.size && shortlist.has(fingerprint(line)) &&
+            ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
+        });
+        if (!relevant.length && hash) continue;
+        const full = delta.length > 12 ? lineCounts(saved) : null;
+        const thresholds = full ?? new Map();
+        const expected = line => {
+          if (!full && !thresholds.has(line)) thresholds.set(line, countLine(saved, line));
+          return thresholds.get(line) ?? 0;
+        };
+        if (beforeHeads && prior !== entry.sha256 && !delta.every(([line, direction]) =>
+          ((before.get(line) ?? 0) - expected(line)) * direction >= 0)) continue;
+        for (const [line, direction] of relevant) {
+          if (((after.get(line) ?? 0) - expected(line)) * direction >= 0) continue;
+          const excerpts = direction > 0 ? missing : revived;
+          if (excerpts.length < EXCERPT_LINES) {
+            excerpts.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
+          }
+        }
+        if (hash && !missing.length && !revived.length) continue;
+      }
     }
-    if (effect && visible(entry, effect, hash)) continue;
-
-    // A later local action must actually have removed the still-present effect.
-    // Saves after an external overwrite cannot retroactively excuse that overwrite.
-    if (entry.event === "modify" && entry.sha256 && entries.some((later, laterIndex) => {
-      if (laterIndex <= index) return false;
-      if (later.origin !== "editor-save" || !later.sha256 || later.deviceId !== entry.deviceId ||
-          later.actorId !== entry.actorId || later.savedAt < entry.savedAt) return false;
-      const moved = later.event === "rename" && later.fromPath === entry.path;
-      if (!moved && later.path !== entry.path) return false;
-      const deleted = later.event === "delete";
-      const before = deleted ? later.sha256 : later.previousSha256;
-      const after = deleted || moved ? null : later.sha256;
-      return before && before !== after && !visible(entry, effect, after) && visible(entry, effect, before);
-    })) continue;
-
-    // Exact bytes are restored from the content-addressed blob, not this short preview.
-    findings.push({
+    yield {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
-      sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256,
-      details: details(effect, hash && effect ? counts(hash) : null,
-        entry.sha256 ? readBlob(entry.sha256) : null, Boolean(fromHeadSha256)),
-    });
+      sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
+      details: { missing, revived, sourcePresent: Boolean(from), savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
+    };
   }
-  return findings;
 }
 
 function verifiedBytes(bytes, hash) {
@@ -148,4 +203,4 @@ function verifiedBytes(bytes, hash) {
   return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-module.exports = { findDisappearances, verifiedBytes };
+module.exports = { disappearanceSteps, verifiedBytes };

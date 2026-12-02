@@ -13,6 +13,7 @@ function openReader(directory) {
   const actor = columns.includes("actorId") ? "actorId" : "'unknown' AS actorId";
   const content = columns.includes("contentSource") ? "contentSource" : "NULL AS contentSource";
 
+  const local = columns.includes("localWrite") ? "localWrite" : "0 AS localWrite";
   function entries({ path, since, until, deviceId } = {}) {
     const filters = [];
     const args = [];
@@ -29,27 +30,31 @@ function openReader(directory) {
       if (condition.startsWith("(path")) args.push(value);
     }
     const where = filters.length ? " WHERE " + filters.join(" AND ") : "";
-    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event, ${content}
+    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event, ${content}, ${local}
       FROM entries${where} ORDER BY seq`;
     return (function* () {
       for (const row of db.prepare(select).iterate(...args)) {
-        const { fromPath, contentSource, ...entry } = row;
-        yield { ...entry, ...(fromPath !== null ? { fromPath } : {}),
+        const { fromPath, contentSource, localWrite, ...entry } = row;
+        if (localWrite) entry.actorId = "unknown";
+        yield { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
           ...(contentSource !== null ? { contentSource } : {}) };
       }
     })();
   }
 
   const hasDisappearances = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'disappearances'").get();
+  const alertColumns = db.prepare("PRAGMA table_info(disappearances)").all().map(column => column.name);
+  const resolution = alertColumns.includes("resolution") ? ", d.resolvedMs, d.resolution" : "";
   function* disappearances({ deviceId, path } = {}) {
     if (!hasDisappearances) return;
-    const statement = db.prepare(`SELECT d.report, d.notifiedAt FROM disappearances d
+    const statement = db.prepare(`SELECT d.report, d.notifiedAt${resolution} FROM disappearances d
       JOIN entries e ON e.seq = d.seq
       WHERE (? IS NULL OR e.deviceId = ?) AND (? IS NULL OR e.path = ?)
       ORDER BY d.seq`);
     const name = path === undefined ? null : notePath(path);
     for (const row of statement.iterate(deviceId ?? null, deviceId ?? null, name, name)) {
-      yield { ...JSON.parse(row.report), notifiedAt: row.notifiedAt };
+      yield { ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
+        ...(row.resolution ? { resolution: row.resolution, resolvedAt: new Date(row.resolvedMs).toISOString() } : {}) };
     }
   }
 

@@ -289,6 +289,7 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
         setAttribute(name, value) { this[name] = value; },
       };
     }
+    addCommand() {}
     registerEvent() {}
     registerInterval(timer) { clearInterval(timer); }
   }
@@ -554,7 +555,7 @@ function disappearanceFixture(t) {
   const open = () => journal = openJournal({ ...config, now: () => clock });
   const put = (journal, content, options = {}) => append(journal, content, { observedMs: ++clock, ...options });
   const save = (journal, content, options = {}) => put(journal, content, { origin: "editor-save", ...options });
-  return { open, put, save, read: dir => reader = openReader(dir), advance: ms => { clock += ms; } };
+  return { open, put, save, config, read: dir => reader = openReader(dir), advance: ms => { clock += ms; } };
 }
 
 test("a Sync overwrite reports each lost save, even when both were in one note", t => {
@@ -674,11 +675,18 @@ test("notification evidence survives interruption, deduplicates replay and follo
   journal.prune();
   put(journal, "heading\n");
   assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual([...reader.disappearances()], [announced]);
+  assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
+  journal.resolveDisappearance(original.seq, announced.triggerSeq, "ignored");
+  assert.deepEqual(journal.openDisappearances(), []);
+  assert.deepEqual(journal.restoreDisappearance(original.seq), Buffer.from("heading\noriginal\n"));
+  advance(30 * DAY + 1);
+  journal.prune();
   assert.deepEqual([...reader.disappearances()], []);
   assert.equal(journal.restoreDisappearance(original.seq), null);
 });
 
-test("a four MiB Markdown note keeps line multiplicity and bounds alert excerpts", t => {
+test("a multi-MiB Markdown note keeps line multiplicity and bounds alert excerpts", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   const natural = Array.from({ length: 60_000 }, (_, i) =>
@@ -693,4 +701,118 @@ test("a four MiB Markdown note keeps line multiplicity and bounds alert excerpts
   assert.equal(finding.seq, saved.seq);
   assert.deepEqual(finding.details.missing, ["A".repeat(160) + "…"]);
   assert.ok(JSON.stringify(finding).length < 1024, "large versions stay in the local journal");
+});
+
+test("the ten ordinary editing cases leave no disappearance", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  function write(origin, name, text, extras) {
+    return put(journal, text, { path: name + ".md", origin, ...extras });
+  }
+  for (const [name, before, edited, followup] of [
+    ["F1-final-newline", "Title\nA", "Title\nA\nB", "Title\nA\nB\n"],
+    ["F2-trailing-space", "Title\n", "Title\n## Section \n", "Title\n## Section\n"],
+    ["F7-link-update", "Title\n", "Title\n[[Old]]\n", "Title\n[[New]]\n"],
+    ["F8-file-recovery", "Title\n", "Title\nDraft\n", "Title\n"],
+    ["F9-reorder", "a\nb\n", "b\na\n", "b\na\nupdated date\n"],
+    ["F13-list-marker", "Title\n", "Title\n* Point\n", "Title\n- Point\n"],
+  ]) {
+    write("external", name, before);
+    write("editor-save", name, edited);
+    write("local", name, followup);
+    write("external", name, followup + "\nSynced addition\n");
+    assert.deepEqual(journal.checkDisappearances(), [], name);
+  }
+  for (const name of ["F4-rename", "F5-delete", "F6-create-again", "F14-move"]) {
+    const source = name + "/Untitled.md";
+    const destination = "Moved/" + name + ".md";
+    const draft = "Idea\n";
+    put(journal, "", { path: source, origin: "local", event: "create" });
+    save(journal, draft, { path: source });
+    if (name === "F5-delete") save(journal, draft, { path: source, event: "delete" });
+    else save(journal, draft, { path: destination, fromPath: source, event: "rename" });
+    put(journal, "", { path: source, event: "create", origin: "local" });
+    put(journal, "New note\n", { path: source });
+    if (name !== "F5-delete") {
+      put(journal, draft + "Properties\n", { path: destination, origin: "local" });
+      put(journal, draft + "Properties\nSync addition\n", { path: destination });
+    }
+    assert.deepEqual(journal.checkDisappearances(), [], name);
+  }
+});
+
+test("reconciliation and a native preimage record previously missed external bytes before an editor save", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  for (const path of ["Startup.md", "LateWatcher.md"]) {
+    put(journal, "Title\n", { path });
+    const first = save(journal, "Title\nImportant\n", { path });
+    const outside = "Title\nRemote\n";
+    if (path === "Startup.md") {
+      assert.ok(journal.watchedPaths().has(path));
+      journal.reconcile(path, Buffer.from(outside));
+    } else put(journal, outside, { path, gapOnly: true });
+    save(journal, outside + "Another local edit\n", { path });
+    const [finding] = journal.checkDisappearances();
+    assert.equal(finding.seq, first.seq);
+    assert.equal(finding.headSha256, hex(outside));
+    journal.markNotified([finding]);
+  }
+});
+
+test("a pending late-retention check survives reopen and a restored effect can be lost again", t => {
+  const { open, put, save, advance } = disappearanceFixture(t);
+  let journal = open();
+  put(journal, "Title\n");
+  const original = save(journal, "Title\nImportant\n");
+  const firstTrigger = put(journal, "Title\n");
+  const [initial] = journal.checkDisappearances();
+  journal.markNotified([initial]);
+  journal.resolveDisappearance(initial.seq, initial.triggerSeq, "restored");
+  put(journal, "Title\nImportant\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  advance(30 * DAY - 10_000);
+  const secondTrigger = put(journal, "Title\n");
+  journal.close();
+  advance(20_000);
+  journal = open();
+  const evidence = journal.checkDisappearances();
+  assert.deepEqual(evidence.map(f => [f.seq, f.triggerSeq]), [[original.seq, secondTrigger.seq]]);
+  assert.notEqual(firstTrigger.seq, secondTrigger.seq);
+  journal.prune();
+  assert.deepEqual(journal.restoreDisappearance(original.seq, secondTrigger.seq),
+    Buffer.from("Title\nImportant\n"));
+});
+
+test("pure order changes alert on exact reversal, while a corrupt note cannot block a healthy one", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Initial\n", { path: "Corrupt.md" });
+  const corrupt = save(journal, "Initial\nSaved\n", { path: "Corrupt.md" });
+  const db = new DatabaseSync(path.join(journal.directory, DB_NAME));
+  try {
+    db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?").run(Buffer.from("corrupted"), corrupt.sha256);
+  } finally { db.close(); }
+  put(journal, "Initial\n", { path: "Corrupt.md" });
+  put(journal, "a\nb\n");
+  const reordered = save(journal, "b\na\n");
+  put(journal, "a\nb\n");
+  const errors = [];
+  assert.deepEqual(journal.checkDisappearances(error => errors.push(error)).map(f => f.seq), [reordered.seq]);
+  assert.deepEqual(errors.map(e => e.path), ["Corrupt.md"]);
+  assert.match(errors[0].message, /SHA-256/);
+});
+
+test("a remote overwrite of a moved note reports the live rename, with no report from the local move itself", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Title\n");
+  save(journal, "Title\nImportant\n");
+  const moved = save(journal, "Title\nImportant\n", {
+    event: "rename", path: "Destination.md", fromPath: "Note.md",
+  });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  put(journal, "New metadata\nTitle\nImportant\n", { path: "Destination.md", origin: "local" });
+  put(journal, "New metadata\nTitle\n", { path: "Destination.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [moved.seq]);
 });

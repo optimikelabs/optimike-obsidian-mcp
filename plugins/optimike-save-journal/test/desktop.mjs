@@ -373,14 +373,86 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     group.notice.noticeEl.querySelector("button").click();
     const modal = plugin.lossReview.contentEl;
     return { text, previews: [...modal.querySelectorAll("pre")].map(el => el.textContent),
-      downloads: [...modal.querySelectorAll("button")].filter(button => !button.disabled).length };
+      downloads: [...modal.querySelectorAll("button")].filter(button => button.textContent === "Download saved version" && !button.disabled).length };
   }, { id, note });
   assert.match(shown.text, /Example\.md.*2 affected save/);
   assert.ok(shown.text.includes(await evaluate(date => new Date(date).toLocaleString(), saves[1].savedAt)));
   assert.match(shown.previews.join(" "), /first local addition.*second local addition/);
   assert.equal(shown.downloads, 2);
   assert.equal(await readFile(join(vault, note), "utf8"), external);
-  console.log("Disappearance alert: two exact receipts, one visible notice, two recovery offers, untouched current note");
+  await evaluate(({ id, note }) => {
+    const plugin = app.plugins.plugins[id];
+    plugin.lossReview.close();
+    const notice = plugin.lossNotices.get(note).notice.noticeEl;
+    notice.querySelector("strong").click();
+    if (!notice.isConnected) throw new Error("Clicking alert text discarded an open alert");
+  }, { id, note });
+
+  mark("local creation, rename, reuse and plugin update");
+  const local = await evaluate(async () => {
+    const { vault, fileManager } = app;
+    const first = await fileManager.createNewMarkdownFile(vault.getRoot());
+    const untitled = first.path;
+    await vault.modify(first, "First draft\n");
+    await fileManager.renameFile(first, "A named idea.md");
+    const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
+    await vault.modify(first, "Edited by a plugin\n");
+    return { untitled, reused: replacement.path, named: first.path };
+  });
+  assert.equal(local.reused, local.untitled);
+  const localWrite = (await receipt(evaluate, hash("Edited by a plugin\n"), "modify", "external")).entry;
+  assert.equal(localWrite.localWrite, true);
+  assert.equal([...reader.disappearances()].length, 2);
+
+  mark("startup reconciliation before the next editor save");
+  const watched = external + "Offline guard\n";
+  await evaluate(text => window.fixtureView.editor.setValue(text), watched);
+  await save(evaluate, watched);
+  const third = (await receipt(evaluate, hash(watched), "modify", "editor-save")).entry;
+  await setEnabled(evaluate, false);
+  const outside = external + "Remote while journal was off\n";
+  await writeFile(join(vault, note), outside);
+  await setEnabled(evaluate, true);
+  const localAfterBoot = outside + "Another local edit\n";
+  await evaluate(text => window.fixtureView.editor.setValue(text), localAfterBoot);
+  await save(evaluate, localAfterBoot);
+  const next = (await receipt(evaluate, hash(localAfterBoot), "modify", "editor-save")).entry;
+  const startupReceipt = [...reader.entries({ path: note })].find(entry => entry.sha256 === hash(outside));
+  assert.ok(startupReceipt && third.seq < startupReceipt.seq && startupReceipt.seq < next.seq);
+  assert.equal(startupReceipt.origin, "external");
+  assert.equal(startupReceipt.localWrite, undefined);
+
+  mark("restored open alerts and explicit dismissal");
+  const dismissed = await evaluate(async ({ id, note }) => {
+    const plugin = app.plugins.plugins[id];
+    function waitFor(test) {
+      return new Promise(resolve => {
+        if (test()) return resolve();
+        const observer = new MutationObserver(() => {
+          if (!test()) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+    await waitFor(() => plugin.lossNotices.get(note)?.findings.size === 3);
+    const notice = plugin.lossNotices.get(note).notice.noticeEl;
+    if (!notice.isConnected) throw new Error("Open notice was not restored");
+    app.commands.executeCommandById(id + ":open-disappearances");
+    await waitFor(() => plugin.lossReview?.contentEl.querySelectorAll("h3").length === 3);
+    const ignore = [...plugin.lossReview.contentEl.querySelectorAll("button")]
+      .find(button => button.textContent === "Ignore alert");
+    ignore.click();
+    await waitFor(() => plugin.lossNotices.get(note)?.findings.size === 2);
+    return notice.isConnected;
+  }, { id, note });
+  assert.equal(dismissed, true, "remaining alerts stay attached");
+  const allEvidence = [...reader.disappearances()];
+  assert.equal(allEvidence.length, 3, "the local rename and plugin update did not add alerts");
+  assert.equal(allEvidence.filter(f => f.resolution === "ignored").length, 1);
+  assert.ok(allEvidence.some(f => f.seq === third.seq && f.triggerSeq === startupReceipt.seq));
+  console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }
 
 const rounds = [];

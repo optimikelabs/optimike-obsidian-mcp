@@ -13,6 +13,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.status("starting");
     this.pending = new Map();
     this.lossNotices = new Map();
+    this.checkNotices = new Map();
+    this.initialDiskCheck = new Promise(resolve => { this.releaseInitialCheck = resolve; });
+    this.addCommand({
+      id: "open-disappearances", name: "Review open save alerts",
+      callback: () => {
+        if (this.directory) this.send({ type: "open-disappearances" });
+        else new Notice("Save journal is not ready.");
+      },
+    });
     this.downloads = new Map();
     this.queuedBytes = 0;
     this.snapshotBytes = 0;
@@ -38,6 +47,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
+        beforeLocalWrite: () => this.initialDiskCheck,
         submit: (entry, bytes, nativeBytes) => this.submit(entry, bytes, nativeBytes),
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
@@ -55,13 +65,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const start = remote.require(path.join(pluginDir, "worker.cjs"));
       const owner = remote.getCurrentWebContents();
       const config = { root: localRoot(), vault: adapter.getBasePath() };
-      this.launch = (onMessage, onExit) => start(owner, config, onMessage, onExit);
+      this.launch = (onMessage, onExit) =>
+        start(owner, { ...config, reconcile: !this.startedOnce }, onMessage, onExit);
       this.startWorker();
       this.registerInterval(window.setInterval(() => {
         if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
     } catch (error) {
       this.unavailable = true;
+      this.releaseInitialCheck();
       this.failed("Journal worker unavailable. " + error.message);
     }
   }
@@ -118,6 +130,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.generation = null;
     this.worker = null;
     this.directory = undefined;
+    this.releaseInitialCheck();
     if (this.downloads.size && !this.closing) new Notice("Save journal could not finish the recovery download.");
     this.downloads.clear();
     if (this.closing) {
@@ -139,6 +152,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.restartTimer = window.setTimeout(() => this.startWorker(), delay);
     } else {
       this.unavailable = true;
+      this.releaseInitialCheck();
       this.abandonPending("Journal worker restart limit reached. Reload the plugin to retry");
     }
   }
@@ -328,18 +342,25 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     return savedExcerpt ? reason + "\nSaved text: " + savedExcerpt : reason;
   }
 
-  showDisappearances(findings) {
-    for (const [name, group] of this.lossNotices) {
-      if (!group.notice.noticeEl.isConnected) this.lossNotices.delete(name);
-    }
+  findingKey({ seq, triggerSeq }) { return seq + ":" + triggerSeq; }
+
+  showDisappearances(findings, replace = false) {
     const byNote = new Map();
     for (const finding of findings) {
       if (!byNote.has(finding.path)) byNote.set(finding.path, []);
       byNote.get(finding.path).push(finding);
     }
+    if (replace) {
+      for (const [name, group] of this.lossNotices) {
+        group.findings.clear();
+        if (byNote.has(name)) continue;
+        group.notice.hide();
+        this.lossNotices.delete(name);
+      }
+    }
     for (const [name, batch] of byNote) {
       const group = this.lossNotices.get(name) ?? { findings: new Map() };
-      for (const finding of batch) group.findings.set(finding.seq, finding);
+      for (const finding of batch) group.findings.set(this.findingKey(finding), finding);
       const latest = batch.at(-1);
       const body = window.document.createDocumentFragment();
       body.createEl("strong", { text: name + " · " + group.findings.size + " affected save(s)" });
@@ -348,31 +369,47 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const button = body.createEl("button", { text: "Review and recover" });
       button.addEventListener("click", event => {
         event.stopPropagation();
-        this.reviewLosses(name, [...group.findings.values()]);
+        this.reviewLosses([...group.findings.values()], name);
       });
-      if (group.notice) group.notice.setMessage(body);
-      else group.notice = new Notice(body, 0);
+      if (group.notice?.noticeEl.isConnected) group.notice.setMessage(body);
+      else {
+        group.notice = new Notice(body, 0);
+        // Obsidian dismisses Notices on any click. Only review buttons should
+        // receive clicks, and those stop the dismissing bubble themselves.
+        group.notice.noticeEl.addEventListener("click", event => {
+          if (!event.target.closest?.("button")) event.stopImmediatePropagation();
+        }, true);
+      }
       this.lossNotices.set(name, group);
     }
-    this.send({ type: "notified", sequences: findings.map(finding => finding.seq) });
+    const unannounced = findings.filter(finding => !finding.notifiedAt);
+    if (unannounced.length) {
+      this.send({ type: "notified", findings: unannounced.map(({ seq, triggerSeq }) => ({ seq, triggerSeq })) });
+    }
   }
 
-  reviewLosses(name, findings) {
+  reviewLosses(findings, name) {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
-    modal.setTitle("Saved versions for " + name);
+    modal.setTitle(name ? "Saved versions for " + name : "Open save alerts");
     modal.contentEl.createEl("p", {
-      text: "Download the exact saved version to review or restore it manually. The current note stays as it is.",
+      text: findings.length ? "Download a version for manual recovery, then mark it restored or ignore the alert."
+        : "There are no open save alerts.",
     });
     for (const finding of findings) {
-      modal.contentEl.createEl("h3", { text: new Date(finding.savedAt).toLocaleString() });
+      const label = (name ? "" : finding.path + " · ") + new Date(finding.savedAt).toLocaleString();
+      modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
       const button = modal.contentEl.createEl("button", {
         text: finding.sha256 ? "Download saved version" : "Saved bytes unavailable",
       });
       button.disabled = !finding.sha256;
       button.addEventListener("click", () => this.requestRecovery(finding));
+      for (const [reason, text] of [["restored", "Mark restored"], ["ignored", "Ignore alert"]]) {
+        modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
+          this.send({ type: "resolve-disappearance", seq: finding.seq, triggerSeq: finding.triggerSeq, reason }));
+      }
     }
     modal.open();
   }
@@ -384,7 +421,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     const id = randomUUID();
     this.downloads.set(id, finding.path.split("/").at(-1) + ".saved.md");
-    this.send({ type: "restore-disappearance", id, seq: finding.seq });
+    this.send({ type: "restore-disappearance", id, seq: finding.seq, triggerSeq: finding.triggerSeq });
   }
 
   finishRecovery(message) {
@@ -409,7 +446,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       generation.startupError = message.message;
       return;
     }
+    if (message.type === "startup-progress") {
+      window.clearTimeout(generation.watchdog);
+      this.watchWorker(generation, "Journal disk check did not progress");
+      return;
+    }
     if (message.type === "ready") {
+      this.startedOnce = true;
+      this.releaseInitialCheck();
       window.clearTimeout(generation.watchdog);
       this.directory = message.directory;
       this.healthySince = performance.now();
@@ -420,10 +464,11 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.flush();
       return;
     }
-    if (message.type === "disappearances") {
+    if (message.type === "disappearances" || message.type === "open-disappearances") {
       if (!this.closing) {
         try {
-          this.showDisappearances(message.findings);
+          this.showDisappearances(message.findings, message.type === "open-disappearances");
+          if (message.resolution || message.list) this.reviewLosses(message.findings);
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
         }
@@ -435,7 +480,11 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       return;
     }
     if (message.type === "disappearance-error") {
-      this.failed("Could not check for save disappearances. " + message.message);
+      if (!this.closing) {
+        const name = message.path ?? "journal";
+        this.checkNotices.get(name)?.hide();
+        this.checkNotices.set(name, new Notice("Could not check save disappearances for " + name + ". " + message.message, 0));
+      }
       return;
     }
     if (message.type === "restored-disappearance") {
@@ -464,12 +513,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   onunload() {
     this.closing = true;
+    this.releaseInitialCheck();
     window.clearTimeout(this.restartTimer);
     this.nativeCapture?.uninstall();
     this.notice?.hide();
     this.modeNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();
     this.lossNotices.clear();
+    for (const notice of this.checkNotices.values()) notice.hide();
+    this.checkNotices.clear();
     this.lossReview?.close();
     this.downloads.clear();
     // A live worker drains accepted captures. During backoff there is no
