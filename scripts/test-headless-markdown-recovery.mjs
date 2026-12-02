@@ -816,10 +816,11 @@ try {
       try {
         const planned = await plan(holder, "replace", relative, k);
         const result = await paused(holder, "replace", planned, k, async () => {
-          const displaced = (await Promise.all((await stages()).map(async item => [item, await bytes(item)])))
-            .find(([, value]) => value && sha(value) === sha(original));
-          assert.ok(displaced, "the displaced base note is under its stage name");
-          await writeFile(path.join(vault, displaced[0]), foreignFor("N7"));
+          // The journaled stage of this very operation: an earlier foreign copy of
+          // the note may carry the same bytes under another name.
+          const displaced = path.posix.join(path.posix.dirname(relative), stageName(relative));
+          assert.equal(sha(await bytes(displaced)), sha(original), "the displaced base note is under its stage name");
+          await writeFile(path.join(vault, displaced), foreignFor("N7"));
         });
         assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
         assert.equal(result.body.refusal?.mutationMayHaveApplied, true);
@@ -841,11 +842,10 @@ try {
       const holder = await pausing("publish_before_clear");
       try {
         const result = await paused(holder, "revert", inverse, k, async () => {
-          const moved = (await Promise.all((await stages()).map(async item => [item, await bytes(item)])))
-            .find(([, value]) => value?.equals(created));
-          assert.ok(moved, "the moved note is under its stage name");
-          await writeFile(path.join(vault, moved[0] + ".other"), foreignFor("removal N8"));
-          await rename(path.join(vault, moved[0] + ".other"), path.join(vault, moved[0]));
+          const moved = path.posix.join(path.posix.dirname(source.relative), stageName(source.relative));
+          assert.ok((await bytes(moved))?.equals(created), "the moved note is under its stage name");
+          await writeFile(path.join(vault, moved + ".other"), foreignFor("removal N8"));
+          await rename(path.join(vault, moved + ".other"), path.join(vault, moved));
         });
         assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
         assert.equal((await keptAs(foreignFor("removal N8"))).length, 1, "removal N8: the foreign file is kept");
