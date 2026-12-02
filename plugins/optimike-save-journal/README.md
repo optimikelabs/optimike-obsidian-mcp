@@ -6,7 +6,7 @@ This opt-in Obsidian Desktop prototype stores recoverable Markdown versions outs
 
 ## Install on a test vault
 
-1. Copy `manifest.json`, `main.js`, `capture.cjs`, `paths.cjs`, `store.cjs` and `worker.cjs` into `.obsidian/plugins/optimike-save-journal/` in the test vault. Enable **Optimike Save Journal** in Community plugins. There is no build or dependency install.
+1. Copy `manifest.json`, `main.js`, `capture.cjs`, `paths.cjs`, `store.cjs`, `disappearance.cjs` and `worker.cjs` into `.obsidian/plugins/optimike-save-journal/` in the test vault. Enable **Optimike Save Journal** in Community plugins. There is no build or dependency install.
 2. Check the status bar. **Active** means Desktop write interception is enabled. **Events only** means a fast overwrite can escape capture. **Capture gap** marks a failed or incomplete capture. Obsidian can still save when the journal fails. Reload after fixing storage or restart after changing the plugin files.
 
 The Windows tests cover Obsidian Desktop 1.14.5 and 1.15.1. The installer must embed Node.js 22.13 or later with `node:sqlite`. The plugin starts a worker thread through Obsidian's Electron main process. System Node is optional for the plugin. Missing adapter hooks trigger a visible move to Vault events. If the embedded worker cannot start, the plugin shows a capture gap. The plugin does not change note files, Sync settings or the MCP runtime. Installation and enabling are handled by Obsidian.
@@ -24,13 +24,19 @@ The Windows tests cover Obsidian Desktop 1.14.5 and 1.15.1. The installer must e
 - If the worker exits or takes more than 15 seconds to start or acknowledge a capture, the plugin shows a notice and retries up to five times after increasing delays. Pending captures, including saves made during the outage, remain in memory and replay in order. A replay after a commit reuses the original receipt. If the queue fills, the retries run out, or the plugin shuts down during backoff, the notice counts unconfirmed captures it had to discard and names their paths. The status tooltip keeps the last gap and outage interval after recovery.
 - SQLite commits the entry and blob in one rollback-journal transaction with `synchronous=EXTRA` and `fullfsync` enabled where available. Recovery lasts for the configured retention on a functioning local filesystem. The data is unencrypted and contains note versions. The plugin does not upload it. The capture queue holds up to 256 entries and 64 MiB of payload. Sending bytes to the worker still copies them synchronously through Electron. Saves of several MiB or more can briefly pause the interface.
 
-The prototype captures evidence of saves and signals observed capture failures. The separate judge/reconciler compares acknowledged content with the current head to decide whether a disappearance occurred.
+## Disappearance alerts
+
+- After an observed external change (Sync, another device or the filesystem), the plugin compares local receipts for the note with the observed bytes. It checks added and removed line counts, including line endings, and also detects a deleted note returning or a rename being undone. When the preceding version is missing, it compares the lines of the entire recognized version.
+- A save attributed to the same author on this device can explain the removal of an edit if its preimage still has the effect and its postimage removes it. An external change cannot explain away the loss, even if another device uses the same author name. The alert leaves the external change in place.
+- One notice per note groups the affected saves. “Review and recover” shows their save times and excerpts, with a download of each exact saved version for manual recovery. The journal keeps one record per affected device and sequence. A durable `notifiedAt` timestamp follows display. Restarting resumes checks and notifications that were left pending.
+- The window follows the configured retention, 30 days by default. Checks run on the journal worker after the external write receipt, using the affected paths and their recent records. Equal versions take a SHA-256 comparison, and different versions are compared by line counts with a bounded cache. Many distinct versions of a large note can lengthen the check and delay later receipts. Changes missed by both the adapter and the Vault events also escape detection.
 
 ## Read and test
 
 ```sh
 node reader.cjs list <journal-dir> [path] [since-UTC] [until-UTC]
 node reader.cjs get <journal-dir> <sha256>
+node reader.cjs disappearances <journal-dir> [deviceId]
 node reader.cjs export <journal-dir> <deviceId>
 node --test test/journal.test.cjs
 node test/desktop.mjs "<path-to-Obsidian.exe>" 1.14.5
@@ -39,6 +45,6 @@ node test/desktop.mjs "<path-to-Obsidian.exe>" 1.15.1 "<path-to-obsidian-1.15.1.
 
 The standalone reader and test commands use system Node.js 22.13 or later.
 
-`list` emits JSONL matching the client format, ordered by sequence. Time bounds are inclusive for `since` and exclusive for `until`. Use an empty argument to omit a path when filtering by time. `get` writes raw bytes to stdout, verifies their SHA-256 and exits nonzero when unavailable. Export emits JSONL records `{type:"entry",entry}` and `{type:"blob",sha256,base64}` from a consistent read-only snapshot. For programmatic use, require `reader.cjs` and call `openReader(directory)`, then `entries(filters)`, `restore(sha256)`, `exportDevice(deviceId)` and `close()`.
+`list` emits JSONL matching the client format, ordered by sequence. Time bounds are inclusive for `since` and exclusive for `until`. Use an empty argument to omit a path when filtering by time. `get` writes raw bytes to stdout, verifies their SHA-256 and exits nonzero when unavailable. Export emits JSONL records `{type:"entry",entry}` and `{type:"blob",sha256,base64}` from a consistent read-only snapshot. The `disappearances` command emits local evidence as JSONL. Use `seq`, `deviceId`, `actorId`, `vaultId`, `path`, `headSha256`, `fromHeadSha256`, `triggerSeq` and `notifiedAt` to verify it. A null `notifiedAt` means display is still unconfirmed. For programmatic use, require `reader.cjs` and call `openReader(directory)`, then `entries(filters)`, `restore(sha256)`, `exportDevice(deviceId)`, `disappearances(filters)` and `close()`.
 
 The Windows Desktop test starts a new profile, loopback debugging port and synthetic vault. It measures the time from the native write completion to durable receipt and compares five pairs of CDP typing and save measurements with the plugin enabled and disabled in the same session. CDP checks the isolated vault, profile, application data and actual app version before input. The test removes system Node from the app's PATH. It then replaces the note before the vault notification, while the journal is locked. The test verifies both the exact recovered editor bytes and the external replacement. It repeats with only vault events and observes the missing overwritten version. This is a controlled simulation of timing, independent of the Sync transport.

@@ -261,11 +261,12 @@ test("actor attribution survives restart and old entries remain readable", t => 
   journal.close();
 
   const db = new DatabaseSync(path.join(directory, DB_NAME));
-  db.exec("ALTER TABLE entries DROP COLUMN actorId");
+  db.exec("DROP TABLE disappearances; ALTER TABLE entries DROP COLUMN actorId");
   db.close();
   const oldReader = openReader(directory);
   try {
     assert.ok([...oldReader.entries()].every(entry => entry.actorId === "unknown"));
+    assert.deepEqual([...oldReader.disappearances()], []);
     assert.deepEqual(oldReader.restore(first.sha256), Buffer.from("First"));
   } finally { oldReader.close(); }
   journal = openJournal(defaults);
@@ -542,4 +543,154 @@ test("file actions require matching file-manager, adapter and Vault events", asy
     ["delete", "Incoming.md", "external"],
     ["delete", "Incoming.md", "external"],
   ]);
+});
+
+function disappearanceFixture(t) {
+  let journal;
+  let reader;
+  t.after(() => { reader?.close(); journal?.close(); });
+  const config = fixture(t);
+  let clock = start;
+  const open = () => journal = openJournal({ ...config, now: () => clock });
+  const put = (journal, content, options = {}) => append(journal, content, { observedMs: ++clock, ...options });
+  const save = (journal, content, options = {}) => put(journal, content, { origin: "editor-save", ...options });
+  return { open, put, save, read: dir => reader = openReader(dir), advance: ms => { clock += ms; } };
+}
+
+test("a Sync overwrite reports each lost save, even when both were in one note", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "heading\nline\nline\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  const a = save(journal, "heading\nline\nnew\n");
+  const b = save(journal, "heading\nline\nnew\nanother\n");
+
+  put(journal, "heading\nline\nnew\nanother\nmerged by Sync\n");
+  assert.deepEqual(journal.checkDisappearances(), [], "an exact version can disappear while all its effects survive");
+  const overwrite = put(journal, "heading\nline\nline\nSync\n");
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.details.missing, f.details.revived]), [
+    [a.seq, ["new"], ["line"]],
+    [b.seq, ["another"], []],
+  ]);
+  assert.ok(findings.every(f => f.triggerSeq === overwrite.seq && f.headSha256 === overwrite.sha256));
+  assert.deepEqual(journal.restoreDisappearance(a.seq), Buffer.from("heading\nline\nnew\n"));
+});
+
+test("one author's ordinary editing and intentional removal leaves no false alert", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "heading\n");
+  journal.checkDisappearances();
+  for (const step of ["first\n", "second\n", "second\nthird\n", "third\n", ""]) {
+    save(journal, "heading\n" + step);
+    assert.deepEqual(journal.checkDisappearances(), []);
+  }
+  put(journal, "heading\n");
+  assert.deepEqual(journal.checkDisappearances(), [], "a watcher echo does not turn local deletions into disappearances");
+  // A later merge can keep the author's deliberate edit and add an unrelated line.
+  const final = save(journal, "heading\nfinal\n");
+  put(journal, "heading\nfinal\nother\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  save(journal, "heading\nfinal\nother\n", { event: "delete" });
+  put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.equal(journal.restoreDisappearance(final.seq), null);
+});
+
+test("an external deletion is reported, and a later save cannot pardon an earlier overwrite", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "heading\n");
+  const first = save(journal, "heading\nmore\n");
+  const gone = put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.headSha256, f.triggerSeq]),
+    [[first.seq, null, gone.seq]]);
+  journal.markNotified([first.seq]);
+
+  put(journal, "heading\n", { event: "create" });
+  const second = save(journal, "heading\nnew\n");
+  const replacement = put(journal, "heading\nexternal\n");
+  // Model recovery after the external write was journaled but before its check.
+  save(journal, "heading\nnew\nlocal again\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq]), [[second.seq, replacement.seq]]);
+});
+
+test("a different author on the same device cannot excuse an intentional-looking removal", t => {
+  let journal;
+  t.after(() => journal?.close());
+  const config = fixture(t);
+  const open = actorId => openJournal({
+    ...config, now: () => start, settings: { retentionDays: 30, maxBytes: 512 * 1024, actorId },
+  });
+  journal = open("first");
+  const original = append(journal, "heading\noriginal\n", { origin: "editor-save" });
+  journal.close();
+  journal = open("second");
+  append(journal, "heading\n", { origin: "editor-save", observedMs: start + 1 });
+  append(journal, "heading\nmerged\n", { observedMs: start + 2 });
+  const findings = journal.checkDisappearances();
+  assert.ok(findings.some(f => f.seq === original.seq && f.actorId === "first"));
+});
+
+test("a resurrected local deletion and a resurrected rename source both get evidence", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "heading\n";
+  const deleted = save(journal, text, { event: "delete", path: "Deleted.md" });
+  put(journal, text, { event: "create", path: "Deleted.md" });
+  const renamed = save(journal, text, { event: "rename", path: "New.md", fromPath: "Old.md" });
+  put(journal, text, { event: "create", path: "Old.md" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.path, f.fromPath, f.details.sourcePresent]), [
+    [deleted.seq, "Deleted.md", null, false],
+    [renamed.seq, "New.md", "Old.md", true],
+  ]);
+  assert.equal(findings[1].headSha256, renamed.sha256, "the destination can still have exact bytes");
+});
+
+test("notification evidence survives interruption, deduplicates replay and follows retention", t => {
+  const { open, put, save, advance, read } = disappearanceFixture(t);
+  let journal = open();
+  const original = save(journal, "heading\noriginal\n");
+  put(journal, "heading\nSync\n", { captureId: "sync" });
+  const directory = journal.directory;
+  journal.close();
+  journal = open();
+  const [unannounced] = journal.checkDisappearances();
+  const reader = read(directory);
+  assert.deepEqual([...reader.disappearances()], [{ ...unannounced, notifiedAt: null }]);
+  assert.equal(unannounced.seq, original.seq);
+  journal.markNotified([original.seq]);
+  const [announced] = reader.disappearances({ deviceId: original.deviceId, path: original.path });
+  assert.ok(Date.parse(announced.notifiedAt) >= Date.parse(announced.checkedAt));
+  put(journal, "heading\nSync\n", { captureId: "sync" });
+  put(journal, "heading\nnew Sync\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  journal.markNotified([original.seq]);
+  assert.deepEqual([...reader.disappearances()], [announced]);
+
+  advance(30 * DAY + 1);
+  journal.prune();
+  put(journal, "heading\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual([...reader.disappearances()], []);
+  assert.equal(journal.restoreDisappearance(original.seq), null);
+});
+
+test("a four MiB Markdown note keeps line multiplicity and bounds alert excerpts", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const natural = Array.from({ length: 60_000 }, (_, i) =>
+    "- paragraph " + i + " " + "an unchanged line of the Markdown body ".repeat(2) + "\r\n").join("");
+  assert.ok(Buffer.byteLength(natural) > 4 * 1024 * 1024);
+  put(journal, natural);
+  journal.checkDisappearances();
+  const marker = "A".repeat(900);
+  const saved = save(journal, natural + marker + "\r\n" + marker + "\r\n");
+  put(journal, natural + marker + "\r\n" + "kept remotely\r\n");
+  const [finding] = journal.checkDisappearances();
+  assert.equal(finding.seq, saved.seq);
+  assert.deepEqual(finding.details.missing, ["A".repeat(160) + "…"]);
+  assert.ok(JSON.stringify(finding).length < 1024, "large versions stay in the local journal");
 });

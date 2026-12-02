@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, rename, unlink } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -11,7 +11,11 @@ const [exe, expectedVersion, appAsar] = process.argv.slice(2);
 if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !== "win32") {
   throw new Error("Pass the Obsidian Desktop executable and expected app version on Windows");
 }
-const options = { expectedVersion, appAsar, withoutNode: true };
+const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
+const options = {
+  expectedVersion, appAsar, withoutNode: true,
+  offscreen: disappearanceOnly || process.env.SAVE_JOURNAL_TEST_OFFSCREEN === "1",
+};
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
 const id = "optimike-save-journal";
@@ -248,7 +252,7 @@ async function deletionPreimages({ evaluate, vault, mark }, reader) {
     assert.equal(entries[0].contentSource, "captured", name);
     assert.equal(entries[0].previousSha256, null, name);
     assert.deepEqual(reader.restore(entries[0].sha256), Buffer.from(text), name);
-    assert.equal(entries[0].origin, name === "Pristine.md" ? "editor-save" : "external", name);
+    assert.equal(entries[0].origin, name.startsWith("Permanent/") ? "external" : "editor-save", name);
   }
   await setEnabled(evaluate, true);
   assert.match((await ready(evaluate)).status, /: active$/);
@@ -323,6 +327,62 @@ async function deletionDuringSave({ evaluate, vault, mark }, reader) {
   assert.match((await ready(evaluate)).status, /: active$/);
 }
 
+async function disappearanceAlert({ evaluate, vault, mark }, reader) {
+  mark("local saves and external overwrite");
+  const values = ["Initial\nfirst local addition\n", "Initial\nfirst local addition\nsecond local addition\n"];
+  const saves = [];
+  for (const text of values) {
+    await evaluate(value => window.fixtureView.editor.setValue(value), text);
+    await save(evaluate, text);
+    saves.push((await receipt(evaluate, hash(text), "modify", "editor-save")).entry);
+  }
+  assert.deepEqual([...reader.disappearances()], []);
+  async function overwrite(text) {
+    await evaluate(id => {
+      const plugin = app.plugins.plugins[id];
+      window.disappearanceNotified = new Promise(resolve => {
+        plugin.receipts.addEventListener("disappearance-notified", event => resolve(event.detail.sequences), { once: true });
+      });
+    }, id);
+    await writeFile(join(vault, note), text);
+    return evaluate(() => window.disappearanceNotified);
+  }
+  const first = await overwrite("Initial\nsecond local addition\nFrom the filesystem\n");
+  assert.deepEqual(first, [saves[0].seq]);
+  await evaluate(({ id, note }) => {
+    window.firstLossNotice = app.plugins.plugins[id].lossNotices.get(note).notice;
+  }, { id, note });
+  const external = "Initial\nFrom the filesystem\n";
+  const second = await overwrite(external);
+  assert.deepEqual(second, [saves[1].seq]);
+  const sequences = [...first, ...second];
+  const evidence = [...reader.disappearances({ path: note })];
+  assert.deepEqual(evidence.map(finding => finding.seq), sequences);
+  for (const [index, finding] of evidence.entries()) {
+    assert.ok(finding.notifiedAt);
+    assert.deepEqual(reader.restore(finding.sha256), Buffer.from(values[index]));
+  }
+  mark("visible alert and recovery offer");
+  const shown = await evaluate(({ id, note }) => {
+    const plugin = app.plugins.plugins[id];
+    const group = plugin.lossNotices.get(note);
+    if (!group.notice.noticeEl.isConnected || group.notice !== window.firstLossNotice) {
+      throw new Error("Expected one attached notice updated in place");
+    }
+    const text = group.notice.noticeEl.textContent;
+    group.notice.noticeEl.querySelector("button").click();
+    const modal = plugin.lossReview.contentEl;
+    return { text, previews: [...modal.querySelectorAll("pre")].map(el => el.textContent),
+      downloads: [...modal.querySelectorAll("button")].filter(button => !button.disabled).length };
+  }, { id, note });
+  assert.match(shown.text, /Example\.md.*2 affected save/);
+  assert.ok(shown.text.includes(await evaluate(date => new Date(date).toLocaleString(), saves[1].savedAt)));
+  assert.match(shown.previews.join(" "), /first local addition.*second local addition/);
+  assert.equal(shown.downloads, 2);
+  assert.equal(await readFile(join(vault, note), "utf8"), external);
+  console.log("Disappearance alert: two exact receipts, one visible notice, two recovery offers, untouched current note");
+}
+
 const rounds = [];
 const capture = [];
 const sampleCount = 40;
@@ -334,6 +394,7 @@ await desktop(exe, async session => {
   await startEditor(evaluate);
   const reader = openReader(state.directory);
   try {
+    if (disappearanceOnly) return await disappearanceAlert(session, reader);
     await deletionPreimages(session, reader);
     await deletionDuringSave(session, reader);
     console.log("Deletion preimages: pristine note, nested folders and queued external deletion restored exactly");
@@ -609,6 +670,7 @@ await desktop(exe, async session => {
     reader.close();
   }
 }, { ...options, settings: { actorId: "fixture-author" } });
+if (disappearanceOnly) process.exit(0);
 
 if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);

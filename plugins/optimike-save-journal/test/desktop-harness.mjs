@@ -50,7 +50,7 @@ async function cdpSession(url, signal) {
   return { send, events, close: () => socket.close() };
 }
 
-export async function desktop(executable, run, { install = true, settings, syncedLocation = false, appAsar, expectedVersion, withoutNode = false } = {}) {
+export async function desktop(executable, run, { install = true, settings, syncedLocation = false, appAsar, expectedVersion, withoutNode = false, offscreen = false } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");
@@ -75,7 +75,7 @@ export async function desktop(executable, run, { install = true, settings, synce
       await copyFile(join(updates, name), join(profile, name));
     }
     if (install) {
-      for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "paths.cjs", "worker.cjs"]) {
+      for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
         await copyFile(join(plugin, name), join(pluginDir, name));
       }
     }
@@ -103,6 +103,7 @@ export async function desktop(executable, run, { install = true, settings, synce
       "--remote-debugging-address=127.0.0.1",
       "--remote-debugging-port=0",
       "--disable-gpu",
+      ...(offscreen ? ["--window-position=-20000,-20000"] : []),
     ], {
       cwd: parent, windowsHide: true,
       env: { ...env, APPDATA: appData, LOCALAPPDATA: local, ...(syncedLocation ? { OneDrive: local } : {}) },
@@ -178,6 +179,14 @@ export async function desktop(executable, run, { install = true, settings, synce
     }
     if (expectedVersion && identity.version !== expectedVersion) {
       throw new Error("Wrong Desktop version: " + identity.version + ", expected " + expectedVersion);
+    }
+    if (offscreen) {
+      await afterNavigation(() => {
+        const desktopWindow = window.require("electron").remote.getCurrentWindow();
+        desktopWindow.setBounds({ x: -20_000, y: -20_000 });
+        const { x, y } = desktopWindow.getBounds();
+        if (x > -19_000 || y > -19_000) throw new Error("Desktop window is not off screen");
+      });
     }
     if (install) {
       await evaluate(async id => {

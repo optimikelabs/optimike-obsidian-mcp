@@ -50,6 +50,15 @@ function start() {
     return;
   }
 
+  function checkDisappearances() {
+    try {
+      const findings = journal.checkDisappearances();
+      if (findings.length) parentPort.postMessage({ type: "disappearances", findings });
+    } catch (error) {
+      parentPort.postMessage({ type: "disappearance-error", message: error.message });
+    }
+  }
+
   parentPort.on("message", request => {
     try {
       if (request.type === "close") {
@@ -58,15 +67,32 @@ function start() {
       }
       if (request.type === "prune") {
         journal.prune();
+        checkDisappearances();
+        return;
+      }
+      if (request.type === "notified") {
+        journal.markNotified(request.sequences);
+        parentPort.postMessage({ type: "disappearances-notified", sequences: request.sequences });
+        return;
+      }
+      if (request.type === "restore-disappearance") {
+        try {
+          const bytes = journal.restoreDisappearance(request.seq);
+          parentPort.postMessage({ type: "restored-disappearance", id: request.id, bytes });
+        } catch (error) {
+          parentPort.postMessage({ type: "restored-disappearance", id: request.id, error: error.message });
+        }
         return;
       }
       const input = request.input;
       if (typeof input.bytes === "string") input.bytes = Buffer.from(input.bytes, "utf8");
       const entry = journal.append(input);
       parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
+      if (input.origin === "external") checkDisappearances();
     } catch (error) {
       parentPort.postMessage({ type: "error", id: request.id, message: error.message });
     }
   });
   parentPort.postMessage({ type: "ready", directory: journal.directory });
+  checkDisappearances();
 }

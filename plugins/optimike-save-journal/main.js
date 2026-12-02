@@ -1,4 +1,4 @@
-const { Notice, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath } = require("obsidian");
+const { Notice, Modal, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath } = require("obsidian");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
@@ -12,6 +12,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.indicator = this.addStatusBarItem();
     this.status("starting");
     this.pending = new Map();
+    this.lossNotices = new Map();
+    this.downloads = new Map();
     this.queuedBytes = 0;
     this.snapshotBytes = 0;
     this.serial = Promise.resolve();
@@ -116,6 +118,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.generation = null;
     this.worker = null;
     this.directory = undefined;
+    if (this.downloads.size && !this.closing) new Notice("Save journal could not finish the recovery download.");
+    this.downloads.clear();
     if (this.closing) {
       this.abandonPending(error ?? "Journal stopped before shutdown could drain");
       return;
@@ -311,6 +315,94 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.pending.delete(id);
   }
 
+  previewLoss(finding) {
+    const { missing, revived, sourcePresent, savedExcerpt } = finding.details;
+    if (missing.length || revived.length) {
+      return [
+        ...missing.map(line => "Missing: " + JSON.stringify(line)),
+        ...revived.map(line => "Reappeared: " + JSON.stringify(line)),
+      ].join("\n");
+    }
+    const reason = finding.event === "delete" ? "The deleted note reappeared."
+      : sourcePresent ? "The former note path reappeared." : "The saved version is no longer present.";
+    return savedExcerpt ? reason + "\nSaved text: " + savedExcerpt : reason;
+  }
+
+  showDisappearances(findings) {
+    for (const [name, group] of this.lossNotices) {
+      if (!group.notice.noticeEl.isConnected) this.lossNotices.delete(name);
+    }
+    const byNote = new Map();
+    for (const finding of findings) {
+      if (!byNote.has(finding.path)) byNote.set(finding.path, []);
+      byNote.get(finding.path).push(finding);
+    }
+    for (const [name, batch] of byNote) {
+      const group = this.lossNotices.get(name) ?? { findings: new Map() };
+      for (const finding of batch) group.findings.set(finding.seq, finding);
+      const latest = batch.at(-1);
+      const body = window.document.createDocumentFragment();
+      body.createEl("strong", { text: name + " · " + group.findings.size + " affected save(s)" });
+      body.createEl("p", { text: new Date(latest.savedAt).toLocaleString() });
+      body.createEl("pre", { text: this.previewLoss(latest) });
+      const button = body.createEl("button", { text: "Review and recover" });
+      button.addEventListener("click", event => {
+        event.stopPropagation();
+        this.reviewLosses(name, [...group.findings.values()]);
+      });
+      if (group.notice) group.notice.setMessage(body);
+      else group.notice = new Notice(body, 0);
+      this.lossNotices.set(name, group);
+    }
+    this.send({ type: "notified", sequences: findings.map(finding => finding.seq) });
+  }
+
+  reviewLosses(name, findings) {
+    this.lossReview?.close();
+    const modal = new Modal(this.app);
+    this.lossReview = modal;
+    modal.setTitle("Saved versions for " + name);
+    modal.contentEl.createEl("p", {
+      text: "Download the exact saved version to review or restore it manually. The current note stays as it is.",
+    });
+    for (const finding of findings) {
+      modal.contentEl.createEl("h3", { text: new Date(finding.savedAt).toLocaleString() });
+      modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
+      const button = modal.contentEl.createEl("button", {
+        text: finding.sha256 ? "Download saved version" : "Saved bytes unavailable",
+      });
+      button.disabled = !finding.sha256;
+      button.addEventListener("click", () => this.requestRecovery(finding));
+    }
+    modal.open();
+  }
+
+  requestRecovery(finding) {
+    if (!this.directory) {
+      new Notice("Save journal is unavailable. Try again when it is active.");
+      return;
+    }
+    const id = randomUUID();
+    this.downloads.set(id, finding.path.split("/").at(-1) + ".saved.md");
+    this.send({ type: "restore-disappearance", id, seq: finding.seq });
+  }
+
+  finishRecovery(message) {
+    const filename = this.downloads.get(message.id);
+    if (!filename) return;
+    this.downloads.delete(message.id);
+    if (!message.bytes) {
+      new Notice("Saved version unavailable. " + (message.error ?? "The version may have expired."));
+      return;
+    }
+    const url = window.URL.createObjectURL(new Blob([Uint8Array.from(message.bytes)]));
+    const link = window.document.createElement("a");
+    link.download = filename;
+    link.href = url;
+    link.click();
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  }
+
   onWorkerMessage(message) {
     const generation = this.generation;
     if (message.type === "startup-error") {
@@ -326,6 +418,28 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         else this.recovered();
       }
       this.flush();
+      return;
+    }
+    if (message.type === "disappearances") {
+      if (!this.closing) {
+        try {
+          this.showDisappearances(message.findings);
+        } catch (error) {
+          this.failed("Could not display save disappearances. " + error.message);
+        }
+      }
+      return;
+    }
+    if (message.type === "disappearances-notified") {
+      this.receipts.dispatchEvent(new CustomEvent("disappearance-notified", { detail: message }));
+      return;
+    }
+    if (message.type === "disappearance-error") {
+      this.failed("Could not check for save disappearances. " + message.message);
+      return;
+    }
+    if (message.type === "restored-disappearance") {
+      if (!this.closing) this.finishRecovery(message);
       return;
     }
     if ((message.type !== "receipt" && message.type !== "error") ||
@@ -354,6 +468,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeCapture?.uninstall();
     this.notice?.hide();
     this.modeNotice?.hide();
+    for (const { notice } of this.lossNotices.values()) notice.hide();
+    this.lossNotices.clear();
+    this.lossReview?.close();
+    this.downloads.clear();
     // A live worker drains accepted captures. During backoff there is no
     // worker to drain them once Obsidian disables the plugin.
     if (this.worker) this.flush();

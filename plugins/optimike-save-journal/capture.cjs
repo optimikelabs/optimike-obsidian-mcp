@@ -240,7 +240,12 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager, no
       return { ...scope, local: true };
     }
     if (event === "delete" && scope?.deleted?.has(name) &&
-        (action?.source !== name || action.file === file)) return scope;
+        (action?.source !== name || action.file === file)) {
+      // The adapter already matched the explicit file-manager action for the
+      // folder, and this note was in the pre-delete snapshot of that action.
+      return action && !action.finished && name.startsWith(action.source + "/")
+        ? { ...scope, local: true } : scope;
+    }
     return scope?.path === name ? scope : undefined;
   } };
 }
