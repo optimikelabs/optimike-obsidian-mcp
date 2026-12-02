@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { stringify } from "yaml";
 import { compileTargetBase } from "../dist/services/headlessTargetBaseCompiler.js";
+import { readMarkdownFrontmatter } from "../dist/services/readMarkdownFrontmatter.js";
 import { createTargetLinkResolver, evaluateTargetRow } from "../dist/services/headlessTargetBaseEvaluator.js";
 
 const view = { type:"table",name:"Rows",order:["file.name"] };
@@ -13,7 +14,7 @@ const run = (spec, properties = {}, files = ["Data/Alpha.md","Data/Beta.md"]) =>
   return evaluateTargetRow(result.program,{file:"Data/Alpha.md",properties},createTargetLinkResolver(files));
 };
 
-for (const name of ["expression","date"]) test("separate native Bridge capture: " + name, async () => {
+for (const name of ["expression","date","cousins"]) test("separate native Bridge capture: " + name, async () => {
   const fixture = JSON.parse(await readFile(new URL("./fixtures/target-bases-" + name + "-bridge.json",import.meta.url),"utf8"));
   const plan=compileTargetBase(fixture.base,{evaluate:true});
   assert.ok(plan.program);
@@ -80,4 +81,45 @@ test("native Bridge ignores a hidden mtime key across both pages", async () => {
   assert.ok(compileView("Hidden").program);
   assert.equal(compileView("Hidden").dependencies.find(dep=>dep.key==="file.mtime").active,false);
   assert.equal(compileView("Visible").refusal.feature,"file_date_provenance");
+});
+
+test("independent Bridge development corpus pins all 107 review witnesses", async t => {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/target-bases-review-bridge.json",import.meta.url),"utf8"));
+  let compared = 0, refused = 0, witnesses = 0;
+  for (const { zone, files, cases } of fixture.corpus) {
+    const resolve = createTargetLinkResolver(Object.keys(files));
+    const input = Object.entries(files).filter(([file])=>file.startsWith(zone))
+      .map(([file,text])=>({file,properties:readMarkdownFrontmatter(text).frontmatter}));
+    for (const { id, kind, base, required, rows } of cases) {
+      const plan = compileTargetBase(base,{evaluate:true,view:"V"});
+      assert.ok(plan.program,id);
+      for (const row of input) {
+        const label = id+" "+row.file;
+        const result = evaluateTargetRow(plan.program,row,resolve);
+        const expected = rows[row.file];
+        if (required.includes(row.file)) {
+          witnesses++;
+          if (typeof expected === "string" && expected.startsWith("Error: Unable to negate")) {
+            assert.deepEqual(result,{status:"refused",feature:"value_negation_unproven"},label);
+          } else {
+            assert.notEqual(result.status,"refused",label);
+          }
+        }
+        if (result.status === "refused") { refused++; continue; }
+        compared++;
+        assert.equal(result.status,Object.hasOwn(rows,row.file)?"matched":"excluded",label);
+        if (kind === "formula" && result.status === "matched") assert.equal(result.computed.x,expected,label);
+      }
+    }
+  }
+  assert.equal(witnesses,107);
+  assert.ok(compared >= 2768);
+  t.diagnostic(compared+" matching comparisons, "+refused+" explicit refusals");
+});
+
+test("unqualified case mappings and empty affix searches are explicit refusals", () => {
+  assert.deepEqual(run({formulas:{value:'v.contains("ss")'}},{v:"Straße"}),
+    {status:"refused",feature:"case_fold_unproven"});
+  assert.deepEqual(run({formulas:{value:'v.endsWith("")'}},{v:"example"}),
+    {status:"refused",feature:"value_affix_unproven"});
 });

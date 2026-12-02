@@ -98,6 +98,9 @@ such as `now` and `today` are refused. Link equality uses a proven target
 from the same complete Markdown inventory. Missing targets, aliases as
 targets, ambiguous suffixes and unproven formula link contexts are refused.
 An alias used only as a display label does not change target identity.
+Text `contains` ignores case for qualified characters, while list membership
+is case sensitive. String comparisons keep text ordering. An empty value
+stays empty during evaluation and renders as `null` at the Bridge boundary.
 
 
 ## Optional filesystem links

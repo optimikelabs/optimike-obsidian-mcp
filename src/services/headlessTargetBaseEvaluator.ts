@@ -7,7 +7,8 @@ class Refusal extends Error {
 function refuse(feature: string): never { throw new Refusal(feature); }
 
 type Atom = null | boolean | number | string | { kind: "date" | "prefix"; value: string }
-  | { kind: "link"; target: string; display: string };
+  | { kind: "link" | "wikilink"; target: string; spelling: string; display: string }
+  | { kind: "file"; target: string };
 type Value = Atom | Value[];
 type Input = { file: string; properties: Readonly<Record<string, unknown>> };
 
@@ -27,7 +28,7 @@ export function createTargetLinkResolver(files: readonly string[]) {
       identities.set(key, matches);
     }
   }
-  return (target: string, context: string, label?: string): Extract<Atom,{kind:"link"}> => {
+  return (target: string, context: string, label?: string): Extract<Atom,{spelling:string}> => {
     if (!entries.has(context) || !target || target !== target.normalize("NFC") ||
         /[\[\]#|\\:\x00-\x1f]/u.test(target) || target.startsWith("/") || target.length > 512 ||
         label !== undefined && /[\[\]#|\x00-\x1f]/u.test(label)) return refuse("link_target");
@@ -39,7 +40,7 @@ export function createTargetLinkResolver(files: readonly string[]) {
     if (matches?.length !== 1 || !(relative ? matches[0] === candidate : matches[0]!.endsWith("/" + candidate) || matches[0] === candidate)) {
       return refuse("link_unproven");
     }
-    return { kind:"link", target:matches[0]!, display:"[[" + target + (label === undefined ? "" : "|" + label) + "]]" };
+    return { kind:"link", target:matches[0]!, spelling:target, display:"[[" + target + (label === undefined ? "" : "|" + label) + "]]" };
   };
 }
 function fold(s: string) { return s.normalize("NFC").toLowerCase(); }
@@ -65,6 +66,33 @@ function truth(value: Value): boolean {
   }
   return Boolean(value);
 }
+function isLink(value: Value): value is Extract<Atom,{target:string}> {
+  return value !== null && !Array.isArray(value) && typeof value === "object" && "target" in value;
+}
+function containsText(text: string, search: string) {
+  function caseFold(value: string) {
+    // Limit case folding to reversible, single-code-point pairs.
+    const folded = Array.from(value, char => {
+      const lower = char.toLowerCase(), upper = char.toUpperCase();
+      if (Array.from(lower).length !== 1 || Array.from(upper).length !== 1 ||
+          lower.toUpperCase() !== upper || upper.toLowerCase() !== lower) return refuse("case_fold_unproven");
+      return lower;
+    }).join("");
+    if (value.toLowerCase() !== folded) return refuse("case_fold_unproven");
+    return folded;
+  }
+  return search !== "" && caseFold(text).includes(caseFold(search));
+}
+function compare(left: Value, right: Value): number {
+  if (typeof left === "string" && typeof right === "string") {
+    if (!/^[\x20-\x7eÀ-ÖØ-öø-ÿ]*$/u.test(left) || !/^[\x20-\x7eÀ-ÖØ-öø-ÿ]*$/u.test(right)) {
+      return refuse("value_order_unproven");
+    }
+    return left === right ? 0 : left < right ? -1 : 1;
+  }
+  const a = numeric(left), b = numeric(right);
+  return a === b ? 0 : a < b ? -1 : 1;
+}
 function equal(left: Value, right: Value): boolean {
   if (Array.isArray(left) || Array.isArray(right)) {
     if (Array.isArray(left) && Array.isArray(right)) return refuse("value_equality_unproven");
@@ -78,15 +106,17 @@ function equal(left: Value, right: Value): boolean {
   if (typeof right === "object" && right.kind === "date" && typeof left === "string") {
     return equal(date(left),right);
   }
+  if (isLink(left) && isLink(right)) return left.target === right.target;
   if (typeof left === "object" || typeof right === "object") {
     if (typeof left !== "object" || typeof right !== "object" || left.kind !== right.kind) {
       return refuse("value_equality_unproven");
     }
-    if (left.kind === "link" && right.kind === "link") return left.target === right.target;
     if (left.kind === "date" && right.kind === "date") return left.value === right.value;
     return refuse("value_equality_unproven");
   }
   if (typeof left === typeof right) return left === right;
+  if (left === "" && typeof right === "number") return right === 0;
+  if (right === "" && typeof left === "number") return left === 0;
   if (typeof left === "number" || typeof right === "number") return numeric(left) === numeric(right);
   return refuse("value_equality_unproven");
 }
@@ -117,7 +147,7 @@ function property(value: unknown, resolve: ResolveLink, file: string, depth = 0)
   if (Array.isArray(value) && value.length <= 256) return value.map(item=>property(item,resolve,file,depth+1));
   if (typeof value === "string" && value.length <= 4096) {
     const wikilink = /^\[\[([^|\]]+)(?:\|([^\]]*))?\]\]$/u.exec(value);
-    if (wikilink) return resolve(wikilink[1]!,file,wikilink[2]);
+    if (wikilink) return { ...resolve(wikilink[1]!,file,wikilink[2]), kind:"wikilink" };
     if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return date(value);
     // Other date-like or link-like forms need separate evidence.
     if (!/[\[\]<>\r\n]/u.test(value) && !/^\d{4}-\d{2}-\d{2}/u.test(value)) return value;
@@ -135,7 +165,8 @@ function display(value: Value): string | null {
   if (value === null) return null;
   if (Array.isArray(value)) return refuse("formula_output_unproven");
   if (typeof value !== "object") return String(value);
-  if (value.kind === "link") return value.display;
+  if (value.kind === "link" || value.kind === "wikilink") return value.display;
+  if (value.kind === "file") return value.target;
   if (value.kind === "date") return value.value;
   return refuse("formula_output_unproven");
 }
@@ -166,7 +197,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
           return property(keys.length ? input.properties[node.key] : null,resolveLink,input.file);
         }
         switch (node.key) {
-          case "file": return resolveLink(input.file,input.file);
+          case "file": return { kind:"file", target:input.file };
           case "file.path": return input.file;
           case "file.name": return name;
           case "file.folder": return folder === "." ? "" : folder;
@@ -174,7 +205,8 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         }
       case "unary": {
         const value = read(node.operand);
-        return node.operator === "!" ? !truth(value) : -numeric(value);
+        if (node.operator === "!") return value === null ? null : !truth(value);
+        return typeof value === "number" ? -value : refuse("value_negation_unproven");
       }
       case "binary": {
         const left = read(node.left);
@@ -182,8 +214,10 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         if (node.operator === "||") return truth(left) || truth(read(node.right));
         const right = read(node.right);
         if (node.operator === "==" || node.operator === "!=") return equal(left,right) === (node.operator === "==");
-        if (node.operator === ">") return numeric(left) > numeric(right);
-        if (node.operator === ">=") return numeric(left) >= numeric(right);
+        if (node.operator === ">") return compare(left,right) > 0;
+        if (node.operator === ">=") return compare(left,right) >= 0;
+        if (node.operator === "<") return compare(left,right) < 0;
+        if (node.operator === "<=") return compare(left,right) <= 0;
         return refuse("operator_unproven");
       }
       case "index": {
@@ -201,7 +235,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         if (node.name === "number") return numeric(first);
         if (node.name === "date") return date(first);
         if (node.name === "link") {
-          const target = first && !Array.isArray(first) && typeof first === "object" && first.kind === "link" ? first.target : plain(first);
+          const target = isLink(first) ? ("spelling" in first ? first.spelling : first.target) : plain(first);
           // A string passed to link() may use the Base's context. Relative
           // frontmatter links use the row's context, which is a different rule.
           if (/^\.{1,2}\//u.test(target)) return refuse("link_context_unproven");
@@ -219,8 +253,14 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         const receiver = read(node.receiver);
         switch (node.name) {
           case ".contains":
-            return Array.isArray(receiver) ? receiver.some(item=>equal(item,first)) : plain(receiver).includes(plain(first));
-          case ".startsWith": return plain(receiver).startsWith(plain(first));
+            return Array.isArray(receiver) ? receiver.some(item=>equal(item,first)) : containsText(plain(receiver),plain(first));
+          case ".startsWith":
+          case ".endsWith": {
+            const search = plain(first);
+            if (!search) return refuse("value_affix_unproven");
+            const text = plain(receiver);
+            return node.name === ".startsWith" ? text.startsWith(search) : text.endsWith(search);
+          }
           case ".toString": return display(receiver) ?? refuse("value_string_required");
           case ".split": {
             const separator = plain(first);
@@ -240,7 +280,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
             const kind = plain(first);
             if (!["list","string","date"].includes(kind)) return refuse("value_type_unproven");
             if (kind === "list") return Array.isArray(receiver);
-            if (kind === "string") return typeof receiver === "string";
+            if (kind === "string") return typeof receiver === "string" || isLink(receiver) && receiver.kind === "wikilink";
             return receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" && receiver.kind === "date";
           }
           default: return refuse("value_method_unproven");
@@ -252,7 +292,11 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
     if (program.selectionSurface !== "bridge-base-query") return refuse("selection_surface");
     if (!safeMarkdownPath(input.file)) return refuse("row_identity");
     if (!program.filters.every(filter=>truth(evaluate(filter)))) return { status:"excluded" as const };
-    const computed = Object.fromEntries([...program.formulas.keys()].map(key=>[key,display(formula(key))]));
+    // Normalize the final Bridge value while preserving empty strings in expressions.
+    const computed = Object.fromEntries([...program.formulas.keys()].map(key=>{
+      const rendered = display(formula(key));
+      return [key, rendered === "" ? null : rendered];
+    }));
     return { status:"matched" as const, computed };
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;

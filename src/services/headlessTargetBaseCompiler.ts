@@ -32,9 +32,9 @@ const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 const fileFields = new Set(["file", "file.name", "file.path", "file.folder", "file.ctime", "file.mtime"]);
 const clockFields = new Set(["file.ctime", "file.mtime"]);
 const functions = new Map([["if",[3]],["link",[1,2]],["number",[1]],["date",[1]]]);
-const methods = new Map([["contains",1],["toString",0],["inFolder",1],["replace",2],["split",1],["isType",1],["startsWith",1]]);
-const precedence = new Map([["||",1],["&&",2],["==",3],["!=",3],[">=",4],[">",4]]);
-const tokenPattern = /\s+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\/\^(?:\\.|[^/\\\r\n])*\/|[\p{L}_][\p{L}\p{M}\p{N}_]*|(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\|\||&&|==|!=|>=|[.(),[\]!>\-]/uy;
+const methods = new Map([["contains",1],["toString",0],["inFolder",1],["replace",2],["split",1],["isType",1],["startsWith",1],["endsWith",1]]);
+const precedence = new Map([["||",1],["&&",2],["==",3],["!=",3],[">=",4],[">",4],["<=",4],["<",4]]);
+const tokenPattern = /\s+|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\/\^(?:\\.|[^/\\\r\n])*\/|[\p{L}_][\p{L}\p{M}\p{N}_]*|(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\|\||&&|==|!=|>=|<=|[.(),[\]!<>\-]/uy;
 
 function scan(value: unknown, at: string, deps: Dependency[]) {
   if (typeof value !== "string" || value.length > 4096) return refuse("expression_size_or_type", at);

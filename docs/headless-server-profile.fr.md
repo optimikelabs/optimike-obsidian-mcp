@@ -110,6 +110,10 @@ L'égalité des liens exige une cible prouvée dans le même inventaire
 Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
 les suffixes ambigus et les contextes de formule non prouvés sont refusés.
 Un alias d'affichage conserve l'identité de la cible.
+La recherche `contains` dans le texte ignore la casse pour les caractères
+qualifiés, et la recherche dans une liste la respecte. Les comparaisons
+entre chaînes gardent l'ordre textuel. Une valeur vide reste vide pendant
+l'évaluation et devient `null` à la sortie du Bridge.
 
 
 ## Liens filesystem facultatifs
