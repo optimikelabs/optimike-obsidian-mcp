@@ -4,7 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { on, once, EventEmitter } = require("node:events");
-const { Worker } = require("node:worker_threads");
+const { MessageChannel, Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
 const { openJournal, DB_NAME } = require("../store.cjs");
@@ -776,9 +776,30 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
   }
-  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
-  const electron = { remote: {
-    require: name => name.endsWith("worker.cjs") ? wrapWorker(require(name)) : require(name),
+  const ipcRenderer = new EventEmitter();
+  const owner = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    postMessage: (channel, _data, ports) => setImmediate(() => ipcRenderer.emit(channel, { ports })),
+  });
+  class MessageChannelMain {
+    constructor() {
+      const { port1, port2 } = new MessageChannel();
+      this.port1 = {
+        on: (event, listen) => port1.on(event, event === "message" ? data => listen({ data }) : listen),
+        postMessage: data => port1.postMessage(data),
+        start: () => port1.start(),
+        close: () => port1.close(),
+      };
+      this.port2 = port2;
+    }
+  }
+  const electron = { ipcRenderer, remote: {
+    require(name) {
+      if (!name.endsWith("worker.cjs")) return require(name);
+      const connect = require(name);
+      const launch = wrapWorker(connect.start);
+      return (owner, channel) => connect(owner, channel, { MessageChannelMain }, launch);
+    },
     getCurrentWebContents: () => owner,
   } };
   const pluginRequire = name => name === "obsidian"
@@ -833,27 +854,79 @@ test("plugin persists real bytes outside the vault without launching any executa
 
   const { create } = pluginFixture(config);
   const plugin = create();
-  const bytes = Buffer.from([0xef, 0x0d, 0xff]);
-  let receipt;
+  const bytes = Buffer.alloc(1024 * 1024 + 17, Buffer.from([0xef, 0x0d, 0xff]));
+  const text = "a".repeat(65_535) + "📒".repeat(100_000) + "\ud800!";
+  const receipts = [];
   plugin.onload();
   try {
     assert.match(plugin.modeNotice?.noticeEl?.textContent ?? "", /after-the-fact events.*Fast overwrites can escape/);
     assert.ok(plugin.modeNotice.noticeEl.isConnected);
-    plugin.receipts.addEventListener("durable", ({ detail }) => { receipt = detail; }, { once: true });
+    plugin.receipts.addEventListener("durable", ({ detail }) => receipts.push(detail));
     plugin.submit({
       path: "Note.md", event: "modify", origin: "editor-save", observedMs: Date.now(),
     }, bytes);
+    plugin.submit({ path: "Text.md", event: "modify", origin: "editor-save", observedMs: Date.now() }, text);
   } finally {
     // Shutdown drains pending captures and uses the plugin's own worker watchdog.
     plugin.onunload();
     await plugin.stopped;
   }
-  assert.ok(receipt, plugin.lastGap ?? "Worker stopped without a durable receipt");
-  const directory = path.join(config.root, receipt.entry.vaultId);
+  assert.equal(receipts.length, 2, plugin.lastGap ?? "Worker stopped without both durable receipts");
+  const [binary, unicode] = receipts.map(receipt => receipt.entry);
+  const directory = path.join(config.root, binary.vaultId);
   const reader = openReader(directory);
-  try { assert.deepEqual(reader.restore(receipt.entry.sha256), bytes); }
+  try {
+    assert.deepEqual(binary.path, "Note.md");
+    assert.deepEqual(reader.restore(binary.sha256), bytes);
+    assert.deepEqual(unicode.path, "Text.md");
+    assert.deepEqual(reader.restore(unicode.sha256), Buffer.from(text));
+  }
   finally { reader.close(); }
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
+});
+
+test("a recovery download streams bounded chunks and preserves the exact saved version", { timeout: 10_000 }, async t => {
+  const config = fixture(t);
+  const bytes = Buffer.from("saved line\n".repeat(140_000));
+  const journal = openJournal(config);
+  const saved = append(journal, bytes, { origin: "editor-save" });
+  append(journal, "different contents\n");
+  const finding = journal.checkDisappearances().find(row => row.seq === saved.seq);
+  journal.close();
+  assert.ok(finding, "the saved bytes must be linked to an alert");
+  const { create, window } = pluginFixture(config);
+  const plugin = create();
+  const link = Promise.withResolvers();
+  let download;
+  window.URL = {
+    createObjectURL(blob) { download = blob; return "blob:test"; },
+    revokeObjectURL() {},
+  };
+  window.document = {
+    createElement() { return { click() { link.resolve(this); } }; },
+  };
+  plugin.showDisappearances = async () => {};
+  const finish = plugin.finishRecovery;
+  const sizes = [];
+  plugin.finishRecovery = function (message) {
+    if (message.error) link.reject(new Error(message.error));
+    else sizes.push(message.bytes.byteLength);
+    finish.call(this, message);
+  };
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    plugin.requestRecovery(finding);
+    const result = await link.promise;
+    assert.equal(result.download, "Note.md.saved.md");
+    assert.ok(sizes.length > 1);
+    assert.ok(sizes.every(size => size <= 256 * 1024));
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+  }
 });
 
 function fakeWorkerTimers(window) {
@@ -894,7 +967,7 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
   const keepAlive = setTimeout(() => {}, 10_000);
   const submit = (path, bytes) =>
     plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
-  const original = Buffer.from([0xef, 0x0d, 0xff]);
+  const original = Buffer.alloc(768 * 1024 + 1, Buffer.from([0xef, 0x0d, 0xff]));
   const duringOutage = Buffer.from("captured during backoff");
   plugin.onload();
   try {
@@ -944,15 +1017,27 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
 });
 
 test("bounded restart failure counts discarded captures and names their paths in the visible notice", async t => {
-  const { create, window } = pluginFixture(fixture(t), () => () => { throw new Error("Cannot start worker"); });
+  const { create, window } = pluginFixture(fixture(t), () => { throw new Error("Cannot start worker"); });
   const timers = fakeWorkerTimers(window);
   const plugin = create();
   const submit = path => plugin.submit({ path, event: "modify", origin: "external", observedMs: Date.now() }, "bytes");
+  const failures = new EventEmitter();
+  const stopped = plugin.workerStopped;
+  plugin.workerStopped = function (...args) {
+    stopped.apply(this, args);
+    failures.emit("failed");
+  };
+  const failed = once(failures, "failed");
   plugin.onload();
   try {
+    await failed;
     const notice = plugin.notice;
     submit("Queued.md");
-    for (const delay of [500, 1000, 2000, 4000, 8000]) assert.equal(timers.fire(), delay);
+    for (const delay of [500, 1000, 2000, 4000, 8000]) {
+      const retried = once(failures, "failed");
+      assert.equal(timers.fire(), delay);
+      await retried;
+    }
     assert.deepEqual(timers.delays(), []);
     assert.equal(plugin.notice, notice, "failed retries update one failure episode");
     assert.match(notice.noticeEl.textContent, /discarded: 1.*restart limit reached.*Queued.md/i);
@@ -1065,7 +1150,9 @@ test("stalled preimages yield native saves, renames and folder deletes within on
     rmdir() { return this.queue(() => { writes.push("delete"); }); },
     queue(fn) { return Promise.resolve().then(fn); },
   };
-  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data),
+    getAbstractFileByPath: () => ({ children: [{ path: "Folder/A.md" }, { path: "Folder/B.md" }] }),
+  };
   const file = { path: "Note.md" };
   class View {
     app = { vault };
