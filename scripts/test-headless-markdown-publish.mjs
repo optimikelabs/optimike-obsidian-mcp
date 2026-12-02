@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, renameSync, watch } from "node:fs";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ const only = argument("only")?.split(",");
 const section = name => !only || only.includes(name);
 const baseline = argument("baseline");
 const trials = Number(argument("trials") ?? 2);
+const raceTrials = Number(argument("race-trials") ?? 5);
 
 const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), "md-publish-")));
 const vault = path.join(scratch, "vault");
@@ -1087,6 +1088,61 @@ try {
       record("quarantine N9 name taken while quarantined create", true, "both kept");
     }
     const quarantineOf = stageName => stageName.replace(/\.tmp$/u, ".quarantine");
+    // N9d: the same race without any pause point. A watcher renames a foreign
+    // file onto the stage name as soon as the quarantine name appears.
+    {
+      let lost = 0, fired = 0;
+      for (let trial = 0; trial < raceTrials; trial++) {
+        const label = `N9d-${trial}`;
+        const content = foreign + trial + "\n";
+        let watcher;
+        const { stageName } = await stopAndResume("create", "stage_written", label, async relative => {
+          const stage = path.join(vault, stageNameOf(relative));
+          const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+          await writeFile(spare, content);
+          let done = false;
+          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+            if (done || !String(name).endsWith(".quarantine")) return;
+            done = true;
+            try { renameSync(spare, stage); fired++; } catch { /* Too late or too early: nothing was renamed. */ }
+          });
+        }).then(result => ({ ...result, stageName: stageNameOf(result.relative) }));
+        watcher.close();
+        const survivors = [];
+        for (const name of await readdir(path.join(vault, "Allowed"))) {
+          const value = await readFile(path.join(vault, "Allowed", name)).catch(() => undefined);
+          if (value && value.toString() === content) survivors.push(name);
+        }
+        if (!survivors.length) lost++;
+        for (const name of await readdir(path.join(vault, "Allowed"))) if (name.startsWith("spare-")) await rm(path.join(vault, "Allowed", name));
+        await clearLeftovers();
+        void stageName;
+      }
+      assert.equal(lost, 0, `N9d: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
+      record("quarantine N9d watcher race without pause points create", true, `0/${raceTrials} lost, ${fired} renames fired`);
+    }
+    // N9a: a foreign file renamed onto the source name while the file is moved
+    // into quarantine. The native rename is one call; the checked fallback
+    // (forced here) refuses when the source no longer designates the linked file.
+    {
+      await freshReceipt();
+      const relative = `Allowed/N9a-${++sequence}.md`;
+      const idempotencyKey = key("n9a");
+      const holder = await pausing("move_after_link", { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1" });
+      try {
+        const planned = await plan(holder, "create", relative, idempotencyKey);
+        let stageName;
+        const result = await paused(holder, "create", planned.body, idempotencyKey, "move_after_link", async () => {
+          stageName = stageNameOf(relative);
+          await renameOnto(stageName, foreign);
+        });
+        assert.notEqual(result.body.outcome, "committed", "N9a " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "N9a " + JSON.stringify(result.body));
+        assert.equal((await bytes(stageName)).toString(), foreign, "N9a: the foreign file is kept under its name");
+        await clearLeftovers();
+        record("quarantine N9a foreign file renamed during the checked fallback move create", true, "kept, not committed");
+      } finally { await holder.close(); }
+    }
     // Q3c: a stop while the second link of a creation is in quarantine. Status
     // finds the derived quarantine name and removes our link: committed, nothing left.
     {

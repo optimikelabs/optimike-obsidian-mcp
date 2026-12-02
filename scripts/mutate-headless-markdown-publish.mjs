@@ -166,6 +166,14 @@ const cases = [
     "            // Another writer changed the displaced note meanwhile: keep its bytes, claim nothing.\n", "quarantine", { posix: true }],
   ["engine-dates-checked-as-caller-keys", "fdm", "dist/services/operations/noteCreateOperationAdapter.js",
     ".filter(name => !engine.has(normalizeDateKey(name)))", "", "functional"],
+  ["native-rename-replaces", "review-5", exchange,
+    ["const result = linux ? call(-100, from, -100, to, 1) : call(from, to, 4);", "if (move(from, to, 0) === 0)"],
+    ["const result = linux ? call(-100, from, -100, to, 0) : call(from, to, 0);", "if (move(from, to, 1) === 0)"], "quarantine"],
+  ["fallback-identity-not-checked", "review-5", publication,
+    "if (!source || !linked || filesystemIdentity(source) !== filesystemIdentity(linked)) {", "if (false) {", "quarantine"],
+  ["link-then-unlink-move", "review-5", publication,
+    ["? undefined : nativeRenameNoReplace();", "if (!source || !linked || filesystemIdentity(source) !== filesystemIdentity(linked)) {"],
+    ["? undefined : undefined;", "if (false) {"], "quarantine"],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 
