@@ -498,11 +498,12 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     const warning = finding.comparisonWarning &&
       (french ? "Vérification incomplète. " : "Verification incomplete. ") + explain(finding.comparisonWarning);
     if (missing.length || revived.length || reordered) {
+      const orderLine = line => line === "" ? (french ? "ligne vide" : "empty line") : JSON.stringify(line);
       return [
         ...missing.map(line => (french ? "Manquant : " : "Missing: ") + JSON.stringify(line)),
         ...revived.map(line => (french ? "Réapparu : " : "Reappeared: ") + JSON.stringify(line)),
         ...(reordered ? [(french ? "Ordre sauvegardé perdu : " : "Saved order lost: ") +
-          JSON.stringify(reordered[0]) + (french ? " avant " : " before ") + JSON.stringify(reordered[1])] : []),
+          orderLine(reordered[0]) + " / " + orderLine(reordered[1])] : []),
         ...(warning ? [warning] : []),
       ].join("\n");
     }
