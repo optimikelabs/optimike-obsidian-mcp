@@ -79,8 +79,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       utimesSync(file, stamp, stamp);
     }
   }
-  function upload(text, device) {
-    versions.push({ uid: ++uid, ts: real, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
+  function upload(text, device, ts = real) {
+    versions.push({ uid: ++uid, ts, device, deleted: text === null, text, sha256: text === null ? null : sha(text) });
   }
   let ledger, journal, service;
   function open() {
@@ -243,7 +243,9 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
             remote = previous.replace(/^(Reserve|Review|Collect).*$/m, "Human replacement paragraph.");
             if (remote === previous) remote += "Human replacement paragraph.\n";
           }
-          upload(remote, e.device);
+          // Simultaneous: the person's version has the very timestamp of the server's last upload (after it by UID).
+          const lastServer = versions.filter(v => v.device === "server").at(-1);
+          upload(remote, e.device, e.simultaneous && lastServer ? lastServer.ts : real);
           head = uid;
           break;
         }
@@ -299,17 +301,29 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     const ofEpisode = p => p.headUid === head || createdSeen.get(p.id) >= episodeAt;
     const proposals = ledger.proposals({}).filter(p => ofEpisode(p) && createdSeen.get(p.id) <= deadline);
     const latest = ledger.proposals({ state: "open" }).filter(ofEpisode);
+    const plain = events.every(e => !(e.type === "plan" && (e.target !== undefined || e.revert)) && !["restoreTool", "deviceRestore"].includes(e.type));
     for (const [id] of published) {
       const line = lineFor(id);
       // Each operation appends its own line. A later governed revert may remove
       // it legitimately, or put it back (it then also owns it): the server's last
       // governed text is the reference, and any owner's finding cites it.
-      const lost = count(governed, line) - count(remote, line);
-      if (lost <= 0) continue;
       const owners = new Set([String(id), ...[...published].filter(([, w]) => count(w.write.afterText, line) > 0).map(([o]) => String(o))]);
       function citations(p, severity) {
         return p.findings.filter(f => (!severity || (f.severity ?? "alert") === severity) && (!f.operationId || owners.has(f.operationId)))
           .flatMap(f => f.missingLines).filter(s => s === line).length;
+      }
+      const lost = count(governed, line) - count(remote, line);
+      // I7: a line the person's version still holds as often as the server's last governed text is not lost: no
+      // alert cites it (an order the bytes cannot settle is indeterminate, never an alert). Only for an episode that
+      // keeps the note (preserve), with the person's version as the head and nothing else changing the line: plain
+      // appends only (no write aimed at an earlier version, no revert, no restoration).
+      if (lost <= 0) {
+        if (action === "preserve" && remote !== null && plain && count(versions.at(-1).text ?? "", line) >= count(governed, line) &&
+            [...published.values()].every(w => count(w.write.afterText, line) <= count(remote, line))) {
+          const alertCitations = Math.max(0, ...latest.map(p => citations(p, "alert")));
+          check("I7", id, alertCitations === 0, "no alert on a line still there", `${alertCitations} cited`);
+        }
+        continue;
       }
       const cited = Math.max(0, ...latest.map(p => citations(p)));
       check("I1", id, cited >= lost, lost, cited);

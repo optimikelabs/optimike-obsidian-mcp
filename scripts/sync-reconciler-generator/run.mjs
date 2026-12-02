@@ -26,9 +26,11 @@ function integer(value, min, max) {
 // The family of a failure, read from the events it needs. On a reduced witness
 // every event is necessary, so the fault it holds names the mechanism:
 // H1 a write targeting an earlier version, H3 a jump with a loss shown in Sync
-// only, DF a wall clock jump, OR a restored earlier version, IF a write left in flight.
+// only, DF a wall clock jump, OR a restored earlier version, IF a write left in flight,
+// ST a person's version with the timestamp of the server's upload.
 export function family(violation, events) {
   const has = type => events.some(e => e.type === type);
+  if (events.some(e => e.simultaneous) && violation.invariant === "I7") return "ST";
   if (has("jump") && !has("receive") && violation.invariant !== "I5") return "H3";
   if (events.some(e => e.type === "plan" && e.target !== undefined) && !has("jump")) return "H1";
   if (violation.invariant === "I5" || has("jump")) return "DF";

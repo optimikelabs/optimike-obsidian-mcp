@@ -66,6 +66,12 @@ budget reaches them; their shapes follow production.
 - **I5** Once a published write is watched, the note stays watched for a week
   of real time. The state is read at every pass, during a jump and after the
   clock comes back.
+- **I7** A line the person's version still holds as often as the server's
+  last governed text is not cited by an alert. Checked when the person keeps
+  the note (`preserve`) and the writes are plain appends (no target, revert or
+  restoration). The dimension `simultaneous` gives the person's version the
+  very timestamp of the server's last upload (family `ST`): their order is
+  then known only by the history's UIDs.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it

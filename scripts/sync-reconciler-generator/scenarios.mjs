@@ -14,6 +14,9 @@
 // version Sync holds, inside the ledger or not. A person on another device may
 // add a note or put back an earlier version, and the server's Sync client may
 // not receive it, nor the person's final version: a loss then shows in Sync only.
+// The person's version sometimes carries the very timestamp of the server's last
+// upload (Sync dates versions to the second: an edit made as the server's upload
+// lands); their order is then known only by the history's UIDs.
 export const JUMP_HOURS = [1, 6, 24, 72, 192, 504, 1008];
 export const SUSPEND_MINUTES = [5, 30, 120, 480, 720];
 
@@ -51,7 +54,8 @@ export function generate(seed) {
   if (draw(5) === 0) insert({ type: "deviceRestore", device: draw(2) ? "phone" : "tablet", pick: draw(4), received: draw(4) !== 0 });
   if (draw(3) === 0) insert({ type: "restoreTool", pick: draw(4) });
   const action = ["overwrite", "edit", "delete", "preserve"][draw(4)];
-  events.push({ type: action, device: draw(2) ? "phone" : "tablet" });
+  const episode = { type: action, device: draw(2) ? "phone" : "tablet" };
+  events.push(episode);
   // The server's Sync client is paused, stopped or failing one time in four.
   if (draw(4)) events.push({ type: "receive" });
   if (draw(2)) insert({ type: "restart" });
@@ -68,6 +72,8 @@ export function generate(seed) {
     if (draw(8)) insert({ type: "jumpBack" }, at + 1);
   }
   if (draw(6) === 0) insert({ type: "suspend", minutes: SUSPEND_MINUTES[draw(SUSPEND_MINUTES.length)] });
+  // Drawn last, so the earlier draws of every seed stay as they were.
+  if (draw(4) === 0) episode.simultaneous = true;
   events.push({ type: "online" });
   return events;
 }
@@ -115,6 +121,7 @@ export function valid(events) {
         break;
       case "delete": case "edit": case "overwrite": case "preserve":
         if (remote || !["tablet", "phone"].includes(e.device)) return false;
+        if (e.simultaneous !== undefined && e.simultaneous !== true) return false;
         remote = true;
         break;
       case "receive":
@@ -170,6 +177,7 @@ export async function reduce(events, reproduces) {
       if (e.type === "suspend") for (const minutes of SUSPEND_MINUTES) if (minutes < e.minutes) simpler.push({ ...e, minutes });
       if (e.type === "jump" && e.down > 1) simpler.push({ ...e, down: 1 });
       if (e.type === "plan" && e.copies > 1) simpler.push({ ...e, copies: 1 });
+      if (e.simultaneous) { const { simultaneous: _s, ...apart } = e; simpler.push(apart); }
       for (const s of simpler) {
         const candidate = current.map((x, j) => j === i ? s : x);
         if (await attempt(candidate)) { current = candidate; changed = true; break; }
