@@ -1189,6 +1189,120 @@ test("late proof uses the prior head and handling visible incidents leaves later
     [unknown.seq, repeated.seq]);
 });
 
+test("an intercepted overwrite reports the external preimage and its exact bytes after restart", t => {
+  const { open, save, put, read } = disappearanceFixture(t);
+  let journal = open();
+  const initial = save(journal, "Known line\n");
+  const preimage = put(journal, "Known line\nExternal line\n", {
+    gapOnly: true, captureId: "native:before",
+  });
+  const ending = put(journal, "Known line\n", {
+    preimageCaptureId: "native:before", captureId: "native:after",
+  });
+  assert.equal(ending.previousSha256, preimage.sha256);
+  assert.equal(journal.openDisappearances().length, 0);
+  journal.close();
+  journal = open();
+  const [finding, ...other] = journal.checkDisappearances();
+  assert.deepEqual(other, []);
+  assert.equal(finding.seq, preimage.seq);
+  assert.equal(finding.triggerSeq, ending.seq);
+  assert.equal(finding.actorId, "unknown");
+  assert.notEqual(finding.seq, initial.seq);
+  assert.deepEqual(finding.details.missing, ["External line"]);
+  assert.deepEqual(read(journal.directory).restore(finding.sha256), Buffer.from("Known line\nExternal line\n"));
+});
+
+test("post-write echo and late reads cannot hide an unknown external preimage", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const initial = save(journal, "A\n");
+  const uncertain = put(journal, "A\n", { preimageUnknown: true, preimageEvidence: { bytes: Buffer.from("B\n") } });
+  assert.equal(uncertain.previousSha256, null);
+  const verified = put(journal, "C\n", { preimageUnknown: true, preimageEvidence: { verifiedSha256: initial.sha256 } });
+  assert.equal(verified.previousSha256, initial.sha256);
+  assert.deepEqual(journal.openDisappearances().map(f => [f.seq, f.actorId]), [[uncertain.seq, "unknown"]]);
+});
+
+test("the first write does not turn an existing unjournaled file into an external contribution", t => {
+  const { open, put } = disappearanceFixture(t);
+  const journal = open();
+  for (const origin of ["editor-save", "external", "local"]) {
+    const path = origin + ".md";
+    const before = "before:" + origin;
+    assert.equal(put(journal, "One\nTwo\n", { path, gapOnly: true, captureId: before }), null);
+    const first = put(journal, "One\n", { path, origin, preimageCaptureId: before });
+    assert.equal(first.previousSha256, null);
+  }
+  const late = put(journal, "One\n", { path: "Slow first Sync write.md", preimageUnknown: true,
+    preimageEvidence: { bytes: Buffer.from("One\nTwo\n") } });
+  assert.equal(late.previousSha256, null);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(journal.openDisappearances(), []);
+});
+
+test("an intercepted write reports an already journaled external contribution unless the editor displayed it", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  for (const [label, origin, displayed] of [["console", "external", false], ["plugin", "local", false],
+    ["stale editor", "editor-save", false], ["reloaded editor", "editor-save", true]]) {
+    const path = label + ".md";
+    const before = "before:" + label;
+    save(journal, "One\n", { path });
+    const outside = put(journal, "One\nFrom outside\n", { path });
+    assert.equal(put(journal, "One\nFrom outside\n", { path, gapOnly: true, captureId: before }), null);
+    const replaced = put(journal, "One\n", { path, origin, preimageCaptureId: before,
+      editorBaseSha256: displayed ? outside.sha256 : undefined });
+    const found = journal.checkDisappearances().filter(f => f.path === path);
+    assert.deepEqual(found.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+      displayed ? [] : [[outside.seq, replaced.seq, ["From outside"]]]);
+  }
+});
+
+test("external contributions survive a rename and a plugin metadata edit in the history", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  let journal = open();
+  const a = "Heading\n";
+  const b = a + "External line\n";
+  const c = b + "Second external line\n";
+  save(journal, a, { path: "Old.md" });
+  const first = put(journal, b, { path: "Old.md", skipIfSame: true });
+  save(journal, b, { path: "New.md", fromPath: "Old.md", event: "rename" });
+  const second = put(journal, c, { path: "New.md", skipIfSame: true });
+  put(journal, c + "Date metadata\n", { path: "New.md", origin: "local", preimageCaptureId: "deduped-c" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an addition after a rename leaves all contributions present");
+  put(journal, a + "Date metadata\n", { path: "New.md", origin: "editor-save",
+    editorBaseSha256: sha256(Buffer.from(a)), preimageCaptureId: "deduped-current" });
+  journal.close();
+  journal = open();
+  const found = journal.checkDisappearances();
+  assert.deepEqual(found.map(f => [f.path, f.seq, f.details.missing]).sort((a, b) => a[1] - b[1]),
+    [["New.md", first.seq, ["External line"]], ["New.md", second.seq, ["Second external line"]]]);
+  assert.deepEqual(read(journal.directory).restore(first.sha256), Buffer.from(b));
+});
+
+test("an additive external write after an editor rename leaves the rename intact", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "Heading\nRetained line\n";
+  save(journal, text, { path: "Old.md" });
+  save(journal, text, { path: "Moved.md", fromPath: "Old.md", event: "rename" });
+  put(journal, text + "Added externally\n", { path: "Moved.md", skipIfSame: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("a paired preimage adds no alert for a surviving external contribution", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  save(journal, "A\n");
+  put(journal, "A\nB\n", { gapOnly: true, captureId: "before" });
+  put(journal, "B\n", { origin: "local", preimageCaptureId: "before" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.equal(put(journal, "B\n", { gapOnly: true, captureId: "already-known" }), null);
+  put(journal, "C\nB\n", { origin: "local", preimageCaptureId: "already-known" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
 function disappearanceFixture(t) {
   let journal;
   let reader;

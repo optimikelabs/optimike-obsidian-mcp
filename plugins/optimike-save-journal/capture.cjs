@@ -1,6 +1,7 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const { open, realpath, stat } = require("node:fs/promises");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
@@ -151,7 +152,7 @@ function bindChannelMessages({ port1, port2 }, context) {
 
 function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   normalizePath = name => name, { knownPlugin = () => false, sync, recovery, composer,
-    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}) } = {}) {
+    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}), openViews = () => [] } = {}) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
@@ -161,6 +162,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   }
 
   const editor = new AsyncLocalStorage();
+  const editorStates = new WeakMap();
+  const editorViews = new WeakMap();
+  const wrappedEditors = new WeakSet();
   const operation = new AsyncLocalStorage();
   const localCall = new AsyncLocalStorage();
   const fileAction = new AsyncLocalStorage();
@@ -381,10 +385,47 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         }
       });
     }
-    replace(markdownPrototype, "save", save => function (...args) {
+    function pluginEdit(wrapper) {
+      return stackFrames(wrapper).some(frame => /\bblob:app:\/\/obsidian\.md\//.test(frame) ||
+        [...frame.matchAll(PLUGIN_FRAME)].length > 0);
+    }
+
+    function trackView(view, text) {
+      const state = { file: view.file, text, programmatic: false };
+      editorStates.set(view, state);
+      if (!view.editor) return;
+      editorViews.set(view.editor, view);
+      const prototype = Object.getPrototypeOf(view.editor);
+      if (wrappedEditors.has(prototype)) return;
+      wrappedEditors.add(prototype);
+      for (const method of ["setValue", "replaceRange", "replaceSelection", "transaction"]) {
+        if (typeof prototype[method] !== "function") continue;
+        replace(prototype, method, edit => function editorEdit(...args) {
+          const current = editorStates.get(editorViews.get(this));
+          if (current && !current.programmatic && pluginEdit(editorEdit)) current.programmatic = true;
+          return edit.apply(this, args);
+        });
+      }
+    }
+
+    if (typeof markdownPrototype.setViewData === "function") {
+      replace(markdownPrototype, "setViewData", setViewData => function loadEditor(data, ...args) {
+        const result = setViewData.call(this, data, ...args);
+        if (this.app.vault === vault && this.file && typeof data === "string" && !pluginEdit(loadEditor)) {
+          trackView(this, data);
+        }
+        return result;
+      });
+    }
+    for (const view of openViews()) {
+      if (view.file && typeof view.data === "string") trackView(view, view.data);
+    }
+    replace(markdownPrototype, "save", save => function saveEditor(...args) {
       if (this.app.vault !== vault || !this.file) return save.apply(this, args);
       if (capture.repairHooks?.()) return markdownPrototype.save.apply(this, args);
-      return editor.run({ view: this, file: this.file }, () => save.apply(this, args));
+      const state = editorStates.get(this);
+      const editorBase = state?.file === this.file && !state.programmatic && !pluginEdit(saveEditor) ? state : undefined;
+      return editor.run({ view: this, file: this.file, state, editorBase }, () => save.apply(this, args));
     });
     replace(markdownPrototype, "getViewData", getViewData => function (...args) {
       const data = getViewData.apply(this, args);
@@ -400,7 +441,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         return localCall.run(claim, () => modify.call(this, file, data, ...args));
       }
       token.used = true;
-      const trace = { editorPath: file.path, editorData: data, reachedWrite: false };
+      const trace = { editorPath: file.path, editorData: data, editorToken: token, reachedWrite: false };
       return operation.run(trace, async () => {
         const result = await modify.call(this, file, data, ...args);
         if (!trace.reachedWrite) capture.degraded();
@@ -440,10 +481,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         : null;
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        let latePreimage;
-        if (tracked && scope.local && scope.event === "modify") {
-          latePreimage = await prepareWritePreimage(relative, filename);
-        }
+        const { preimageCaptureId, latePreimage } = tracked ? await prepareWritePreimage(relative, filename) : {};
         let result;
         try {
           result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
@@ -459,14 +497,19 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
             capture.failed("Markdown save exceeds the capture limit");
           } else {
             scope.written = bytes;
+            const token = scope.editorData !== undefined && scope.editorData === data ? scope.editorToken : undefined;
             scope.writtenCapture = capture.submit({
               path: relative,
               origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
                 : scope.local ? "local" : "external",
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
+              ...(preimageCaptureId ? { preimageCaptureId } : {}),
               observedMs: Date.now(),
-            }, bytes, undefined, { latePreimage });
+            }, bytes, undefined, { latePreimage, editorBase: token?.editorBase });
+            if (token && token.view.file === token.file && editorStates.get(token.view) === token.state) {
+              trackView(token.view, data);
+            }
           }
         }
         return result;
@@ -498,7 +541,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           recovery.data === args[0] && !recovery.used;
         if (recovered) recovery.used = true;
         const local = editorData !== undefined || recovered || consumeCall(method, name, args[0]);
-        return operation.run({ path: name, event, editorData, trace, local }, () => original.call(this, name, ...args));
+        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace, local },
+          () => original.call(this, name, ...args));
       });
     }
 
@@ -546,13 +590,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
 
     async function prepareWritePreimage(name, filename) {
+      const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
       let writing = false;
       let version;
       let readStartedBeforeWrite = false;
       const readVersion = () => stat(filename, { bigint: true }).then(state =>
-        state.isFile() ? diskVersion(state) : undefined, () => undefined);
+        state.isFile() ? diskVersion(state) : undefined, error => error.code === "ENOENT" ? null : undefined);
       const before = readVersion().then(state => {
-        if (!writing) version ??= state;
+        if (!writing && version === undefined) version = state;
         return state;
       });
       const staged = capture.snapshot(reserve => readSnapshot(filename, reserve, false, state => {
@@ -565,14 +610,15 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       }));
       let timer;
       const deadline = new Promise(resolve => {
-        timer = setTimeout(resolve, PREIMAGE_BUDGET_MS, null);
+        timer = setTimeout(resolve, Math.max(0, expiresAt - performance.now()), null);
       });
       const result = await Promise.race([staged.result, deadline]);
       clearTimeout(timer);
-      if (result && !result.error) {
-        capture.submit({ path: notePath(name), event: result.value === null ? "delete" : "modify",
-          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
-        return;
+      if (result && !result.error && performance.now() < expiresAt) {
+        const present = result.value !== null;
+        const id = capture.submit({ path: notePath(name), event: present ? "modify" : "delete",
+          origin: "external", gapOnly: true, ...(present ? { retainFirstPreimage: true } : {}), observedMs: Date.now() }, staged);
+        return { preimageCaptureId: present ? id : undefined };
       }
 
       // A late read cannot become an external entry. Only use it to identify
@@ -586,13 +632,15 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           pending && written && pending !== written ? pending : undefined)
         : Promise.resolve(version);
       return {
-        version,
-        written() { after.resolve(version === undefined ? readVersion() : undefined); },
-        result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
-          bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
-          version: checkedVersion,
-        })),
-        release: staged.release,
+        latePreimage: {
+          version,
+          written() { after.resolve(version === undefined ? readVersion() : undefined); },
+          result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
+            bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
+            version: checkedVersion,
+          })),
+          release: staged.release,
+        },
       };
     }
 

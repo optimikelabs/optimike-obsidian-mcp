@@ -12,9 +12,14 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
   throw new Error("Pass the Obsidian Desktop executable and expected app version on Windows");
 }
 const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
+const firstWriteNotes = ["Editor", "Console", "Sync"].map(route => "First write - " + route + ".md");
+const beforeFirstWrite = "Existing note\nLine to remove\n";
 const options = {
   expectedVersion, appAsar, withoutNode: true,
-  ...(disappearanceOnly ? { manualClock: true, initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
+  ...(disappearanceOnly ? { manualClock: true, initialFiles: {
+    "Untracked copy.md": "Same bytes in an untracked copy\n",
+    ...Object.fromEntries(firstWriteNotes.map(path => [path, beforeFirstWrite])),
+  } } : {}),
 };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
@@ -378,10 +383,11 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     group.notice.noticeEl.querySelector("button").click();
     const modal = plugin.lossReview.contentEl;
     return { text, previews: [...modal.querySelectorAll("pre")].map(el => el.textContent),
-      downloads: [...modal.querySelectorAll("button")].filter(button => button.textContent === "Download saved version" && !button.disabled).length };
+      downloads: [...modal.querySelectorAll("button")].filter(button => /^(Download saved version|Télécharger la version sauvegardée)$/.test(button.textContent) && !button.disabled).length };
   }, { id, note });
-  assert.match(shown.text, /Example\.md.*2 save alert/);
-  assert.ok(shown.text.includes(await evaluate(date => new Date(date).toLocaleString(), saves[1].savedAt)));
+  assert.match(shown.text, /Example\.md.*2 (save alerts|alertes de sauvegarde)/);
+  assert.ok(shown.text.includes(await evaluate(({ date, id }) =>
+    new Date(date).toLocaleString(app.plugins.plugins[id].french() ? "fr" : "en"), { date: saves[1].savedAt, id })));
   assert.match(shown.previews.join(" "), /first local addition.*second local addition/);
   assert.equal(shown.downloads, 2);
   assert.equal(await readFile(join(vault, note), "utf8"), external);
@@ -398,22 +404,27 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     const { vault, fileManager } = app;
     const first = await fileManager.createNewMarkdownFile(vault.getRoot());
     const untitled = first.path;
-    await vault.modify(first, "First draft\n");
-    await fileManager.renameFile(first, "A named idea.md");
-    const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
     const pluginId = "save-journal-fixture-writer";
     app.plugins.plugins[pluginId] = {};
     try {
-      const edit = new Function("vault", "file",
-        'return vault.modify(file, "Edited by a plugin\\n");\n//# sourceURL=plugin:' + pluginId);
-      await edit(vault, first);
+      const edit = new Function("vault", "file", "text",
+        "return vault.modify(file, text);\n//# sourceURL=plugin:" + pluginId);
+      // The setup write stands for a local draft, with the same attribution
+      // as the plugin update. An anonymous Vault call represents an external edit.
+      await edit(vault, first, "First draft\n");
+      await fileManager.renameFile(first, "A named idea.md");
+      const replacement = await fileManager.createNewMarkdownFile(vault.getRoot());
+      await edit(vault, first, "Edited by a plugin\n");
+      return { untitled, reused: replacement.path, named: first.path };
     } finally { delete app.plugins.plugins[pluginId]; }
-    return { untitled, reused: replacement.path, named: first.path };
   });
   assert.equal(local.reused, local.untitled);
+  const draft = (await receipt(evaluate, hash("First draft\n"), "modify", "external")).entry;
+  assert.equal(draft.localWrite, true);
   const localWrite = (await receipt(evaluate, hash("Edited by a plugin\n"), "modify", "external")).entry;
   assert.equal(localWrite.localWrite, true);
-  assert.equal([...reader.disappearances()].length, 2);
+  assert.deepEqual([...reader.disappearances()].map(finding => [finding.path, finding.seq]),
+    sequences.map(seq => [note, seq]));
 
   mark("startup reconciliation before the next editor save");
   const watched = external + "Offline guard\n";
@@ -479,7 +490,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
     app.commands.executeCommandById(id + ":open-disappearances");
     await waitFor(() => plugin.lossReview?.contentEl.querySelectorAll("h3").length === 3);
     const ignore = [...plugin.lossReview.contentEl.querySelectorAll("button")]
-      .find(button => button.textContent === "Ignore alert");
+      .find(button => /^(Ignore alert|Ignorer l’alerte)$/.test(button.textContent));
     ignore.click();
     await waitFor(() => plugin.lossNotices.get(note)?.findings.size === 2);
     return notice.isConnected;
@@ -489,6 +500,143 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   assert.equal(allEvidence.length, 3, "the local rename and plugin update did not add alerts");
   assert.equal(allEvidence.filter(f => f.resolution === "ignored").length, 1);
   assert.ok(allEvidence.some(f => f.seq === third.seq && f.triggerSeq === startupReceipt.seq));
+  mark("a console overwrite retains and reports the external preimage");
+  const consoleNote = "Console overwrite.md";
+  const consoleKnown = "Last journaled version\n";
+  const consoleExternal = consoleKnown + "Unseen external line\n";
+  await saveNote(evaluate, consoleNote, consoleKnown);
+  await evaluate(async ({ id, path, known, outside }) => {
+    const plugin = app.plugins.plugins[id];
+    const { vault } = app;
+    const submit = plugin.submit;
+    plugin.submit = function (entry, bytes, ...rest) {
+      // The filesystem event has not reached the journal. Keep the native
+      // save and its preimage hooks on their real paths.
+      if (entry.path === path && entry.origin === "external" && !entry.gapOnly && bytes?.result) {
+        bytes.release();
+        return;
+      }
+      return submit.call(this, entry, bytes, ...rest);
+    };
+    try {
+      const file = vault.getFileByPath(path);
+      window.require("node:fs").writeFileSync(vault.adapter.getFullPath(path), outside);
+      await vault.modify(file, known);
+    } finally { plugin.submit = submit; }
+  }, { id, path: consoleNote, known: consoleKnown, outside: consoleExternal });
+  const reportedPreimage = await evaluate(({ id, path, digest }) => journalFixture.until(() => {
+    const group = app.plugins.plugins[id].lossNotices.get(path);
+    const finding = group && [...group.findings.values()].find(item => item.sha256 === digest);
+    return finding && { seq: finding.seq, triggerSeq: finding.triggerSeq, missing: Array.from(finding.details.missing) };
+  }), { id, path: consoleNote, digest: hash(consoleExternal) });
+  assert.ok(reportedPreimage.seq < reportedPreimage.triggerSeq);
+  assert.deepEqual(reportedPreimage.missing, ["Unseen external line"]);
+  assert.deepEqual(reader.restore(hash(consoleExternal)), Buffer.from(consoleExternal));
+
+  mark("first editor, console and Sync writes establish the journal baseline");
+  assert.ok(firstWriteNotes.every(path => [...reader.entries({ path })].length === 0));
+  const [editorPath, consolePath, syncPath] = firstWriteNotes;
+  const firstText = "Existing note\n";
+  await saveNote(evaluate, editorPath, firstText);
+  await evaluate(async ({ consolePath, syncPath, text }) => {
+    await app.vault.modify(app.vault.getFileByPath(consolePath), text);
+    const sync = app.internalPlugins.plugins.sync.instance;
+    sync.vault ??= app.vault;
+    sync.localFiles ??= {};
+    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
+      { path: syncPath, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+  }, { consolePath, syncPath, text: firstText });
+  for (const path of [consolePath, syncPath]) {
+    await receipt(evaluate, hash(firstText), "modify", "external", false, path);
+  }
+
+  mark("a console overwrite reports external bytes already recorded by the observer");
+  const observedPath = "Already observed.md";
+  const baseline = "Baseline\n";
+  const observedText = baseline + "Already observed external line\n";
+  await saveNote(evaluate, observedPath, baseline);
+  await writeFile(join(vault, observedPath), observedText);
+  const { entry: seen } = await receipt(evaluate, hash(observedText), "modify", "external", false, observedPath);
+  const noticed = await evaluate(async ({ id, path, seq, baseline }) => {
+    const plugin = app.plugins.plugins[id];
+    const alert = journalFixture.event(plugin.receipts, "disappearance-notified", detail => detail.sequences.includes(seq));
+    await app.vault.modify(app.vault.getFileByPath(path), baseline);
+    await alert;
+    return true;
+  }, { id, path: observedPath, seq: seen.seq, baseline });
+  assert.equal(noticed, true);
+  assert.deepEqual([...reader.disappearances({ path: observedPath })].map(f => [f.seq, f.details.missing]),
+    [[seen.seq, ["Already observed external line"]]]);
+  for (const path of firstWriteNotes) {
+    const entries = [...reader.entries({ path })];
+    assert.deepEqual(entries.map(entry => entry.sha256), [hash(beforeFirstWrite), hash(firstText)]);
+    assert.equal(entries[0].contentSource, "observed-before-first-write");
+    assert.deepEqual([...reader.disappearances({ path })], []);
+  }
+
+  mark("an editor only excuses a removal from the version it displayed");
+  for (const mode of ["stale", "reloaded", "plugin"]) {
+    const path = "Editor preimage - " + mode + ".md";
+    const baseline = "Editor baseline " + mode + "\n";
+    const outside = baseline + "External contribution\n";
+    await saveNote(evaluate, path, baseline);
+    if (mode !== "stale") {
+      await evaluate(({ path, outside }) => app.vault.modify(app.vault.getFileByPath(path), outside), { path, outside });
+      await receipt(evaluate, hash(outside), "modify", "external", false, path);
+    }
+    await evaluate(async ({ id, path, baseline, outside, mode }) => {
+      const leaf = app.workspace.getLeaf(false);
+      const view = leaf.view;
+      const plugin = app.plugins.plugins[id];
+      const submit = plugin.submit;
+      if (mode === "stale") plugin.submit = function (entry, bytes, ...rest) {
+        if (entry.path === path && entry.origin === "external" && !entry.gapOnly && bytes?.result) {
+          bytes.release();
+          return;
+        }
+        return submit.call(this, entry, bytes, ...rest);
+      };
+      if (mode === "stale") {
+        window.require("node:fs").writeFileSync(app.vault.adapter.getFullPath(path), outside);
+        if (view.editor.getValue() !== baseline) throw new Error("The stale fixture already displays the external line");
+      } else {
+        // A separate view loads the current disk text, independently of the
+        // original view's watcher or refresh scheduling.
+        const freshLeaf = app.workspace.getLeaf(true);
+        await freshLeaf.openFile(app.vault.getFileByPath(path), { active: true });
+        window.preimageView = freshLeaf.view;
+        if (window.preimageView.editor.getValue() !== outside) throw new Error("The fresh view did not load the external line");
+      }
+      const saving = mode === "stale" ? view : window.preimageView;
+      saving.requestSave = () => { saving.dirty = true; };
+      if (mode === "plugin") {
+        Function("editor", "text", "editor.setValue(text);\n//# sourceURL=plugin:fixture-editor-edit")(saving.editor, baseline);
+      } else saving.editor.setValue(baseline + (mode === "stale" ? "Typed from the stale view\n" : ""));
+      if (mode !== "reloaded") {
+        window.preimageAlert = journalFixture.event(plugin.receipts, "disappearance-notified",
+          () => plugin.lossNotices.has(path));
+      }
+      try { await saving.save(); }
+      finally { plugin.submit = submit; }
+    }, { id, path, baseline, outside, mode });
+    const savedText = baseline + (mode === "stale" ? "Typed from the stale view\n" : "");
+    // The setup save has the same bytes in two cases. Resolve the final save
+    // from its durable sequence instead of accepting the earlier receipt.
+    await evaluate(({ id, path, mode }) => {
+      const plugin = app.plugins.plugins[id];
+      const done = () => window.fixtureReceipts.filter(({ entry }) => entry.path === path && entry.origin === "editor-save").length >= 2;
+      if (mode !== "reloaded") return window.preimageAlert;
+      if (done()) return true;
+      return journalFixture.event(plugin.receipts, "durable", done);
+    }, { id, path, mode });
+    assert.deepEqual(await readFile(join(vault, path)), Buffer.from(savedText));
+    const found = [...reader.disappearances({ path })].filter(f => f.sha256 === hash(outside));
+    assert.equal(found.length, mode === "reloaded" ? 0 : 1, mode);
+  }
+  // The later plugin alert also acknowledges completion of the earlier
+  // reload comparison, including the case where it queued work.
+  assert.deepEqual([...reader.disappearances({ path: "Editor preimage - reloaded.md" })], []);
+
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }
 

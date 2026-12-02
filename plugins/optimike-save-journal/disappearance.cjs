@@ -86,10 +86,11 @@ function isAttributedMove(entry) {
     entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
-function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads } = {}) {
+function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory } = {}) {
   const contexts = new Map();
   const structural = new Map();
   const destinations = new Map();
+  const claimedExternalEffects = new Set();
   let priorSaveHash;
   let priorSaveBytes;
   function bytes(hash) {
@@ -117,8 +118,9 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     return result;
   }
 
-  for (const observed of [...entries].reverse()) {
+  for (const observed of externalHistory ? entries : [...entries].reverse()) {
     yield;
+    if (!observed) continue;
     const path = destinations.get(observed.path) ?? observed.path;
     if (isAttributedMove(observed)) {
       // Earlier saves follow the bytes through this move. Later uses of the
@@ -133,7 +135,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (entry.event === "rename") structural.set(actor + entry.fromPath, true);
       if (entry.event !== "modify") structural.set(actor + entry.path, true);
       if (newer || entry.localWrite || !watch(entry)) continue;
-    } else continue;
+    } else if (!externalHistory || !watch(entry)) continue;
 
     const hash = heads.get(entry.path) ?? null;
     const prior = beforeHeads?.get(entry.path) ?? null;
@@ -148,7 +150,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     } else if (entry.event === "rename") {
       if (hash === entry.sha256 && hash && !from) continue;
       if (beforeHeads && (priorFrom || !prior)) continue;
-      if (beforeHeads && !from && hash && prior !== entry.sha256) {
+      if (beforeHeads && !from && hash) {
         const { before, after, depleted } = context(entry.path);
         if (!depleted.size) continue;
         saved = bytes(entry.sha256);
@@ -194,6 +196,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           if (beforeHeads && prior !== entry.sha256 &&
               ((before.get(line) ?? 0) - expected(line)) * direction < 0) continue;
           if (((after.get(line) ?? 0) - expected(line)) * direction >= 0) continue;
+          if (externalHistory) {
+            const effect = direction + ":" + expected(line) + ":" + line;
+            if (claimedExternalEffects.has(effect)) continue;
+            claimedExternalEffects.add(effect);
+          }
           const excerpts = direction > 0 ? missing : revived;
           if (excerpts.length < EXCERPT_LINES) {
             excerpts.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
