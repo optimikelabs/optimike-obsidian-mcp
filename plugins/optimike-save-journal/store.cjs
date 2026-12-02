@@ -7,6 +7,7 @@ const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settin
 const { disappearanceSteps, verifiedBytes } = require("./disappearance.cjs");
 
 const DAY_MS = 86_400_000;
+const RELOCATION_WINDOW_MS = 60_000;
 const DB_NAME = "journal.sqlite";
 
 function openDurable(filename) {
@@ -90,6 +91,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       CREATE INDEX IF NOT EXISTS entries_time ON entries(capturedMs);
       CREATE INDEX IF NOT EXISTS entries_blob ON entries(sha256);
       CREATE INDEX IF NOT EXISTS entries_previous_blob ON entries(previousSha256);
+      CREATE INDEX IF NOT EXISTS heads_blob ON heads(sha256);
     `);
     transaction(db, () => {
       const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
@@ -125,7 +127,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
-    const latestAtPath = db.prepare("SELECT event, sha256, actorId, origin FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1");
+    const latestAtPath = db.prepare(`SELECT event, sha256, actorId, origin, localWrite, previousSha256, capturedMs
+      FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
+    const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
     const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
     const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs FROM disappearance_checks c
       JOIN entries e ON e.seq = c.seq ORDER BY c.seq`);
@@ -299,6 +303,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         bytes, observedMs: now() });
     }
 
+    function liveRelocation({ path: source, event, origin, observedMs, bytes, gapOnly, snapshotFailed }) {
+      if (event !== "delete" || origin !== "external" || gapOnly || snapshotFailed) return null;
+      const expected = reconciliationHead(source);
+      if (!expected || expected.size === undefined || (bytes != null && sha256(bytes) !== expected.sha256)) return null;
+      const candidates = sameHeads.all(expected.sha256, source);
+      if (candidates.length !== 1) return null;
+      const destination = candidates[0].path;
+      const created = latestAtPath.get(destination);
+      if (created?.event !== "create" || created.origin !== "external" || created.localWrite ||
+          created.previousSha256 !== null || created.capturedMs > observedMs ||
+          observedMs - created.capturedMs > RELOCATION_WINDOW_MS) return null;
+      return { destination, ...expected };
+    }
+
     function append(input) {
       const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly, matchedRelocation } = input;
       const localWrite = input.origin === "local";
@@ -378,7 +396,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
 
     prune();
     return { append, prune, checkDisappearances, checkSteps, openDisappearances, markNotified,
-      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation, directory, close() { try { db.close(); } finally { device.close(); } } };
+      resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
+      liveRelocation, directory, close() { try { db.close(); } finally { device.close(); } } };
   } catch (error) {
     db?.close();
     device.close();

@@ -50,7 +50,8 @@ async function cdpSession(url, signal) {
   return { send, events, close: () => socket.close() };
 }
 
-export async function desktop(executable, run, { install = true, settings, syncedLocation = false, appAsar, expectedVersion, withoutNode = false, offscreen = false } = {}) {
+export async function desktop(executable, run, { install = true, settings, syncedLocation = false,
+  appAsar, expectedVersion, withoutNode = false, offscreen = false, initialFiles = {} } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");
@@ -85,6 +86,10 @@ export async function desktop(executable, run, { install = true, settings, synce
       await jwrite(join(dir, "settings.json"), settings);
     }
     await writeFile(join(vault, "Example.md"), "Initial\n");
+    for (const [name, text] of Object.entries(initialFiles)) {
+      if (!/^[\w -]+\.md$/.test(name)) throw new Error("Invalid initial fixture filename");
+      await writeFile(join(vault, name), text);
+    }
     await jwrite(join(vault, ".obsidian", "community-plugins.json"), install ? [pluginId] : []);
     await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
     await jwrite(join(profile, "obsidian.json"), {

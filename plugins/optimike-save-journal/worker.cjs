@@ -57,6 +57,7 @@ function start() {
   let queued = false;
   let scanAgain = false;
   let closing = false;
+  let appends = Promise.resolve();
   const enqueueScan = () => {
     scanAgain = true;
     if (queued || closing) return;
@@ -125,11 +126,18 @@ function start() {
         }
         return;
       }
-      const input = request.input;
-      if (typeof input.bytes === "string") input.bytes = Buffer.from(input.bytes, "utf8");
-      const entry = journal.append(input);
-      parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
-      if (entry && !entry.localWrite) enqueueScan();
+      appends = appends.then(async () => {
+        if (closing) return;
+        const { input } = request;
+        if (typeof input.bytes === "string") input.bytes = Buffer.from(input.bytes, "utf8");
+        const move = await matchLiveRelocation(journal, workerData, input);
+        if (closing) return;
+        const entry = journal.append(move ?? input);
+        parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
+        if (entry && !entry.localWrite) enqueueScan();
+      }).catch(error => {
+        parentPort.postMessage({ type: "error", id: request.id, message: error.message });
+      });
     } catch (error) {
       parentPort.postMessage({ type: "error", id: request.id, message: error.message });
     }
@@ -149,6 +157,29 @@ function start() {
     parentPort.postMessage({ type: "startup-error", message: failure.message });
     try { journal.close(); } finally { parentPort.close(); }
   });
+}
+
+async function matchLiveRelocation(journal, { vault, configDir }, input) {
+  const candidate = journal.liveRelocation(input);
+  if (!candidate) return null;
+  const { readReconciliationSnapshot } = require("./capture.cjs");
+  const { sha256 } = require("./paths.cjs");
+  const progress = () => {
+    if (performance.now() > deadline) throw new Error("Live relocation search exceeded its time budget");
+  };
+  const deadline = performance.now() + 1_500;
+  try {
+    const matches = await relocationCandidates(journal, vault, configDir, new Map([[input.path, candidate]]),
+      progress, true);
+    if (matches[0]?.[1] !== candidate.destination) return null;
+    const bytes = await readReconciliationSnapshot(vault, candidate.destination);
+    if (!bytes || sha256(bytes) !== candidate.sha256 ||
+        await readReconciliationSnapshot(vault, input.path) !== null) return null;
+    return { ...input, path: candidate.destination, fromPath: input.path, event: "rename", matchedRelocation: true, bytes };
+  } catch {
+    // When the move cannot be verified, keep the deletion available for detection.
+    return null;
+  }
 }
 
 
@@ -194,7 +225,7 @@ async function reconcileVault(journal, { vault, configDir }, onError, progress) 
   }
 }
 
-async function relocationCandidates(journal, vault, configDir, missing, progress) {
+async function relocationCandidates(journal, vault, configDir, missing, progress, includeKnown = false) {
   const { readdir, stat } = require("node:fs/promises");
   const { isNote, sha256 } = require("./paths.cjs");
   const { MAX_CAPTURE_BYTES, readReconciliationSnapshot } = require("./capture.cjs");
@@ -214,13 +245,14 @@ async function relocationCandidates(journal, vault, configDir, missing, progress
     const directory = pending.pop();
     for (const entry of await readdir(path.join(vault, directory), { withFileTypes: true })) {
       if (++visited > 50_000) throw new Error("Too many paths to identify a unique relocation");
+      if (includeKnown) progress();
       const name = directory ? directory + "/" + entry.name : entry.name;
       if (entry.name.startsWith(".") || name === configDir) continue;
       if (entry.isDirectory()) {
         pending.push(name);
         continue;
       }
-      if (!entry.isFile() || !isNote(name) || journal.reconciliationHead(name)) continue;
+      if (!entry.isFile() || !isNote(name) || (!includeKnown && journal.reconciliationHead(name))) continue;
       try {
         const { size } = await stat(path.join(vault, name));
         if (!sizes.has(size)) continue;

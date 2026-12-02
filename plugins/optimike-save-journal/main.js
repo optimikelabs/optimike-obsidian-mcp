@@ -1,4 +1,4 @@
-const { Notice, Modal, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath } = require("obsidian");
+const { Notice, Modal, ButtonComponent, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath } = require("obsidian");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
@@ -54,7 +54,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         degraded: () => this.useEventsOnly(),
       };
       try {
-        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, id => Object.hasOwn(this.app.plugins.plugins, id));
+        const corePlugin = id => this.app.internalPlugins?.plugins?.[id]?.instance;
+        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
+          knownPlugin: id => Object.hasOwn(this.app.plugins.plugins, id),
+          sync: corePlugin("sync"),
+          recovery: corePlugin("file-recovery"),
+          composer: corePlugin("note-composer"),
+          modalPrototype: Modal.prototype,
+          buttonPrototype: ButtonComponent.prototype,
+        });
       } catch {
         // A non-writable or incompatible adapter still supports Vault events.
       }

@@ -863,3 +863,19 @@ test("an exact reconciled move records both names and keeps watching the new pat
   put(journal, "Old\n", { path: "Destination.md" });
   assert.deepEqual(journal.checkDisappearances().map(f => f.path), ["Destination.md"]);
 });
+
+test("live relocation requires an exact external creation within one minute and one candidate", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "Saved Markdown\n";
+  const source = save(journal, text);
+  const creation = put(journal, text, { path: "New.md", event: "create", observedMs: start + 300 });
+  const deletion = { path: source.path, event: "delete", origin: "external", observedMs: start + 350 };
+  assert.deepEqual(journal.liveRelocation({ ...deletion, bytes: Buffer.from(text) }), {
+    destination: creation.path, sha256: source.sha256, size: Buffer.byteLength(text),
+  });
+  assert.equal(journal.liveRelocation({ ...deletion, bytes: Buffer.from("Different\n") }), null);
+  assert.equal(journal.liveRelocation({ ...deletion, observedMs: start + 60_301 }), null);
+  put(journal, text, { path: "Also new.md", event: "create", observedMs: start + 320 });
+  assert.equal(journal.liveRelocation(deletion), null);
+});

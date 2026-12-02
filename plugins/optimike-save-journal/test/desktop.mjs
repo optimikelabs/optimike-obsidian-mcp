@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -15,6 +15,7 @@ const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
 const options = {
   expectedVersion, appAsar, withoutNode: true,
   offscreen: disappearanceOnly || process.env.SAVE_JOURNAL_TEST_OFFSCREEN === "1",
+  ...(disappearanceOnly ? { initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
 };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
@@ -465,7 +466,7 @@ async function remoteVaultWrites(session, reader) {
   const { evaluate, mark, vault } = session;
   async function saveNote(path, text) {
     await evaluate(async ({ path, text }) => {
-      const file = await app.vault.create(path, "");
+      const file = app.vault.getFileByPath(path) ?? await app.vault.create(path, "");
       const leaf = app.workspace.getLeaf(false);
       await leaf.openFile(file, { active: true });
       leaf.view.requestSave = () => { leaf.view.dirty = true; };
@@ -568,7 +569,217 @@ async function remoteVaultWrites(session, reader) {
   assert.equal(moved.sha256, original.sha256);
   assert.equal(moved.contentSource, "matched-relocation");
   assert.deepEqual([...reader.disappearances({ path: original.path })], []);
+  await reviewSyncAndLocalGestures(session, reader, saveNote);
   console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
+}
+
+async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, saveNote) {
+  const findings = path => [...reader.disappearances({ path })];
+  const entries = path => [...reader.entries({ path })];
+  const localReceipt = async (path, text) => {
+    const saved = (await receipt(evaluate, hash(text), "modify", "external")).entry;
+    assert.equal(saved.path, path);
+    assert.equal(saved.localWrite, true, path);
+    assert.deepEqual(findings(path), []);
+  };
+  const waitForAlert = seq => evaluate(async ({ id, seq }) => {
+    const plugin = app.plugins.plugins[id];
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if ([...plugin.lossNotices.values()].some(notice =>
+        [...notice.findings.values()].some(finding => finding.seq === seq))) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Missing alert for sequence " + seq);
+  }, { id, seq });
+
+  mark("local property rename, side panel, extraction and File Recovery");
+  await saveNote("Property rename.md", "---\nreview_status: active\n---\nProperty text\n");
+  const renamedProperty = await evaluate(async () => {
+    const file = app.vault.getFileByPath("Property rename.md");
+    await new Promise(resolve => app.metadataCache.onCleanCache(resolve));
+    await app.fileManager.renameProperty("review_status", "review_state");
+    return app.vault.read(file);
+  });
+  assert.match(renamedProperty, /review_state: active/);
+  await localReceipt("Property rename.md", renamedProperty);
+
+  const panel = "Side properties.md";
+  await saveNote(panel, "---\nreview_state: bold\n---\nSide panel text\n");
+  const sidebar = await evaluate(async name => {
+    const core = app.internalPlugins.plugins.properties;
+    if (!core.enabled) await core.enable(true);
+    const file = app.vault.getFileByPath(name);
+    const leaf = app.workspace.getRightLeaf(false);
+    await leaf.setViewState({ type: "file-properties", state: { file: name } });
+    await leaf.view.onLoadFile(file);
+    leaf.view.saveFrontmatter({ review_state: "brief" });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const text = await app.vault.read(file);
+      if (text.includes("review_state: brief")) return text;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error("Side properties did not save");
+  }, panel);
+  await localReceipt(panel, sidebar);
+
+  const block = "Block target.md";
+  await saveNote(block, "Unique paragraph targeted by a block link\n");
+  await saveNote("Block link.md", "Link source\n");
+  const linked = await evaluate(async target => {
+    const source = app.vault.getFileByPath("Block link.md");
+    const file = app.vault.getFileByPath(target);
+    await new Promise(resolve => app.metadataCache.onCleanCache(resolve));
+    const editor = app.workspace.activeLeaf.view.editor;
+    const query = "Block target#^Unique paragraph";
+    editor.setValue("[[" + query);
+    const suggest = app.workspace.editorSuggest.suggests.find(item => item.suggestManager);
+    const start = { line: 0, ch: 2 };
+    const end = { line: 0, ch: query.length + 2 };
+    suggest.context = { editor, start, end, file: source, query };
+    const results = await suggest.getSuggestions(suggest.context);
+    const result = results?.find(item => item.type === "block" && item.file === file);
+    if (!result) throw new Error("Block link suggestion unavailable");
+    suggest.selectSuggestion(result, new KeyboardEvent("keydown", { key: "Enter" }));
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const text = await app.vault.read(file);
+      if (text.includes("^")) return text;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error("Block ID was not written");
+  }, block);
+  assert.match(linked, /Unique paragraph targeted by a block link \^[\w-]+/);
+  await localReceipt(block, linked);
+
+  const extraction = "Extract.md";
+  await saveNote(extraction, "Original\n## Section\nMove this paragraph\n");
+  const extracted = await evaluate(async name => {
+    const core = app.internalPlugins.plugins["note-composer"];
+    if (!core.enabled) await core.enable(true);
+    const file = app.vault.getFileByPath(name);
+    const dest = await app.vault.create("Extracted section.md", "");
+    const before = await app.vault.read(file);
+    await core.instance.extractSection(file, dest, before.indexOf("## Section"), before.length, "append");
+    return { source: await app.vault.read(file), destination: await app.vault.read(dest) };
+  }, extraction);
+  assert.doesNotMatch(extracted.source, /Move this paragraph/);
+  assert.match(extracted.destination, /Move this paragraph/);
+  await localReceipt(extraction, extracted.source);
+
+  const recovery = "File Recovery.md";
+  await saveNote(recovery, "Text from this session\nDo not alert on an explicit restore\n");
+  const prior = "Earlier version in File Recovery\n";
+  await evaluate(async ({ recovery, prior }) => {
+    const core = app.internalPlugins.plugins["file-recovery"];
+    if (!core.enabled) await core.enable(true);
+    for (let attempt = 0; attempt < 100 && !core.instance.db; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (!core.instance.db) throw new Error("File Recovery DB unavailable");
+    await core.instance.forceAdd(recovery, prior);
+    core.instance.openModal(recovery);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const modal = document.querySelector(".modal:has(.file-recovery-text)");
+      const version = modal?.querySelector(".file-recovery-list-item-header");
+      if (version) {
+        version.click();
+        const buttons = modal.querySelectorAll(".modal-setting-titlebar-actions button");
+        if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
+        buttons[1].click();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error("File Recovery version unavailable");
+  }, { recovery, prior });
+  await localReceipt(recovery, prior);
+
+  mark("actual syncFileDown relocations and an ambiguous destination");
+  const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
+    const sync = app.internalPlugins.plugins.sync.instance;
+    sync.vault ??= app.vault;
+    sync.localFiles ??= {};
+    const server = { pull: async () => new TextEncoder().encode(text).buffer };
+    await sync.syncFileDown(server, { path, uid: 1, folder: text === undefined, ctime: 0, mtime: Date.now() });
+  }, { path, text });
+  const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
+  const confirmMove = async (saved, destination) => {
+    await remove(saved.path);
+    const moved = (await receipt(evaluate, saved.sha256, "rename", "external")).entry;
+    assert.equal(moved.fromPath, saved.path);
+    assert.equal(moved.path, destination);
+    assert.equal(moved.contentSource, "matched-relocation");
+    assert.deepEqual(findings(saved.path), []);
+    return moved;
+  };
+  const phoneText = "Unchanged in a remote rename\n";
+  const phone = await saveNote("Phone old.md", phoneText);
+  await syncDown("Phone new.md", phoneText);
+  const moved = await confirmMove(phone, "Phone new.md");
+  await syncDown(moved.path, "A later overwrite under the new name\n");
+  await waitForAlert(moved.seq);
+  await syncDown("Phone source");
+  await syncDown("Phone destination");
+  const children = Array.from({ length: 10 }, (_, i) => ({
+    path: `Phone source/Child ${i}.md`, destination: `Phone destination/Child ${i}.md`, text: `Unchanged child ${i}\n`,
+  }));
+  for (const child of children) child.saved = await saveNote(child.path, child.text);
+  for (const child of children) await syncDown(child.destination, child.text);
+  for (const child of children) await confirmMove(child.saved, child.destination);
+  const ambiguous = await saveNote("Ambiguous source.md", "Same text in two destinations\n");
+  await syncDown("Ambiguous first.md", "Same text in two destinations\n");
+  await syncDown("Ambiguous second.md", "Same text in two destinations\n");
+  await remove(ambiguous.path);
+  await waitForAlert(ambiguous.seq);
+  assert.equal(entries(ambiguous.path).at(-1).event, "delete");
+
+  const untracked = await saveNote("Source with an untracked copy.md", "Same bytes in an untracked copy\n");
+  assert.deepEqual(entries("Untracked copy.md"), []);
+  await syncDown("Recent identical destination.md", "Same bytes in an untracked copy\n");
+  await remove(untracked.path);
+  await waitForAlert(untracked.seq);
+  assert.equal(entries(untracked.path).at(-1).event, "delete");
+
+  mark("actual syncFileDown through an asynchronous community wrapper");
+  const fixture = join(vault, ".obsidian", "plugins", "save-journal-test-wrapper");
+  await mkdir(fixture);
+  await writeFile(join(fixture, "manifest.json"), JSON.stringify({
+    id: "save-journal-test-wrapper", name: "Save Journal Test Wrapper", version: "1.0.0",
+    minAppVersion: "1.15.1", description: "Synthetic journal test fixture", author: "Test",
+  }));
+  await writeFile(join(fixture, "main.js"), `
+    module.exports = class extends require("obsidian").Plugin {
+      onload() {
+        const vault = this.app.vault;
+        const modifyBinary = vault.modifyBinary;
+        vault.modifyBinary = async function (...args) {
+          await Promise.resolve();
+          return new Promise((resolve, reject) => {
+            setTimeout(() => {
+              window.fixtureWrapperStack = new Error().stack;
+              modifyBinary.apply(vault, args).then(resolve, reject);
+            }, 0);
+          });
+        };
+        this.register(() => { vault.modifyBinary = modifyBinary; });
+        window.fixtureScript = (file, text) => new Function("vault", "file", "text",
+          "return vault.modify(file, text)")(vault, file, text);
+      }
+    };
+  `);
+  await evaluate(async () => {
+    await app.plugins.loadManifests();
+    await app.plugins.enablePlugin("save-journal-test-wrapper");
+  });
+  await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
+  await evaluate(() => window.fixtureScript(app.vault.getFileByPath("Script.md"), "A checked task\n- [x] Task\n"));
+  await localReceipt("Script.md", "A checked task\n- [x] Task\n");
+  const wrapped = await saveNote("Wrapped sync.md", "Local line removed by Sync\n");
+  await syncDown(wrapped.path, "Remote version through a wrapper\n");
+  await waitForAlert(wrapped.seq);
+  assert.doesNotMatch(await evaluate(() => window.fixtureWrapperStack), /syncFileDown/);
+  assert.equal(entries(wrapped.path).at(-1).localWrite, undefined);
+  await evaluate(() => app.plugins.disablePlugin("save-journal-test-wrapper"));
+  console.log("Real syncFileDown: ten moved children, ambiguous copies, async wrapper and durable alert");
 }
 
 const rounds = [];
