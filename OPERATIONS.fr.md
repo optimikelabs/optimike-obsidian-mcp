@@ -691,9 +691,11 @@ après coup. Il n'applique jamais de réparation.
   `committed` après le contrôle vérifié de la reprise, ou preuve de la
   publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
   version Sync envoyée par un appareil serveur ou dans la note sur le disque.
-  Quand une autre écriture de la note a laissé les mêmes octets, ou qu'une
-  écriture antérieure les avait trouvés (un retour arrière les remet), ces
-  octets peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
+  Quand une autre écriture de la note a laissé les mêmes octets, qu'une
+  écriture antérieure les avait trouvés (un retour arrière les remet), ou que
+  Sync les montre avant cette écriture (envoyés par un appareil qui n'est pas un
+  serveur, ou par un serveur plus tôt ; l'historique entier est lu pour une
+  écriture non confirmée), ces octets peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
   restaure) : un envoi serveur de ces octets après le dernier envoi de
   l'écriture qui précède celle-ci met seulement fin à l'état « en vol »
   (l'écriture est jugée aussitôt), et l'écriture reste non confirmée pour
@@ -1042,11 +1044,15 @@ Comportements à connaître :
   date ses versions avec sa propre horloge, à l'arrivée : toute heure comparée à
   une version (lecture de l'historique, preuve d'envoi, délai de grâce, ordre
   d'une écriture et d'une suppression) est prise sur l'horloge de Sync, estimée
-  comme l'horloge murale corrigée des sauts que le réconciliateur a vus. Quand
-  Sync ne montre rien depuis les écritures alors que la note a changé,
-  l'historique entier est relu une fois et les écritures sont reculées sur
-  l'horloge de Sync (jamais après le changement le plus récent, ni après leur
-  propre envoi) ; la correction est conservée. Les propositions et les
+  comme l'horloge murale corrigée des sauts que le réconciliateur a vus ; quand
+  les lectures divergent, la plus ancienne l'emporte (une correction apprise ne
+  date jamais une écriture après son heure murale) : une horloge douteuse fait
+  lire plus d'historique et juger plus tôt, jamais plus tard. Quand Sync ne
+  montre rien depuis les écritures alors que la note a changé, ou qu'une
+  écriture passée son délai de grâce n'a pas d'envoi dans ce qui a été lu,
+  l'historique entier est relu et les écritures sont datées par Sync : reculées
+  au changement le plus récent quand tout est plus ancien, et à leur propre
+  envoi quand Sync le montre ; la correction est conservée. Les propositions et les
   notifications ne sont purgées que quand les deux horloges les disent
   anciennes. Un appareil qui revient en ligne plus tard et envoie
   une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils

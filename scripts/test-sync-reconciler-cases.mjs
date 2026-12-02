@@ -770,4 +770,16 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   for (const x of r16) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated)`);
+// v17 (final review): the 29 hand cases, through the derived fixture, in a child process. Every one holds every invariant.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-v17-cases.mjs", import.meta.url))],
+    { encoding: "utf8", timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(child.status, 0, `v17 final review cases: ${child.stderr?.slice(-2000)}`);
+  const r17 = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.equal(r17.length, 29, `v17: every case ran ${child.stdout.slice(-500)}`);
+  for (const x of r17) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review)`);

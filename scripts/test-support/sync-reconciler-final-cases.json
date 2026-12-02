@@ -1,0 +1,1216 @@
+{
+ "H1-ORX": [
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1,
+   "to": "base"
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "restoreTool",
+   "pick": 2
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H1-ORXdel": [
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1,
+   "to": "base"
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "restoreTool",
+   "pick": 2
+  },
+  {
+   "type": "delete",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H1-ORXdev": [
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1,
+   "to": "base"
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "deviceBase",
+   "device": "tablet"
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H1-control": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1,
+   "to": "base"
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "restoreTool",
+   "pick": 2
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspAfterSend": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspNoSend": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspBefore": [
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspBeforeNoSend": [
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspBeforeDie": [
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H2-suspORX": [
+  {
+   "type": "serverEdit"
+  },
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-fwdLateReceive": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-fwdLateReceive1008": [
+  {
+   "type": "jump",
+   "hours": 1008,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-ctlNoJumpLate": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-fwdWaitThenLoss": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-fwdNoSend": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-backDevice": [
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "jump",
+   "hours": -24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-writeBeforeJump": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 5
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 2
+  },
+  {
+   "type": "confirm",
+   "id": 2
+  },
+  {
+   "type": "send",
+   "id": 2
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H5-serverHuman": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "serverEdit"
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H6-delUnconfUploaded": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 2
+  },
+  {
+   "type": "restart"
+  },
+  {
+   "type": "send",
+   "id": 2
+  },
+  {
+   "type": "delete",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H7-lateOlderHuman": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "devUp"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 2
+  },
+  {
+   "type": "confirm",
+   "id": 2
+  },
+  {
+   "type": "devDown"
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H7-lateOlderHumanJump": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "devUp"
+  },
+  {
+   "type": "lag",
+   "minutes": 11
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 2
+  },
+  {
+   "type": "confirm",
+   "id": 2
+  },
+  {
+   "type": "devDown"
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H1-ORXsusp": [
+  {
+   "type": "deviceAdd"
+  },
+  {
+   "type": "suspend",
+   "minutes": 480
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "plan",
+   "id": 2,
+   "copies": 1,
+   "to": "base"
+  },
+  {
+   "type": "die",
+   "id": 2
+  },
+  {
+   "type": "restoreTool",
+   "pick": 2
+  },
+  {
+   "type": "overwrite",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-noReceive": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-noReceiveCtl": [
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-noRecvFix": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 60
+  },
+  {
+   "type": "jumpBack"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-noRecvFixRestart": [
+  {
+   "type": "jump",
+   "hours": 24,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "lag",
+   "minutes": 60
+  },
+  {
+   "type": "jumpBack"
+  },
+  {
+   "type": "lag",
+   "minutes": 10
+  },
+  {
+   "type": "restart"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-noRecv6h": [
+  {
+   "type": "jump",
+   "hours": 6,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-writeAfterFix": [
+  {
+   "type": "jump",
+   "hours": 6,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "lag",
+   "minutes": 30
+  },
+  {
+   "type": "jumpBack"
+  },
+  {
+   "type": "lag",
+   "minutes": 5
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "online"
+  }
+ ],
+ "H3-writeAfterFixRecv": [
+  {
+   "type": "jump",
+   "hours": 6,
+   "stopped": true,
+   "down": 1
+  },
+  {
+   "type": "lag",
+   "minutes": 30
+  },
+  {
+   "type": "jumpBack"
+  },
+  {
+   "type": "lag",
+   "minutes": 5
+  },
+  {
+   "type": "plan",
+   "id": 1,
+   "copies": 1
+  },
+  {
+   "type": "publish",
+   "id": 1
+  },
+  {
+   "type": "confirm",
+   "id": 1
+  },
+  {
+   "type": "send",
+   "id": 1
+  },
+  {
+   "type": "edit",
+   "device": "phone"
+  },
+  {
+   "type": "receive"
+  },
+  {
+   "type": "online"
+  }
+ ]
+}

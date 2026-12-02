@@ -197,8 +197,9 @@ export class SyncReconciler {
     const at = write.committedAtMs ?? this.now();
     // The observed clock starts counting from here, so the new surveillance's observed time runs from its start.
     const observedNow = this.observe();
-    // The commit time on Sync's clock: the wall time corrected by the jumps this process saw, never after now.
-    const syncAtMs = Math.min(at - this.skewMs, this.now() - this.skewMs);
+    // The commit time on Sync's clock: the wall time corrected by the jumps this process saw, never after now. When the
+    // clocks disagree, the earlier reading wins: a learned skew may move a write back, never ahead of its wall time.
+    const syncAtMs = Math.min(at - this.skewMs, at, this.now() - this.skewMs, this.now());
     this.options.ledger.recordWrite({ ...write, committedAtMs: at, syncAtMs, seenObservedMs: observedNow });
     // A write stamped ahead of this reader's clock (a clock that went back, a writer's clock ahead) is first checked
     // from this reader's time, not an hour later.
@@ -405,43 +406,53 @@ export class SyncReconciler {
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
       // Sync stamps versions with its own clock: every time compared with a version is taken on Sync's clock, as estimated
-      // from the jumps this process saw, never later than what the observed time since the inscription allows.
+      // from the jumps this process saw, never later than the wall time or than what the observed time since the
+      // inscription allows. When the readings disagree, the earliest wins: it reads more history and judges sooner.
       const syncNow = now - this.skewMs;
       const observedNow = this.options.ledger.observedNow();
+      const elapsed = (w: LedgerWrite) => Math.max(0, observedNow - (w.seenObservedMs ?? observedNow));
       let inscribed = this.options.ledger.writesFor(row.path).map(w => ({ ...w,
-        committedAtMs: Math.min(w.syncAtMs ?? w.committedAtMs, syncNow - Math.max(0, observedNow - (w.seenObservedMs ?? observedNow))) }));
+        committedAtMs: Math.min(w.syncAtMs ?? w.committedAtMs, w.committedAtMs, syncNow - elapsed(w), now - elapsed(w)) }));
       const wallCommit = new Map(this.options.ledger.writesFor(row.path).map(w => [w.operationId, w.committedAtMs]));
       // The ledger is in publication order, not clock order: the earliest commit time bounds the history read.
       let since = (inscribed.length ? Math.min(...inscribed.map(w => w.committedAtMs)) : syncNow) - this.marginMs;
       let listed = await this.options.history.list(row.path, since);
       const local = await this.localCopy(row.path);
-      // Sync shows nothing since the writes although the note changed after the last one: this server's clock may run
-      // ahead of Sync's (a jump it did not see). The whole history is read; if its newest version is older than the
-      // writes, they are moved back on Sync's clock (never after that newest change, or after their own upload).
+      let full: { versions: HistoryVersion[]; complete: boolean } | undefined;
+      const fullHistory = async () => (full ??= await this.options.history.list(row.path, 0));
+      // The whole history is read when Sync shows nothing since the writes although the note changed after the last one,
+      // or when a write past its grace has no upload in what was read: this server's clock may be ahead of Sync's (a jump
+      // it did not see). The writes are then dated by Sync: moved back to the newest change when everything is older,
+      // and to their own upload when Sync shows it (the first server upload of their bytes after the previous write's;
+      // a time is only ever moved back, so a wrong match can only widen the history read).
       const latest = inscribed.at(-1);
-      if (latest && !listed.versions.length && (typeof local.localText !== "string" || sha256(local.localText) !== latest.afterSha256)) {
-        const full = await this.options.history.list(row.path, 0);
-        const newest = full.versions.length ? Math.max(...full.versions.map(v => v.ts)) : undefined;
-        if (newest !== undefined && newest < since) {
+      const graceOver = (w: LedgerWrite) => w.committedAtMs <= syncNow - this.graceMs || elapsed(w) >= this.graceMs;
+      const localChanged = !!latest && (typeof local.localText !== "string" || sha256(local.localText) !== latest.afterSha256);
+      const uploadHidden = inscribed.some(w => !w.inFlight && graceOver(w) && !listed.versions.some(v => this.carries(v, w)));
+      if (latest && ((!listed.versions.length && localChanged) || uploadHidden)) {
+        const whole = await fullHistory();
+        const newest = whole.versions.length ? Math.max(...whole.versions.map(v => v.ts)) : undefined;
+        if (newest !== undefined && newest < since && localChanged) {
           const shift = latest.committedAtMs - newest;
           inscribed = inscribed.map(w => ({ ...w, committedAtMs: w.committedAtMs - shift }));
-          // A write's own upload, when Sync shows it, dates it better: the first server upload of its bytes after the
-          // previous write's last upload, and not after the moved-back time.
-          const ordered = [...full.versions].sort((a, b) => a.uid - b.uid);
-          const bytes = (v: HistoryVersion, w: LedgerWrite) => !v.deleted && this.servers.has(v.device) &&
-            (v.sha256 === w.afterSha256 || (v.text !== null && sha256(v.text) === w.afterSha256));
-          let after = -Infinity;
-          for (const w of inscribed) {
-            const own = ordered.find(v => v.uid > after && v.ts <= w.committedAtMs && bytes(v, w));
-            if (own) { w.committedAtMs = Math.min(w.committedAtMs, own.ts); after = Math.max(after, ...ordered.filter(v => bytes(v, w)).map(v => v.uid)); }
-            this.options.ledger.correctSyncAt(w.operationId, w.committedAtMs);
-          }
-          since = Math.min(...inscribed.map(w => w.committedAtMs)) - this.marginMs;
-          listed = { versions: full.versions.filter(v => v.ts >= since), complete: full.complete };
         }
+        const ordered = [...whole.versions].sort((a, b) => a.uid - b.uid);
+        const bytes = (v: HistoryVersion, w: LedgerWrite) => !v.deleted && this.servers.has(v.device) &&
+          (v.sha256 === w.afterSha256 || (v.text !== null && sha256(v.text) === w.afterSha256));
+        let after = -Infinity;
+        for (const w of inscribed) {
+          const own = ordered.find(v => v.uid > after && bytes(v, w));
+          if (own) { w.committedAtMs = Math.min(w.committedAtMs, own.ts); after = Math.max(after, ...ordered.filter(v => bytes(v, w)).map(v => v.uid)); }
+          this.options.ledger.correctSyncAt(w.operationId, w.committedAtMs);
+        }
+        since = Math.min(...inscribed.map(w => w.committedAtMs)) - this.marginMs;
+        listed = { versions: whole.versions.filter(v => v.ts >= since), complete: whole.complete };
       }
+      // An unconfirmed write is never confirmed by bytes that existed before it anywhere Sync shows: the whole history is
+      // read for it (rare: a process stopped between publication and confirmation).
+      const known = inscribed.some(w => w.unconfirmed) ? (await fullHistory()).versions : undefined;
       const versions = this.bound(listed.versions);
-      const all = this.confirmPublished(inscribed, versions, local);
+      const all = this.confirmPublished(inscribed, versions, local, known ?? versions);
       const awaitingUpload = this.extendFromUpload(row.path, all, versions, syncNow, wallCommit);
       // An intent still in flight (its operation alive) is watched but not judged until its publication is proven.
       const ledger = all.filter(w => !w.inFlight);
@@ -562,16 +573,20 @@ export class SyncReconciler {
    * server upload of these bytes after the last upload of the write just before this one) then only ends "in flight", so
    * the write is judged at once, and it stays unconfirmed for the attribution of losses.
    */
-  private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">): LedgerWrite[] {
+  private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">,
+    known: HistoryVersion[] = versions): LedgerWrite[] {
     return writes.map((write, index) => {
       if (!write.unconfirmed || write.beforeSha256 === write.afterSha256) return write;
       // Bytes another write left, or bytes an earlier write found (a revert puts them back; a tool can restore them), may
-      // come from elsewhere: only the order of versions can tell, and it never confirms.
+      // come from elsewhere: only the order of versions can tell, and it never confirms. So may bytes any device other
+      // than a server uploaded, or a server uploaded before this write: they existed before it.
       const same = writes.filter((other, at) => other !== write &&
         (other.afterSha256 === write.afterSha256 || (at < index && other.beforeSha256 === write.afterSha256)));
+      const existed = known.some(v => !v.deleted && (v.sha256 === write.afterSha256 || (v.text !== null && sha256(v.text) === write.afterSha256)) &&
+        (!this.servers.has(v.device) || v.ts < write.committedAtMs - this.marginMs));
       let uploaded: boolean;
       let onDisk = false;
-      if (!same.length) {
+      if (!same.length && !existed) {
         uploaded = this.firstUpload(write, versions) !== undefined;
         onDisk = typeof local.localText === "string" && !local.localUnreadable && sha256(local.localText) === write.afterSha256;
       } else {

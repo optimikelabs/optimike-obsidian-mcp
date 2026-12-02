@@ -697,8 +697,10 @@ detects both cases after the fact. It never applies a repair.
   arrives: the publication marked published, a `committed` plan after the
   recovery's verified check, or proof of the publication itself, the write's
   exact bytes (SHA-256) in a Sync version uploaded by a server device or in
-  the note on disk. When another write of the note left the same bytes, or an
-  earlier write found them (a revert puts them back), those bytes may come from
+  the note on disk. When another write of the note left the same bytes, an
+  earlier write found them (a revert puts them back), or Sync shows them before
+  this write (from any device other than a server, or from a server earlier;
+  the whole history is read for an unconfirmed write), those bytes may come from
   elsewhere (a tool of the server's device restoring them):
   a server upload of these bytes after the last upload of the write just before
   this one then only ends "in flight" (the write is judged at once), and the
@@ -1005,10 +1007,14 @@ Known behaviours to expect:
   sooner: at worst it lasts longer. Sync stamps its versions with its own clock,
   on arrival: every time compared with a version (history read, upload proof,
   grace period, order of a write and a deletion) is taken on Sync's clock, as the
-  wall clock corrected by the jumps the reconciler saw. When Sync shows nothing
-  since the writes although the note changed, the whole history is read once and
-  the writes are moved back on Sync's clock (never after the newest change, or
-  after their own upload); the correction is kept. Proposals and notices are
+  wall clock corrected by the jumps the reconciler saw; when the readings
+  disagree, the earliest wins (a learned correction never dates a write later
+  than its wall time), so a doubtful clock reads more history and judges sooner,
+  never later. When Sync shows nothing since the writes although the note
+  changed, or when a write past its grace has no upload in what was read, the
+  whole history is read and the writes are dated by Sync: moved back to the
+  newest change when everything is older, and to their own upload when Sync
+  shows it; the correction is kept. Proposals and notices are
   pruned only when both clocks call them old. A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
