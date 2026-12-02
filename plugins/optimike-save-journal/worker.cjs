@@ -305,6 +305,9 @@ function start() {
         const candidate = journal.liveRelocation(input);
         const bytes = candidate && await verifyMove(journal, workerData.vault, inventory, input.path, candidate);
         if (closing) return;
+        const preimage = input.preimageEvidence;
+        const checked = preimage?.version && diskState.get(input.path);
+        if (checked && checked.version === preimage.version) preimage.verifiedSha256 = checked.sha256;
         const entry = journal.append(bytes ? { ...input, path: candidate.destination, fromPath: input.path,
           event: "rename", matchedRelocation: true, bytes } : { ...input, waitForRelocation: true });
         const late = journal.lateRelocation(entry);
@@ -393,7 +396,7 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
     try {
       const state = await readReconciliationSnapshot(vault, name, "metadata");
       if (closing()) return;
-      if (previous.has(name) && previous.get(name) === state) {
+      if (previous.has(name) && previous.get(name).version === state) {
         onVerified(name);
         return;
       }
@@ -408,7 +411,8 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
       const before = journal.reconciliationHead(name)?.sha256;
       read += Number(state !== null);
       const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot");
-      const changed = before !== (snapshot ? sha256(snapshot.bytes) : undefined);
+      const digest = snapshot ? sha256(snapshot.bytes) : null;
+      const changed = (before ?? null) !== digest;
       if (changed && !await fence(name)) {
         unverified.add(name);
         return;
@@ -421,7 +425,7 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
         return;
       }
       if (changed) journal.reconcile(name, snapshot?.bytes ?? null);
-      previous.set(name, state);
+      previous.set(name, { version: state, sha256: digest });
       onVerified(name);
     } catch (failure) {
       unverified.add(name);
@@ -478,14 +482,15 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
           : await readReconciliationSnapshot(vault, name, "snapshot", { root });
         const bytes = snapshot?.bytes ?? null;
         const expected = journal.reconciliationHead(name);
-        const changed = (expected?.sha256 ?? null) !== (bytes && sha256(bytes));
+        const digest = bytes && sha256(bytes);
+        const changed = (expected?.sha256 ?? null) !== digest;
         // The disk can now hold an editor write queued for durable capture.
         // Leave that path to its preimage and capture, in the renderer's order.
         if (changed && !await canReconcile(name)) continue;
         if (bytes === null && expected) missing.set(name, expected);
         else {
           if (changed) journal.reconcile(name, bytes);
-          diskState.set(name, snapshot?.version ?? null);
+          diskState.set(name, { version: snapshot?.version ?? null, sha256: digest });
           onVerified(name);
         }
       } catch (failure) {

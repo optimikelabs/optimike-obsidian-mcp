@@ -28,6 +28,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.downloads = new Map();
     this.queuedBytes = 0;
     this.snapshotBytes = 0;
+    this.verifiedWrites = new Map();
     this.serial = Promise.resolve();
     this.sessionId = randomUUID();
     this.seq = 0;
@@ -50,7 +51,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
-        submit: (entry, bytes, nativeBytes) => this.submit(entry, bytes, nativeBytes),
+        submit: (...args) => this.submit(...args),
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
@@ -345,7 +346,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     };
   }
 
-  submit(entry, bytes, nativeBytes) {
+  submit(entry, bytes, nativeBytes, { latePreimage, nativeCaptureId } = {}) {
     const staged = bytes?.result ? bytes : null;
     if (staged) {
       if (staged.consumed) return;
@@ -353,12 +354,21 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     }
     if (this.closing || this.unavailable || this.pending.size >= 256) {
       staged?.release();
+      latePreimage?.release();
       const reason = this.unavailable ? "Journal worker unavailable" : "Capture queue is full";
       this.lost([entry.path], this.closing ? "Journal is shutting down" : reason);
       return;
     }
     const id = ++this.seq;
     const reserved = staged ? 0 : typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes?.byteLength ?? 0;
+    let proof;
+    if (latePreimage && reserved + this.queuedBytes + this.snapshotBytes <= this.queueLimit) {
+      // Gather proof off the native write path. Count its buffer against the
+      // queue until the capture consumes it.
+      proof = this.finishPreimageProof(latePreimage);
+    } else {
+      latePreimage?.release();
+    }
     if (reserved + this.queuedBytes + this.snapshotBytes > this.queueLimit) {
       staged?.release();
       this.lost([entry.path], "Capture queue byte limit reached");
@@ -369,7 +379,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.pending.set(id, item);
     this.serial = this.serial.then(async () => {
       try {
-        const { value, error } = staged ? await staged.result : { value: bytes };
+        const { value: observed, error } = staged ? await staged.result : { value: bytes };
+        const value = nativeCaptureId && observed ? observed.bytes : observed;
         staged?.release();
         if (!this.pending.has(id)) return;
         // The worker can try the retained head for a delete or a renamed note.
@@ -377,28 +388,53 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         if (nativeBytes !== undefined && value?.equals(
           typeof nativeBytes === "string" ? Buffer.from(nativeBytes, "utf8") : nativeBytes,
         )) {
+          if (nativeCaptureId) {
+            this.verifiedWrites.delete(entry.path);
+            this.verifiedWrites.set(entry.path, { version: observed.version, captureId: nativeCaptureId });
+            if (this.verifiedWrites.size > 256) this.verifiedWrites.delete(this.verifiedWrites.keys().next().value);
+          }
           this.release(id);
           if (this.outageStarted) this.captureSettled(true);
           return;
         }
+        const evidence = proof && await proof;
+        latePreimage?.release();
+        if (!this.pending.has(id)) return;
+        const verified = evidence?.version && this.verifiedWrites.get(entry.path);
+        if (verified && verified.version === evidence?.version) evidence.captureId = verified.captureId;
         const size = typeof value === "string" ? Buffer.byteLength(value) : value?.byteLength ?? 0;
-        if (this.queuedBytes + this.snapshotBytes - reserved + size > this.queueLimit) {
-          throw new Error("Capture queue byte limit reached");
-        }
-        this.queuedBytes += size - reserved;
-        item.size = size;
+        const available = this.queueLimit - (this.queuedBytes + this.snapshotBytes - reserved + size);
+        if (available < 0) throw new Error("Capture queue byte limit reached");
+        const retainedEvidence = evidence?.bytes?.byteLength > available ? undefined : evidence;
+        item.size = size + (retainedEvidence?.bytes?.byteLength ?? 0);
+        this.queuedBytes += item.size - reserved;
         item.request = {
           type: "append", id,
-          input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id },
+          input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id,
+            ...(retainedEvidence ? { preimageEvidence: retainedEvidence } : {}) },
         };
       } catch (error) {
         this.release(id);
         this.lost([entry.path], error.message);
         this.captureSettled(false);
       } finally {
+        latePreimage?.release();
         this.flush();
       }
     });
+    return this.sessionId + ":" + id;
+  }
+
+  async finishPreimageProof(read) {
+    let timer;
+    try {
+      const deadline = new Promise(resolve => { timer = window.setTimeout(resolve, 1_000); });
+      const result = await Promise.race([read.result, deadline]);
+      if (!result) read.release();
+      return result ?? { version: read.version };
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   flush() {
@@ -435,11 +471,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   previewLoss(finding) {
     if (finding.kind === "verification-impossible") {
       if (finding.reasonCode === "preimage-unknown") {
-        return this.french()
-          ? "Impossible de vérifier le contenu de " + finding.path +
-            " avant cette sauvegarde. Une modification faite ailleurs a peut-être été remplacée. Consultez l’historique Sync de cette note."
-          : "Could not verify the contents of " + finding.path +
-            " before this save. An external edit may have been overwritten. Check the Sync history for this note.";
+        const sync = this.app.internalPlugins?.plugins?.sync?.enabled === true;
+        if (this.french()) {
+          return "Impossible de vérifier le contenu de " + finding.path +
+            " avant cette sauvegarde. Une modification faite ailleurs a peut-être été remplacée. " +
+            (sync ? "Consultez l’historique Sync ou une autre copie de cette note."
+              : "Consultez vos sauvegardes ou une autre copie de cette note.");
+        }
+        return "Could not verify the contents of " + finding.path +
+          " before this save. An external edit may have been overwritten. " +
+          (sync ? "Check Sync history or another copy of this note." : "Check your backups or another copy of this note.");
       }
       return "Verification impossible. " + finding.reason;
     }
@@ -487,7 +528,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       body.createEl("strong", { text: name + " · " + group.findings.size + " save alert(s)" });
       body.createEl("p", { text: new Date(latest.savedAt).toLocaleString() });
       body.createEl("pre", { text: this.previewLoss(latest) });
-      const button = body.createEl("button", { text: "Review and recover" });
+      const button = body.createEl("button", { text: [...group.findings.values()].some(finding => finding.sha256)
+        ? "Review and recover" : this.french() ? "Consulter l’alerte" : "Review alert" });
       button.addEventListener("click", event => {
         event.stopPropagation();
         this.reviewLosses([...group.findings.values()], name);
@@ -518,19 +560,21 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     const french = this.french();
     modal.setTitle(name ? "Saved versions for " + name : french ? "Alertes de sauvegarde" : "Save alerts");
     modal.contentEl.createEl("p", {
-      text: findings.length ? "Download a version for manual recovery, then mark it restored or ignore the alert."
-        : "There are no open save alerts.",
+      text: findings.some(finding => finding.sha256) ? "Download a version for manual recovery, then mark it restored or ignore the alert."
+        : findings.length ? (french ? "Consultez les alertes et marquez-les comme traitées." : "Review the alerts and mark them as handled.")
+          : "There are no open save alerts.",
     });
     for (const finding of findings) {
       const label = (name ? "" : finding.path + " · ") + new Date(finding.savedAt).toLocaleString();
       modal.contentEl.createEl("h3", { text: label });
       modal.contentEl.createEl("pre", { text: this.previewLoss(finding) });
-      const button = modal.contentEl.createEl("button", {
-        text: finding.sha256 ? "Download saved version" : "Saved bytes unavailable",
-      });
-      button.disabled = !finding.sha256;
-      button.addEventListener("click", () => this.requestRecovery(finding));
-      for (const [reason, text] of [["restored", "Mark restored"], ["ignored", "Ignore alert"]]) {
+      if (finding.sha256) {
+        const button = modal.contentEl.createEl("button", { text: "Download saved version" });
+        button.addEventListener("click", () => this.requestRecovery(finding));
+      }
+      const actions = finding.sha256 ? [["restored", "Mark restored"], ["ignored", "Ignore alert"]]
+        : [["ignored", french ? "Marquer comme traitée" : "Mark as handled"]];
+      for (const [reason, text] of actions) {
         modal.contentEl.createEl("button", { text }).addEventListener("click", () =>
           this.send({ type: "resolve-disappearance", seq: finding.seq, triggerSeq: finding.triggerSeq, reason }));
       }

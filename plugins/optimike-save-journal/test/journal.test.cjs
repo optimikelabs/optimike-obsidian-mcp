@@ -1082,7 +1082,10 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       entered();
       return stage;
     },
-    submit: (entry, bytes) => receipts.push([entry, bytes]),
+    submit: (entry, bytes, _native, { latePreimage } = {}) => {
+      receipts.push([entry, bytes, latePreimage]);
+      if (latePreimage) void latePreimage.result.then(latePreimage.release);
+    },
     failed: message => warnings.push(message),
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -1101,9 +1104,12 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       t.mock.timers.tick(1);
       await operation;
       assert.equal(writes.length, index + 1);
-      assert.equal(started[index].release.mock.callCount(), 1);
+      assert.equal(started[index].release.mock.callCount(), Number(index > 0));
       started[index].complete({ value: Buffer.from("Late preimage") });
-      await started[index].result;
+      if (index === 0) {
+        assert.equal((await receipts[0][2].result).bytes, undefined, "a read with no pre-write proof cannot be used");
+      }
+      assert.equal(started[index].release.mock.callCount(), 1);
     }
     assert.deepEqual(writes, ["save", "rename", "delete"]);
     assert.equal(warnings.length, 2, "the native save reports its gap with the durable capture");
@@ -1142,6 +1148,38 @@ test("an unknown preimage is recorded with its successful save and remains actio
     assert.equal(journal.closedDisappearances()[0].reasonCode, "preimage-unknown");
     assert.ok(journal.openDisappearances().every(f => !f.reasonCode));
   } finally { journal.close(); }
+});
+
+test("late evidence is compared to the prior head and unknown incidents are grouped by note", t => {
+  const { open } = disappearanceFixture(t);
+  const journal = open();
+  const path = "Note.md";
+  const editor = { path, origin: "editor-save" };
+  const initial = append(journal, "A", { ...editor, captureId: "native:A" });
+  const uncertain = { ...editor, preimageUnknown: true };
+  const confirmed = append(journal, "B", { ...uncertain, preimageEvidence: { bytes: Buffer.from("A") } });
+  assert.equal(confirmed.previousSha256, initial.sha256);
+  const reconciled = append(journal, "C", { ...uncertain, preimageEvidence: { verifiedSha256: confirmed.sha256 } });
+  assert.equal(reconciled.previousSha256, confirmed.sha256);
+  const native = append(journal, "D", { ...editor, captureId: "native:D" });
+  const next = append(journal, "E", { ...uncertain, preimageEvidence: { captureId: "native:D" } });
+  assert.equal(next.previousSha256, native.sha256);
+  assert.deepEqual(journal.openDisappearances(), []);
+
+  const unknown = append(journal, "F", { ...uncertain, preimageEvidence: {
+    bytes: Buffer.from("external"), verifiedSha256: next.sha256,
+  } });
+  assert.equal(unknown.previousSha256, null);
+  const repeated = append(journal, "G", { ...uncertain, preimageEvidence: { captureId: "native:D" } });
+  assert.equal(repeated.previousSha256, null);
+  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [unknown.seq]);
+  const reader = openReader(journal.directory);
+  try { assert.equal(reader.restore(require("../paths.cjs").sha256(Buffer.from("external"))), null); }
+  finally { reader.close(); }
+
+  journal.resolveDisappearance(unknown.seq, unknown.seq, "ignored");
+  const later = append(journal, "H", uncertain);
+  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [later.seq]);
 });
 
 function disappearanceFixture(t) {

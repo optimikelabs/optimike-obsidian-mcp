@@ -237,7 +237,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
-    const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs
+    const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
     const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
@@ -267,6 +267,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
     const record = db.prepare("INSERT OR IGNORE INTO disappearances (seq, triggerSeq, report) VALUES (?, ?, ?)");
     const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
+    const openUnknownPreimage = db.prepare(`SELECT 1 FROM entries e JOIN disappearances d ON d.seq = e.seq
+      WHERE e.path = ? AND d.resolvedMs IS NULL AND json_extract(d.report, '$.reasonCode') = 'preimage-unknown'
+      LIMIT 1`);
     const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
       WHERE COALESCE(resolvedRetentionMs, resolvedMs) > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
@@ -554,7 +557,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
-      const unknownPreimage = input.preimageUnknown === true && event === "modify" &&
+      const checkPreimage = input.preimageUnknown === true && event === "modify" &&
         (localWrite || origin === "editor-save");
       const name = notePath(input.path);
       const fromPath = event === "rename" ? notePath(input.fromPath) : null;
@@ -574,8 +577,15 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             return { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
               ...(contentSource !== null ? { contentSource } : {}) };
           }
-          const previousSha256 = unknownPreimage ? null
-            : head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
+          const previous = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
+          const proof = input.preimageEvidence;
+          const latest = (checkPreimage || origin === "editor-save") && latestAtPath.get(name);
+          // Late bytes are proof only. Never store them as an earlier version.
+          const verified = checkPreimage && proof && (proof.bytes != null ? sha256(proof.bytes) === previous
+            : (previous && proof.verifiedSha256 === previous) ||
+              (proof.captureId && proof.captureId === latest?.captureId && latest.sha256 === previous));
+          const unknownPreimage = checkPreimage && !verified;
+          const previousSha256 = unknownPreimage ? null : previous;
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
           if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
@@ -610,10 +620,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const { seq, id: deviceId } = nextSequence.get();
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
-          const latest = origin === "editor-save" && latestAtPath.get(name);
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
-          if (unknownPreimage) {
+          if (unknownPreimage && !openUnknownPreimage.get(name)) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
               deviceId, vaultId, actorId: localActor, seq, triggerSeq: seq, path: name, event,
@@ -628,7 +637,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             setHead.run(name, hash);
           }
           const scan = (origin === "external" && !localWrite) ||
-            (latest?.origin === "editor-save" && latest.actorId !== actorId);
+            (origin === "editor-save" && latest?.origin === "editor-save" && latest.actorId !== actorId);
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
           if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);

@@ -20,13 +20,14 @@ function diskVersion({ size, mtimeNs, ctimeNs, ino }) {
   return [size, mtimeNs, ctimeNs, ino].join(":");
 }
 
-async function readSnapshot(filename, reserve, includeMetadata = false) {
+async function readSnapshot(filename, reserve, includeMetadata = false, observe) {
   const file = await open(filename, "r");
   try {
     const before = await file.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(MAX_CAPTURE_BYTES)) {
       throw new Error("Cannot snapshot this Markdown file within the capture limit");
     }
+    observe?.(diskVersion(before));
     reserve(Number(before.size));
     const bytes = Buffer.allocUnsafe(Number(before.size));
     let offset = 0;
@@ -439,22 +440,33 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         : null;
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        const preimageUnknown = tracked && scope.local && scope.event === "modify" &&
-          !await boundedPreimages(capture, snapshot => submitPreimage(relative, filename, snapshot));
-        const result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
+        let latePreimage;
+        if (tracked && scope.local && scope.event === "modify") {
+          latePreimage = await prepareWritePreimage(relative, filename);
+        }
+        let result;
+        try {
+          result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
+        } catch (error) {
+          latePreimage?.release();
+          throw error;
+        }
         if (tracked) {
+          latePreimage?.written();
           if (scope.trace) scope.trace.reachedWrite = true;
-          if (bytes === null) capture.failed("Markdown save exceeds the capture limit");
-          else {
+          if (bytes === null) {
+            latePreimage?.release();
+            capture.failed("Markdown save exceeds the capture limit");
+          } else {
             scope.written = bytes;
-            capture.submit({
+            scope.writtenCapture = capture.submit({
               path: relative,
               origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
                 : scope.local ? "local" : "external",
               event: scope.event,
-              ...(preimageUnknown ? { preimageUnknown: true } : {}),
+              ...(latePreimage ? { preimageUnknown: true } : {}),
               observedMs: Date.now(),
-            }, bytes);
+            }, bytes, undefined, { latePreimage });
           }
         }
         return result;
@@ -531,6 +543,57 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         action.adapterMatched = true;
         return action;
       }
+    }
+
+    async function prepareWritePreimage(name, filename) {
+      let writing = false;
+      let version;
+      let readStartedBeforeWrite = false;
+      const readVersion = () => stat(filename, { bigint: true }).then(state =>
+        state.isFile() ? diskVersion(state) : undefined, () => undefined);
+      const before = readVersion().then(state => {
+        if (!writing) version ??= state;
+        return state;
+      });
+      const staged = capture.snapshot(reserve => readSnapshot(filename, reserve, false, state => {
+        if (writing) return;
+        readStartedBeforeWrite = true;
+        version = state;
+      }).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }));
+      let timer;
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(resolve, PREIMAGE_BUDGET_MS, null);
+      });
+      const result = await Promise.race([staged.result, deadline]);
+      clearTimeout(timer);
+      if (result && !result.error) {
+        capture.submit({ path: notePath(name), event: result.value === null ? "delete" : "modify",
+          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
+        return;
+      }
+
+      // A late read cannot become an external entry. Only use it to identify
+      // bytes that came from before the write, or the pre-write disk version.
+      writing = true;
+      const after = Promise.withResolvers();
+      const proofVersion = version === undefined
+        ? Promise.all([before, after.promise]).then(([pending, written]) =>
+          // The stat was requested before the write, although its callback
+          // missed the deadline. Exclude the state of the completed write.
+          pending && written && pending !== written ? pending : undefined)
+        : Promise.resolve(version);
+      return {
+        version,
+        written() { after.resolve(version === undefined ? readVersion() : undefined); },
+        result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
+          bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
+          version: checkedVersion,
+        })),
+        release: staged.release,
+      };
     }
 
     async function submitPreimage(name, filename, snapshot) {
@@ -676,8 +739,9 @@ function observeVault(vault, TFile, capture, native) {
     try {
       const observedMs = Date.now();
       const scope = native?.duringEvent(name, event, file, oldName);
+      const nativeCaptureId = scope?.event === event ? scope.writtenCapture : undefined;
       const bytes = event === "delete" ? scope?.deleted?.get(name) ?? null
-        : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+        : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve, !!nativeCaptureId));
       // Compare exact bytes: an external write can beat even the first stat after writeFile.
       capture.submit({
         path: notePath(name),
@@ -687,7 +751,7 @@ function observeVault(vault, TFile, capture, native) {
         observedMs,
         skipIfSame: event === "modify" || event === "create",
         ...(oldName !== undefined ? { fromPath: notePath(oldName) } : {}),
-      }, bytes, scope?.event === event ? scope.written : undefined);
+      }, bytes, scope?.event === event ? scope.written : undefined, { nativeCaptureId });
     } catch (error) {
       capture.failed(error.message);
     }

@@ -18,19 +18,26 @@ const typed = "Synthetic text saved while the startup check is running.\n";
 const digest = createHash("sha256").update(typed).digest("hex");
 const outside = "External edit before startup\n";
 
-async function activate(evaluate, held = false) {
-  return evaluate(async ({ id, held }) => {
+async function activate(evaluate, held = false, holdsFence = false) {
+  return evaluate(async ({ id, held, holdsFence }) => {
     if (!app.plugins.isEnabled()) await app.plugins.setEnable(true);
     await app.plugins.loadManifests();
     await app.plugins.loadPlugin(id);
     const plugin = app.plugins.plugins[id];
     let begin;
     let ready;
+    let fenceHeld;
+    window.startupFenceHeld = new Promise(resolve => { fenceHeld = resolve; });
     const began = new Promise(resolve => { begin = resolve; });
     window.startupReady = new Promise(resolve => { ready = resolve; });
     const receive = plugin.onWorkerMessage;
     plugin.onWorkerMessage = function (message) {
       if (message.type === "fixture-startup-held") return begin();
+      if (message.type === "fixture-fence-held") {
+        fenceHeld();
+        begin();
+        return;
+      }
       receive.call(this, message);
       if (message.type === "startup-progress" && !held) begin();
       if (message.type === "ready") {
@@ -43,11 +50,12 @@ async function activate(evaluate, held = false) {
       ready(plugin.directory);
     }
     if (held) plugin.send({ type: "fixture-observe-startup" });
+    if (holdsFence) plugin.send({ type: "fixture-observe-fence" });
     await began;
-  }, { id: pluginId, held });
+  }, { id: pluginId, held, holdsFence });
 }
 
-async function nativeWrite({ evaluate, vault, mark }, enabled, { held = false, stallPreimage = false } = {}) {
+async function nativeWrite({ evaluate, vault, mark }, enabled, { held = false, stallPreimage = false, text = typed } = {}) {
   await evaluate(async () => {
     const leaf = app.workspace.getLeaf(false);
     await leaf.openFile(app.vault.getFileByPath("Example.md"), { active: true });
@@ -59,25 +67,34 @@ async function nativeWrite({ evaluate, vault, mark }, enabled, { held = false, s
     await activate(evaluate, held);
   }
   mark("native editor save");
-  const result = await evaluate(async ({ id, typed, stallPreimage }) => {
+  const result = await evaluate(async ({ id, text, stallPreimage }) => {
     const plugin = app.plugins.plugins[id];
     const view = window.fixtureStartupView;
-    view.editor.setValue(typed);
+    view.editor.setValue(text);
     const readyAtRequest = !!plugin?.directory;
     const original = plugin?.stageSnapshot;
-    if (stallPreimage) {
-      plugin.stageSnapshot = function () {
+    const lateRead = stallPreimage && Promise.withResolvers();
+    if (lateRead) {
+      plugin.stageSnapshot = function (read) {
         plugin.stageSnapshot = original;
-        return { result: new Promise(() => {}), release() {} };
+        return original.call(this, async reserve => {
+          await lateRead.promise;
+          return read(reserve);
+        });
       };
     }
     const clock = window.require("node:perf_hooks").performance;
     const start = clock.now();
     try { await view.save(); }
-    finally { if (stallPreimage) plugin.stageSnapshot = original; }
+    finally {
+      if (lateRead) {
+        plugin.stageSnapshot = original;
+        lateRead.resolve();
+      }
+    }
     return { diskMs: clock.now() - start, readyAtRequest, readyAfterSave: !!plugin?.directory };
-  }, { id: pluginId, typed, stallPreimage });
-  assert.equal(await readFile(join(vault, "Example.md"), "utf8"), typed);
+  }, { id: pluginId, text, stallPreimage });
+  assert.equal(await readFile(join(vault, "Example.md"), "utf8"), text);
   assert.equal(result.readyAtRequest, false);
   return { ...result, diskMs: Math.round(result.diskMs * 10) / 10 };
 }
@@ -130,16 +147,19 @@ function stalledStartup() {
         '}',
         original,
       ].join("\n"));
-      return { worker, original, witness: join(state.pluginDir, "slow-reply-observed") };
+      return { worker, original };
     },
   };
 }
 
 async function unknownPreimage() {
   const fixture = stalledStartup();
+  const originalText = "Initial\n";
   await desktop(exe, async session => {
     const { evaluate, mark, stop } = session;
-    const result = await nativeWrite(session, true, { held: true, stallPreimage: true });
+    // The late read gets the old journaled bytes only because the editor
+    // wrote them over the unobserved external edit.
+    const result = await nativeWrite(session, true, { held: true, stallPreimage: true, text: originalText });
     assert.equal(result.readyAfterSave, false);
     mark("persist and show the note-specific unknown preimage alert");
     await evaluate(id => app.plugins.plugins[id].send({ type: "fixture-resume-startup" }), pluginId);
@@ -150,11 +170,21 @@ async function unknownPreimage() {
       return finding && group.notice.noticeEl.isConnected && group.notice.noticeEl.textContent;
     }), pluginId);
     assert.match(shown, /Example\.md/);
-    assert.match(shown, /Sync/);
+      assert.match(shown, /backups|sauvegardes/i);
+    assert.doesNotMatch(shown, /\bSync\b/);
+    const buttons = await evaluate(id => {
+      const plugin = app.plugins.plugins[id];
+      plugin.lossNotices.get("Example.md").notice.noticeEl.querySelector("button").click();
+      return [...plugin.lossReview.contentEl.querySelectorAll("button")].map(button => button.textContent);
+    }, pluginId);
+    assert.equal(buttons.length, 1);
+    assert.match(buttons[0], /Mark as handled|Marquer comme traitée/);
     await stop("quit");
     const reader = openReader(directory);
     try {
-      assert.deepEqual(reader.restore(digest), Buffer.from(typed));
+      const saves = [...reader.entries({ path: "Example.md" })].filter(entry => entry.origin === "editor-save");
+      assert.equal(saves.length, 2);
+      assert.deepEqual(reader.restore(saves.at(-1).sha256), Buffer.from(originalText));
       assert.equal(reader.restore(createHash("sha256").update(outside).digest("hex")), null);
       const [alert] = [...reader.disappearances({ path: "Example.md" })];
       assert.equal(alert.reasonCode, "preimage-unknown");
@@ -174,19 +204,32 @@ async function interrupted(mode, iteration) {
     session.mark(mode + " before the worker can acknowledge a copy");
     await session.stop(mode);
     assert.equal(await readFile(join(session.vault, "Example.md"), "utf8"), typed);
-    // Expire the original fence's one-second budget before delivering its
-    // request. The renderer still responds normally to the real request.
-    const { worker, original, witness } = seeded;
+    const { worker, original } = seeded;
+    // The test releases the real reply only after observing that the worker
+    // has intercepted it. Advancing its clock crosses the former deadline.
     await writeFile(worker, [
       'if (!require("node:worker_threads").isMainThread) {',
       '  const port = require("node:worker_threads").parentPort;',
       '  const post = port.postMessage;',
+      '  const on = port.on;',
+      '  let fence, release, observing = false;',
       '  port.postMessage = function (msg, ...args) {',
-      '    if (msg.type === "disk-check-fence" && msg.path === "Example.md") {',
-      '      require("node:test").mock.timers.tick(1001);',
-      '      require("node:fs").writeFileSync(' + JSON.stringify(witness) + ', "delayed");',
-      '    }',
+      '    if (msg.type === "disk-check-fence" && msg.path === "Example.md") fence = msg.id;',
       '    return post.call(this, msg, ...args);',
+      '  };',
+      '  port.on = function (type, listener) {',
+      '    if (type !== "message") return on.call(this, type, listener);',
+      '    return on.call(this, type, msg => {',
+      '      if (msg.type === "fixture-release-fence") release();',
+      '      else if (msg.type === "fixture-observe-fence") {',
+      '        observing = true;',
+      '        if (release) port.postMessage({ type: "fixture-fence-held" });',
+      '      }',
+      '      else if (msg.type === "disk-check-fence" && msg.id === fence) {',
+      '        release = () => listener(msg);',
+      '        if (observing) port.postMessage({ type: "fixture-fence-held" });',
+      '      } else listener(msg);',
+      '    });',
       '  };',
       '}',
       original,
@@ -197,10 +240,13 @@ async function interrupted(mode, iteration) {
     prepareVault: async (vault, state) => { seeded = await fixture.prepareVault(vault, state); },
     reopen: async ({ evaluate, stop, vault, local, mark }) => {
       mark("startup recovery on the same vault with a delayed renderer reply");
-      await activate(evaluate);
+      await activate(evaluate, false, true);
+      await evaluate(() => window.startupFenceHeld);
+      await evaluate(() => journalFixture.advance(5_000));
+      assert.equal(await evaluate(id => !!app.plugins.plugins[id].directory, pluginId), false);
+      await evaluate(id => app.plugins.plugins[id].send({ type: "fixture-release-fence" }), pluginId);
       const directory = await evaluate(() => window.startupReady);
       assert.equal(directory, join(local, pluginId, vaultIdFor(vault)));
-      assert.equal(await readFile(seeded.witness, "utf8"), "delayed");
       await stop("quit");
       const reader = openReader(directory);
       try {

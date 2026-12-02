@@ -188,9 +188,13 @@ async function desktopSession(executable, run, { install = true, settings, synce
     }
     const identity = await afterNavigation(async () => {
       await new Promise(resolve => {
+        const observer = new MutationObserver(check);
+        observer.observe(document, { childList: true, subtree: true, attributes: true });
         function check() {
-          if (window.app?.workspace?.layoutReady) resolve();
-          else requestAnimationFrame(check);
+          const workspace = window.app?.workspace;
+          if (!workspace) return;
+          observer.disconnect();
+          workspace.onLayoutReady(resolve);
         }
         check();
       });
