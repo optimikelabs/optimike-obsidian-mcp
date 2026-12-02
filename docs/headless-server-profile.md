@@ -19,25 +19,33 @@ An omitted name selects the first view. List and schema reads keep their
 existing behavior.
 
 The disk selector supports table views, path and extension comparisons,
-`file.inFolder()`, simple saved property equality and inequality, and nested
-`and`, `or` and single-operand `not` lists. Request filters can use the
-Bridge's JSON property tables on supported file values and a restricted subset
-of YAML frontmatter. Dates and links in saved comparisons require Desktop.
+`file.inFolder()`, literal `file.path.startsWith("…")` and
+`file.hasProperty("…")`, and simple saved property equality and inequality.
+Property presence uses the exact key, including when its value is empty or null
+and the frontmatter is supported. Filter groups support `and`, `or` and
+single-operand `not`. Unary `!` can negate a supported file call directly,
+or a supported expression in parentheses. Request filters can use the Bridge's
+JSON property tables on supported file values and a restricted subset of YAML
+frontmatter. Dates and links in saved comparisons require Desktop.
 
-A request's numeric sort takes precedence. Ties use the native order when it
-can be established. The selector checks natural path order and then the saved
+A stored view limit accepts a nonnegative safe integer. Zero leaves the view
+unlimited. A positive limit keeps the first rows in the proven native view
+order, before request filtering, sorting and pagination. A request's numeric
+sort then takes precedence. Ties use the native order when it can be established. The selector checks natural path order and then the saved
 view sort, or the default filename sort. Supported saved sorts use filenames,
 paths or numeric properties with missing values last. The local selector
 requires an unambiguous ASCII path order that agrees across the checked Desktop
 collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Without an explicit request page size, the service uses the stored limit,
+clamped to 1–500, or 20 when the view has no limit.
 If Node.js ICU lacks any of those locales, the selector returns
 `base_order_locale_unavailable`. Pagination follows sorting.
 
 Desktop parses all views, so a malformed view still causes a refusal.
 Selection checks apply to the requested view. With formula evaluation disabled,
 table, card and list presentation options and unused formula columns are
-supported. Active formula sorts, grouped row selection, stored view limits and
-ambiguous identities require Desktop.
+supported. Active formula sorts, grouped row selection, unsupported limit
+values and ambiguous identities require Desktop.
 
 The selector checks Obsidian's Excluded files setting in
 `.obsidian/app.json` before and after the query. It applies path prefixes and
@@ -45,6 +53,10 @@ simple slash-delimited expressions. Unreadable settings (including an `app.json`
 with a UTF-8 BOM), unsupported
 expressions and detected alternate config directories require Desktop.
 MCP path exclusions cause a refusal if a candidate can still be selected.
+A regular file whose basename contains a colon can be set aside only if a
+required, positive `file.inFolder()` or literal `file.path.startsWith()` on the
+Base or active view proves its parent directory is disjoint from the selection.
+A prefix must establish at least one complete folder component.
 A change detected during the read is transient. Retry the query after the
 vault settles.
 

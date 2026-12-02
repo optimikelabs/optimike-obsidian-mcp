@@ -22,28 +22,38 @@ fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
-d’extension, `file.inFolder()`, les tests simples d’égalité et d’inégalité sur
-des propriétés, ainsi que les groupes `and`, `or` et `not` à un seul opérande.
-Les filtres de requête peuvent utiliser les tables de propriétés JSON du
-Bridge sur les champs de fichier et sur certaines valeurs YAML. Les
-comparaisons enregistrées impliquant des dates ou des liens exigent Desktop.
+d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
+`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
+d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
+casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
+pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
+seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
+en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
+de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
+impliquant des dates ou des liens exigent Desktop.
 
-Le tri numérique de la requête est prioritaire. Ses égalités sont départagées
-par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
+La limite de vue accepte un entier positif ou nul représentable exactement en
+JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
+premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
+pagination de la requête. Le tri numérique de la requête est alors prioritaire.
+Ses égalités sont départagées par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
 naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
 même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
 Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
-`base_order_locale_unavailable`. La pagination suit le tri.
+`base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
+page explicite, le service prend la limite de vue bornée entre 1 et 500,
+ou 20 si la vue n’a pas de limite.
 
 Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
 sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
 options d’affichage des tables, cartes et listes et les colonnes de formules
 inutilisées sont prises en charge. Le tri actif sur une formule, les groupes
-qui filtrent les lignes, les limites de vue et les identités ambiguës exigent
-Desktop.
+qui filtrent les lignes, les valeurs de limite non prises en charge et les
+identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de
@@ -51,7 +61,11 @@ chemin et les expressions simples entre barres obliques. Un réglage illisible
 (y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
-peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+peut encore entrer dans la sélection. Un fichier ordinaire dont le nom contient
+un deux-points peut être écarté uniquement si un filtre positif et obligatoire
+`file.inFolder()` ou `file.path.startsWith()` de la Base ou de la vue active
+prouve que son dossier est hors de la sélection. Un préfixe doit désigner au
+moins un composant de dossier complet. Un changement détecté pendant la lecture
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
