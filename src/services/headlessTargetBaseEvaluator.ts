@@ -6,7 +6,8 @@ class Refusal extends Error {
 }
 function refuse(feature: string): never { throw new Refusal(feature); }
 
-type Atom = null | boolean | number | string | { kind: "date" | "datetime" | "prefix"; value: string }
+type Atom = null | boolean | number | string | { kind: "date" | "prefix"; value: string }
+  | { kind: "datetime"; value: string; source: string }
   | { kind: "link" | "wikilink"; target: string; spelling: string; display: string }
   | { kind: "file"; target: string };
 type Value = Atom | Value[];
@@ -162,6 +163,8 @@ function date(value: Value): Atom {
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== value) return refuse("date_value_unproven");
   return { kind:"date", value };
 }
+const civilFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function localDateTime(value: string, timeZone: string | undefined): Atom {
   if (timeZone !== "Europe/Paris" && timeZone !== "America/Los_Angeles") return refuse("datetime_zone_unproven");
   const civil = value.length === 16 ? value + ":00" : value;
@@ -169,14 +172,25 @@ function localDateTime(value: string, timeZone: string | undefined): Atom {
   if (!Number.isFinite(epoch) || new Date(epoch).toISOString().slice(0,19) !== civil) {
     return refuse("date_value_unproven");
   }
-  // Admit civil times only away from offset transitions. A gap or overlap
-  // would otherwise depend on the native parser's local-time disambiguation.
-  const formatter = new Intl.DateTimeFormat("en-US",{timeZone,timeZoneName:"longOffset"});
-  const offset = (time: number) => formatter.formatToParts(time).find(part=>part.type==="timeZoneName")?.value;
+  let formatter = civilFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US",{timeZone,timeZoneName:"longOffset"});
+    civilFormatters.set(timeZone,formatter);
+  }
+  const offset = (time: number) => {
+    const name = formatter.formatToParts(time).find(part=>part.type==="timeZoneName")?.value;
+    if (name === "GMT") return 0;
+    const match = /^GMT([+-])(\d{2}):(\d{2})$/u.exec(name ?? "");
+    if (!match) return refuse("datetime_zone_unproven");
+    return (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) * 60_000;
+  };
+  // These two zones have at most one transition in this window. A civil
+  // time is admitted only if exactly one candidate instant maps back to it.
   const day = 86_400_000;
-  const before = offset(epoch-day);
-  if (!before || before !== offset(epoch) || before !== offset(epoch+day)) return refuse("datetime_zone_unproven");
-  return { kind:"datetime", value:civil };
+  const offsets = new Set([offset(epoch-day),offset(epoch+day)]);
+  const matches = [...offsets].filter(candidate=>offset(epoch-candidate)===candidate);
+  if (matches.length !== 1) return refuse("datetime_zone_unproven");
+  return { kind:"datetime", value:civil, source:value };
 }
 
 function display(value: Value): string | null {
@@ -324,7 +338,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
       const value = formula(key);
       const rendered = Array.isArray(value) ? value.map(item=>{
         if (item === null || Array.isArray(item)) return refuse("formula_output_unproven");
-        return display(item);
+        return typeof item === "object" && item.kind === "datetime" ? item.source : display(item);
       }).join(", ") : display(value);
       return [key, rendered === "" ? null : rendered];
     }));

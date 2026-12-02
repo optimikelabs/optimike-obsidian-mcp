@@ -171,3 +171,15 @@ test("conditional file dates are refused only when the branch is actually read",
     assert.deepEqual(run(spec),{status:"refused",feature:"file_date_provenance"});
   }
 });
+
+test("native date-time review distinguishes list spelling, indexed values and transition hours", async () => {
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/target-bases-datetime-review-bridge.json",import.meta.url),"utf8"));
+  for (const {zone,base,file,md,expected,refused} of fixture.cases) {
+    const plan = compileTargetBase(base,{evaluate:true,view:"V"});
+    assert.ok(plan.program);
+    const input={file,properties:readMarkdownFrontmatter(md).frontmatter,timeZone:zone};
+    const result=evaluateTargetRow(plan.program,input,createTargetLinkResolver([file]));
+    if (refused) assert.deepEqual(result,{status:"refused",feature:"datetime_zone_unproven"},zone+" "+file);
+    else assert.deepEqual(result,{status:"matched",computed:{x:expected}},zone+" "+file);
+  }
+});

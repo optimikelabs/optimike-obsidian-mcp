@@ -106,7 +106,7 @@ restent bloquées. Les clés de `columnSize` sont relevées pour l'affichage.
 
 Les dates de formule acceptent les jours calendaires ISO validés. Les
 propriétés de note admettent aussi les dates-heures ISO locales avec un
-fuseau explicite Paris ou Los Angeles, hors changement de décalage. Les
+fuseau explicite Paris ou Los Angeles, lorsque l’heure locale correspond à un seul instant. Les
 valeurs avec décalage restent refusées. Les chaînes qui dépendent de l'instant, comme `now` et `today`, sont refusées.
 L'égalité des liens exige une cible prouvée dans le même inventaire
 Markdown complet. Les cibles absentes, les alias utilisés comme cibles,

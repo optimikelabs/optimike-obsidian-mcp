@@ -96,7 +96,7 @@ blocked. `columnSize` keys are mapped as display-only.
 
 Formula dates accept validated ISO calendar days. Note properties also
 admit ISO local date-times with explicit Paris or Los Angeles timezone
-context on days away from offset transitions. Offset-bearing values remain
+context when the local time maps to exactly one instant. Offset-bearing values remain
 unqualified. Clock-dependent strings
 such as `now` and `today` are refused. Link equality uses a proven target
 from the same complete Markdown inventory. Missing targets, aliases as
