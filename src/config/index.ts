@@ -10,6 +10,16 @@ import { STALL_SECONDS } from "../services/upstreamSyncReceipt.js";
 import { parseVaultExcludePatterns } from "../services/vaultExclusions.js";
 import { parseVaultInstructionFileNames } from "../services/vaultInstructionsNames.js";
 
+/** Operon and Markdown publication both accept comma- or newline-separated vault paths. */
+function splitPathPrefixes(raw = "") {
+  return raw.split(/[\r\n,]+/u).filter(value => value.trim());
+}
+
+function headlessPublicationPrefixes(raw = "") {
+  return splitPathPrefixes(raw).map(value => value.trimStart().replace(/\\/gu, "/")
+    .replace(/^\.\//u, "").replace(/\/+$/u, "").normalize("NFC"));
+}
+
 const restrictedShadow = process.env.MCP_SHADOW_INTERNAL_WORKER === "1" &&
   process.permission && !process.permission.has("fs.write");
 if (!restrictedShadow) dotenv.config();
@@ -131,6 +141,10 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: z.string().optional(),
+    OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: z.string().optional().transform(headlessPublicationPrefixes)
+      .refine(prefixes => prefixes.every(prefix => prefix.split("/").every(part =>
+        part && !part.startsWith(".") && !/[. ]$/u.test(part) && !/[:<>"|?*\x00-\x1f]/u.test(part))),
+      "Publication prefixes must name visible vault-relative directories."),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -289,7 +303,7 @@ const EnvSchema = z
       .string()
       .optional()
       .superRefine((raw, ctx) => {
-        for (const value of (raw ?? "").split(/[\r\n,]+/u)) {
+        for (const value of splitPathPrefixes(raw)) {
           const prefix = value
             .trim()
             .replace(/\\/gu, "/")
@@ -579,6 +593,7 @@ export const config = {
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
+  headlessMarkdownApplyAllowedPathPrefixes: env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES,
   headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
@@ -698,10 +713,7 @@ export const config = {
   operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
   operonTimeZone: env.OPERON_TIMEZONE || undefined,
   operonMutationsEnabled: env.OPERON_MUTATIONS_ENABLED,
-  operonMutationAllowedPathPrefixes: (
-    env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES ?? ""
-  )
-    .split(/[\r\n,]+/u)
+  operonMutationAllowedPathPrefixes: splitPathPrefixes(env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES)
     .map((prefix) =>
       prefix
         .trim()

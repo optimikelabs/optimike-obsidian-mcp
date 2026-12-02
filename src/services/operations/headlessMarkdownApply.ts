@@ -1,3 +1,4 @@
+import { PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
 import { SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import {
@@ -77,7 +78,7 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
   const mutationMayHaveApplied = plan.status === "failed";
   return {
     reasonCode: plan.failure,
-    message: mutationMayHaveApplied
+    message: plan.failure === "headless_markdown_seal_publish_path_forbidden" ? PUBLICATION_SCOPE_MESSAGE : mutationMayHaveApplied
       ? "The publication could not be confirmed. The note may hold the sealed bytes. Read it before planning again."
       : "The sealed plan was not published. This plan did not change the note.",
     mutationMayHaveApplied,

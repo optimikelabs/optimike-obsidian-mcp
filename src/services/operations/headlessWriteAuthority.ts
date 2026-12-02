@@ -47,6 +47,7 @@ export type FilesystemWriteWorkerContext = { root: string; binding: string; jour
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
 /** One sealed Markdown publication, rechecked under the lock before any effect. */
 export type MarkdownPublication = {
+  allowedPathPrefixes: string[];
   relativePath: string;
   /** null for an exclusive creation. */
   expectedBefore: string | null;

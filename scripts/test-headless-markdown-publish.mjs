@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, renameSync, watch, writeSync } from "node:fs";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,6 +40,7 @@ const env = {
   OBSIDIAN_SYNC_HEARTBEAT_FILE: receipt, OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: "180",
   OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: families.join(","),
   OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Allowed",
+  OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Allowed",
   OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: families.join(","),
   OPTIMIKE_VAULT_TIMEZONE: "UTC", TZ: "UTC", NODE_ENV: "test",
   MCP_OBSIDIAN_NOTE_REPLACE_EXECUTION_LEASE_MS: "1000",
@@ -267,6 +268,67 @@ try {
   await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await freshReceipt();
 
+  if (section("prefixes")) {
+    // The oracle owns the directory tree. Each trial receives a unique leaf so
+    // both a false refusal and a write at an unexpected name are observable.
+    const scope = "Fixture";
+    const inside = scope + "/Agents";
+    const accent = scope + "/Café";
+    const outside = scope + "/Agents-old";
+    for (const dir of [inside + "/Sub", inside + "/.obsidian", inside + "/.trash", accent, outside]) {
+      await mkdir(path.join(vault, dir), { recursive: true });
+    }
+    await symlink(path.join(vault, outside), path.join(vault, inside, "Alias"), "junction");
+    const insensitive = await stat(path.join(vault, scope, "aGeNtS")).then(() => true, () => false);
+    const prefix = insensitive ? scope + "/aGeNtS" : inside;
+    const instance = await server({
+      OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: scope,
+      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: prefix + ",\n" + accent.normalize("NFD").replaceAll("/", "\\"),
+    });
+    let seed = 0x5eed13;
+    const random = upper => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % upper; };
+    let accepted = 0;
+    try {
+      for (let trial = 0; trial < 80; trial++) {
+        const cased = [..."Agents"].map(c => random(3) ? c : c.toUpperCase()).join("");
+        const leaf = "Trial-" + trial + "-" + random(100000) + ".md";
+        const cases = [
+          [inside, inside], [inside + "/Sub", inside + "/Sub"], [accent, accent],
+          [scope + "/" + cased, insensitive || cased === "Agents" ? inside : null],
+          [outside, null], [inside + "/../Agents-old", null], [inside + "/Alias", null],
+          [inside + "/.trash", null], [inside + "/.obsidian", null], [inside + ".", null],
+          [inside + " ", null], [path.join(vault, inside), null], [inside.replaceAll("/", "\\"), null],
+          [accent.normalize("NFD"), null], // New note paths must be NFC.
+        ];
+        const [dir, expected] = cases[trial < cases.length ? trial : random(cases.length)];
+        const target = dir + "/" + leaf;
+        const id = key("property");
+        const content = "Synthetic trial " + trial + "\n";
+        const before = await inventory();
+        const planned = await plan(instance, "create", target, id, { content });
+        if (planned.error) {
+          assert.deepEqual(await inventory(), before);
+          assert.equal(expected, null, "false refusal: " + target + " " + JSON.stringify(planned.body));
+          continue;
+        }
+        const applied = await apply(instance, "create", planned.body, id);
+        assert.equal(applied.body.outcome, "committed", JSON.stringify(applied.body));
+        assert.ok(expected, "out-of-scope publication: " + target);
+        const physical = await realpath(path.join(vault, expected, leaf));
+        const allowed = await Promise.all([inside, accent].map(dir => realpath(path.join(vault, dir))));
+        assert.ok(allowed.some(dir => {
+          const relative = path.relative(dir, physical);
+          return relative && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+        }), "published outside an allowed directory");
+        assert.equal(sha(await readFile(physical)), planned.body.expectedContentSha256);
+        const additions = (await inventory()).filter(([name]) => !before.some(([old]) => name === old));
+        assert.deepEqual(additions.map(([name]) => name.normalize("NFC")), [expected + "/" + leaf]);
+        accepted++;
+      }
+      record("publication prefix property", true, `seed 0x5eed13, 80 trials, ${accepted} committed, 0 escapes`);
+    } finally { await instance.close(); }
+  }
+
   if (section("inert")) {
     // Without the apply opt-in, every profile matches main and exposes no apply.
     const profiles = (await import("../dist/mcp-server/toolProfiles.js")).TOOL_PROFILE_IDS;
@@ -323,10 +385,13 @@ try {
     replaceable = available.has("obsidian_note_replace_apply");
     if (section("activation")) {
       assert.ok(available.has("obsidian_note_create_apply"));
-      assert.equal(replaceable, process.platform !== "win32", "replacement needs a native exchange");
+      for (const name of ["obsidian_update_note", "obsidian_admin_filesystem", "bases_upsert_rows"]) {
+        assert.ok(!available.has(name), name + " must not bypass create-only publication");
+      }
+      assert.equal(replaceable, false, "headless publication only creates notes");
       for (const prefix of [tool.text, tool.frontmatter]) assert.equal(available.has(prefix + "_apply"), replaceable, prefix);
       for (const prefix of Object.values(tool)) assert.ok(!available.has(prefix + "_recover"), prefix);
-      record("activation", true, replaceable ? "four apply tools" : "creation only: no atomic exchange on this platform");
+      record("activation", true, "only note-create can publish");
     }
 
     if (section("functional")) {
@@ -544,6 +609,11 @@ try {
         "headless_markdown_seal_basis");
       await refuse("permission", createKind, () => server({ OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Elsewhere" }),
         "headless_markdown_seal_permission");
+      for (const prefixes of ["", "Elsewhere"]) {
+        await refuse("publication-scope-" + (prefixes || "empty"), createKind,
+          () => server({ OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: prefixes }),
+          "headless_markdown_seal_publish_path_forbidden");
+      }
       // Planning without the apply opt-in for this family: no apply tool, no apply permission.
       {
         const planner = await server({ OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "text-patch" });

@@ -48,8 +48,33 @@ export function uniqueVaultDiskName(names: Iterable<string>, requested: string):
   return match;
 }
 
+/** Resolve a directory using the vault identity and the containing filesystem's
+ * own case rules. Folding strings alone would conflate distinct directories on
+ * a case-sensitive volume. Only directories with a provable inode can alias. */
+export async function vaultDirectoryName(parent: string, names: string[], segment: string) {
+  const match = uniqueVaultDiskName(names, segment);
+  if (match !== undefined) return match;
+  const folded = normalizeVaultPathIdentity(segment).toLowerCase();
+  const candidates = names.filter(name => normalizeVaultPathIdentity(name).toLowerCase() === folded);
+  if (!candidates.length) return undefined;
+  let requested;
+  try { requested = await lstat(path.join(parent, segment), { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (!requested.isDirectory() || !requested.ino) return undefined;
+  for (const candidate of candidates) {
+    const entry = await lstat(path.join(parent, candidate), { bigint: true });
+    if (entry.isDirectory() && requested.dev === entry.dev && requested.ino === entry.ino) {
+      return uniqueVaultDiskName(names, candidate);
+    }
+  }
+  return undefined;
+}
+
 /** Look up the spelling of an existing path. Callers must still prove containment. */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+export async function resolveUniqueVaultDiskPath(root: string, relative: string, directoryAliases = false): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[:\\\x00-\x1f]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -58,7 +83,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   let current = path.resolve(root);
   for (const part of parts) {
     const entries = await readdir(current);
-    const name = uniqueVaultDiskName(entries, part);
+    const name = directoryAliases ? await vaultDirectoryName(current, entries, part) : uniqueVaultDiskName(entries, part);
     if (name === undefined) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "Vault path could not be found.");
     }

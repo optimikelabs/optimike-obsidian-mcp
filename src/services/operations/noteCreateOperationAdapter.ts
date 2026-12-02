@@ -109,7 +109,7 @@ export class NoteCreateOperationAdapter {
     return vault.data;
   }
   async plan(input: NoteCreatePlanInput) {
-    if (this.headlessPlanner) headlessMarkdownPolicy("note-create", input.path);
+    if (this.headlessPlanner) await headlessMarkdownPolicy("note-create", input.path);
     assertNewNotePath(input.path);
     validateNoteCreate(input.path, input.content, { version: 1, utcOffsetMinutes: 0, fields: [] });
     if (!validateObsidianMarkdown(input.content).ok) bad("create_markdown_invalid");

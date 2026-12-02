@@ -1,3 +1,4 @@
+import { PUBLICATION_SCOPE } from "./headlessPublicationScope.js";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
@@ -13,7 +14,7 @@ import { frontmatterEnvelope } from "../obsidianFrontmatterFormat.js";
 import type { AtomicWriteReadRequest, AtomicWriteStatusResponse } from "../obsidianRestAPI/types.js";
 import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
-import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
@@ -34,7 +35,7 @@ const emptyCreatePolicy: NoteCreatePolicy = { version: 1, utcOffsetMinutes: 0, f
 export type HeadlessSealRefusal = "seal" | "binding" | "vault_root" | "permission" | "policy" | "sync_receipt" | "basis"
   | "target_missing" | "protected_field" | "publication_disabled"
   /** Sync is running right now: the plan stays applicable, retry the same apply. */
-  | "sync_running";
+  | "sync_running" | "publish_path_forbidden";
 export type HeadlessPublicationOutcome =
   | { status: "committed"; proof?: OperationProof }
   | { status: "pending" }
@@ -104,8 +105,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     let directory = this.authority.root;
     for (const [index, segment] of parts.entries()) {
       const names = await readdir(directory);
-      const name = uniqueVaultDiskName(names, segment);
       const last = index === parts.length - 1;
+      const name = last || !allowAbsent ? uniqueVaultDiskName(names, segment) : await vaultDirectoryName(directory, names, segment);
       if (last && allowAbsent) {
         if (name !== undefined) {
           if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "A sibling uses this vault path identity.",
@@ -116,7 +117,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         return { directory, filename: path.join(directory, segment) };
       }
       if (name === undefined) throw new McpError(BaseErrorCode.NOT_FOUND, "The Markdown plan target does not exist.");
-      if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "Use the exact spelling of the existing vault path.",
+      if ((last || !allowAbsent) && name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "Use the exact spelling of the existing vault path.",
         { reasonCode: "headless_note_path_spelling" });
       const filename = path.join(directory, name);
       const entry = await lstat(filename, { bigint: true });
@@ -219,16 +220,16 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     return verdict;
   }
 
-  private permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
+  private async permissions(family: HeadlessMarkdownFamily, relative: string, composedFrontmatter: boolean) {
     return {
-      family: headlessMarkdownPolicy(family, relative),
-      ...(composedFrontmatter ? { frontmatter: headlessMarkdownPolicy("frontmatter-patch", relative) } : {}),
+      family: await headlessMarkdownPolicy(family, relative),
+      ...(composedFrontmatter ? { frontmatter: await headlessMarkdownPolicy("frontmatter-patch", relative) } : {}),
     };
   }
 
   async seal(family: HeadlessMarkdownFamily, relative: string, proposed: string, expected: string | null,
     intentDigest: string, composedFrontmatter = false) {
-    const permissions = this.permissions(family, relative, composedFrontmatter);
+    const permissions = await this.permissions(family, relative, composedFrontmatter);
     const datePolicy = await this.datePolicy();
     const source = expected === null ? undefined : await this.snapshot(relative);
     const basis = source
@@ -290,8 +291,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         || (plan.projection && plan.projection.intentDigest !== seal.intentDigest)
         || hash(plan.nextContent) !== plan.afterSha256 || digest !== this.sealDigest(seal, plan.afterSha256)) return { refusal: "seal" };
     let permissions;
-    try { permissions = this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
-    catch { return { refusal: "permission" }; }
+    try { permissions = await this.permissions(seal.family, plan.path, seal.composedFrontmatter); }
+    catch (error) { return { refusal: error instanceof McpError && error.details?.reasonCode === PUBLICATION_SCOPE
+      ? "publish_path_forbidden" : "permission" }; }
     let datePolicy;
     try { datePolicy = await this.datePolicy(); } catch { return { refusal: "policy" }; }
     if (seal.policyDigest !== operationDigest({ permissions, datePolicy: datePolicy.digest })) return { refusal: "policy" };
@@ -330,7 +332,7 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const maximumAge = config.upstreamSyncWriteMaxAgeSeconds;
     if (maximumAge === undefined) return { refusal: "sync_receipt" };
     return { command: {
-      relativePath: plan.path, expectedBefore: seal.basis.sha256, expectedIdentity: seal.basis.identity,
+      relativePath: plan.path, allowedPathPrefixes: config.headlessMarkdownApplyAllowedPathPrefixes, expectedBefore: seal.basis.sha256, expectedIdentity: seal.basis.identity,
       bytes: Buffer.from(plan.nextContent, "utf8"), datePolicyDigest: checked.datePolicy.digest,
       sync: { file: config.upstreamSyncHeartbeatFile, maximumAge, sealed: sealedSyncReceipt(seal) },
     } };

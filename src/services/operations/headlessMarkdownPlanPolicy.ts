@@ -1,7 +1,8 @@
+import { withinPublicationDirectories, PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
+import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { config } from "../../config/index.js";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { nativeNotePath } from "../nativeNoteMoveContract.js";
-import { nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
 import { getWritePolicyStatus } from "../writePolicy.js";
 
 export const HEADLESS_MARKDOWN_FAMILIES = ["note-replace", "text-patch", "frontmatter-patch", "note-create"] as const;
@@ -13,11 +14,10 @@ export function configuredHeadlessMarkdownPlans() {
   return HEADLESS_MARKDOWN_FAMILIES.filter(family => config.headlessMarkdownPlanFamilies.includes(family));
 }
 
-/** Publication is a second, explicit opt-in over a planning family. A
- * replacement also needs a native atomic name exchange on this platform. */
+/** The filesystem may publish new notes in agent directories. Edits to existing
+ * notes can still be planned, but publication needs the Desktop backend. */
 export function configuredHeadlessMarkdownPublications(): HeadlessMarkdownFamily[] {
-  return configuredHeadlessMarkdownPlans().filter(family => config.headlessMarkdownApplyFamilies.includes(family)
-    && (family === "note-create" || nativeFilesystemExchange() !== undefined));
+  return configuredHeadlessMarkdownPlans().filter(family => family === "note-create" && config.headlessMarkdownApplyFamilies.includes(family));
 }
 
 export function headlessMarkdownPublishable(seal: { family: HeadlessMarkdownFamily; composedFrontmatter: boolean } | undefined) {
@@ -25,13 +25,24 @@ export function headlessMarkdownPublishable(seal: { family: HeadlessMarkdownFami
   return Boolean(seal && families.includes(seal.family) && (!seal.composedFrontmatter || families.includes("frontmatter-patch")));
 }
 
-export function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {
+export async function headlessMarkdownPolicy(family: HeadlessMarkdownFamily, target: string) {
   try { nativeNotePath(target); } catch {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "A visible vault-relative Markdown path is required.");
   }
   const paths = config.headlessMarkdownPlanAllowedPaths;
-  if (!configuredHeadlessMarkdownPlans().includes(family)
-      || !paths.some(prefix => target === prefix || target.startsWith(prefix + "/"))) {
+  let planAllowed = paths.some(prefix => target === prefix || target.startsWith(prefix + "/"));
+  if (configuredHeadlessMarkdownPublications().includes(family)) {
+    const root = config.obsidianVaultPath!;
+    const index = target.lastIndexOf("/");
+    const prefixes = config.headlessMarkdownApplyAllowedPathPrefixes;
+    if (index < 0 || !prefixes.length) throw new McpError(BaseErrorCode.FORBIDDEN, PUBLICATION_SCOPE_MESSAGE, { reasonCode: PUBLICATION_SCOPE });
+    const parent = await resolveUniqueVaultDiskPath(root, target.slice(0, index), true);
+    if (!await withinPublicationDirectories(root, parent, prefixes)) {
+      throw new McpError(BaseErrorCode.FORBIDDEN, PUBLICATION_SCOPE_MESSAGE, { reasonCode: PUBLICATION_SCOPE });
+    }
+    planAllowed ||= await withinPublicationDirectories(root, parent, paths);
+  }
+  if (!configuredHeadlessMarkdownPlans().includes(family) || !planAllowed) {
     throw new McpError(BaseErrorCode.FORBIDDEN, "The headless Markdown plan is not allowed for this family and path.",
       { reasonCode: "headless_markdown_plan_forbidden" });
   }

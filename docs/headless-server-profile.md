@@ -311,12 +311,16 @@ SHA-256 through the text plan tool's `proposal` argument.
 
 ### Optional Markdown publication
 
-`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` selects, with the same names, the
-planning families whose sealed plans can be applied. It is empty by default.
-A family that does not plan is ignored. A replacement, text patch or
-frontmatter patch also needs a native atomic name exchange: `renameat2` on
-Linux or `renamex_np` on macOS. Windows has none, so only `note-create` can be
-published there. A selected family exposes apply. Recover stays unavailable.
+Enable `note-create` in both `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` and
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`. Set
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES=Agents/Inbox,Agents/Drafts`
+to reserve existing vault-relative directories for agents. The planning scope also
+applies. Missing or empty publication prefixes deny every creation, including
+plans sealed before a restart. Separate directories with commas or newlines.
+The check uses complete directory names, vault Unicode identity and the actual
+filesystem's case rules. Hidden directories and symbolic links are refused.
+In this session existing notes require Desktop for edits and direct filesystem
+writers are unavailable.
 
 Apply first checks the seal and names the first reason it no longer holds, as
 `headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.

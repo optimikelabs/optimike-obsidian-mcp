@@ -1983,11 +1983,9 @@ async function createMcpServerInstance(
     );
 
     if (isHeadlessGuarded || isHeadlessFilesystem) {
-      registerHeadlessGuardedWriteTools(
-        server,
-        vaultCacheService,
-        isHeadlessFilesystem,
-      );
+      if (!configuredHeadlessMarkdownPublications().length) {
+        registerHeadlessGuardedWriteTools(server, vaultCacheService, isHeadlessFilesystem);
+      }
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
       await registerBasesQueryTool(server, undefined, localBasesService);

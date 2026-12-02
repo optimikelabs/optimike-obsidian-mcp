@@ -701,6 +701,13 @@ function staticRequirementsSatisfied(
     );
 }
 
+// These direct filesystem handlers are omitted from a headless publication session.
+const directFilesystemWriters = new Set([
+  "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_delete_note",
+  "obsidian_manage_tags", "obsidian_move_note", "obsidian_batch_frontmatter", "obsidian_admin_filesystem",
+  "obsidian_manage_canvas", "bases_create", "bases_upsert_config", "bases_upsert_rows",
+]);
+
 export function compileToolSurface({
   registrationMode,
   groups = TOOL_GROUP_IDS,
@@ -712,6 +719,7 @@ export function compileToolSurface({
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
+      !(registrationMode === "headless-filesystem" && publishingFamilies.length && directFilesystemWriters.has(entry.name)) &&
       (entry.registrationModes.includes(registrationMode) ||
         (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
           (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||

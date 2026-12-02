@@ -801,8 +801,8 @@ export class GovernedNoteReplaceRuntime {
     return this.planningOnly && configuredHeadlessMarkdownPublications().includes(family);
   }
 
-  authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
-    if (this.planningOnly) headlessMarkdownPolicy(family, path);
+  async authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
+    if (this.planningOnly) await headlessMarkdownPolicy(family, path);
   }
   readonly noteCreate: NoteCreateOperationAdapter | undefined;
   readonly baseCreate: VaultFileCreateOperationAdapter | undefined;
@@ -1098,7 +1098,7 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
   async planPublicDirect(
     input: ObsidianNoteReplacePlanInput,
   ): Promise<OperationReceipt> {
-    this.authorizeHeadlessPlan("note-replace", input.path);
+    await this.authorizeHeadlessPlan("note-replace", input.path);
     if (input.idempotencyKey.startsWith(PROJECTED_IDEMPOTENCY_KEY_PREFIX)) {
       throw new McpError(
         BaseErrorCode.VALIDATION_ERROR,

@@ -340,13 +340,17 @@ coffre et la version de base d'une proposition de patch préparée hors ligne.
 
 ### Publication Markdown en option
 
-`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES` choisit, avec les mêmes noms, les
-familles de plans dont les plans scellés peuvent être appliqués. Il est vide par
-défaut. Une famille sans plan est ignorée. Un remplacement, un patch de texte
-ou de frontmatter exige aussi un échange atomique natif des noms : `renameat2`
-sous Linux ou `renamex_np` sous macOS. Windows n'en a pas : seule
-`note-create` peut y être publiée. Une famille choisie expose l'application.
-La reprise reste indisponible.
+Activez `note-create` dans `OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES` et
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES`. Réservez des dossiers existants du
+coffre aux agents avec, par exemple,
+`OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES=Agents/Inbox,Agents/Drafts`.
+Le périmètre des plans s’applique aussi. Une liste absente ou vide interdit
+toute création, y compris pour un plan scellé avant redémarrage. Séparez les
+dossiers par des virgules ou des sauts de ligne. Le contrôle compare les noms
+de dossiers entiers selon l’identité Unicode du coffre et la casse du volume.
+Les dossiers cachés et les liens symboliques sont refusés. Dans cette session,
+les notes existantes se modifient dans Obsidian et les outils d’écriture directe
+sur disque sont désactivés.
 
 L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un

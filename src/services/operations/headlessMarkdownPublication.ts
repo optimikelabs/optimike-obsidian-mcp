@@ -9,7 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
-import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName } from "../vaultPathIdentity.js";
+import { withinPublicationDirectories, PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
+import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import {
   ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRenameNoReplace, nativeWriterLease,
@@ -98,8 +99,8 @@ async function locate(root: string, relative: string, create: boolean) {
   let directory = root;
   for (const [index, segment] of parts.entries()) {
     const names = await readdir(directory);
-    const name = uniqueVaultDiskName(names, segment);
     const last = index === parts.length - 1;
+    const name = last || !create ? uniqueVaultDiskName(names, segment) : await vaultDirectoryName(directory, names, segment);
     if (last && create) {
       if (name !== undefined) {
         throw name === segment ? refused("headless_create_target_exists", "The create target already exists.")
@@ -111,7 +112,7 @@ async function locate(root: string, relative: string, create: boolean) {
       return { target: path.join(directory, segment), directory, identity: filesystemIdentity(parent) };
     }
     if (name === undefined) throw refused("headless_markdown_plan_target_missing", "The sealed Markdown target no longer exists.");
-    if (name !== segment) throw refused("headless_note_path_spelling", "The physical spelling of the sealed path changed.");
+    if ((last || !create) && name !== segment) throw refused("headless_note_path_spelling", "The physical spelling of the sealed path changed.");
     const filename = path.join(directory, name);
     const entry = await lstat(filename, { bigint: true });
     if (last) {
@@ -185,6 +186,9 @@ async function admit(context: FilesystemWriteWorkerContext, command: MarkdownPub
   const create = command.expectedBefore === null;
   const located = await locate(context.root, command.relativePath, create);
   assertVaultBinding(context.root, context.binding);
+  if (!await withinPublicationDirectories(context.root, located.directory, command.allowedPathPrefixes)) {
+    throw refused(PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE, {}, BaseErrorCode.FORBIDDEN);
+  }
   if (located.identity !== command.expectedIdentity) {
     throw refused("headless_markdown_plan_changed", "The sealed basis changed identity.", { sealRefusal: "basis" });
   }
@@ -573,7 +577,7 @@ export async function resolvePublication(
   const parentRelative = parts.slice(0, -1).join("/");
   let directory: string;
   try {
-    directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative) : context.root;
+    directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative, true) : context.root;
   } catch (error) {
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change");
