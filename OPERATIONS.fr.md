@@ -691,8 +691,9 @@ après coup. Il n'applique jamais de réparation.
   `committed` après le contrôle vérifié de la reprise, ou preuve de la
   publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
   version Sync envoyée par un appareil serveur ou dans la note sur le disque.
-  Quand une autre écriture de la note a laissé les mêmes octets, ces octets
-  peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
+  Quand une autre écriture de la note a laissé les mêmes octets, ou qu'une
+  écriture antérieure les avait trouvés (un retour arrière les remet), ces
+  octets peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
   restaure) : un envoi serveur de ces octets après le dernier envoi de
   l'écriture qui précède celle-ci met seulement fin à l'état « en vol »
   (l'écriture est jugée aussitôt), et l'écriture reste non confirmée pour
@@ -845,7 +846,13 @@ après coup. Il n'applique jamais de réparation.
   Sync de chaque destination avant son fichier. Les jetons sont
   exacts : lignes du corps avec leurs répétitions, valeurs du frontmatter par
   chemin YAML complet. Seul le retrait fait par une écriture gouvernée arrête
-  le compte d'une occurrence. L'état final est la tête Sync ; pour une note
+  le compte d'une occurrence, et seulement une fois cette écriture confirmée :
+  ce qu'une écriture non confirmée aurait retiré reste compté. Une occurrence
+  qu'une écriture gouvernée a retirée, puis retrouvée dans la base d'une
+  écriture serveur suivante (un outil l'a remise), est de nouveau comptée pour
+  l'écriture qui l'avait ajoutée. La suppression d'une note dont le texte
+  serveur a atteint Sync va au récapitulatif, même quand l'écriture qui a
+  laissé ce texte n'est pas confirmée. L'état final est la tête Sync ; pour une note
   renommée ailleurs, la note au chemin que Sync donne comme lié ; pour une note
   supprimée ailleurs, rien (les lignes du serveur vont au récapitulatif avec
   `reason: "ledger_invariant_deleted"`, une alerte quand la suppression suit de
@@ -893,7 +900,8 @@ après coup. Il n'applique jamais de réparation.
   proposé, font partie de son identité : quand une perte gardée en copie de
   conflit devient une perte prouvée (la copie a été supprimée), la proposition
   est remplacée et notifie. Un contrôle qui trouve la note intacte clôt
-  l'épisode de perte : une perte suivante notifie de nouveau, même le jour
+  l'épisode de perte (une écriture dont la publication n'est pas confirmée ne le
+  garde jamais ouvert) : une perte suivante notifie de nouveau, même le jour
   même. L'épisode se clôt perte par perte : une occurrence rétablie puis
   reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
@@ -1028,9 +1036,19 @@ Comportements à connaître :
   et le temps observé ont tous deux atteint son échéance. Le temps observé est
   le temps que le réconciliateur a vu passer sur son horloge monotone et sur
   l'horloge murale, au plus une heure par passage, conservé d'un redémarrage à
-  l'autre (le temps d'arrêt n'est pas compté). Un saut d'horloge, dans un sens
-  ou dans l'autre, ne ferme donc jamais une surveillance plus tôt : au pire, il
-  la prolonge. Un appareil qui revient en ligne plus tard et envoie
+  l'autre (le temps d'arrêt n'est pas compté), et au moins la fenêtre elle-même
+  doit avoir été observée. Un saut d'horloge, dans un sens ou dans l'autre, ne
+  ferme donc jamais une surveillance plus tôt : au pire, il la prolonge. Sync
+  date ses versions avec sa propre horloge, à l'arrivée : toute heure comparée à
+  une version (lecture de l'historique, preuve d'envoi, délai de grâce, ordre
+  d'une écriture et d'une suppression) est prise sur l'horloge de Sync, estimée
+  comme l'horloge murale corrigée des sauts que le réconciliateur a vus. Quand
+  Sync ne montre rien depuis les écritures alors que la note a changé,
+  l'historique entier est relu une fois et les écritures sont reculées sur
+  l'horloge de Sync (jamais après le changement le plus récent, ni après leur
+  propre envoi) ; la correction est conservée. Les propositions et les
+  notifications ne sont purgées que quand les deux horloges les disent
+  anciennes. Un appareil qui revient en ligne plus tard et envoie
   une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
   restent hors ligne plus longtemps.
 - **Note supprimée ou renommée.** Une note supprimée ailleurs longtemps après

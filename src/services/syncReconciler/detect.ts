@@ -48,6 +48,10 @@ export type LedgerWrite = {
   unconfirmed?: boolean;
   /** An unconfirmed intent whose writing operation is still alive: watched, but silent until its publication is proven. */
   inFlight?: boolean;
+  /** Estimated commit time on Sync's clock (the reconciler's wall clock corrected by the jumps it saw), when recorded. */
+  syncAtMs?: number;
+  /** The reconciler's observed time when it recorded the write. */
+  seenObservedMs?: number;
 };
 
 export type FindingKind =
@@ -1167,6 +1171,9 @@ function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => 
     return got;
   };
   const ownedCount = (token: string) => (owned.get(token) ?? []).reduce((s, o) => s + o.n, 0);
+  // Occurrences a governed write removed: if a later server write's base holds them again (a tool put them back), that
+  // write carries them, and they are owned again by the write that added them.
+  const retired = new Map<string, Own[]>();
   const interval = (from: Map<string, number>, to: Map<string, number>, last: boolean) => {
     for (const [token, n] of to) {
       let rise = n - (from.get(token) ?? 0);
@@ -1198,9 +1205,21 @@ function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => 
     const before = index(w.beforeText!);
     const after = index(w.afterText!);
     if (previous) interval(previous, before.counts, false);
-    for (const token of owned.keys()) {
-      const excess = ownedCount(token) - (after.counts.get(token) ?? 0);
-      if (excess > 0) take(token, excess);
+    for (const [token, list] of retired) {
+      let back = Math.min((before.counts.get(token) ?? 0) - ownedCount(token), list.reduce((s, o) => s + o.n, 0));
+      for (let i = list.length - 1; i >= 0 && back > 0; i--) {
+        const k = Math.min(back, list[i].n);
+        if (!k) continue;
+        list[i].n -= k; back -= k;
+        owned.set(token, [...(owned.get(token) ?? []), { writer: list[i].writer, n: k }]);
+      }
+    }
+    // A write whose publication is not confirmed may never have happened: what it removes is never credited to it.
+    if (!w.unconfirmed) {
+      for (const token of owned.keys()) {
+        const excess = ownedCount(token) - (after.counts.get(token) ?? 0);
+        if (excess > 0) retired.set(token, [...(retired.get(token) ?? []), ...take(token, excess)]);
+      }
     }
     for (const [token, n] of after.counts) {
       const added = n - (before.counts.get(token) ?? 0);
@@ -1209,7 +1228,12 @@ function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => 
       // The line as this write wrote it (a YAML value can be written several ways), for findings and coverage.
       rawOf.set(`${w.operationId}\u0000${token}`, after.raw(token) ?? token);
     }
-    previous = after.counts;
+    // After an unconfirmed write, the occurrences it would have removed still count as present.
+    if (w.unconfirmed && previous) {
+      const kept = new Map(after.counts);
+      for (const [token, n] of previous) kept.set(token, Math.max(n, kept.get(token) ?? 0));
+      previous = kept;
+    } else previous = after.counts;
   }
   if (final !== undefined && previous) {
     const end = index(final).counts;
@@ -1269,8 +1293,12 @@ function reportJournal(prefix: string, losses: readonly JournalLoss[], pool: Cov
   // A publication journaled but never confirmed (a crash in between) may not have happened: its losses are cited as
   // not verifiable, and never put back.
   const unconfirmed = new Set(input.ledger.filter(w => w.unconfirmed).map(w => w.operationId));
+  // The deletion of a note whose server text reached Sync is deliberate, even when the write that left that text is
+  // not confirmed (its bytes may be another write's): its lines go to the digest like any deletion.
+  const uploaded = new Set(input.versions.filter(v => !v.deleted && v.sha256 && input.serverDevices.has(v.device)).map(v => v.sha256!));
+  const afterOf = new Map(input.ledger.map(w => [w.operationId, w.afterSha256]));
   const finding = (writer: string, why: string, level: "alert" | "digest") => {
-    const doubt = unconfirmed.has(writer);
+    const doubt = unconfirmed.has(writer) && !(why.endsWith("_deleted") && uploaded.has(afterOf.get(writer) ?? ""));
     const reason = doubt ? "publication_unconfirmed" : why;
     const severity = doubt ? "alert" : level;
     const id = `${writer}|${reason}`;

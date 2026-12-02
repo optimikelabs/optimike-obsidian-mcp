@@ -697,8 +697,9 @@ detects both cases after the fact. It never applies a repair.
   arrives: the publication marked published, a `committed` plan after the
   recovery's verified check, or proof of the publication itself, the write's
   exact bytes (SHA-256) in a Sync version uploaded by a server device or in
-  the note on disk. When another write of the note left the same bytes, those
-  bytes may come from elsewhere (a tool of the server's device restoring them):
+  the note on disk. When another write of the note left the same bytes, or an
+  earlier write found them (a revert puts them back), those bytes may come from
+  elsewhere (a tool of the server's device restoring them):
   a server upload of these bytes after the last upload of the write just before
   this one then only ends "in flight" (the write is judged at once), and the
   write stays unconfirmed for the attribution of losses. The confirmation then replaces
@@ -827,7 +828,12 @@ detects both cases after the fact. It never applies a repair.
   covered by a finding. For a renamed note, the rename links are followed (up
   to 8), reading each destination's Sync head before its file. Tokens are exact: body lines with their repetitions,
   frontmatter values by full YAML path. Only a governed write's own removal
-  stops counting an occurrence. The final state is the Sync head; for a note
+  stops counting an occurrence, and only once that write is confirmed: what an
+  unconfirmed write would have removed is still counted. An occurrence a
+  governed write removed, then found again in a later server write's base (a
+  tool put it back), is counted again for the write that added it. The
+  deletion of a note whose server text reached Sync goes to the digest, even
+  when the write that left that text is not confirmed. The final state is the Sync head; for a note
   renamed upstream, the note at the path Sync gives as related; for a note
   deleted upstream, nothing (the server's lines go to the digest with
   `reason: "ledger_invariant_deleted"`, an alert when the deletion came right
@@ -872,7 +878,8 @@ detects both cases after the fact. It never applies a repair.
   proposal does not notify. A finding's reason, severity and certainty, and
   the proposed text, are part of its identity: when a loss kept in a conflict
   copy becomes a proven loss (the copy was deleted), the proposal is replaced
-  and notifies. A check that finds the note whole closes the loss episode: a
+  and notifies. A check that finds the note whole closes the loss episode (a
+  write whose publication is not confirmed never keeps it open): a
   later loss notifies again, even the same day. The episode is closed per
   loss: an occurrence restored then lost again notifies again while another
   loss stays open.
@@ -993,8 +1000,16 @@ Known behaviours to expect:
   surveillance ends only when both the wall clock and the observed time have
   reached its end. The observed time is the elapsed time the reconciler saw pass
   on both its monotonic and wall clocks, at most an hour per pass, kept across
-  restarts (downtime is not counted). A clock jump either way therefore never
-  ends a surveillance sooner: at worst it lasts longer. A device that comes
+  restarts (downtime is not counted), and at least the window itself must have
+  been observed. A clock jump either way therefore never ends a surveillance
+  sooner: at worst it lasts longer. Sync stamps its versions with its own clock,
+  on arrival: every time compared with a version (history read, upload proof,
+  grace period, order of a write and a deletion) is taken on Sync's clock, as the
+  wall clock corrected by the jumps the reconciler saw. When Sync shows nothing
+  since the writes although the note changed, the whole history is read once and
+  the writes are moved back on Sync's clock (never after the newest change, or
+  after their own upload); the correction is kept. Proposals and notices are
+  pruned only when both clocks call them old. A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
 - **Deleted or renamed.** A note deleted upstream long after a server write is

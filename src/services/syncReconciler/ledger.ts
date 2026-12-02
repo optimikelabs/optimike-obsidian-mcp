@@ -145,10 +145,15 @@ export class SyncReconcilerLedger {
     ensureColumn(this.db, "sync_reconciler_writes", "unconfirmed", "ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
     // An unconfirmed intent whose writing operation is still alive: watched, silent until its publication is proven.
     ensureColumn(this.db, "sync_reconciler_writes", "in_flight", "ALTER TABLE sync_reconciler_writes ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0");
+    // The commit time on Sync's clock as estimated at inscription, and the observed time of the inscription.
+    ensureColumn(this.db, "sync_reconciler_writes", "sync_at_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN sync_at_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_writes", "seen_observed_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN seen_observed_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "wall_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN wall_start_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_watch", "observed_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN observed_start_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_watch", "awaiting_upload", "ALTER TABLE sync_reconciler_watch ADD COLUMN awaiting_upload INTEGER NOT NULL DEFAULT 0");
+    // The observed time of a proposal's last change: pruning needs both clocks to call it old.
+    ensureColumn(this.db, "sync_reconciler_proposals", "observed_at_ms", "ALTER TABLE sync_reconciler_proposals ADD COLUMN observed_at_ms INTEGER");
     // Observed time: the elapsed time the reconciler saw pass, on both clocks, across restarts (downtime not counted).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT`);
     // Every notification, by proposal (the notice table keeps only the last one of a note).
@@ -163,13 +168,23 @@ export class SyncReconcilerLedger {
     // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early), and an intent whose
     // operation stopped replaces one in flight; nothing else changes, and neither ever goes back.
     this.db.prepare(`INSERT INTO sync_reconciler_writes
-      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed, in_flight)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed, in_flight,
+       sync_at_ms, seen_observed_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(operation_id) DO UPDATE SET unconfirmed = MIN(sync_reconciler_writes.unconfirmed, excluded.unconfirmed),
         in_flight = MIN(sync_reconciler_writes.in_flight, excluded.in_flight),
-        publication_rank = COALESCE(sync_reconciler_writes.publication_rank, excluded.publication_rank)`)
+        publication_rank = COALESCE(sync_reconciler_writes.publication_rank, excluded.publication_rank),
+        sync_at_ms = COALESCE(sync_reconciler_writes.sync_at_ms, excluded.sync_at_ms),
+        seen_observed_ms = COALESCE(sync_reconciler_writes.seen_observed_ms, excluded.seen_observed_ms)`)
       .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
-        write.sequence ?? null, write.unconfirmed ? 1 : 0, write.unconfirmed && write.inFlight ? 1 : 0);
+        write.sequence ?? null, write.unconfirmed ? 1 : 0, write.unconfirmed && write.inFlight ? 1 : 0,
+        write.syncAtMs ?? null, write.seenObservedMs ?? null);
+  }
+
+  /** Correct a write's commit time on Sync's clock (only ever earlier): Sync's own history showed it earlier. */
+  correctSyncAt(operationId: string, syncAtMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
+      .run(syncAtMs, syncAtMs, operationId);
   }
 
   /** The publication of an unconfirmed write is proven (its exact bytes seen in Sync or on disk): it is confirmed. */
@@ -192,6 +207,8 @@ export class SyncReconcilerLedger {
       committedAtMs: Number(row.committed_at_ms), sequence: position + 1,
       ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
       ...(Number(row.unconfirmed) && Number(row.in_flight) ? { inFlight: true } : {}),
+      ...(row.sync_at_ms === null || row.sync_at_ms === undefined ? {} : { syncAtMs: Number(row.sync_at_ms) }),
+      ...(row.seen_observed_ms === null || row.seen_observed_ms === undefined ? {} : { seenObservedMs: Number(row.seen_observed_ms) }),
     }));
   }
 
@@ -349,13 +366,16 @@ export class SyncReconcilerLedger {
   }
 
   insertProposal(row: ProposalRow): void {
-    this.db.prepare(`INSERT INTO sync_reconciler_proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs);
+    this.db.prepare(`INSERT INTO sync_reconciler_proposals
+      (id, path, head_uid, head_sha256, status, state, text, findings_json, created_at_ms, updated_at_ms, observed_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs,
+        this.observedNow());
   }
 
   settleProposals(notePath: string, state: "superseded" | "cleared", nowMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ? WHERE path = ? AND state = 'open'`)
-      .run(state, nowMs, notePath);
+    this.db.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ?, observed_at_ms = ? WHERE path = ? AND state = 'open'`)
+      .run(state, nowMs, this.observedNow(), notePath);
   }
 
   counts(): { watchedPaths: number; openProposals: number; openConflicts: number; openUnverified: number; trackedWrites: number } {
@@ -369,11 +389,16 @@ export class SyncReconcilerLedger {
     };
   }
 
-  /** Forget writes no longer watched, keeping open proposals. */
-  prune(olderThanMs: number): void {
+  /**
+   * Forget writes no longer watched, keeping open proposals. A settled proposal goes only when both the wall clock and
+   * the observed time (`retainedObservedMs`) call it old: a wall clock that jumped never removes a recent one.
+   */
+  prune(olderThanMs: number, retainedObservedMs?: number): void {
     this.db.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
       .run(olderThanMs);
-    this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?`).run(olderThanMs);
+    this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?
+      AND (? IS NULL OR observed_at_ms IS NULL OR observed_at_ms < ?)`)
+      .run(olderThanMs, retainedObservedMs ?? null, this.observedNow() - (retainedObservedMs ?? 0));
     this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
   }
 }

@@ -86,6 +86,8 @@ const FAILED_CHECK_RETRY_MAX_MS = 30 * 60_000;
 const UPLOAD_WAIT_MAX_MS = 30 * 24 * 3_600_000;
 /** Largest elapsed time counted between two passes: a jump of either clock never counts as more. */
 const OBSERVED_STEP_MAX_MS = 3_600_000;
+/** A difference between the wall and monotonic elapsed times above this is a jump of the wall clock. */
+const CLOCK_JUMP_MIN_MS = 5_000;
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 /**
@@ -115,6 +117,8 @@ export class SyncReconciler {
   private readonly failedRetryMaxMs: number;
   private readonly monotonicNow: () => number;
   private lastClocks?: { mono: number; wall: number };
+  /** How far this server's wall clock is ahead of Sync's, as far as the jumps this process saw tell (0 at start). */
+  private skewMs = 0;
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
   private pending?: PendingPublications;
@@ -192,8 +196,10 @@ export class SyncReconciler {
   recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
     const at = write.committedAtMs ?? this.now();
     // The observed clock starts counting from here, so the new surveillance's observed time runs from its start.
-    this.observe();
-    this.options.ledger.recordWrite({ ...write, committedAtMs: at });
+    const observedNow = this.observe();
+    // The commit time on Sync's clock: the wall time corrected by the jumps this process saw, never after now.
+    const syncAtMs = Math.min(at - this.skewMs, this.now() - this.skewMs);
+    this.options.ledger.recordWrite({ ...write, committedAtMs: at, syncAtMs, seenObservedMs: observedNow });
     // A write stamped ahead of this reader's clock (a clock that went back, a writer's clock ahead) is first checked
     // from this reader's time, not an hour later.
     this.options.ledger.watch(write.path, at + this.watchMs, Math.min(at, this.now()) + this.schedule[0], this.now());
@@ -253,8 +259,10 @@ export class SyncReconciler {
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
         const failing = row.lastError !== null && row.lastError !== "history_truncated";
-        // A due time further away than any interval comes from a wall clock that went back: the check is due now.
-        const due = row.nextCheckMs <= now || row.nextCheckMs - now > (failing ? this.failedRetryMaxMs : this.longestIntervalMs);
+        // A due time further away than any interval, or a last check (or start) after now, comes from a wall clock that
+        // went back: the check is due now.
+        const due = row.nextCheckMs <= now || row.nextCheckMs - now > (failing ? this.failedRetryMaxMs : this.longestIntervalMs) ||
+          (row.lastCheckedMs ?? row.wallStartMs ?? -Infinity) > now;
         if (this.ended(row, now, observed) && row.nextCheckMs > row.untilMs) {
           // A surveillance ends only after a last check that completed: not failed, not truncated, not stale. While the
           // history is unavailable it goes on, so a loss is cited as soon as it can be. A note still waiting for an upload
@@ -282,7 +290,9 @@ export class SyncReconciler {
           (now - row.lastCheckedMs >= this.minIntervalMs || row.lastCheckedMs > now);
         if (due || changed) await this.check(row, stamp);
       }
-      this.options.ledger.prune(now - this.watchMs - 7 * 24 * 3_600_000);
+      // Pruned on the earlier of the wall clock and Sync's clock as estimated: a clock that jumped ahead, seen or not,
+      // never removes recent proposals or notices.
+      this.options.ledger.prune(Math.min(now, now - this.skewMs) - this.watchMs - 7 * 24 * 3_600_000, this.watchMs + 7 * 24 * 3_600_000);
     });
   }
 
@@ -295,6 +305,9 @@ export class SyncReconciler {
     const last = this.lastClocks;
     this.lastClocks = { mono, wall };
     if (!last) return this.options.ledger.observedNow();
+    // A wall clock that moved more than the monotonic one jumped: the difference is how far it moved from Sync's clock.
+    const jump = (wall - last.wall) - (mono - last.mono);
+    if (Math.abs(jump) > CLOCK_JUMP_MIN_MS) this.skewMs += jump;
     const step = Math.min(mono - last.mono, wall - last.wall, OBSERVED_STEP_MAX_MS);
     return step > 0 ? this.options.ledger.advanceObserved(step) : this.options.ledger.observedNow();
   }
@@ -303,7 +316,8 @@ export class SyncReconciler {
   private ended(row: WatchRow, now: number, observed: number): boolean {
     if (row.untilMs >= now) return false;
     if (row.wallStartMs == null || row.observedStartMs == null) return true;
-    return observed - row.observedStartMs >= row.untilMs - row.wallStartMs;
+    // At least the window itself must have been observed (a write recorded during a jump has a wall window already due).
+    return observed - row.observedStartMs >= Math.max(row.untilMs - row.wallStartMs, this.watchMs);
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -390,14 +404,45 @@ export class SyncReconciler {
     const step = Math.min(row.step + 1, this.schedule.length - 1);
     const localStamp = stamp === undefined ? await this.localStamp(row.path) : stamp;
     try {
-      const inscribed = this.options.ledger.writesFor(row.path);
+      // Sync stamps versions with its own clock: every time compared with a version is taken on Sync's clock, as estimated
+      // from the jumps this process saw, never later than what the observed time since the inscription allows.
+      const syncNow = now - this.skewMs;
+      const observedNow = this.options.ledger.observedNow();
+      let inscribed = this.options.ledger.writesFor(row.path).map(w => ({ ...w,
+        committedAtMs: Math.min(w.syncAtMs ?? w.committedAtMs, syncNow - Math.max(0, observedNow - (w.seenObservedMs ?? observedNow))) }));
+      const wallCommit = new Map(this.options.ledger.writesFor(row.path).map(w => [w.operationId, w.committedAtMs]));
       // The ledger is in publication order, not clock order: the earliest commit time bounds the history read.
-      const since = (inscribed.length ? Math.min(...inscribed.map(w => w.committedAtMs)) : now) - this.marginMs;
-      const listed = await this.options.history.list(row.path, since);
-      const versions = this.bound(listed.versions);
+      let since = (inscribed.length ? Math.min(...inscribed.map(w => w.committedAtMs)) : syncNow) - this.marginMs;
+      let listed = await this.options.history.list(row.path, since);
       const local = await this.localCopy(row.path);
+      // Sync shows nothing since the writes although the note changed after the last one: this server's clock may run
+      // ahead of Sync's (a jump it did not see). The whole history is read; if its newest version is older than the
+      // writes, they are moved back on Sync's clock (never after that newest change, or after their own upload).
+      const latest = inscribed.at(-1);
+      if (latest && !listed.versions.length && (typeof local.localText !== "string" || sha256(local.localText) !== latest.afterSha256)) {
+        const full = await this.options.history.list(row.path, 0);
+        const newest = full.versions.length ? Math.max(...full.versions.map(v => v.ts)) : undefined;
+        if (newest !== undefined && newest < since) {
+          const shift = latest.committedAtMs - newest;
+          inscribed = inscribed.map(w => ({ ...w, committedAtMs: w.committedAtMs - shift }));
+          // A write's own upload, when Sync shows it, dates it better: the first server upload of its bytes after the
+          // previous write's last upload, and not after the moved-back time.
+          const ordered = [...full.versions].sort((a, b) => a.uid - b.uid);
+          const bytes = (v: HistoryVersion, w: LedgerWrite) => !v.deleted && this.servers.has(v.device) &&
+            (v.sha256 === w.afterSha256 || (v.text !== null && sha256(v.text) === w.afterSha256));
+          let after = -Infinity;
+          for (const w of inscribed) {
+            const own = ordered.find(v => v.uid > after && v.ts <= w.committedAtMs && bytes(v, w));
+            if (own) { w.committedAtMs = Math.min(w.committedAtMs, own.ts); after = Math.max(after, ...ordered.filter(v => bytes(v, w)).map(v => v.uid)); }
+            this.options.ledger.correctSyncAt(w.operationId, w.committedAtMs);
+          }
+          since = Math.min(...inscribed.map(w => w.committedAtMs)) - this.marginMs;
+          listed = { versions: full.versions.filter(v => v.ts >= since), complete: full.complete };
+        }
+      }
+      const versions = this.bound(listed.versions);
       const all = this.confirmPublished(inscribed, versions, local);
-      const awaitingUpload = this.extendFromUpload(row.path, all, versions, now);
+      const awaitingUpload = this.extendFromUpload(row.path, all, versions, syncNow, wallCommit);
       // An intent still in flight (its operation alive) is watched but not judged until its publication is proven.
       const ledger = all.filter(w => !w.inFlight);
       const truncated = !listed.complete || versions.length < listed.versions.length;
@@ -405,7 +450,7 @@ export class SyncReconciler {
       const last = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
       const input: DetectionInput = {
         path: row.path, versions, conflictCopies: await this.conflictCopies(row.path, since), ledger,
-        serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: now - this.graceMs,
+        serverDevices: this.servers, deltaMs: this.deltaMs, unpublishedBeforeMs: syncNow - this.graceMs,
         managedKeys: await this.managedKeys(),
         // A deleted head, a deletion Sync undid, or a head the server uploaded right after its write (a rename
         // may have left a duplicate) is judged against the other notes of the folder.
@@ -430,9 +475,11 @@ export class SyncReconciler {
         return { ...outcome, error: "stale_check" };
       }
       // A proven loss this check no longer sees was restored: its episode closes, and losing it again notifies again.
-      // Only a complete check that could judge the note closes an episode.
-      if (!truncated && !detection.findings.some(f => f.kind === "check_unverified")) {
-        this.options.ledger.keepProven(row.path, detection.findings.filter(f => (f.severity ?? "alert") === "alert" && provenLoss(f)).flatMap(provenSignatures));
+      // Only a complete check that could judge the note closes an episode. A write whose publication is not confirmed is
+      // a judgement about that write, not a check that could not judge: it never keeps another episode open.
+      if (!truncated && !detection.findings.some(f => f.kind === "check_unverified" && f.reason !== "publication_unconfirmed")) {
+        this.options.ledger.keepProven(row.path, detection.findings.filter(f => (f.severity ?? "alert") === "alert" &&
+          (provenLoss(f) || unconfirmedLoss(f))).flatMap(provenSignatures));
       }
       const open = this.options.ledger.openProposal(row.path);
       let proposal: ProposalRow | undefined;
@@ -518,7 +565,10 @@ export class SyncReconciler {
   private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">): LedgerWrite[] {
     return writes.map((write, index) => {
       if (!write.unconfirmed || write.beforeSha256 === write.afterSha256) return write;
-      const same = writes.filter(other => other !== write && other.afterSha256 === write.afterSha256);
+      // Bytes another write left, or bytes an earlier write found (a revert puts them back; a tool can restore them), may
+      // come from elsewhere: only the order of versions can tell, and it never confirms.
+      const same = writes.filter((other, at) => other !== write &&
+        (other.afterSha256 === write.afterSha256 || (at < index && other.beforeSha256 === write.afterSha256)));
       let uploaded: boolean;
       let onDisk = false;
       if (!same.length) {
@@ -560,7 +610,8 @@ export class SyncReconciler {
    * stayed off, with its Sync client): never beyond the current time plus the window. While Sync shows no upload of a
    * write (nor of a later one), the surveillance stays open, up to 30 days after that write. Returns those writes.
    */
-  private extendFromUpload(notePath: string, writes: LedgerWrite[], versions: HistoryVersion[], now: number): LedgerWrite[] {
+  private extendFromUpload(notePath: string, writes: LedgerWrite[], versions: HistoryVersion[], syncNow: number,
+    wallCommit: Map<string, number>): LedgerWrite[] {
     let until = 0;
     const awaiting: LedgerWrite[] = [];
     let laterUploaded = false;
@@ -568,10 +619,11 @@ export class SyncReconciler {
       const upload = this.firstUpload(write, versions);
       if (upload) {
         laterUploaded = true;
-        if (upload.ts > write.committedAtMs) until = Math.max(until, Math.min(upload.ts, now) + this.watchMs);
+        // Times on Sync's clock; the surveillance's end is kept on this server's wall clock.
+        if (upload.ts > write.committedAtMs) until = Math.max(until, Math.min(upload.ts, syncNow) + this.skewMs + this.watchMs);
       } else if (!laterUploaded) {
         awaiting.push(write);
-        until = Math.max(until, write.committedAtMs + Math.max(this.watchMs, UPLOAD_WAIT_MAX_MS));
+        until = Math.max(until, (wallCommit.get(write.operationId) ?? write.committedAtMs) + Math.max(this.watchMs, UPLOAD_WAIT_MAX_MS));
       }
     }
     if (until) this.options.ledger.extendWatch(notePath, until);
