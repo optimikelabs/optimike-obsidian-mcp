@@ -497,11 +497,12 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
             capture.failed("Markdown save exceeds the capture limit");
           } else {
             scope.written = bytes;
-            const token = scope.editorData !== undefined && scope.editorData === data ? scope.editorToken : undefined;
+            const fromEditor = scope.editorData !== undefined && scope.editorData === data;
+            const token = fromEditor ? scope.editorToken : undefined;
             scope.writtenCapture = capture.submit({
               path: relative,
-              origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
-                : scope.local ? "local" : "external",
+              origin: fromEditor ? "editor-save" : scope.local ? "local" : "external",
+              ...(fromEditor && !token?.editorBase ? { unattestedEditor: true } : {}),
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
               ...(preimageCaptureId ? { preimageCaptureId } : {}),

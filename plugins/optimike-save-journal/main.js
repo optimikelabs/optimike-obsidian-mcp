@@ -494,13 +494,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       }
       return (french ? "Vérification impossible. " : "Verification impossible. ") + explain(finding.reason);
     }
-    const { missing, revived, sourcePresent, savedExcerpt } = finding.details;
+    const { missing, revived, reordered, sourcePresent, savedExcerpt } = finding.details;
     const warning = finding.comparisonWarning &&
       (french ? "Vérification incomplète. " : "Verification incomplete. ") + explain(finding.comparisonWarning);
-    if (missing.length || revived.length) {
+    if (missing.length || revived.length || reordered) {
       return [
         ...missing.map(line => (french ? "Manquant : " : "Missing: ") + JSON.stringify(line)),
         ...revived.map(line => (french ? "Réapparu : " : "Reappeared: ") + JSON.stringify(line)),
+        ...(reordered ? [(french ? "Ordre sauvegardé perdu : " : "Saved order lost: ") +
+          JSON.stringify(reordered[0]) + (french ? " avant " : " before ") + JSON.stringify(reordered[1])] : []),
         ...(warning ? [warning] : []),
       ].join("\n");
     }

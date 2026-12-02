@@ -134,7 +134,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       CREATE INDEX IF NOT EXISTS entries_path_seq ON entries(path, seq);
       CREATE INDEX IF NOT EXISTS entries_from_seq ON entries(fromPath, seq) WHERE fromPath IS NOT NULL;
       CREATE TABLE IF NOT EXISTS disappearance_checks (
-        seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE
+        seq INTEGER PRIMARY KEY REFERENCES entries(seq) ON DELETE CASCADE,
+        orderOnly INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS overwritten_preimages (
         seq INTEGER PRIMARY KEY REFERENCES disappearance_checks(seq) ON DELETE CASCADE,
@@ -165,6 +166,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!columns.includes("replacedMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedMs INTEGER");
       if (!columns.includes("replacedRetentionMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedRetentionMs INTEGER");
       if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
+      if (!db.prepare("PRAGMA table_info(disappearance_checks)").all().some(column => column.name === "orderOnly")) {
+        db.exec("ALTER TABLE disappearance_checks ADD COLUMN orderOnly INTEGER NOT NULL DEFAULT 0");
+      }
       if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "triggerSeq")) {
         db.exec(`
           ALTER TABLE disappearances RENAME TO prior_disappearances;
@@ -244,7 +248,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
       FROM entries WHERE path = ? ORDER BY seq DESC LIMIT 1`);
     const sameHeads = db.prepare("SELECT path FROM heads WHERE sha256 = ? AND path <> ? LIMIT 2");
-    const queueCheck = db.prepare("INSERT INTO disappearance_checks VALUES (?)");
+    const queueCheck = db.prepare("INSERT INTO disappearance_checks (seq, orderOnly) VALUES (?, ?)");
     const queuePreimage = db.prepare("INSERT INTO overwritten_preimages VALUES (?, ?)");
     const readPreimage = db.prepare("SELECT sha256 FROM entries WHERE seq = ?");
     const lineageEntry = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, fromPath, savedAt, event, origin,
@@ -263,7 +267,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const nextDeletion = db.prepare("SELECT MIN(readyMs) AS readyMs FROM live_deletions");
     const latestMoveAway = db.prepare(`SELECT seq FROM entries WHERE fromPath = ?
       AND contentSource = 'matched-relocation' ORDER BY seq DESC LIMIT 1`);
-    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite, p.preimageSeq
+    const checks = db.prepare(`SELECT e.seq, e.path, e.fromPath, e.capturedMs, e.sha256, e.origin, e.localWrite,
+      p.preimageSeq, c.orderOnly
       FROM disappearance_checks c JOIN entries e ON e.seq = c.seq
       LEFT JOIN overwritten_preimages p ON p.seq = c.seq LEFT JOIN live_deletions d ON d.seq = c.seq
       WHERE d.seq IS NULL ORDER BY c.seq`);
@@ -407,7 +412,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           // A paired preimage can be checked even for an intentional local
           // edit. Do not treat that edit as an external overwrite of older saves.
-          if (trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
+          if (trigger.orderOnly || trigger.preimageSeq === null || (trigger.origin === "external" && !trigger.localWrite)) {
             const touched = new Set([trigger.path]);
             if (trigger.fromPath) touched.add(trigger.fromPath);
             const histories = new Map();
@@ -436,7 +441,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
               beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
             }
             for (const finding of disappearanceSteps(entries, heads, restore, {
-              beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
+              beforeHeads, orderOnly: trigger.orderOnly,
+              watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
             })) {
               if (finding) findings.push(finding);
               yield;
@@ -725,9 +731,16 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const overwritesPreimage = !displaysPreimage && preimage?.contentSource !== "observed-before-first-write" &&
             preimage?.event !== "delete" && preimage?.sha256 && hash && preimage.sha256 !== hash &&
             possibleExternalHistory.get(name, preimage.seq);
-          if (!matchedRelocation && (overwritesPreimage || (scan && [name, fromPath].some(target => target &&
-              localHistory.get(seq, target, target))))) {
-            queueCheck.run(seq);
+          // Keep the content-loss policy for plugin writes. An order change
+          // can also be undone by a plugin or an editor on a stale base.
+          const untrustedEditor = origin === "editor-save" && (input.unattestedEditor ||
+            (input.editorBaseSha256 && input.editorBaseSha256 !== previousSha256));
+          const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&
+            (localWrite || untrustedEditor);
+          const watchSave = (scan || orderOnly) && [name, fromPath].some(target =>
+            target && localHistory.get(seq, target, target));
+          if (!matchedRelocation && (overwritesPreimage || watchSave)) {
+            queueCheck.run(seq, Number(Boolean(orderOnly && watchSave)));
             if (overwritesPreimage) queuePreimage.run(seq, preimage.seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);

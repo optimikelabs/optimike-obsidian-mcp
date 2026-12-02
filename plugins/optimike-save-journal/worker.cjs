@@ -320,7 +320,7 @@ function start() {
         if (closing) return;
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
         reportRetention();
-        if (entry && (!entry.localWrite || input.preimageUnknown || input.preimageCaptureId)) enqueueScan();
+        if (entry && (!entry.localWrite || input.event === "modify" || input.preimageUnknown || input.preimageCaptureId)) enqueueScan();
         if (input.event === "delete" || deletion) scheduleMoves();
       }, request.id);
     } catch (error) {

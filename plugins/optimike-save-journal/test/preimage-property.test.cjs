@@ -34,6 +34,55 @@ function scenarios() {
   }));
 }
 
+function* orderScenarios() {
+  let state = seed ^ 0x4f524445;
+  const pick = (limit) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state >>> 8) % limit;
+  };
+  const shuffle = lines => {
+    const result = [...lines];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = pick(i + 1);
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+  for (let i = 0; i < budget; i++) {
+    const old = Array.from({ length: 2 + pick(7) }, (_, n) => "Line " + n);
+    const saved = shuffle(old);
+    const before = pick(3) ? [...saved] : shuffle(saved);
+    const after = pick(3) ? [...old] : shuffle(old);
+    if (pick(4) === 0) {
+      const unrelated = "Unrelated old line";
+      old.splice(pick(old.length + 1), 0, unrelated);
+      saved.splice(pick(saved.length + 1), 0, unrelated);
+      before.splice(pick(before.length + 1), 0, unrelated);
+    }
+    if (pick(4) === 0) {
+      const duplicate = old[pick(old.length)];
+      for (const lines of [old, saved, before, after]) lines.splice(pick(lines.length + 1), 0, duplicate);
+    }
+    const extra = pick(3) !== 0;
+    if (extra) after.splice(pick(after.length + 1), 0, "Unrelated remote addition");
+    const route = ["sync", "console", "vault", "stale editor", "plugin editor", "Mike"][pick(6)];
+    yield { old, saved, before, after, route, extra };
+  }
+}
+
+function lostPairs({ old, saved, before, after }) {
+  const versions = [old, saved, before, after];
+  const unique = saved.filter(line => versions.every(version =>
+    version.includes(line) && version.indexOf(line) === version.lastIndexOf(line)));
+  const pairs = [];
+  for (let i = 0; i < unique.length; i++) for (const right of unique.slice(i + 1)) {
+    const left = unique[i];
+    if (old.indexOf(left) > old.indexOf(right) && before.indexOf(left) < before.indexOf(right) &&
+        after.indexOf(left) > after.indexOf(right)) pairs.push([left, right]);
+  }
+  return pairs;
+}
+
 test("replayable preimage property for journaled, unseen and stale-editor writes", t => {
   // The simulator checks logical receipts. The worker and journal tests
   // separately cover crash durability and the production SQLite settings.
@@ -193,6 +242,53 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     if (checkMikeEdits && known && !external && !unverified && ["vault", "adapter", "plugin-editor"].includes(route) &&
         !changed.split("\n").includes(line)) {
       failed("F4: plugin removal of Mike's text", namesRecoverableLine(line));
+    }
+  }
+  batch++;
+  reopen();
+  checks.order = 0;
+  checks.orderWithExtra = 0;
+  checks.orderSilent = 0;
+  let index = 0;
+  for (const scenario of orderScenarios()) {
+    const i = index++;
+    if (i && i % 250 === 0) { batch++; reopen(); }
+    const path = "Order " + i + ".md";
+    const { old, saved, before, after, route, extra } = scenario;
+    const contents = lines => lines.join("\n") + "\n";
+    const append = (lines, traits = {}) => journal.append({
+      path, bytes: Buffer.from(contents(lines)), origin: "external", event: "modify", observedMs: ++now, ...traits,
+    });
+    const initial = append(old);
+    const savedEntry = append(saved, { origin: "editor-save" });
+    let immediate = savedEntry;
+    if (contents(before) !== contents(saved)) immediate = append(before, {
+      origin: "editor-save", editorBaseSha256: savedEntry.sha256,
+    });
+    const final = append(after, {
+      origin: route === "vault" ? "local" : route.endsWith("editor") || route === "Mike" ? "editor-save" : "external",
+      unattestedEditor: route === "plugin editor",
+      editorBaseSha256: route === "stale editor" && initial.sha256 !== immediate.sha256 ? initial.sha256
+        : route === "Mike" ? immediate.sha256 : undefined,
+    });
+    const findings = journal.checkDisappearances().filter(finding => finding.path === path);
+    journal.markNotified(findings);
+    const order = findings.find(finding => finding.seq === savedEntry.seq && finding.triggerSeq === final.seq);
+    const expected = route !== "Mike" ? lostPairs(scenario) : [];
+    const flagged = order?.details?.reordered;
+    if (expected.length) {
+      checks.order++;
+      if (extra) checks.orderWithExtra++;
+      const label = !order && extra ? "e: no alert for order loss despite an unrelated addition"
+        : extra ? "e: order evidence with an unrelated addition" : "e: order loss";
+      const valid = flagged && expected.some(pair => pair[0] === flagged[0] && pair[1] === flagged[1]);
+      if ((!valid || !reader.restore(order.sha256)?.equals(Buffer.from(contents(saved)))) && !failures.has(label)) {
+        failures.set(label, { i, ...scenario, expected, alerted: Boolean(order), flagged });
+      }
+    } else {
+      checks.orderSilent++;
+      const label = "e: an intact or intentionally changed order stays silent";
+      if (flagged && !failures.has(label)) failures.set(label, { i, ...scenario, flagged });
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));

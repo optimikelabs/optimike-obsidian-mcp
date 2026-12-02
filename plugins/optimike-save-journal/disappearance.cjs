@@ -59,6 +59,101 @@ function changedLines(before, after) {
   return delta;
 }
 
+function* linePositions(bytes) {
+  const text = bytes.toString("latin1");
+  const positions = new Map();
+  const endings = /\r\n?|\n/g;
+  let start = 0;
+  let count = 0;
+  while (start < text.length) {
+    if ((++count & 2047) === 0) yield;
+    const end = endings.exec(text);
+    const line = text.slice(start, end?.index ?? text.length);
+    if (!/^[ \t]*$/.test(line)) positions.set(line, positions.has(line) ? -1 : positions.size);
+    start = end ? endings.lastIndex : text.length;
+  }
+  return positions;
+}
+
+function* orderChanged(before, after) {
+  let last = -1;
+  let count = 0;
+  for (const [line, oldPosition] of before) {
+    if ((++count & 2047) === 0) yield;
+    const newPosition = after.get(line);
+    if (oldPosition < 0 || !(newPosition >= 0)) continue;
+    if (newPosition < last) return true;
+    last = newPosition;
+  }
+  return false;
+}
+
+function* reversedPair(previous, saved, before, after) {
+  // Visit unambiguous lines in saved order. A lost pair must be inverted
+  // in both the older version and the new head, and intact before the write.
+  const rows = [];
+  let count = 0;
+  let sawSavedChange = false;
+  let maxPrevious = -1;
+  for (const [line, position] of saved) {
+    if ((++count & 2047) === 0) yield;
+    const old = previous.get(line), prior = before.get(line), head = after.get(line);
+    if (position < 0 || !(old >= 0 && prior >= 0 && head >= 0)) continue;
+    const row = { line, old, prior, head };
+    const neighbor = rows.at(-1);
+    if (neighbor && neighbor.old > old && neighbor.prior < prior && neighbor.head > head) {
+      return [neighbor.line, line];
+    }
+    rows.push(row);
+    if (old < maxPrevious) sawSavedChange = true;
+    maxPrevious = Math.max(maxPrevious, old);
+  }
+  if (!sawSavedChange) return null;
+
+  // Adjacent lines are a fast witness, but surviving intervening lines can
+  // hide non-adjacent pairs. Divide by saved position and merge by old
+  // position. For crossing pairs, a prefix tree over prior positions tracks
+  // the greatest head position among eligible lines in the left half.
+  const scratch = new Array(rows.length);
+  const tree = new Array(before.size + 1);
+  const epochs = new Uint32Array(tree.length);
+  let epoch = 0;
+  let steps = 0;
+  function* search(start, end) {
+    if (end - start < 2) return null;
+    const mid = start + Math.floor((end - start) / 2);
+    const within = (yield* search(start, mid)) ?? (yield* search(mid, end));
+    if (within) return within;
+    epoch++;
+    let left = start, right = mid;
+    for (let i = start; i < end; i++) {
+      if ((++steps & 2047) === 0) yield;
+      if (left < mid && (right === end || rows[left].old > rows[right].old)) {
+        const row = rows[left++];
+        scratch[i] = row;
+        for (let rank = row.prior + 1; rank < tree.length; rank += rank & -rank) {
+          if (epochs[rank] !== epoch || row.head > tree[rank].head) {
+            epochs[rank] = epoch;
+            tree[rank] = row;
+          }
+        }
+      } else {
+        const row = rows[right++];
+        scratch[i] = row;
+        for (let rank = row.prior; rank > 0; rank -= rank & -rank) {
+          if (epochs[rank] === epoch && tree[rank].head > row.head) return [tree[rank].line, row.line];
+        }
+      }
+    }
+    for (let i = start; i < end; i++) {
+      if ((++steps & 2047) === 0) yield;
+      rows[i] = scratch[i];
+    }
+    return null;
+  }
+  return yield* search(0, rows.length);
+}
+
 function fingerprint(line) {
   return crc32(Buffer.from(line, "latin1"));
 }
@@ -86,13 +181,16 @@ function isAttributedMove(entry) {
     entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
-function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory } = {}) {
+function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory, orderOnly } = {}) {
   const contexts = new Map();
+  const orderContexts = new Map();
   const structural = new Map();
   const destinations = new Map();
   const claimedExternalEffects = new Set();
   let priorSaveHash;
   let priorSaveBytes;
+  let priorOrderHash;
+  let priorOrder;
   function bytes(hash) {
     if (!hash) return EMPTY;
     if (hash === priorSaveHash) return priorSaveBytes;
@@ -118,6 +216,28 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     return result;
   }
 
+  function* headOrders(name, prior, hash) {
+    if (!prior || !hash) return null;
+    if (!orderContexts.has(name)) {
+      const before = yield* linePositions(bytes(prior));
+      const after = yield* linePositions(bytes(hash));
+      orderContexts.set(name, (yield* orderChanged(before, after)) ? { before, after } : null);
+    }
+    return orderContexts.get(name);
+  }
+
+  function* orderLoss(entry, prior, hash, previous, saved) {
+    if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 || entry.previousSha256 === prior) return null;
+    const context = yield* headOrders(entry.path, prior, hash);
+    if (!context) return null;
+    const savedOrder = entry.sha256 === prior ? context.before : entry.sha256 === priorOrderHash
+      ? priorOrder : yield* linePositions(saved);
+    const previousOrder = entry.previousSha256 === hash ? context.after : yield* linePositions(previous);
+    priorOrderHash = entry.previousSha256;
+    priorOrder = previousOrder;
+    return yield* reversedPair(previousOrder, savedOrder, context.before, context.after);
+  }
+
   for (const observed of externalHistory ? entries : [...entries].reverse()) {
     yield;
     if (!observed) continue;
@@ -137,6 +257,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (newer || entry.localWrite || !watch(entry)) continue;
     } else if (!externalHistory || !watch(entry)) continue;
 
+    if (orderOnly && entry.event !== "modify") continue;
     const hash = heads.get(entry.path) ?? null;
     const prior = beforeHeads?.get(entry.path) ?? null;
     const from = entry.fromPath ? heads.get(entry.fromPath) ?? null : null;
@@ -145,6 +266,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const missing = [];
     const revived = [];
     let saved;
+    let reordered;
     if (entry.event === "delete") {
       if (!hash || (beforeHeads && prior)) continue;
     } else if (entry.event === "rename") {
@@ -165,17 +287,18 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       }
     } else {
       if (!entry.sha256 || hash === entry.sha256 || (beforeHeads && !prior)) continue;
+      if (orderOnly && !(yield* headOrders(entry.path, prior, hash))) continue;
       const previous = bytes(entry.previousSha256);
       saved = bytes(entry.sha256);
       priorSaveHash = entry.previousSha256;
       priorSaveBytes = previous;
-      const delta = changedLines(previous, saved);
-      if (!delta.length) {
-        // An order-only edit has evidence of reversal when the external write
-        // puts back the exact preimage. Other edits may preserve that ordering.
-        if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 ||
-            hash !== entry.previousSha256 || (beforeHeads && prior !== entry.sha256)) continue;
-      } else {
+      if (!externalHistory && entry.origin === "editor-save") {
+        const pair = yield* orderLoss(entry, prior, hash, previous, saved);
+        if (pair) reordered = pair.map(line => Buffer.from(line.slice(0, EXCERPT_BYTES), "latin1").toString("utf8") +
+          (line.length > EXCERPT_BYTES ? "…" : ""));
+      }
+      const delta = orderOnly ? [] : changedLines(previous, saved);
+      if (delta.length) {
         const { before, after, depleted, revived: gained } = context(entry.path);
         // Fingerprints shortlist potential losses. Exact keys and multiplicities
         // below decide them, including if two different lines hash alike.
@@ -185,8 +308,8 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           return shortlist.size && shortlist.has(fingerprint(line)) &&
             ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
         });
-        if (!relevant.length) continue;
-        const full = delta.length > 12 ? lineCounts(saved) : null;
+        if (!relevant.length && !reordered) continue;
+        const full = relevant.length && delta.length > 12 ? lineCounts(saved) : null;
         const thresholds = full ?? new Map();
         const expected = line => {
           if (!full && !thresholds.has(line)) thresholds.set(line, countLine(saved, line));
@@ -206,14 +329,18 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
             excerpts.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
           }
         }
-        if (!missing.length && !revived.length) continue;
       }
+      // Keep the existing comparison for exact reversals of external preimages.
+      const externalReversal = externalHistory && !delta.length && entry.previousSha256 &&
+        entry.previousSha256 !== entry.sha256 && hash === entry.previousSha256 && (!beforeHeads || prior === entry.sha256);
+      if (!missing.length && !revived.length && !reordered && !externalReversal) continue;
     }
     yield {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
       sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
-      details: { missing, revived, sourcePresent: Boolean(from), savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
+      details: { missing, revived, ...(reordered ? { reordered } : {}), sourcePresent: Boolean(from),
+        savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
     };
   }
 }

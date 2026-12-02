@@ -892,7 +892,6 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   }, { recovery, prior });
   await localReceipt(recovery, prior);
 
-  mark("actual syncFileDown relocations and an ambiguous destination");
   const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
@@ -900,6 +899,30 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     const server = { pull: async () => new TextEncoder().encode(text).buffer };
     await sync.syncFileDown(server, { path, uid: 1, folder: text === undefined, ctime: 0, mtime: Date.now() });
   }, { path, text });
+  mark("saved editor order survives an unrelated Sync edit and alerts on reversal");
+  const intactPath = "Order intact.md";
+  const lostPath = "Order lost.md";
+  const oldOrder = "Step A\nStep B\n";
+  const savedOrder = "Step B\nStep A\n";
+  for (const path of [intactPath, lostPath]) {
+    await saveNote(path, oldOrder);
+    await saveNote(path, savedOrder);
+  }
+  const savedOrderEntry = entries(lostPath).at(-1);
+  const intact = savedOrder + "Unrelated remote addition\n";
+  await syncDown(intactPath, intact);
+  await receipt(evaluate, hash(intact), "modify", "external");
+  await syncDown(lostPath, oldOrder + "Unrelated remote addition\n");
+  await waitForAlert(savedOrderEntry.seq);
+  assert.deepEqual(findings(intactPath), []);
+  const [lostOrder] = findings(lostPath);
+  assert.deepEqual(lostOrder.details.reordered, ["Step B", "Step A"]);
+  assert.deepEqual(reader.restore(lostOrder.sha256), Buffer.from(savedOrder));
+  const detail = await evaluate(({ id, path }) =>
+    app.plugins.plugins[id].lossNotices.get(path)?.notice.noticeEl.textContent, { id, path: lostPath });
+  assert.match(detail, /(?:Saved order lost|Ordre sauvegardé perdu).*Step B.*Step A/);
+
+  mark("actual syncFileDown relocations and an ambiguous destination");
   const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
   const confirmMove = async (saved, destination) => {
     await remove(saved.path);

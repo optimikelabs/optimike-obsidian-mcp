@@ -1574,6 +1574,94 @@ test("a pending late-retention check survives reopen and a restored effect can b
     Buffer.from("Title\nImportant\n"));
 });
 
+test("an unrelated external edit cannot hide the loss of a saved line order", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Step A\nStep B\n");
+  const saved = save(journal, "Step B\nStep A\n");
+  const restored = put(journal, "Step A\nStep B\nUnrelated remote addition\n");
+  const [lost, ...other] = journal.checkDisappearances();
+  assert.deepEqual(other, []);
+  assert.equal(lost.seq, saved.seq);
+  assert.equal(lost.triggerSeq, restored.seq);
+  assert.deepEqual(lost.details.reordered, ["Step B", "Step A"]);
+  assert.deepEqual(lost.details.missing, []);
+  assert.deepEqual(read(journal.directory).restore(saved.sha256), Buffer.from("Step B\nStep A\n"));
+});
+
+test("an existing journal keeps pending comparisons when it learns to check order", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  put(journal, "A\nB\n");
+  const saved = save(journal, "B\nA\n");
+  put(journal, "A\nB\nAddition\n");
+  const dbPath = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const db = new DatabaseSync(dbPath);
+  try { db.exec("ALTER TABLE disappearance_checks DROP COLUMN orderOnly"); }
+  finally { db.close(); }
+  journal = open();
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]),
+    [[saved.seq, ["B", "A"]]]);
+});
+
+test("a lost order can involve non-adjacent lines and coexist with a lost addition", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\nX\nRemoved\n");
+  const saved = save(journal, "B\nX\nA\nContribution\n");
+  save(journal, "B\nA\nX\nContribution\n");
+  const trigger = put(journal, "A\nB\nX\nUnrelated\n");
+  const lost = journal.checkDisappearances().find(finding => finding.seq === saved.seq);
+  assert.equal(lost.triggerSeq, trigger.seq);
+  assert.deepEqual(lost.details.reordered, ["B", "A"]);
+  assert.deepEqual(lost.details.missing, ["Contribution"]);
+});
+
+test("only an editor that displayed the current version can knowingly withdraw its saved order", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  for (const origin of ["stale", "local", "programmatic", "mike"]) {
+    const path = origin + ".md";
+    const starting = put(journal, "A\nB\nUnrelated old\n", { path });
+    const saved = save(journal, "B\nA\nUnrelated old\n", { path });
+    if (origin === "mike") {
+      save(journal, "A\nB\n", { path, editorBaseSha256: saved.sha256 });
+      put(journal, "A\nB\nUnrelated Sync change\n", { path });
+    } else {
+      put(journal, "A\nB\nUnrelated new\n", { path,
+        origin: origin === "local" ? "local" : "editor-save",
+        ...(origin === "programmatic" ? { unattestedEditor: true } : { editorBaseSha256: starting.sha256 }),
+      });
+    }
+  }
+  journal.close();
+  journal = open();
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.path, f.details.reordered]), [
+    ["stale.md", ["B", "A"]], ["local.md", ["B", "A"]], ["programmatic.md", ["B", "A"]],
+  ]);
+});
+
+test("order ignores line endings and excludes duplicate, blank and differently spaced lines", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const cases = [
+    ["mixed-endings", "A\r\nB", "B\nA\r", "A\rB\r\nUnrelated", ["B", "A"]],
+    ["duplicate", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\n", undefined],
+    ["blank", "A\n\t \n", "\t \nA\n", "A\n\t \n", undefined],
+    ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", undefined],
+    ["distinct-space", "A\nA \n", "A \nA\n", "A\nAddition\nA \n", ["A ", "A"]],
+  ];
+  for (const [name, before, saved, after, expectation] of cases) {
+    const path = name + ".md";
+    put(journal, before, { path });
+    const receipt = save(journal, saved, { path });
+    put(journal, after, { path });
+    assert.deepEqual(journal.checkDisappearances().find(f => f.seq === receipt.seq)?.details.reordered, expectation, name);
+  }
+});
+
 test("pure order changes alert on exact reversal, while a corrupt note cannot block a healthy one", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
