@@ -66,14 +66,14 @@ assert.equal(
 const governed = artifact.tools.filter(
   (entry) => entry.classification === "governed-operation",
 );
-assert.equal(governed.length, 45);
+assert.equal(governed.length, 49);
 const governedFamilies = new Map();
 for (const entry of governed) {
   const roles = governedFamilies.get(entry.family) ?? [];
   roles.push(entry.lifecycleRole);
   governedFamilies.set(entry.family, roles);
 }
-assert.equal(governedFamilies.size, 13);
+assert.equal(governedFamilies.size, 14);
 for (const [family, roles] of governedFamilies) {
   assert.deepEqual([...roles].sort(), ["note-move", "note-delete", "note-create", "base-create", "canvas-create", "base-rows", "asset-import"].includes(family) ? ["apply", "plan", "status"] : ["apply", "plan", "recover", "status"]);
 }

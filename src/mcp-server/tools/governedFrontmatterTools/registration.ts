@@ -189,7 +189,7 @@ export async function registerGovernedFrontmatterTools(
         runtime.status(params.planRef),
       ),
   );
-  if (!noteRuntime.planningOnly) {
+  if (!noteRuntime.planningOnly || noteRuntime.recovers("frontmatter-patch")) {
     server.registerTool(
       "obsidian_frontmatter_patch_recover",
       {

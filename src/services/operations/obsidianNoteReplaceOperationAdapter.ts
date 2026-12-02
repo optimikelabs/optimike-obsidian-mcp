@@ -1,7 +1,7 @@
 import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
-import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown } from "./headlessMarkdownApply.js";
+import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown, recoverHeadlessMarkdown } from "./headlessMarkdownApply.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -250,6 +250,8 @@ export type ObsidianNoteReplaceAdapterOptions = {
   headlessPlanner?: HeadlessMarkdownPlanner;
   /** Injected so this adapter never loads configuration at import time. */
   headlessPublishable?: (seal: ObsidianNoteReplacePlan["headlessMarkdown"]) => boolean;
+  /** Explicit recovery of headless publications, injected for the same reason. */
+  headlessRecovery?: () => boolean;
   modifiedTimeProtectedKeys?: readonly string[];
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
@@ -535,13 +537,16 @@ export type SettlementCompletionMode = "deferred" | "verified";
 
 function receipt(
   profile: AtomicResourceProfile,
-  publishable: ObsidianNoteReplaceAdapterOptions["headlessPublishable"],
+  headless: Pick<ObsidianNoteReplaceAdapterOptions, "headlessPublishable" | "headlessRecovery">,
   plan: ObsidianNoteReplacePlan,
 ): OperationReceipt {
   const current = state(plan);
   const terminal = current.phase === "terminal";
   const recoverable =
     plan.status === "applying" || plan.status === "outcome_unknown";
+  // Headless recovery is a separate opt-in. It also covers unconfirmed publications.
+  const recoveryAllowed = !plan.headlessMarkdown ? recoverable
+    : headless.headlessRecovery?.() === true && (plan.status === "outcome_unknown" || plan.status === "failed");
   const digest = planDigest(profile, plan);
   const settlementCheckAt =
     plan.modifiedTimeSettlementPolicy &&
@@ -659,9 +664,9 @@ function receipt(
     admittedAt: plan.createdAt,
     updatedAt: plan.updatedAt,
     ...(terminal ? { terminalAt: plan.updatedAt } : {}),
-    ...(recoverable && !plan.headlessMarkdown ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
-    recoveryAllowed: recoverable && !plan.headlessMarkdown,
-    applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown || publishable?.(plan.headlessMarkdown) === true),
+    ...(recoveryAllowed ? { recoveryRef: planRef(profile, plan.operationId) } : {}),
+    recoveryAllowed,
+    applyAllowed: plan.status === "planned" && (!plan.headlessMarkdown || headless.headlessPublishable?.(plan.headlessMarkdown) === true),
   };
 }
 
@@ -742,7 +747,7 @@ export class ObsidianNoteReplaceOperationAdapter
         existing.idempotencyIdentity === input.idempotencyIdentity
       : existing.path === input.path && existing.afterSha256 === afterSha256;
     if (!matches) throw noteReplaceIdempotencyConflict();
-    return receipt(this.profile, this.options.headlessPublishable, existing);
+    return receipt(this.profile, this.options, existing);
   }
 
   async plan(input: ObsidianNoteReplacePlanInput): Promise<OperationReceipt> {
@@ -862,7 +867,7 @@ export class ObsidianNoteReplaceOperationAdapter
         : {}),
     });
     return receipt(
-      this.profile, this.options.headlessPublishable,
+      this.profile, this.options,
       this.journal.create({
         idempotencyKey: input.idempotencyKey,
         requestDigest,
@@ -896,19 +901,20 @@ export class ObsidianNoteReplaceOperationAdapter
       if (!planner || this.options.headlessPublishable?.(plan.headlessMarkdown) !== true) {
         throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
       }
-      return receipt(this.profile, this.options.headlessPublishable, await applyHeadlessMarkdown(this.journal, planner, plan));
+      return receipt(this.profile, this.options, await applyHeadlessMarkdown(this.journal, planner, plan,
+        this.options.headlessRecovery?.() === true));
     }
-    if (plan.status === "committed") return receipt(this.profile, this.options.headlessPublishable, plan);
+    if (plan.status === "committed") return receipt(this.profile, this.options, plan);
     if (plan.status !== "planned") {
       if (plan.status === "applying") {
         // A second caller may be observing a live executor. Reconcile only
         // terminal proof; never classify an in-flight apply as interrupted.
         return receipt(
-          this.profile, this.options.headlessPublishable,
+          this.profile, this.options,
           await this.reconcileForMode(plan, completionMode),
         );
       }
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     let applying: ObsidianNoteReplacePlan;
     try {
@@ -921,10 +927,10 @@ export class ObsidianNoteReplaceOperationAdapter
       if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
       const current = this.journal.get(plan.operationId);
       if (!current) throw error;
-      return receipt(this.profile, this.options.headlessPublishable, current);
+      return receipt(this.profile, this.options, current);
     }
     return receipt(
-      this.profile, this.options.headlessPublishable,
+      this.profile, this.options,
       await this.execute(applying, false, completionMode),
     );
   }
@@ -932,21 +938,22 @@ export class ObsidianNoteReplaceOperationAdapter
   async status(reference: string): Promise<OperationReceipt> {
     const plan = this.required(reference);
     if (plan.headlessMarkdown && this.options.headlessPlanner) {
-      return receipt(this.profile, this.options.headlessPublishable, await reconcileHeadlessMarkdown(this.journal, this.options.headlessPlanner, plan));
+      return receipt(this.profile, this.options, await reconcileHeadlessMarkdown(this.journal, this.options.headlessPlanner, plan,
+        this.options.headlessRecovery?.() === true));
     }
     if (plan.status === "applying" || plan.status === "outcome_unknown") {
       try {
-        return receipt(this.profile, this.options.headlessPublishable, await this.reconcile(plan));
+        return receipt(this.profile, this.options, await this.reconcile(plan));
       } catch (error) {
         const started = plan.settlementObservationStartedAtEpochMs;
         if (plan.status === "applying" && plan.settlementDeferred && started !== undefined &&
             (this.options.now ?? Date.now)() - started >= 300_000) {
-          return receipt(this.profile, this.options.headlessPublishable, this.uncertain(plan, "Deferred postflight observation was unavailable beyond its bounded lifetime.", this.requiredExecutionAttemptId(plan)));
+          return receipt(this.profile, this.options, this.uncertain(plan, "Deferred postflight observation was unavailable beyond its bounded lifetime.", this.requiredExecutionAttemptId(plan)));
         }
         throw error;
       }
     }
-    return receipt(this.profile, this.options.headlessPublishable, plan);
+    return receipt(this.profile, this.options, plan);
   }
 
   async recover(
@@ -955,9 +962,16 @@ export class ObsidianNoteReplaceOperationAdapter
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     let plan = this.required(reference, idempotencyKey);
-    if (plan.status === "committed") return receipt(this.profile, this.options.headlessPublishable, plan);
+    if (plan.headlessMarkdown || this.options.headlessPlanner) {
+      const planner = this.options.headlessPlanner;
+      if (!planner || this.options.headlessRecovery?.() !== true || this.options.headlessPublishable?.(plan.headlessMarkdown) !== true) {
+        throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown recovery is unavailable.");
+      }
+      return receipt(this.profile, this.options, await recoverHeadlessMarkdown(this.journal, planner, plan));
+    }
+    if (plan.status === "committed") return receipt(this.profile, this.options, plan);
     if (plan.status !== "applying" && plan.status !== "outcome_unknown") {
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     if (
       !hasBoundedSettlementObservationDelays(plan.modifiedTimeSettlementPolicy)
@@ -972,20 +986,20 @@ export class ObsidianNoteReplaceOperationAdapter
     if (plan.status === "applying") {
       // A live executor still owns this plan. Only a persisted interruption
       // marker (outcome_unknown) authorizes exact-plan re-execution.
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     if (plan.status !== "outcome_unknown") {
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     plan = this.beginModifiedTimeSettlementObservationOrReload(plan);
     if (plan.status !== "outcome_unknown") {
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     if (
       completionMode === "deferred" &&
       this.modifiedTimeSettlementObservationRemainingMs(plan) > 0
     ) {
-      return receipt(this.profile, this.options.headlessPublishable, plan);
+      return receipt(this.profile, this.options, plan);
     }
     await this.awaitModifiedTimeSettlementObservation(plan);
     const read = ReadSchema.parse(
@@ -993,7 +1007,7 @@ export class ObsidianNoteReplaceOperationAdapter
     );
     if (!sameBackendTarget(plan, read)) {
       return receipt(
-        this.profile, this.options.headlessPublishable,
+        this.profile, this.options,
         this.transitionOrReload(
           plan,
           [plan.status],
@@ -1004,20 +1018,20 @@ export class ObsidianNoteReplaceOperationAdapter
     }
     if (read.sha256 === plan.afterSha256) {
       return receipt(
-        this.profile, this.options.headlessPublishable,
+        this.profile, this.options,
         this.transitionOrReload(plan, [plan.status], "committed"),
       );
     }
     const settlement = this.modifiedTimeSettlement(plan, read.content);
     if (settlement) {
       return receipt(
-        this.profile, this.options.headlessPublishable,
+        this.profile, this.options,
         this.commitWithModifiedTimeSettlementOrReload(plan, settlement),
       );
     }
     if (read.sha256 !== plan.beforeSha256) {
       return receipt(
-        this.profile, this.options.headlessPublishable,
+        this.profile, this.options,
         this.uncertain(
           plan,
           "Recovery found a hash matching neither sealed proof after the original request may have been sent.",
@@ -1035,10 +1049,10 @@ export class ObsidianNoteReplaceOperationAdapter
       if (!(error instanceof ObsidianNoteReplaceConcurrencyError)) throw error;
       const current = this.journal.get(plan.operationId);
       if (!current) throw error;
-      return receipt(this.profile, this.options.headlessPublishable, current);
+      return receipt(this.profile, this.options, current);
     }
     return receipt(
-      this.profile, this.options.headlessPublishable,
+      this.profile, this.options,
       await this.execute(applying, true, completionMode),
     );
   }

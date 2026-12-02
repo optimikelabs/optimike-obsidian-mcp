@@ -6,7 +6,7 @@ import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { blockedFile, changed, clearStage, currentFile, digest } from "./filesystemWriteObservation.js";
 import { operationDigest } from "./contract.js";
 import { assertVaultBinding } from "./filesystemVaultIdentity.js";
-import { publishMarkdown, reconcilePublication, resolvePublication } from "./headlessMarkdownPublication.js";
+import { publishMarkdown, reconcilePublication, recoverPublication, resolvePublication } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal, MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessRow } from "./headlessOperationJournal.js";
 import { overdue, type FilesystemWriteCommand, type FilesystemWriteResult, type FilesystemWriteWorkerContext } from "./headlessWriteAuthority.js";
 
@@ -137,7 +137,8 @@ async function resolvePending(
 export async function executeFilesystemWrite(
   context: FilesystemWriteWorkerContext, command: FilesystemWriteCommand, control: Control,
 ): Promise<FilesystemWriteResult> {
-  if (!["replace", "recover", "startup-recover", "publish", "reconcile-publication"].includes(command.kind) || !validDigest.test(command.operationId)) {
+  if (!["replace", "recover", "startup-recover", "publish", "reconcile-publication", "recover-publication"].includes(command.kind)
+    || !validDigest.test(command.operationId)) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid filesystem write command.");
   }
   assertVaultBinding(context.root, context.binding);
@@ -151,13 +152,13 @@ export async function executeFilesystemWrite(
     return pending ? resolvePending(context, journal, pending, control) : { operationId: command.operationId, phase: "idle" };
   }
   if (command.kind === "reconcile-publication") {
-    return reconcilePublication(context, journal, command.operationId, command.abandonUnstarted, control);
+    return reconcilePublication(context, journal, command.operationId, command.abandonUnstarted, control, command.hold === true);
   }
   if (!row) throw new McpError(BaseErrorCode.NOT_FOUND, "The headless write plan is unavailable.");
 
   // An inherited reservation can only be inspected after the old owner has
   // released the kernel lock. A new plan first reconciles that reservation.
-  if ((command.kind === "replace" || command.kind === "publish") && pending && pending.id !== row.id) {
+  if ((command.kind === "replace" || command.kind === "publish" || command.kind === "recover-publication") && pending && pending.id !== row.id) {
     const recovered = await resolvePending(context, journal, pending, control);
     if (recovered.reason === missingImage) {
       const filePath = journal.recoveryPath();
@@ -165,6 +166,7 @@ export async function executeFilesystemWrite(
         { reasonCode: missingImage, operationId: pending.id, filePath, retryable: false });
     }
   }
+  if (command.kind === "recover-publication") return recoverPublication(context, journal, command, control);
   if (row.phase === "committed" || row.phase === "abandoned" || row.phase === "conflict") {
     return { operationId: row.id, phase: row.phase, ...(row.reason ? { reason: row.reason } : {}) };
   }

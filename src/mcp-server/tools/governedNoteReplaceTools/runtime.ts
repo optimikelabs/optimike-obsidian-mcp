@@ -1,7 +1,12 @@
 import { lstatSync } from "node:fs";
 import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import {
+  configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, configuredHeadlessMarkdownRecoveries,
+  headlessMarkdownPolicy, headlessMarkdownPublishable, headlessMarkdownRecoveryEnabled, headlessMarkdownRevertEnabled,
+  type HeadlessMarkdownFamily, type HeadlessSurfaceFamily,
+} from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { HeadlessMarkdownRevert } from "../../../services/operations/headlessMarkdownRevert.js";
 import { measureGovernedPhase } from "../../../services/governedResponse.js";
 import { AssetImportOperationAdapter } from "../../../services/assets/assetImportOperation.js";
 import { runAssetJob } from "../../../services/assets/workerClient.js";
@@ -801,6 +806,20 @@ export class GovernedNoteReplaceRuntime {
     return this.planningOnly && configuredHeadlessMarkdownPublications().includes(family);
   }
 
+  private revert?: HeadlessMarkdownRevert;
+
+  /** The governed inverse of headless publications, behind its own opt-in. */
+  headlessRevert(): HeadlessMarkdownRevert | undefined {
+    if (!this.backend.headlessPlanner || !headlessMarkdownRevertEnabled()) return undefined;
+    this.revert ??= new HeadlessMarkdownRevert(this.journal, this.backend.headlessPlanner, headlessMarkdownRecoveryEnabled);
+    return this.revert;
+  }
+
+  /** A publishing headless family whose explicit recovery is enabled. */
+  recovers(family: HeadlessSurfaceFamily) {
+    return this.planningOnly && configuredHeadlessMarkdownRecoveries().includes(family);
+  }
+
   authorizeHeadlessPlan(family: HeadlessMarkdownFamily, path: string) {
     if (this.planningOnly) headlessMarkdownPolicy(family, path);
   }
@@ -1189,7 +1208,9 @@ new WindowsAssetFiles(policy.vaultRoot, policy.assetFolder).probe();
     completionMode: SettlementCompletionMode = "verified",
   ): Promise<OperationReceipt> {
     const plan = this.required(reference);
-    if (this.planningOnly || plan.headlessMarkdown) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    if ((this.planningOnly || plan.headlessMarkdown) && !headlessMarkdownRecoveryEnabled()) {
+      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
+    }
     if (plan.status === "outcome_unknown") {
       assertCurrentWritePolicy("recover", plan.path, plan.nextContent);
     }
@@ -1334,7 +1355,7 @@ export function createGovernedNoteReplaceRuntime(
     journal,
     undefined,
     { modifiedTimeProtectedKeys: config.mcpProtectedFrontmatterKeys, headlessPlanner: planner,
-      headlessPublishable: headlessMarkdownPublishable },
+      headlessPublishable: headlessMarkdownPublishable, headlessRecovery: headlessMarkdownRecoveryEnabled },
   );
   const runtime = new GovernedNoteReplaceRuntime(
     backend,

@@ -34,6 +34,7 @@ export function installToolProfileRegistrationGate(
   profile: ToolProfileId = resolveToolProfile(),
   planningOnlyFamilies: readonly string[] = [],
   publishingFamilies: readonly string[] = [],
+  recoveringFamilies: readonly string[] = [],
 ): void {
   if (profile === "full") return;
 
@@ -52,6 +53,7 @@ export function installToolProfileRegistrationGate(
         operonFilesystemReads,
         planningOnlyFamilies,
         publishingFamilies,
+        recoveringFamilies,
       }),
     );
 

@@ -19,15 +19,15 @@ const exchange = operations + "filesystemAtomicExchange.js";
 const receipt = "dist/services/upstreamSyncReceipt.js";
 const windows = process.platform === "win32";
 const intentLate = `await pauseAt("after_exchange");
-    journal.transaction(tx => tx.recordPublicationIntent(applying.id, { path: command.relativePath, kind: create ? "create" : "replace", beforeSha256: command.expectedBefore, afterSha256: after }));`;
+    journal.transaction(tx => tx.recordPublicationIntent(applying.id, { path: command.relativePath, kind: command.expectedBefore === null ? "create" : "replace", beforeSha256: command.expectedBefore, afterSha256: after }));`;
 
 // [name, origin, files, searches, replacements, sections, options]
 // options.posix: needs a native exchange or POSIX modes; options.windows: Windows only;
 // options.equivalent: why a survivor cannot change observable behaviour.
 const cases = [
   ["non-atomic-exchange", "author", publication, [
-    "            exchange(admitted.target, stage);",
-    "        if (!displaced || displaced.digest !== command.expectedBefore) {",
+    "            swap(admitted.target, stage);",
+    "        if (!displaced || displaced.digest !== command.expectedBefore || displaced.identity !== command.expectedIdentity) {",
   ], [
     "            await (await import(\"node:fs/promises\")).rename(stage, admitted.target);",
     "        if (false) {",
@@ -40,17 +40,17 @@ const cases = [
     "const admitted = verdict.refusal || !verdict.receipt ? undefined : \"renewed\";", "refusals"],
   ["intent-after-effect", "author", [journal, publication, publication, publication], [
     "        if (publication)\n            this.recordPublicationIntent(row.id, publication);",
-    "            journal.transaction(tx => tx.recordPublicationStage(row.id, identity));",
-    "        journal.transaction(tx => tx.recordPublicationSync(row.id, last.sync.fingerprint, last.sync.renewed));",
+    "                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));",
+    "        journal.transaction(tx => tx.recordPublicationSync(applying.id, last.sync.fingerprint, last.sync.renewed));",
     'await pauseAt("after_exchange");'], ["", "", "", intentLate], "crashes"],
   ["never-published-after-recovery", "author", publication, '"unconfirmed", untouched ? PUBLICATION_UNCONFIRMED',
     'untouched ? "not_published" : "unconfirmed", untouched ? PUBLICATION_UNCONFIRMED', "crashes"],
   ["never-published-after-readback", "author", publication, 'settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED)',
     'settle(journal, applying, "conflict", "not_published", PUBLICATION_UNCONFIRMED)', "lastminute"],
-  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back"',
-    '"not_published", "headless_exchange_rolled_back"', "lastminute", { posix: true }],
+  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back", kept(tracked, row.id, removal)',
+    '"not_published", "headless_exchange_rolled_back", kept(tracked, row.id, removal)', "lastminute", { posix: true }],
   ["committed-without-readback", "author", publication,
-    "if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {", "if (false) {", "lastminute"],
+    "if (!published || published.digest !== after || published.identity !== stagedIdentity || published.nlink !== 1n) {", "if (false) {", "lastminute"],
   ["unconfirmed-reported-committed", "author", planner, 'return { status: "failed", reason: publication === "published"',
     'return { status: "committed", reason: publication === "published"', "crashes,lastminute"],
   ["seal-refusal-ignored", "author", planner, '        if ("refusal" in checked)\n            return checked;\n        const seal', "        const seal", "refusals"],
@@ -62,20 +62,21 @@ const cases = [
     'if (name === segment) throw refused("headless_create_target_exists", "The create target already exists.");', "refusals"],
   ["create-overwrites", "author", publication, "            await link(stage, admitted.target);",
     "            await (await import(\"node:fs/promises\")).rename(stage, admitted.target);", "lastminute"],
-  ["protected-recheck-removed", "author+review", planner, '                if (!isDeepStrictEqual(entries(before), entries(after)))\n                    return { refusal: "protected_field" };', "", "refusals",
+  ["protected-recheck-removed", "author+review", planner, '                    if (!isDeepStrictEqual(entries(before), entries(after)))\n                        return { refusal: "protected_field" };', "", "refusals",
     { equivalent: "the existing write policy refuses a protected key (FORBIDDEN) before this recheck, in every family" }],
   ["apply-exposed-without-opt-in", "author", policy, "config.headlessMarkdownApplyFamilies.includes(family)", "true", "inert"],
   ["readonly-policy-ignored", "author", policy, 'config.mcpWriteMode !== "guarded"', "false", "inert,refusals"],
 
   ["rewrite-sealed-bytes", "review", publication, "await file.writeFile(command.bytes);",
     "await file.writeFile(Buffer.concat([command.bytes, Buffer.from([10])]));", "functional"],
-  ["journal-wrong-after-hash", "review", publication, "afterSha256: after, baseIdentity", "afterSha256: '0'.repeat(64), baseIdentity", "functional"],
+  ["journal-wrong-after-hash", "review", publication, "afterSha256: after," + "\n            baseIdentity", "afterSha256: '0'.repeat(64)," + "\n            baseIdentity", "functional"],
   ["ignore-seal-digest", "review", planner, / \|\| digest !== this\.sealDigest\(seal, plan\.afterSha256\)/u, "", "refusals",
     { equivalentOnWindows: "only creation publishes there, and a creation row is also bound by its request digest (create_seal_mismatch); the replacement families reach this check on Linux and macOS" }],
   ["ignore-create-parent-identity", "review", publication, "if (located.identity !== command.expectedIdentity)",
     "if (!create && located.identity !== command.expectedIdentity)", "refusals"],
-  ["forget-create-stage-unlink", "review", publication, "if (second?.identity === ownStage) {", "if (false) {", "functional"],
-  ["skip-status-recovery", "review", publication, 'if (row.phase === "applying" && pending === row.id)', "if (false)", "crashes"],
+  ["forget-create-stage-unlink", "review", publication, "if (second && filesystemIdentity(second) === stagedIdentity)", "if (false)", "functional"],
+  ["skip-status-recovery", "review", publication, '            return { operationId, phase: "idle" };\n        return resolvePublication(context, journal, row, control);\n    }',
+    '            return { operationId, phase: "idle" };\n        return { operationId, phase: "idle" };\n    }', "crashes"],
   ["recover-marks-untouched-published", "review", publication, 'untouched ? "abandoned" : "conflict", "unconfirmed"',
     'untouched ? "abandoned" : "conflict", "published"', "crashes"],
   ["recover-accepts-any-present-note", "review", publication, "current?.nlink === 1n && current.digest === publication.afterSha256",
@@ -93,12 +94,11 @@ const cases = [
     ['if (row?.phase === "applying" || row?.phase === "committed" ||', 'resolve({ operationId: row.id, phase: "committed",'], "workerkill"],
   ["stage-chmod-removed", "review", publication, "await file.chmod(image.mode);", "", "functional", { posix: true }],
   ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional"],
-  ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore) {", "if (false) {", "lastminute", { posix: true }],
-  ["readback-identity-ignored", "review", publication, "published.identity !== ownStage || ", "", "lastminute"],
+  ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore || displaced.identity !== command.expectedIdentity) {", "if (false) {", "lastminute", { posix: true }],
+  ["readback-identity-ignored", "review", publication, "published.identity !== stagedIdentity || ", "", "lastminute"],
   ["recovery-deletes-foreign-stage", "review", publication,
-    'if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {',
-    'if (!expected ? await rm(stage).then(() => false) : await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {',
-    "attribution"],
+    // Tranche 14 keeps foreign files through its witness rule: a foreign stage is treated as ours.
+    "const expected = ours(witness);", "const expected = ours(witness) ?? (() => true);", "attribution"],
   ["rollback-without-exchange-back", "review", publication, "        exchange(target, stage);", "        void 0;", "lastminute", { posix: true }],
   ["outcome-ignores-intent-state", "review", planner, 'if (publication === "unconfirmed" || publication === "intent" || publication === "published")',
     'if (publication === "unconfirmed")', "crashes,lastminute",
@@ -130,8 +130,8 @@ const cases = [
   ["base-copy-without-base-identity", "review-2", publication,
     "\n            && found.identity === publication.baseIdentity && found.digest", "\n            && found.digest", "attribution", { posix: true }],
   ["identity-recorded-after-bytes", "review-2", publication,
-    ["            journal.transaction(tx => tx.recordPublicationStage(row.id, identity));\n", '            await pauseAt("stage_written");\n'],
-    ["", '            await pauseAt("stage_written");\n            journal.transaction(tx => tx.recordPublicationStage(row.id, identity));\n'], "crashes"],
+    ["                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));\n", '                await pauseAt("stage_written");\n'],
+    ["", '                await pauseAt("stage_written");\n                journal.transaction(tx => tx.recordPublicationStage(applying.id, stagedIdentity));\n'], "crashes"],
   ["final-read-accepts-another-admitted-receipt", "review-2", publication,
     "if ((await admitSync(context, command)).fingerprint !== last.sync.fingerprint) {", "if (!(await admitSync(context, command))) {", "lastminute"],
   ["renewal-strictly-newer-pull", "review-2", receipt, "now >= then ? \"renewed\"", "now > then ? \"renewed\"", "renewal"],
@@ -164,7 +164,8 @@ const cases = [
     ["return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));", "const removal = expected ? await removeIfSame("],
     ["return true;", "const removal = true ? await removeIfSame("], "quarantine"],
   ["quarantine-kept-still-committed", "review-3", publication,
-    'if (removal === "kept")\n        return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");', "", "quarantine", { posix: true }],
+    "            // Another writer changed the displaced note meanwhile: keep its bytes, claim nothing.\n            return settle(journal, applying, \"conflict\", \"unconfirmed\", \"displaced_external_change\", kept(command.recovery === true, applying.id, removal));\n",
+    "            // Another writer changed the displaced note meanwhile: keep its bytes, claim nothing.\n", "quarantine", { posix: true }],
   ["engine-dates-checked-as-caller-keys", "fdm", "dist/services/operations/noteCreateOperationAdapter.js",
     ".filter(name => !engine.has(normalizeDateKey(name)))", "", "functional"],
   ["native-rename-replaces", "review-5", exchange,
@@ -209,7 +210,7 @@ const cases = [
 
 const fromIndex = process.argv.findIndex(value => value.startsWith("--from="));
 const from = fromIndex >= 0 ? process.argv[fromIndex].slice(7) : undefined;
-const only = process.argv.slice(2).filter(value => !value.startsWith("--"));
+const only = process.argv.slice(2).filter(value => !value.startsWith("--from="));
 let started = from === undefined;
 const results = [];
 for (const [name, origin, files, searches, replacements, sections, options = {}] of cases) {
@@ -228,7 +229,6 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
       if (!found) throw Object.assign(new Error(`${name}: anchor not found in ${file}`), { anchor: true });
       writeFileSync(path.join(root, file), current.replace(search, replaces[index]));
     });
-    if (process.argv.includes("--anchors")) { results.push([name, origin, "anchor present"]); continue; }
     const run = spawnSync(process.execPath, ["scripts/test-headless-markdown-publish.mjs", `--only=${sections}`, "--trials=1"],
       { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;

@@ -27,6 +27,10 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
       plan.executionOwner?.attemptId)));
   }
   if (outcome.status === "committed") {
+    // A late confirmation replaces an unconfirmed outcome.
+    if (plan.status === "failed") {
+      return orReload(journal, plan, () => journal.transition(plan.operationId, ["failed"], "committed"));
+    }
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
@@ -38,18 +42,33 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
 /** Status of an applying or interrupted publication: settle it from the
  * authority journal and the observed note, never by writing again. */
 export async function reconcileHeadlessMarkdown(
+  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan, recovery = false,
+): Promise<ObsidianNoteReplacePlan> {
+  // With recovery, a failed publication can have been confirmed later.
+  if (plan.status !== "applying" && plan.status !== "outcome_unknown" && !(recovery && plan.status === "failed")) return plan;
+  return settle(journal, plan, await planner.reconcile(plan, plan.status === "outcome_unknown", recovery));
+}
+
+/** Explicit recovery of an interrupted or unconfirmed publication. A live
+ * attempt (applying) is only reconciled. */
+export async function recoverHeadlessMarkdown(
   journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan,
 ): Promise<ObsidianNoteReplacePlan> {
-  if (plan.status !== "applying" && plan.status !== "outcome_unknown") return plan;
-  return settle(journal, plan, await planner.reconcile(plan, plan.status === "outcome_unknown"));
+  if (plan.status !== "outcome_unknown" && plan.status !== "failed") return reconcileHeadlessMarkdown(journal, planner, plan, true);
+  const outcome = await planner.recover(plan);
+  // A running Sync leaves the interrupted publication as it was: nothing is persisted.
+  if (outcome.status === "retry") return retryLater(plan);
+  return settle(journal, plan, outcome);
 }
 
 /** Apply one sealed headless Markdown plan. A refused seal names its reason
  * and leaves the note untouched; only a verified publication commits. */
 export async function applyHeadlessMarkdown(
-  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan,
+  journal: ObsidianNoteReplaceJournal, planner: HeadlessMarkdownPlanner, plan: ObsidianNoteReplacePlan, recovery = false,
 ): Promise<ObsidianNoteReplacePlan> {
-  if (plan.status !== "planned") return reconcileHeadlessMarkdown(journal, planner, plan);
+  // Sent again on a started plan, apply only observes, like status: with
+  // recovery, settling a held publication is left to recover.
+  if (plan.status !== "planned") return reconcileHeadlessMarkdown(journal, planner, plan, recovery);
   const admitted = await planner.publicationRefusal(plan);
   if ("refusal" in admitted && admitted.refusal === "sync_running") return retryLater(plan);
   if ("refusal" in admitted) {
@@ -65,7 +84,7 @@ export async function applyHeadlessMarkdown(
 }
 
 export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "headlessMarkdown" | "status" | "failure">) {
-  if (plan.headlessMarkdown && plan.status === "planned" && plan.failure === SYNC_RUNNING_RETRY) {
+  if (plan.headlessMarkdown && (plan.status === "planned" || plan.status === "outcome_unknown") && plan.failure === SYNC_RUNNING_RETRY) {
     return {
       reasonCode: SYNC_RUNNING_RETRY,
       message: "Sync was running, so the note was not changed. The plan stays valid: send the same apply again in a moment, without a new plan or validation.",

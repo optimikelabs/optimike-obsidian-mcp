@@ -21,7 +21,7 @@ Les profils réduisent le volume des schémas et l’ambiguïté de routage. Ils
 
 Les tailles ci-dessus excluent les trois outils optionnels d’assets : la configuration locale actuelle expose 104 outils operational et 109 full. Le lanceur local configure explicitement operational ; le défaut générique du paquet reste standard.
 
-Ces nombres sont des projections du registre actuel et peuvent être plus faibles dans les runtimes restreints. `full` signifie tous les outils structurellement enregistrés par le runtime actif, pas toujours 106 outils. Le registre canonique couvre 113 noms uniques entre tous les runtimes, dont quatre n’existent qu’en `headless-filesystem`. Le cockpit des opérations est live-only car il lit les journaux gouvernés possédés par le processus ; sa visibilité ne remplace jamais un grant d’écriture.
+Ces nombres sont des projections du registre actuel et peuvent être plus faibles dans les runtimes restreints. `full` signifie tous les outils structurellement enregistrés par le runtime actif, pas toujours 106 outils. Le registre canonique couvre 117 noms uniques entre tous les runtimes, dont quatre n’existent qu’en `headless-filesystem` et quatre autres seulement avec l’option headless de retour arrière (`obsidian_operation_revert_*`). Le cockpit des opérations est live-only car il lit les journaux gouvernés possédés par le processus ; sa visibilité ne remplace jamais un grant d’écriture.
 
 `obsidian_note_links` est limité à `live` / `hybrid-live` : sa sémantique vient du `MetadataCache` public d’Obsidian Desktop. Les profils dégradés et headless l’omettent plutôt que de simuler le graphe depuis l’état filesystem.
 

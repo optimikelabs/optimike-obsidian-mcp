@@ -390,7 +390,7 @@ défaut. Une famille sans plan est ignorée. Un remplacement, un patch de texte
 ou de frontmatter exige aussi un échange atomique natif des noms : `renameat2`
 sous Linux ou `renamex_np` sous macOS. Windows n'en a pas : seule
 `note-create` peut y être publiée. Une famille choisie expose l'application.
-La reprise reste indisponible.
+La reprise reste indisponible sans le réglage de reprise ci-dessous.
 
 L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
@@ -499,6 +499,58 @@ publication impossible à confirmer se termine en `failed` avec
 pour un futur réconciliateur Sync, avec l'identité du fichier temporaire, le
 reçu admis et le motif du règlement. `not_published` n'est inscrit que si le
 processus s'est arrêté avant son échange ou son lien.
+
+### Reprise et retour arrière en option
+
+Deux réglages de plus, à `false` par défaut, n'agissent que si une famille
+publie.
+
+`OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true` inscrit dans le journal privé le
+moment qui précède chaque échange, lien ou déplacement. Il expose la reprise
+pour les familles de remplacement, de texte et de frontmatter, et pour les
+retours arrière. La création n'a pas d'outil de reprise et garde le statut de
+publication décrit plus haut. Pour les autres familles, le statut se contente
+d'observer : il ne touche jamais au coffre, ne reprend rien et ne règle aucune
+publication interrompue. Un `apply` renvoyé sur un plan déjà commencé observe
+de la même façon. Il répond `outcome_unknown` avec
+`recoveryAllowed: true`. La reprise décide ensuite. Quand le journal prouve
+que la publication n'a pas atteint son échange, elle republie les mêmes octets
+scellés sous la même intention, après tous les contrôles d'une première
+application sous le verrou. Un Sync en cours donne un refus réessayable
+(`headless_markdown_sync_running_retry`) : rien ne change et la même reprise
+peut être renvoyée. Tout autre refus finit en `rejected` avec
+`mutationMayHaveApplied: false`. Un fichier trouvé sous le nom du temporaire
+n'est supprimé que s'il porte l'identité inscrite au journal, ou, tant
+qu'aucune n'est inscrite, s'il est vide. Tout autre fichier reste à côté de la
+note, sous le nom du temporaire ou sous le nom de quarantaine, et est inscrit
+comme témoin avec l'empreinte de ses octets, même quand un autre processus l'a
+lié ailleurs. La reprise et le retour arrière ne
+suppriment un fichier qu'à travers la quarantaine décrite plus haut, et un
+fichier gardé n'est jamais annoncé `committed`. Pour une publication non
+confirmée, la
+reprise n'écrit rien. Elle la confirme seulement si la note est de nouveau le
+fichier même préparé par le processus, avec exactement les octets scellés. Un
+réconciliateur Sync peut la confirmer avec le seul SHA-256 exact écrit. Une
+intention prouvée non publiée n'est jamais confirmée.
+
+`OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` expose la famille
+`obsidian_operation_revert_*`. Son plan part d'une opération headless validée
+et scelle son inverse exact au même chemin. Un remplacement retrouve ses
+octets d'avant, BOM et fins de ligne compris. Une création est retirée par un
+déplacement exclusif, et un retour arrière peut lui-même être annulé. Le plan
+lit d'abord la note et recalcule le sceau de l'opération d'origine avant
+d'utiliser les octets gardés. Si elle ne contient plus les octets publiés, le plan est
+refusé avec `headless_revert_target_changed`. Si elle les contient sans être le
+fichier même publié par l'opération (un autre processus l'a recréée ou
+réécrite), le plan est refusé avec `headless_revert_identity_mismatch`.
+L'application passe par les mêmes contrôles de sceau, de verrou, de reçu et
+d'identité qu'une publication, y compris le refus réessayable quand Sync
+tourne. Une note modifiée entre-temps n'est jamais écrasée. Si le retour
+arrière d'une création déplace la note d'un autre processus, la reprise la
+remet à son chemin quand il est libre (`displaced_external_change_restored`),
+et sinon la garde comme témoin. Les octets
+d'avant ne sont gardés dans le sceau que pour les plans faits avec ce réglage.
+Les plans plus anciens ne peuvent pas être annulés.
 
 ## Provenance des horodatages sur activation
 

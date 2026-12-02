@@ -68,7 +68,9 @@ import {
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
 import { resolveToolProfile } from "./mcp-server/toolProfileRuntime.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "./services/operations/headlessMarkdownPlanPolicy.js";
+import {
+  configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, configuredHeadlessMarkdownRecoveries,
+} from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
 import {
@@ -1254,6 +1256,7 @@ async function filteredBackendTools(
       operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
       planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
       publishingFamilies: configuredHeadlessMarkdownPublications(),
+      recoveringFamilies: configuredHeadlessMarkdownRecoveries(),
     }),
   );
   allowedToolNames = selected;

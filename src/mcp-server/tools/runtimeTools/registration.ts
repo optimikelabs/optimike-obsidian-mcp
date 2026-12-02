@@ -4,7 +4,9 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import {
+  configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, configuredHeadlessMarkdownRecoveries,
+} from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { removalWriterDetection } from "../../../services/operations/filesystemAtomicExchange.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
@@ -117,6 +119,7 @@ export async function registerRuntimeTools(
         registrationMode,
         headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
         headlessMarkdownPublicationFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : undefined,
+        headlessMarkdownRecoveryFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownRecoveries() : undefined,
         runtimeStatus,
         obsidianService,
         vaultCacheAvailable: Boolean(vaultCacheService),
@@ -150,7 +153,8 @@ export async function registerRuntimeTools(
                     publicationAvailable: configuredHeadlessMarkdownPublications().length > 0,
                     ...(configuredHeadlessMarkdownPublications().length ? { publicationFamilies: configuredHeadlessMarkdownPublications(),
                       // Whether removals can see a process that holds a file open for writing.
-                      removalWriterDetection: removalWriterDetection(config.obsidianVaultPath ?? "") } : {}) },
+                      removalWriterDetection: removalWriterDetection(config.obsidianVaultPath ?? "") } : {}),
+                    ...(configuredHeadlessMarkdownRecoveries().length ? { recoveryFamilies: configuredHeadlessMarkdownRecoveries() } : {}) },
                 }),
                 capabilityManifest,
               },

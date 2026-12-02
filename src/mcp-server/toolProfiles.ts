@@ -132,9 +132,10 @@ export interface CompileToolProfileInput {
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
+  recoveringFamilies?: readonly string[];
 }
 
-type HeadlessFamilies = { planningOnly: readonly string[]; publishing: readonly string[] };
+type HeadlessFamilies = { planningOnly: readonly string[]; publishing: readonly string[]; recovering: readonly string[] };
 
 function suppressPreferredFallbacks(
   entries: readonly ToolSurfaceEntry[],
@@ -164,7 +165,9 @@ function lifecycleRolesByFamily(
 
 function lifecycleIsComplete(family: string, roles: ReadonlySet<string>, headless: HeadlessFamilies): boolean {
   const required = !headless.planningOnly.includes(family) ? governedLifecycleRoles(family)
-    : headless.publishing.includes(family) ? ["plan", "apply", "status"] : ["plan", "status"];
+    : !headless.publishing.includes(family) ? ["plan", "status"]
+    : headless.recovering.includes(family) && governedLifecycleRoles(family).includes("recover")
+      ? ["plan", "apply", "status", "recover"] : ["plan", "apply", "status"];
   return roles.size === required.length && required.every((role) => roles.has(role));
 }
 
@@ -223,6 +226,7 @@ interface FinalizeProfileEntriesOptions {
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
+  recoveringFamilies?: readonly string[];
 }
 
 function finalizeProfileEntries(
@@ -232,7 +236,9 @@ function finalizeProfileEntries(
   options: FinalizeProfileEntriesOptions = {},
 ): readonly ToolSurfaceEntry[] {
   const planningOnly = options.planningOnlyFamilies ?? [];
-  const headless = { planningOnly, publishing: (options.publishingFamilies ?? []).filter(family => planningOnly.includes(family)) };
+  const publishing = (options.publishingFamilies ?? []).filter(family => planningOnly.includes(family));
+  const headless = { planningOnly, publishing,
+    recovering: (options.recoveringFamilies ?? []).filter(family => publishing.includes(family)) };
   let selected =
     definition.id === "full" || definition.id === "operational"
       ? entries
@@ -266,6 +272,7 @@ export function compileToolProfile({
   operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  recoveringFamilies = [],
 }: CompileToolProfileInput): readonly ToolSurfaceEntry[] {
   const definition = TOOL_PROFILES[profile];
   const entries = compileToolSurface({
@@ -274,6 +281,7 @@ export function compileToolProfile({
     availableStaticRequirements,
     planningOnlyFamilies,
     publishingFamilies,
+    recoveringFamilies,
   });
   const headless = registrationMode === "headless-filesystem";
   return finalizeProfileEntries(
@@ -284,6 +292,7 @@ export function compileToolProfile({
       operonFilesystemReads,
       planningOnlyFamilies: headless ? planningOnlyFamilies : [],
       publishingFamilies: headless ? publishingFamilies : [],
+      recoveringFamilies: headless ? recoveringFamilies : [],
     },
   );
 }
@@ -300,6 +309,7 @@ export interface SelectAvailableToolProfileInput {
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
+  recoveringFamilies?: readonly string[];
 }
 
 /**
@@ -323,6 +333,7 @@ export function selectAvailableToolProfileNames({
   operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  recoveringFamilies = [],
 }: SelectAvailableToolProfileInput): readonly string[] {
   const uniqueNames = [...new Set(availableNames)];
   if (profile === "full") {
@@ -342,5 +353,6 @@ export function selectAvailableToolProfileNames({
     operonFilesystemReads,
     planningOnlyFamilies,
     publishingFamilies,
+    recoveringFamilies,
   }).map((entry) => entry.name);
 }

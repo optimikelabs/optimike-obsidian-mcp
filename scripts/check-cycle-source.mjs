@@ -74,17 +74,25 @@ const registrationModes = ["live", "hybrid-degraded", "headless-readonly", "head
 const defaultCrossRuntimeNames = new Set(registrationModes.flatMap(registrationMode =>
   compileToolNames({ registrationMode }),
 ));
-const configuredCrossRuntimeNames = new Set(registrationModes.flatMap(registrationMode =>
-  compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache", "asset-policy"] }),
-));
+// The headless revert family has no mode of its own: only its explicit opt-in
+// adds it to the headless planning, publishing and recovering lists.
+const revertOptIn = ["operation-revert"];
+const configuredCrossRuntimeNames = new Set([
+  ...registrationModes.flatMap(registrationMode =>
+    compileToolNames({ registrationMode, availableStaticRequirements: ["vault-cache", "asset-policy"] })),
+  ...compileToolNames({ registrationMode: "headless-filesystem", planningOnlyFamilies: revertOptIn,
+    publishingFamilies: revertOptIn, recoveringFamilies: revertOptIn }),
+]);
 assert.equal(cycle.expectedSurface.crossRuntime, defaultCrossRuntimeNames.size,
   "Cycle surface records the default-off cross-runtime contract");
 assert.equal(TOOL_SURFACE_REGISTRY.length, configuredCrossRuntimeNames.size,
   "Conditional registry union must remain exhaustively reachable when optional requirements are present");
 assert.deepEqual(
   [...configuredCrossRuntimeNames].filter(name => !defaultCrossRuntimeNames.has(name)).sort(),
-  ["asset_import_apply", "asset_import_plan", "asset_import_status"],
-  "Only the optional asset family may extend the default-off cycle surface",
+  ["asset_import_apply", "asset_import_plan", "asset_import_status",
+    "obsidian_operation_revert_apply", "obsidian_operation_revert_plan", "obsidian_operation_revert_recover",
+    "obsidian_operation_revert_status"],
+  "Only the optional asset family and the opt-in headless revert family may extend the default-off cycle surface",
 );
 const requiredLiveProfiles = ["standard", "authoring", "tasks", "full", "operational"];
 assert.deepEqual(Object.keys(cycle.expectedSurface.liveProfiles).sort(), [...requiredLiveProfiles].sort());
