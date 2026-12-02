@@ -352,16 +352,20 @@ temporaire du processus, même partiel, reconnu à son identité inscrite. Le
 processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
 statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
 note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
-base. Avant de supprimer un fichier, le processus le déplace sous un nom
-`.optimike-<uuid>.quarantine` à côté de la note et le revérifie sous ce nom :
+base. Avant de supprimer un fichier, le processus le déplace, sans jamais
+rien écraser, sous le nom de quarantaine du fichier temporaire
+(`.optimike-<uuid>.quarantine`, avec le même UUID) et le revérifie sous ce nom :
 identité, nombre de liens, et taille ou SHA-256. Il ne le supprime que s'il
 correspond encore. Sinon, il le remet sous son nom si ce nom est libre, ou le
 laisse sous le nom de quarantaine, et le signale par
 `displaced_external_change` ; une telle publication n'est jamais `committed`.
 Un fichier impossible à déplacer, par exemple ouvert sous Windows, est gardé.
-Tout autre fichier trouvé sous le nom du fichier temporaire est gardé et
-signalé de la même façon. Seul cas non couvert : un processus qui tenait déjà
-le fichier ouvert et y écrit entre la seconde vérification et la suppression.
+Le statut juge aussi, avec les mêmes règles, un fichier laissé sous le nom de
+quarantaine par une interruption. Tout autre fichier trouvé sous le nom du
+fichier temporaire est gardé et signalé de la même façon. Seul cas non
+couvert : un processus qui tenait déjà le fichier ouvert et y écrit entre la
+seconde vérification et la suppression, une fenêtre d'environ une
+milliseconde.
 Sous Linux et macOS, l'identité inclut la date de création du fichier ; un
 système de fichiers qui n'en fournit pas refuse la publication avec
 `headless_stage_identity_unavailable`. Sous Docker, placez le coffre sur un

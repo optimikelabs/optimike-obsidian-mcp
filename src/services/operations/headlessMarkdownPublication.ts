@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, writeFileSync, type BigIntStats } from "node:fs";
-import { link, lstat, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -199,33 +199,46 @@ function prefixOf(bytes: Uint8Array | undefined, sealed: Uint8Array) {
 
 type Removal = "removed" | "absent" | "kept";
 
+/** The quarantine name of a stage: derived from it, so a recovery finds it. */
+export function quarantineName(stage: string) {
+  return stage.replace(/\.tmp$/u, ".quarantine");
+}
+
+/** Move without ever overwriting: a link to the new name, then the old name removed. */
+async function moveNoReplace(from: string, to: string) {
+  await link(from, to);
+  try { await rm(from); } catch (error) {
+    // Leave the file as it was found: a single name, no extra link.
+    await rm(to).catch(() => {});
+    throw error;
+  }
+}
+
 /**
- * Remove a file found under the stage name only after moving it to a
- * quarantine name of the MCP and checking it again there: the first check and
- * the removal are otherwise separate, and a writer could change or replace the
- * file in between. A file that no longer matches is never removed: it goes back
- * to its name when that name is free, or stays under the quarantine name.
- * A file that cannot be moved (held open on Windows) is kept. The only window
- * left is a writer that already held the file open between the recheck and
- * the unlink.
+ * Remove a file found under the stage name only after moving it to the stage's
+ * quarantine name and checking it again there: the first check and the removal
+ * are otherwise separate, and a writer could change or replace the file in
+ * between. The move never overwrites an existing quarantine file. A file that
+ * no longer matches is never removed: it goes back to its name when that name
+ * is free, or stays under the quarantine name, where a recovery judges it again.
+ * A file that cannot be moved (held open on Windows) is kept. The window left
+ * is a writer that already held the file open and writes between the recheck
+ * and the unlink: about one millisecond.
  */
 async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
   point: string): Promise<Removal> {
   await pauseAt(point);
-  const quarantine = path.join(path.dirname(stage), ".optimike-" + randomUUID() + ".quarantine");
-  try { await rename(stage, quarantine); } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "kept";
+  const quarantine = quarantineName(stage);
+  try { await moveNoReplace(stage, quarantine); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" && !await lstat(quarantine).catch(() => undefined) ? "absent" : "kept";
   }
   await pauseAt(point + "_quarantined");
   const observed = await inspect(quarantine, relative).catch(() => undefined);
   if (observed && observed.identity === checked && expected(observed)) {
     try { await rm(quarantine); return "removed"; } catch { return "kept"; }
   }
-  // Never overwrite: link back only if the stage name is still free.
-  try {
-    await link(quarantine, stage);
-    await rm(quarantine);
-  } catch { /* The stage name is taken, or links are unavailable: it stays in quarantine. */ }
+  // Never overwrite: back to its name only if that name is still free.
+  try { await moveNoReplace(quarantine, stage); } catch { /* The stage name is taken: it stays in quarantine. */ }
   return "kept";
 }
 
@@ -450,25 +463,55 @@ export async function resolvePublication(
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
   let current = await inspect(target, image.relativePath);
-  const witness = await inspect(stage, image.relativePath);
-  if (witness) {
-    const after = image.after;
-    let expected: ((observed: Observed) => boolean) | undefined;
-    if (ownStage !== null && witness.identity === ownStage) {
-      expected = publication.kind === "create" && current?.identity === ownStage
+  const after = image.after;
+  /** The rule a file under the stage or quarantine name must keep to be removed. */
+  const ours = (found: Observed): ((observed: Observed) => boolean) | undefined => {
+    if (ownStage !== null && found.identity === ownStage) {
+      return publication.kind === "create" && current?.identity === ownStage
         // An interrupted creation left the stage as a second link of the note.
         ? observed => observed.nlink === 2n || (observed.nlink === 1n && prefixOf(observed.bytes, after))
         // Our stage, never left under the note's name: remove it, even partial.
         : observed => observed.nlink === 1n && prefixOf(observed.bytes, after);
-    } else if (witness.nlink === 1n && publication.stageIdentity === null && witness.bytes?.byteLength === 0) {
+    }
+    if (found.nlink === 1n && publication.stageIdentity === null && found.bytes?.byteLength === 0) {
       // The worker writes no byte before recording the stage identity, so an
       // unrecorded stage of ours is empty.
-      expected = observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
-    } else if (witness.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
-      && witness.identity === publication.baseIdentity && witness.digest === publication.beforeSha256) {
-      // The original note displaced by our exchange: base identity and CAS-verified bytes.
-      expected = observed => observed.nlink === 1n && observed.digest === publication.beforeSha256;
+      return observed => observed.nlink === 1n && observed.bytes?.byteLength === 0;
     }
+    if (found.nlink === 1n && publication.kind === "replace" && usableIdentity(publication.baseIdentity)
+      && found.identity === publication.baseIdentity && found.digest === publication.beforeSha256) {
+      // The original note displaced by our exchange: base identity and CAS-verified bytes.
+      return observed => observed.nlink === 1n && observed.digest === publication.beforeSha256;
+    }
+    return undefined;
+  };
+  const quarantine = quarantineName(stage);
+  let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
+  let witness = await inspect(stage, image.relativePath);
+  if (parked && witness && parked.identity === witness.identity) {
+    // A move into quarantine stopped between its link and its unlink: the stage
+    // name still holds the file, so the extra name loses nothing.
+    await rm(quarantine);
+    parked = undefined;
+    witness = await inspect(stage, image.relativePath);
+  }
+  if (parked) {
+    // A removal stopped while the file was in quarantine: judge it by the same
+    // rules. A file that is not ours goes back to the stage name when it is free.
+    const expected = ours(parked);
+    await pauseAt("recovery_quarantine_check");
+    const recheck = await inspect(quarantine, image.relativePath).catch(() => undefined);
+    if (expected && recheck && recheck.identity === parked.identity && expected(recheck)) {
+      await rm(quarantine);
+    } else {
+      if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
+      return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
+    }
+    await syncDirectory(directory);
+    current = await inspect(target, image.relativePath);
+  }
+  if (witness) {
+    const expected = ours(witness);
     // Anything else under the stage name came from another writer, and so does
     // a file that changed between the check and the removal: keep it.
     if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {
