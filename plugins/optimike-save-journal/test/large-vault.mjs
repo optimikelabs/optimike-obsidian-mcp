@@ -7,9 +7,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { desktop } from "./desktop-harness.mjs";
 import readerModule from "../reader.cjs";
 
-const [exe, expectedVersion, appAsar] = process.argv.slice(2);
+const [exe, expectedVersion, appAsar, size = "9508"] = process.argv.slice(2);
 const id = "optimike-save-journal";
-const count = 9508;
+const count = Number(size);
+assert.ok(Number.isSafeInteger(count) && count > 0);
 const folders = Array.from({ length: 1292 }, (_, index) => "Folder " + index);
 const paths = Array.from({ length: count }, (_, index) => folders[index % folders.length] + "/Note " + index + ".md");
 const body = "Fixture Markdown\n";
@@ -83,6 +84,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   assert.equal(cold.result.paths, count);
   assert.equal(unchanged.result.read, 0);
   await writeFile(join(vault, paths[0]), "A changed file\n");
+  await delay(2_100);
   const changed = await measure(true);
   assert.equal(changed.result.read, 1);
   assert.ok(changed.p95Ms < baseline.p95Ms + 50, "renderer stays responsive during metadata checks");

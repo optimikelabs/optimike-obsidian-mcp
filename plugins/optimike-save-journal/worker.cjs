@@ -1,6 +1,8 @@
 const path = require("node:path");
 const { isMainThread, parentPort, Worker, workerData } = require("node:worker_threads");
 const DISK_CHECK_MS = 5 * 60_000;
+const SYNC_STATE_POLL_MS = 500;
+const RECENT_WRITE_MS = 2_000;
 
 if (isMainThread) {
   // Called in Electron's main process. Workers are threads in that process,
@@ -62,6 +64,8 @@ function start() {
   let moveTimer;
   let diskTimer;
   let checkingDisk = false;
+  let nextFence = 0;
+  const fences = new Map();
   const diskState = new Map();
   const inventory = new Map();
   const knownHeads = journal.knownHeadPaths();
@@ -107,20 +111,27 @@ function start() {
     const deadline = journal.nextDeletion();
     if (deadline === null || closing) return;
     moveTimer = setTimeout(() => serialize(async () => {
-      const due = journal.pendingDeletions(Date.now()).map(deletion =>
-        [deletion, journal.pendingRelocation(deletion)]);
-      for (const [deletion, candidate] of due) {
-        try {
-          await settleMove(deletion, candidate);
-        } catch (failure) {
-          if (!closing) error({ path: deletion.path, message: failure.message });
-        }
-        if (closing) return;
-        journal.releaseDeletion(deletion.seq);
+      await settleDeletions(journal.pendingDeletions(Date.now()));
+      if (!closing && journal.nextDeletion() !== null) {
+        parentPort.postMessage({ type: "sync-state-request" });
       }
-      enqueueScan();
       scheduleMoves();
-    }), Math.max(0, deadline - Date.now()));
+    }), Math.max(0, Math.min(SYNC_STATE_POLL_MS, deadline - Date.now())));
+  }
+
+  async function settleDeletions(deletions) {
+    if (!deletions.length) return;
+    const candidates = deletions.map(deletion => journal.pendingRelocation(deletion));
+    for (const [index, deletion] of deletions.entries()) {
+      try {
+        await settleMove(deletion, candidates[index]);
+      } catch (failure) {
+        if (!closing) error({ path: deletion.path, message: failure.message });
+      }
+      if (closing) return;
+      journal.releaseDeletion(deletion.seq);
+    }
+    enqueueScan();
   }
 
   function serialize(operation, id) {
@@ -144,7 +155,10 @@ function start() {
     checkingDisk = true;
     const started = performance.now();
     try {
-      const counts = await reconcileChanged(journal, workerData.vault, diskState, () => appends, () => closing, error);
+      const activeWrites = await fenceDiskCheck();
+      if (closing) return;
+      const counts = await reconcileChanged(journal, workerData.vault, diskState,
+        new Set(activeWrites || []), fenceDiskCheck, () => appends, () => closing, error);
       if (closing) return;
       enqueueScan();
       parentPort.postMessage({ type: "disk-check", ...counts, elapsedMs: performance.now() - started });
@@ -155,13 +169,39 @@ function start() {
     }
   }
 
+  function fenceDiskCheck(name) {
+    if (!workerData.rendererFences || closing) return name ? !closing : [];
+    return new Promise(resolve => {
+      const id = ++nextFence;
+      const timer = setTimeout(() => fences.get(id)?.(false), 1_000);
+      fences.set(id, result => {
+        clearTimeout(timer);
+        fences.delete(id);
+        resolve(result);
+      });
+      parentPort.postMessage({ type: "disk-check-fence", id, path: name });
+    });
+  }
+
   parentPort.on("message", request => {
     try {
       if (request.type === "close") {
         closing = true;
         clearTimeout(moveTimer);
         clearInterval(diskTimer);
+        for (const done of fences.values()) done(false);
         try { journal.close(); } finally { parentPort.close(); }
+        return;
+      }
+      if (request.type === "sync-idle") {
+        serialize(async () => {
+          await settleDeletions(journal.pendingDeletions().filter(deletion => deletion.capturedMs <= request.observedMs));
+          scheduleMoves();
+        });
+        return;
+      }
+      if (request.type === "disk-check-fence") {
+        fences.get(request.id)?.(request.result);
         return;
       }
       if (request.type === "disk-check") {
@@ -264,22 +304,31 @@ async function verifyMove(journal, vault, inventory, source, candidate) {
   }
 }
 
-async function reconcileChanged(journal, vault, previous, drain, closing, onError) {
+async function reconcileChanged(journal, vault, previous, activeWrites, fence, drain, closing, onError) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
+  const { sha256 } = require("./paths.cjs");
   const paths = [...journal.watchedPaths()];
   let read = 0;
   const check = async name => {
+    if (activeWrites.has(name)) return;
     try {
       const state = await readReconciliationSnapshot(vault, name, "metadata");
       if (closing() || (previous.has(name) && previous.get(name) === state)) return;
+      if (state !== null) {
+        const [, mtime, ctime] = state.split(":", 3);
+        const now = Date.now();
+        if ([mtime, ctime].some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) return;
+      }
       const before = journal.reconciliationHead(name)?.sha256;
       read += Number(state !== null);
       const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot");
+      const changed = before !== (snapshot ? sha256(snapshot.bytes) : undefined);
+      if (changed && !await fence(name)) return;
       const verified = await readReconciliationSnapshot(vault, name, "metadata");
       await drain();
       if (closing() || state !== verified || state !== (snapshot?.version ?? null) ||
           before !== journal.reconciliationHead(name)?.sha256) return;
-      journal.reconcile(name, snapshot?.bytes ?? null);
+      if (changed) journal.reconcile(name, snapshot?.bytes ?? null);
       previous.set(name, state);
     } catch (failure) {
       if (!closing()) onError({ path: name, message: failure.message });
@@ -298,6 +347,7 @@ async function reconcileChanged(journal, vault, previous, drain, closing, onErro
 async function reconcileVault(journal, { vault, configDir }, diskState, onError, progress) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const missing = new Map();
+  const previousDeletions = new Map();
   for (const name of journal.watchedPaths()) {
     try {
       const snapshot = await readReconciliationSnapshot(vault, name, "snapshot");
@@ -313,15 +363,22 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
     }
     progress();
   }
-  if (!missing.size) return;
+  for (const deletion of journal.pendingDeletions()) {
+    if (journal.canSettleDeletion(deletion)) previousDeletions.set(deletion.path, deletion);
+  }
+  if (!missing.size && !previousDeletions.size) return;
 
   try {
-    const matches = await relocationCandidates(journal, vault, configDir, missing, progress);
+    const matches = await relocationCandidates(journal, vault, configDir,
+      new Map([...missing, ...previousDeletions]), progress);
     for (const [source, destination] of matches) {
       try {
         const bytes = await readReconciliationSnapshot(vault, destination);
-        if (await readReconciliationSnapshot(vault, source) === null &&
-            journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
+        if (await readReconciliationSnapshot(vault, source, "metadata") === null) {
+          const deletion = previousDeletions.get(source);
+          if (deletion) journal.reconcilePendingRelocation(deletion, destination, bytes);
+          else if (journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
+        }
       } catch (failure) {
         onError({ path: source, message: failure.message });
       }

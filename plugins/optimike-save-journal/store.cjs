@@ -8,7 +8,7 @@ const { disappearanceSteps, verifiedBytes } = require("./disappearance.cjs");
 
 const DAY_MS = 86_400_000;
 const RELOCATION_WINDOW_MS = 120_000;
-const LIVE_DELETION_WAIT_MS = 3_000;
+const LIVE_DELETION_WAIT_MS = 120_000;
 const DB_NAME = "journal.sqlite";
 
 function openDurable(filename) {
@@ -337,11 +337,23 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       return { destination, ...expected };
     }
 
+    function canSettleDeletion(deletion) {
+      return !head.get(deletion.path) && latestAtPath.get(deletion.path)?.seq === deletion.seq &&
+        pendingWithHash.all(deletion.sha256).length === 1;
+    }
+
     function pendingRelocation(deletion) {
-      if (head.get(deletion.path) || latestAtPath.get(deletion.path)?.seq !== deletion.seq ||
-          pendingWithHash.all(deletion.sha256).length !== 1) return null;
+      if (!canSettleDeletion(deletion)) return null;
       return relocationDestination(deletion.path, { sha256: deletion.sha256, size: deletion.size },
         deletion.capturedMs, deletion.readyMs);
+    }
+
+    function reconcilePendingRelocation(deletion, destination, bytes) {
+      if (!bytes || !canSettleDeletion(deletion) || head.get(destination) ||
+          sameHeads.get(deletion.sha256, deletion.path) || sha256(bytes) !== deletion.sha256) return false;
+      append({ path: destination, fromPath: deletion.path, origin: "external", event: "rename", bytes,
+        observedMs: now(), matchedRelocation: true, matchedDeletion: deletion });
+      return true;
     }
 
     function append(input) {
@@ -432,7 +444,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     prune();
     return { append, prune, checkDisappearances, checkSteps, openDisappearances, markNotified,
       resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
-      liveRelocation, pendingRelocation, pendingDeletions: until => pendingDeletions.all(until),
+      liveRelocation, pendingRelocation, canSettleDeletion, reconcilePendingRelocation,
+      pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       deletionForHash: hash => {
         const matches = pendingWithHash.all(hash);

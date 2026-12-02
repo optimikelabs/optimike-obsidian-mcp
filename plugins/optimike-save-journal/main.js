@@ -13,6 +13,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.indicator = this.addStatusBarItem();
     this.status("starting");
     this.pending = new Map();
+    this.nativeWrites = new Map();
     this.lossNotices = new Map();
     this.checkNotices = new Map();
     this.initialDiskCheck = new Promise(resolve => { this.releaseInitialCheck = resolve; });
@@ -53,9 +54,23 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
-        repairHooks: () => this.checkCaptureHooks(true),
+        repairHooks: () => this.checkCaptureHooks(),
+        beginWrite: name => {
+          this.nativeWrites.set(name, (this.nativeWrites.get(name) ?? 0) + 1);
+          return () => {
+            const remaining = this.nativeWrites.get(name) - 1;
+            if (remaining) this.nativeWrites.set(name, remaining);
+            else this.nativeWrites.delete(name);
+          };
+        },
       };
       const corePlugin = id => this.app.internalPlugins?.plugins?.[id]?.instance;
+      this.syncIdle = () => {
+        const plugin = this.app.internalPlugins?.plugins?.sync;
+        const sync = plugin?.instance;
+        if (sync?.syncing === true || sync?.newServerFiles?.length > 0) return false;
+        return plugin?.enabled === false || (sync?.syncing === false && Array.isArray(sync.newServerFiles));
+      };
       this.installCapture = () => installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
           knownPlugin: id => Object.hasOwn(this.app.plugins.plugins, id),
           sync: corePlugin("sync"),
@@ -90,7 +105,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       const owner = remote.getCurrentWebContents();
       const config = { root: localRoot(), vault: adapter.getBasePath(), configDir: vault.configDir };
       this.launch = (onMessage, onExit) =>
-        start(owner, { ...config, reconcile: !this.startedOnce, maintenance: true,
+        start(owner, { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true,
           inventory: vault.getMarkdownFiles?.().map(file => [file.path, file.stat.size]) ?? [],
         }, onMessage, onExit);
       this.startWorker();
@@ -114,11 +129,13 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (this.directory && !this.gapActive) this.status("events only", message);
   }
 
-  checkCaptureHooks(knownOnly = false) {
-    if (this.closing || !this.directory || this.nativeCapture?.healthy(knownOnly)) return false;
-    this.nativeCapture?.uninstall();
-    this.nativeCapture = null;
-    try { this.nativeCapture = this.installCapture(); } catch { /* retry on the next health check */ }
+  checkCaptureHooks() {
+    if (this.closing || !this.directory) return false;
+    if (this.nativeCapture) {
+      if (!this.nativeCapture.repair()) return false;
+    } else {
+      try { this.nativeCapture = this.installCapture(); } catch { /* retry on the next health check */ }
+    }
     if (!this.nativeCapture) {
       this.useEventsOnly();
       return;
@@ -490,6 +507,28 @@ module.exports = class OptimikeSaveJournal extends Plugin {
 
   onWorkerMessage(message) {
     const generation = this.generation;
+    if (message.type === "sync-state-request") {
+      if (!this.closing && this.syncIdle?.() && !this.pending.size && !this.nativeWrites.size) {
+        this.send({ type: "sync-idle", observedMs: Date.now() });
+      }
+      return;
+    }
+    if (message.type === "disk-check-fence") {
+      const { id, path: name } = message;
+      if (!name) {
+        const writing = new Set(this.nativeWrites.keys());
+        for (const { entry } of this.pending.values()) {
+          writing.add(entry.path);
+          if (entry.fromPath) writing.add(entry.fromPath);
+        }
+        this.send({ type: "disk-check-fence", id, result: [...writing] });
+      } else {
+        const pending = this.nativeWrites.has(name) || [...this.pending.values()]
+          .some(({ entry }) => entry.path === name || entry.fromPath === name);
+        this.send({ type: "disk-check-fence", id, result: !this.closing && !pending });
+      }
+      return;
+    }
     if (message.type === "startup-error") {
       generation.startupError = message.message;
       return;

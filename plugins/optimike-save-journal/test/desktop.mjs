@@ -702,13 +702,16 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await localReceipt(recovery, prior);
 
   mark("actual syncFileDown relocations and an ambiguous destination");
-  const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
+  const syncDown = async (path, text, delay = 0) => evaluate(async ({ path, text, delay }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
     sync.localFiles ??= {};
-    const server = { pull: async () => new TextEncoder().encode(text).buffer };
+    const server = { pull: async () => {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      return new TextEncoder().encode(text).buffer;
+    } };
     await sync.syncFileDown(server, { path, uid: 1, folder: text === undefined, ctime: 0, mtime: Date.now() });
-  }, { path, text });
+  }, { path, text, delay });
   const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
   const confirmMove = async (saved, destination) => {
     await remove(saved.path);
@@ -733,21 +736,29 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   for (const child of children) child.saved = await saveNote(child.path, child.text);
   for (const child of children) await syncDown(child.destination, child.text);
   for (const child of children) await confirmMove(child.saved, child.destination);
-  const phoneChildren = Array.from({ length: 5 }, (_, i) => ({
-    path: `Phone source/Deleted first ${i}.md`, destination: `Phone destination/Deleted first ${i}.md`,
-    text: `Moved with the order used by Sync ${i}\n`,
-  }));
-  for (const child of phoneChildren) child.saved = await saveNote(child.path, child.text);
-  for (const child of phoneChildren) await remove(child.path);
-  for (const child of phoneChildren) await syncDown(child.destination, child.text);
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (phoneChildren.every(child => entries(child.destination).some(e => e.contentSource === "matched-relocation"))) break;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  for (const child of phoneChildren) {
-    const moved = entries(child.destination).find(e => e.contentSource === "matched-relocation");
-    assert.equal(moved?.fromPath, child.path);
-    assert.deepEqual(findings(child.path), []);
+  const busy = state => evaluate(state => { app.internalPlugins.plugins.sync.instance.syncing = state; }, state);
+  for (const [count, pullMs] of [[1, 4_100], [10, 360], [20, 200]]) {
+    const phoneChildren = Array.from({ length: count }, (_, i) => ({
+      path: `Phone source/Deleted first ${count}-${i}.md`,
+      destination: `Phone destination/Deleted first ${count}-${i}.md`,
+      text: `Moved with the order used by Sync ${count}-${i}\n`,
+    }));
+    for (const child of phoneChildren) await saveNote(child.path, child.text);
+    await busy(true);
+    try {
+      for (const child of phoneChildren) await remove(child.path);
+      for (const child of phoneChildren) await syncDown(child.destination, child.text, pullMs);
+      for (const child of phoneChildren) assert.deepEqual(findings(child.path), []);
+    } finally { await busy(false); }
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if (phoneChildren.every(child => entries(child.destination).some(e => e.contentSource === "matched-relocation"))) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    for (const child of phoneChildren) {
+      const moved = entries(child.destination).find(e => e.contentSource === "matched-relocation");
+      assert.equal(moved?.fromPath, child.path);
+      assert.deepEqual(findings(child.path), []);
+    }
   }
   const ambiguous = await saveNote("Ambiguous source.md", "Same text in two destinations\n");
   await syncDown("Ambiguous first.md", "Same text in two destinations\n");
@@ -763,6 +774,33 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await waitForAlert(untracked.seq);
   assert.equal(entries(untracked.path).at(-1).event, "delete");
 
+  mark("pending Sync deletion reattaches to a creation made while stopped");
+  const stoppedText = "Unchanged through a restart during Sync\n";
+  const stopped = await saveNote("Before stopping.md", stoppedText);
+  const stoppedDestination = "Created while stopped.md";
+  await busy(true);
+  try {
+    await remove(stopped.path);
+    await receipt(evaluate, stopped.sha256, "delete", "external");
+    await setEnabled(evaluate, false);
+    await writeFile(join(vault, stoppedDestination), stoppedText);
+    await evaluate(async destination => {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        if (app.vault.getFileByPath(destination)) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error("Obsidian did not see the creation while the journal was stopped");
+    }, stoppedDestination);
+  } finally { await busy(false); }
+  await setEnabled(evaluate, true);
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (entries(stoppedDestination).some(entry => entry.contentSource === "matched-relocation")) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const resumedMove = entries(stoppedDestination).find(entry => entry.contentSource === "matched-relocation");
+  assert.equal(resumedMove?.fromPath, stopped.path);
+  assert.deepEqual(findings(stopped.path), []);
+
   mark("actual syncFileDown through an asynchronous community wrapper");
   const fixture = join(vault, ".obsidian", "plugins", "save-journal-test-wrapper");
   await mkdir(fixture);
@@ -776,7 +814,25 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
         const vault = this.app.vault;
         const modifyBinary = vault.modifyBinary;
         const modify = vault.modify;
+        const channel = new MessageChannel();
+        let next;
+        channel.port1.onmessage = () => next();
+        this.register(() => { channel.port1.close(); channel.port2.close(); });
         vault.modifyBinary = async function (...args) {
+          if (args[0]?.path === "Message channel.md") {
+            return new Promise((resolve, reject) => {
+              next = () => modifyBinary.apply(vault, args).then(resolve, reject);
+              channel.port2.postMessage(null);
+            });
+          }
+          if (args[0]?.path === "Interval sync.md") {
+            return new Promise((resolve, reject) => {
+              const timer = setInterval(() => {
+                clearInterval(timer);
+                modifyBinary.apply(vault, args).then(resolve, reject);
+              }, 0);
+            });
+          }
           if (args[0]?.path === "Detached sync.md") {
             setTimeout(() => modifyBinary.apply(vault, args), 80);
             return;
@@ -805,6 +861,14 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     await app.plugins.loadManifests();
     await app.plugins.enablePlugin("save-journal-test-wrapper");
   });
+  const hookStatus = await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    const wrapped = app.vault.modify;
+    const notice = plugin.hookNotice;
+    await new Promise(resolve => setTimeout(resolve, 5_200));
+    return app.vault.modify === wrapped && plugin.hookNotice === notice;
+  }, id);
+  assert.equal(hookStatus, true, "an intact inner hook stays in its chain without a notice");
   await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
   await evaluate(() => window.fixtureScript(app.vault.getFileByPath("Script.md"), "A checked task\n- [x] Task\n"));
   await localReceipt("Script.md", "A checked task\n- [x] Task\n");
@@ -813,7 +877,7 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await waitForAlert(wrapped.seq);
   assert.doesNotMatch(await evaluate(() => window.fixtureWrapperStack), /syncFileDown/);
   assert.equal(entries(wrapped.path).at(-1).localWrite, undefined);
-  for (const path of ["Timer editor.md", "Detached sync.md"]) {
+  for (const path of ["Timer editor.md", "Detached sync.md", "Message channel.md", "Interval sync.md"]) {
     const saved = await saveNote(path, "An editor save passing through a wrapper " + path + "\n");
     await syncDown(path, "Line removed through Sync " + path + "\n");
     await waitForAlert(saved.seq);
@@ -842,7 +906,7 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   }, overlap);
   await localReceipt(overlap, "A kept line\n");
   await evaluate(() => app.plugins.disablePlugin("save-journal-test-wrapper"));
-  console.log("Real syncFileDown: ten moved children, ambiguous copies, async wrapper and durable alert");
+  console.log("Real syncFileDown: delayed moves up to twenty notes, ambiguous copies, timers and MessageChannel");
 }
 
 async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
@@ -855,8 +919,29 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
       plugin.send({ type: "disk-check" });
     });
   }, id);
+  await new Promise(resolve => setTimeout(resolve, 2_100));
   await diskCheck();
   assert.equal((await diskCheck()).read, 0, "an unchanged pass reads no Markdown bytes");
+
+  const pending = await saveNote("Pending write.md", "Kept line\nIntentional local removal\n");
+  const localVersion = "Kept line\n";
+  await evaluate(async ({ id, localVersion }) => {
+    const plugin = app.plugins.plugins[id];
+    const flush = plugin.flush;
+    plugin.flush = () => {};
+    window.fixtureResumeCapture = () => { plugin.flush = flush; plugin.flush(); };
+    const view = app.workspace.activeLeaf.view;
+    view.editor.setValue(localVersion);
+    await view.save();
+  }, { id, localVersion });
+  try {
+    await diskCheck();
+    await new Promise(resolve => setTimeout(resolve, 2_100));
+    await diskCheck();
+    assert.equal([...reader.entries({ path: pending.path })].at(-1).seq, pending.seq);
+    assert.deepEqual([...reader.disappearances({ path: pending.path })], []);
+  } finally { await evaluate(() => window.fixtureResumeCapture()); }
+  assert.equal((await receipt(evaluate, hash(localVersion), "modify", "editor-save")).entry.path, pending.path);
   await evaluate(name => {
     const vault = app.vault;
     const original = vault.trigger;
@@ -874,6 +959,9 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
   await writeFile(join(vault, saved.path), "Unobserved external version\n");
   await evaluate(() => window.fixtureMissedEvent);
   assert.equal([...reader.entries({ path: saved.path })].at(-1).seq, saved.seq);
+  await diskCheck();
+  assert.equal([...reader.entries({ path: saved.path })].at(-1).seq, saved.seq, "a recent edit waits");
+  await new Promise(resolve => setTimeout(resolve, 2_100));
   assert.equal((await diskCheck()).read, 1, "read only the changed note");
   await evaluate(async id => {
     const plugin = app.plugins.plugins[id];

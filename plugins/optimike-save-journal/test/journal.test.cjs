@@ -3,7 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
-const { once, EventEmitter } = require("node:events");
+const { on, once, EventEmitter } = require("node:events");
+const { Worker } = require("node:worker_threads");
 const { ChildProcess } = require("node:child_process");
 const { test } = require("node:test");
 const { openJournal, DB_NAME } = require("../store.cjs");
@@ -889,9 +890,9 @@ test("a pending external deletion survives restart and only one later destinatio
   assert.deepEqual(journal.checkDisappearances(), []);
   journal.close();
   journal = open();
-  assert.equal(journal.nextDeletion(), start + 3100);
-  assert.deepEqual(journal.pendingDeletions(start + 3000), []);
-  const [pending] = journal.pendingDeletions(start + 3100);
+  assert.equal(journal.nextDeletion(), start + 120_100);
+  assert.deepEqual(journal.pendingDeletions(start + 120_099), []);
+  const [pending] = journal.pendingDeletions(start + 120_100);
   assert.equal(pending.seq, deleted.seq);
   assert.equal(pending.sha256, original.sha256);
   put(journal, text, { path: "New.md", event: "create", observedMs: start + 200 });
@@ -900,4 +901,33 @@ test("a pending external deletion survives restart and only one later destinatio
   assert.equal(journal.pendingRelocation(pending), null);
   journal.releaseDeletion(pending.seq);
   assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq]);
+});
+
+test("an unreadable Sync state holds a deletion until the durable two-minute deadline", async t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const observedMs = Date.now() - 118_000;
+  const saved = append(journal, "Retained bytes\n", { origin: "editor-save", observedMs: observedMs - 1 });
+  append(journal, null, { event: "delete", waitForRelocation: true, observedMs });
+  const deadline = journal.nextDeletion();
+  const directory = journal.directory;
+  journal.close();
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: config });
+  try {
+    let held = false;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "sync-state-request" && !held) {
+        const reader = openReader(directory);
+        try { assert.deepEqual([...reader.disappearances()], []); }
+        finally { reader.close(); }
+        held = true;
+      }
+      if (message.type === "disappearances") {
+        assert.ok(held);
+        assert.ok(Date.now() >= deadline);
+        assert.deepEqual(message.findings.map(f => f.seq), [saved.seq]);
+        return;
+      }
+    }
+  } finally { await worker.terminate(); }
 });
