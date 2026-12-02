@@ -9,7 +9,7 @@ const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disap
 const DAY_MS = 86_400_000;
 const MAX_CLOSED_GAP_MS = 7 * DAY_MS;
 const MAX_ACTIVE_DRIFT_MS = 5 * 60_000;
-const CLOCK_RECOVERY_MS = 60_000;
+
 const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
 const DB_NAME = "journal.sqlite";
@@ -41,53 +41,38 @@ function transaction(db, run) {
   }
 }
 
-// Keep receipt timestamps in wall time. Expiry uses a separate durable timeline
-// so a rejected clock interval cannot age old versions when pruning resumes.
+// Wall time expires ordinary history. This separate clock only ages resolved
+// alerts, and never credits a gap for which the journal lacks a credible sample.
 function retentionClock(db, now, monotonicNow) {
-  const read = db.prepare("SELECT highWallMs, ageMs, prunedBefore, uncertain FROM retention_clock");
-  const save = db.prepare(`INSERT INTO retention_clock VALUES (1, ?, ?, ?, ?)
-    ON CONFLICT(slot) DO UPDATE SET highWallMs = excluded.highWallMs, ageMs = excluded.ageMs,
-      prunedBefore = excluded.prunedBefore, uncertain = excluded.uncertain`);
+  const read = db.prepare("SELECT highWallMs AS lastWallMs, ageMs, uncertain FROM retention_clock");
+  const save = db.prepare(`INSERT INTO retention_clock VALUES (1, ?, ?, 0, ?)
+    ON CONFLICT(slot) DO UPDATE SET highWallMs = excluded.highWallMs,
+      ageMs = excluded.ageMs, uncertain = excluded.uncertain`);
   let priorMono;
-  let stableMs = 0;
   function observe() {
     const wall = now();
     const mono = monotonicNow();
-    const previous = read.get() ?? (() => {
-      const known = db.prepare(`SELECT MAX(timestamp) AS timestamp FROM (
-        SELECT MAX(capturedMs) AS timestamp FROM entries
-        UNION ALL SELECT MAX(resolvedMs) FROM disappearances)`).get().timestamp ?? wall;
-      return { highWallMs: known, ageMs: known, prunedBefore: Number.MIN_SAFE_INTEGER, uncertain: null };
-    })();
-    const wallDelta = wall - previous.highWallMs;
-    const monoDelta = priorMono === undefined ? null : Math.max(0, Math.floor(mono - priorMono));
+    const previous = read.get() ?? { lastWallMs: wall, ageMs: wall, uncertain: null };
+    const delta = wall - previous.lastWallMs;
+    const elapsed = priorMono === undefined ? null : Math.max(0, Math.floor(mono - priorMono));
     priorMono = mono;
     let { ageMs, uncertain } = previous;
-    if (wallDelta < 0 || !Number.isSafeInteger(wall)) {
-      uncertain = "clock-backward";
-      stableMs = 0;
-    } else if (wallDelta > (monoDelta === null ? MAX_CLOSED_GAP_MS : monoDelta + MAX_ACTIVE_DRIFT_MS)) {
-      uncertain = "clock-forward";
-      stableMs = 0;
-    } else {
-      const elapsed = monoDelta === null ? wallDelta : Math.min(wallDelta, monoDelta);
-      if (uncertain) {
-        // Reopening never clears a hold by itself. Count only observed stable
-        // live time since the jump, without crediting its unverified duration.
-        if (monoDelta !== null) stableMs += elapsed;
-        if (stableMs >= CLOCK_RECOVERY_MS) uncertain = null;
-      } else {
-        ageMs += elapsed;
-      }
+    if (delta < -MAX_ACTIVE_DRIFT_MS) {
+      uncertain ??= "clock-backward";
+    } else if (delta >= 0 && delta <= (elapsed === null ? MAX_CLOSED_GAP_MS : elapsed + MAX_ACTIVE_DRIFT_MS)) {
+      ageMs += elapsed === null ? delta : Math.min(delta, elapsed);
+      if (delta && uncertain === "backward-reported") uncertain = null;
     }
-    const next = { highWallMs: Number.isSafeInteger(wall) ? Math.max(previous.highWallMs, wall) : previous.highWallMs,
-      ageMs, prunedBefore: previous.prunedBefore, uncertain };
-    if (Object.keys(next).some(key => next[key] !== previous[key]) || monoDelta === null) {
-      save.run(next.highWallMs, ageMs, next.prunedBefore, uncertain);
+    if (wall !== previous.lastWallMs || ageMs !== previous.ageMs || uncertain !== previous.uncertain || elapsed === null) {
+      save.run(wall, ageMs, uncertain);
     }
-    return next;
+    return { ageMs, uncertain };
   }
-  return { observe, state: () => read.get(), pruned: db.prepare("UPDATE retention_clock SET prunedBefore = ?") };
+  function takeWarning() {
+    return !!db.prepare("UPDATE retention_clock SET uncertain = 'backward-reported' WHERE uncertain = 'clock-backward'")
+      .run().changes;
+  }
+  return { observe, takeWarning, state: () => read.get() };
 }
 
 function openJournal({ root, vault, syncRoots, settings, now = Date.now, monotonicNow = () => performance.now() }) {
@@ -125,6 +110,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         slot INTEGER PRIMARY KEY CHECK (slot = 1), highWallMs INTEGER NOT NULL,
         ageMs INTEGER NOT NULL, prunedBefore INTEGER NOT NULL, uncertain TEXT
       );
+      CREATE TABLE IF NOT EXISTS retention_active (
+        path TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES entries(seq) ON DELETE CASCADE,
+        PRIMARY KEY (path, seq)
+      );
+      CREATE INDEX IF NOT EXISTS retention_active_seq ON retention_active(seq);
+      CREATE TABLE IF NOT EXISTS retention_policy (slot INTEGER PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS retention_unreadable (path TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS heads (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (
@@ -162,7 +154,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
       if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
       if (!columns.includes("contentSource")) db.exec("ALTER TABLE entries ADD COLUMN contentSource TEXT");
-      if (!columns.includes("retentionMs")) db.exec("ALTER TABLE entries ADD COLUMN retentionMs INTEGER");
+      if (!columns.includes("replacedMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedMs INTEGER");
       if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
       if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "triggerSeq")) {
         db.exec(`
@@ -180,12 +172,47 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "resolvedRetentionMs")) {
         db.exec("ALTER TABLE disappearances ADD COLUMN resolvedRetentionMs INTEGER");
       }
-      db.exec("CREATE INDEX IF NOT EXISTS entries_retention ON entries(COALESCE(retentionMs, capturedMs))");
+
+      db.exec("CREATE INDEX IF NOT EXISTS entries_expiration ON entries(COALESCE(replacedMs, capturedMs))");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
       db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
     });
     const clock = retentionClock(db, now, monotonicNow);
-    transaction(db, clock.observe);
+    const active = db.prepare("SELECT seq FROM retention_active WHERE path = ? LIMIT 1");
+    const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
+    const movePins = db.prepare("UPDATE retention_active SET path = ? WHERE path = ?");
+    const markReplaced = db.prepare("UPDATE entries SET replacedMs = ? WHERE seq IN (SELECT seq FROM retention_active WHERE path = ?)");
+    const unpin = db.prepare("DELETE FROM retention_active WHERE path = ?");
+    function replaceSave(name, at) {
+      markReplaced.run(at, name);
+      unpin.run(name);
+    }
+    function trackSave(entry) {
+      const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
+      if (fromPath && (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation")) {
+        const source = active.get(fromPath);
+        if (source && fromPath !== name) movePins.run(name, fromPath);
+        if (source || (sha256 && (origin === "editor-save" || contentSource === "matched-relocation"))) pin.run(name, seq);
+      } else if (origin === "editor-save" && (sha256 || event === "delete")) {
+        replaceSave(name, capturedMs);
+        if (event === "delete") db.prepare("UPDATE entries SET replacedMs = ? WHERE seq = ?").run(capturedMs, seq);
+        else pin.run(name, seq);
+      }
+    }
+    transaction(db, () => {
+      if (db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes) {
+        db.exec("UPDATE retention_clock SET uncertain = NULL");
+        for (const entry of db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
+          localWrite, previousSha256 FROM entries WHERE origin = 'editor-save' OR
+          contentSource = 'matched-relocation' OR (localWrite = 1 AND event = 'rename') ORDER BY seq`).all()) trackSave(entry);
+      }
+      const { ageMs } = clock.observe();
+      db.prepare(`UPDATE disappearances SET resolvedRetentionMs = ?
+        WHERE resolvedMs IS NOT NULL AND resolvedRetentionMs IS NULL`).run(ageMs);
+    });
+    const unreadable = db.prepare("SELECT path FROM retention_unreadable");
+    const rememberUnreadable = db.prepare("INSERT OR IGNORE INTO retention_unreadable VALUES (?)");
+    const forgetUnreadable = db.prepare("DELETE FROM retention_unreadable WHERE path = ?");
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
     const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
@@ -193,8 +220,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
     const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite, retentionMs)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs
@@ -217,10 +244,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
       sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation') AND COALESCE(retentionMs, capturedMs) > ?
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')
         AND seq < ? AND (path = ? OR fromPath = ?)`);
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
-      WHERE COALESCE(retentionMs, capturedMs) > ? AND (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+      WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
@@ -248,39 +275,47 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?) LIMIT 1`);
     const expireReports = db.prepare("DELETE FROM disappearances WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ?");
-    const unchecked = db.prepare("SELECT 1 FROM disappearance_checks LIMIT 1");
-    const expire = db.prepare(`DELETE FROM entries AS e WHERE COALESCE(retentionMs, capturedMs) <= ?
+    db.exec("CREATE TEMP TABLE prune_blocked(path TEXT PRIMARY KEY)");
+    const blockPath = db.prepare("INSERT OR IGNORE INTO prune_blocked VALUES (?)");
+    const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
+    const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
+      AND (path = ? OR fromPath = ?) AND (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')`);
+    const expire = db.prepare(`DELETE FROM entries AS e WHERE COALESCE(replacedMs, capturedMs) <= ?
+      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
+      AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
       AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)
-      AND NOT (
-        (e.origin = 'editor-save' OR COALESCE(e.contentSource, '') = 'matched-relocation') AND e.sha256 IS NOT NULL
-        AND EXISTS (SELECT 1 FROM entries recent WHERE recent.path = e.path
-          AND COALESCE(recent.retentionMs, recent.capturedMs) > ?
-          AND (recent.origin = 'editor-save' OR recent.contentSource = 'matched-relocation'))
-        AND e.seq = (SELECT newest.seq FROM entries newest WHERE newest.path = e.path AND newest.sha256 IS NOT NULL
-          AND (newest.origin = 'editor-save' OR newest.contentSource = 'matched-relocation')
-          ORDER BY newest.seq DESC LIMIT 1)
-      )`);
+      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.path = e.path
+        AND e.seq = (SELECT MAX(last.seq) FROM entries last WHERE last.path = e.path))`);
     const collect = db.prepare(`DELETE FROM blobs WHERE
       NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
       AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.previousSha256 = blobs.sha256)`);
 
-    function prune() {
-      const result = transaction(db, () => {
-        const { ageMs, uncertain } = clock.observe();
-        if (uncertain) return { deferred: uncertain };
-        if (unchecked.get()) return { deferred: "checks-pending" };
-        const cutoff = ageMs - retentionDays * DAY_MS;
-        expireReports.run(cutoff);
-        const { changes } = expire.run(cutoff, cutoff);
-        clock.pruned.run(cutoff);
+    function prune(unverified = []) {
+      const purged = transaction(db, () => {
+        const { ageMs } = clock.observe();
+        const blocked = new Set([...unverified, ...unreadable.all().map(row => row.path)]);
+        for (const { path, fromPath } of outstanding.all()) {
+          blocked.add(path);
+          if (fromPath) blocked.add(fromPath);
+        }
+        db.exec("DELETE FROM prune_blocked");
+        for (const name of blocked) {
+          blockPath.run(name);
+          for (const { path, fromPath } of adjacent.iterate(name, name)) {
+            blocked.add(path);
+            if (fromPath) blocked.add(fromPath);
+          }
+        }
+        expireReports.run(ageMs - retentionDays * DAY_MS);
+        const { changes } = expire.run(now() - retentionDays * DAY_MS);
         if (changes) collect.run();
-        return { purged: changes };
+        return changes;
       });
-      if (!result.deferred && (result.purged || limit > maxPages)) {
+      if (purged || limit > maxPages) {
         db.exec("PRAGMA incremental_vacuum");
         db.prepare("PRAGMA max_page_count = " + maxPages).get();
       }
-      return result;
+      return { purged };
     }
 
     function restore(hash) {
@@ -294,15 +329,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         let entries = [];
         let failure;
         try {
-          // The last successful purge defines which saved effects are
-          // still watched. Opening and observing a new clock never moves it.
-          const cutoff = clock.state().prunedBefore;
           const touched = new Set([trigger.path]);
           if (trigger.fromPath) touched.add(trigger.fromPath);
           const histories = new Map();
           const names = new Set(touched);
           for (const name of names) {
-            for (const entry of localHistory.iterate(cutoff, trigger.seq, name, name)) {
+            for (const entry of localHistory.iterate(trigger.seq, name, name)) {
               histories.set(entry.seq, entry);
               names.add(entry.path);
               if (isAttributedMove(entry)) names.add(entry.fromPath);
@@ -404,7 +436,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
 
     function watchedPaths() {
       const paths = new Set();
-      for (const row of watched.iterate(clock.state().prunedBefore)) {
+      for (const row of watched.iterate()) {
         if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
@@ -497,7 +529,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       const digest = bytes == null ? null : sha256(bytes);
       try {
         return transaction(db, () => {
-          const { ageMs, prunedBefore } = clock.observe();
+          const { ageMs } = clock.observe();
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
@@ -543,7 +575,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const actorId = origin === "editor-save" ? localActor : "unknown";
           const latest = origin === "editor-save" && latestAtPath.get(name);
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite), ageMs);
+            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
+          trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
+            contentSource, localWrite, previousSha256 });
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
@@ -555,7 +589,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
           if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
-              localHistory.get(prunedBefore, seq, target, target))) {
+              localHistory.get(seq, target, target))) {
             queueCheck.run(seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);
@@ -570,9 +604,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
     }
 
-    return { append, prune, retentionStatus: () => clock.state().uncertain, checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
+    return { append, prune, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
+      unreadablePaths: () => unreadable.all().map(row => row.path),
+      rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
+      forgetUnreadable: name => forgetUnreadable.run(name),
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       deletionForHash: hash => {

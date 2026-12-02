@@ -16,6 +16,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeWrites = new Map();
     this.lossNotices = new Map();
     this.checkNotices = new Map();
+    this.reconciliationNotices = new Map();
     this.initialDiskCheck = new Promise(resolve => { this.releaseInitialCheck = resolve; });
     this.addCommand({
       id: "open-disappearances", name: this.french() ? "Consulter les alertes de sauvegarde" : "Review save alerts",
@@ -617,18 +618,26 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       return;
     }
     if (message.type === "retention-status") {
-      this.retentionNotice?.hide();
-      this.retentionNotice = undefined;
-      if (message.reason && !this.closing) {
-        const backward = message.reason === "clock-backward";
-        const text = this.french()
-          ? (backward ? "L’horloge a reculé." : "L’horloge a avancé d’un intervalle non vérifié.") +
-            " La purge du journal de sauvegarde est suspendue."
-          : (backward ? "The clock moved backward." : "The clock advanced by an unverified interval.") +
-            " Save journal pruning is paused.";
-        this.retentionNotice = new Notice(text, 0);
+      if (message.reason === "clock-backward" && !this.closing) {
+        this.retentionNotice?.hide();
+        this.retentionNotice = new Notice(this.french()
+          ? "L’horloge a reculé. Cet intervalle ne compte pas pour les alertes résolues."
+          : "The clock moved backward. This interval does not age resolved alerts.", 8_000);
       }
       this.receipts.dispatchEvent(new CustomEvent(message.type, { detail: message }));
+      return;
+    }
+    if (message.type === "reconciliation-error") {
+      const { path: name, message: reason } = message;
+      if (!this.closing && !this.reconciliationNotices.has(name)) {
+        const text = this.french() ? "Versions conservées, impossible de vérifier " : "Versions kept because the journal could not verify ";
+        this.reconciliationNotices.set(name, new Notice(text + name + ". " + reason, 0));
+      }
+      return;
+    }
+    if (message.type === "reconciliation-recovered") {
+      this.reconciliationNotices.get(message.path)?.hide();
+      this.reconciliationNotices.delete(message.path);
       return;
     }
     if (message.type === "disk-check" || message.type === "relocation") {
@@ -680,6 +689,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.lossNotices.clear();
     for (const notice of this.checkNotices.values()) notice.hide();
     this.checkNotices.clear();
+    for (const notice of this.reconciliationNotices.values()) notice.hide();
+    this.reconciliationNotices.clear();
     this.lossReview?.close();
     this.downloads.clear();
     // A live worker drains accepted captures. During backoff there is no

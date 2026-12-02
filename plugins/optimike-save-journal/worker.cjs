@@ -67,7 +67,8 @@ function start() {
   let initialized = false;
   let pruneRequested = false;
   let pruneAfterDisk = false;
-  let lastRetentionStatus;
+  const diskIncidents = new Set(journal.unreadablePaths());
+  let unverifiedPaths = new Set(diskIncidents);
   let nextFence = 0;
   const fences = new Map();
   const diskState = new Map();
@@ -106,9 +107,7 @@ function start() {
                 pruneRequested = true;
                 return;
               }
-              const result = journal.prune();
-              pruneRequested = result.deferred === "checks-pending";
-              reportRetention(journal.retentionStatus(), result.purged);
+              reportRetention(journal.prune(unverifiedPaths).purged);
             });
           }
           return;
@@ -122,10 +121,26 @@ function start() {
     }
   }
 
-  function reportRetention(reason, purged) {
-    if (reason === lastRetentionStatus && !purged) return;
-    lastRetentionStatus = reason;
-    parentPort.postMessage({ type: "retention-status", reason, purged });
+  function reportRetention(purged) {
+    const reason = journal.retentionStatus() === "clock-backward" && journal.takeClockWarning()
+      ? "clock-backward" : null;
+    if (reason || purged !== undefined) parentPort.postMessage({ type: "retention-status", reason, purged });
+  }
+
+  function reportDiskError({ path, message }) {
+    if (diskIncidents.has(path)) return;
+    diskIncidents.add(path);
+    try {
+      if (!journal.rememberUnreadable(path)) return;
+    } catch { /* The warning still matters if its marker could not be written. */ }
+    parentPort.postMessage({ type: "reconciliation-error", path, message });
+  }
+
+  function diskVerified(path) {
+    if (!diskIncidents.has(path)) return;
+    journal.forgetUnreadable(path);
+    diskIncidents.delete(path);
+    parentPort.postMessage({ type: "reconciliation-recovered", path });
   }
 
   function scheduleMoves() {
@@ -185,9 +200,10 @@ function start() {
       const activeWrites = await fenceDiskCheck();
       if (closing) return;
       const counts = await reconcileChanged(journal, workerData.vault, diskState, asOfMs,
-        new Set(activeWrites || []), fenceDiskCheck, () => appends, () => closing, error);
+        new Set(activeWrites || []), fenceDiskCheck, () => appends, () => closing, reportDiskError, diskVerified);
       if (closing) return;
-      if (pruneAfterDisk && !counts.deferred && !counts.errors) {
+      unverifiedPaths = counts.unverified;
+      if (pruneAfterDisk) {
         pruneAfterDisk = false;
         pruneRequested = true;
       }
@@ -294,6 +310,7 @@ function start() {
         }
         if (closing) return;
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
+        reportRetention();
         if (entry && !entry.localWrite) enqueueScan();
         if (input.event === "delete" || deletion) scheduleMoves();
       }, request.id);
@@ -305,16 +322,17 @@ function start() {
     // Capture disk differences durably first. The expensive comparison can
     // then run after ready, fenced by the trigger sequence.
     if (workerData.reconcile) {
-      let reconciled = true;
       await reconcileVault(journal, workerData, diskState, failure => {
-        reconciled = false;
-        error(failure);
+        unverifiedPaths.add(failure.path);
+        reportDiskError(failure);
+      }, path => {
+        diskVerified(path);
+        unverifiedPaths.delete(path);
       }, () => parentPort.postMessage({ type: "startup-progress" }));
-      pruneRequested = reconciled;
-      if (!reconciled) pruneAfterDisk = true;
+      pruneRequested = true;
     }
     initialized = true;
-    reportRetention(journal.retentionStatus());
+    reportRetention();
     parentPort.postMessage({ type: "ready", directory: journal.directory });
     parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances() });
     scheduleMoves();
@@ -350,26 +368,29 @@ async function verifyMove(journal, vault, inventory, source, candidate) {
   }
 }
 
-async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, fence, drain, closing, onError) {
+async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, fence, drain, closing, onError, onVerified) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
   const paths = [...journal.watchedPaths()];
   let read = 0;
-  let deferred = 0;
-  let errors = 0;
+  const unverified = new Set();
   const check = async name => {
     if (activeWrites.has(name)) {
-      deferred++;
+      unverified.add(name);
       return;
     }
     try {
       const state = await readReconciliationSnapshot(vault, name, "metadata");
-      if (closing() || (previous.has(name) && previous.get(name) === state)) return;
+      if (closing()) return;
+      if (previous.has(name) && previous.get(name) === state) {
+        onVerified(name);
+        return;
+      }
       if (state !== null) {
         const [, mtime, ctime] = state.split(":", 3);
         const now = asOfMs ?? Date.now();
         if ([mtime, ctime].some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) {
-          deferred++;
+          unverified.add(name);
           return;
         }
       }
@@ -378,20 +399,21 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
       const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot");
       const changed = before !== (snapshot ? sha256(snapshot.bytes) : undefined);
       if (changed && !await fence(name)) {
-        deferred++;
+        unverified.add(name);
         return;
       }
       const verified = await readReconciliationSnapshot(vault, name, "metadata");
       await drain();
       if (closing() || state !== verified || state !== (snapshot?.version ?? null) ||
           before !== journal.reconciliationHead(name)?.sha256) {
-        deferred++;
+        unverified.add(name);
         return;
       }
       if (changed) journal.reconcile(name, snapshot?.bytes ?? null);
       previous.set(name, state);
+      onVerified(name);
     } catch (failure) {
-      errors++;
+      unverified.add(name);
       if (!closing()) onError({ path: name, message: failure.message });
     }
   };
@@ -401,11 +423,11 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
   }
   const watched = new Set(paths);
   for (const name of previous.keys()) if (!watched.has(name)) previous.delete(name);
-  return { paths: paths.length, read, deferred, errors };
+  return { paths: paths.length, read, unverified };
 }
 
 
-async function reconcileVault(journal, { vault, configDir }, diskState, onError, progress) {
+async function reconcileVault(journal, { vault, configDir }, diskState, onError, onVerified, progress) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const missing = new Map();
   const previousDeletions = new Map();
@@ -418,6 +440,7 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
       else {
         journal.reconcile(name, bytes);
         diskState.set(name, snapshot?.version ?? null);
+        onVerified(name);
       }
     } catch (failure) {
       onError({ path: name, message: failure.message });
@@ -439,6 +462,7 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
           const deletion = previousDeletions.get(source);
           if (deletion) journal.reconcilePendingRelocation(deletion, destination, bytes);
           else if (journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
+          if (deletion || !missing.has(source)) onVerified(source);
         }
       } catch (failure) {
         onError({ path: source, message: failure.message });
@@ -446,12 +470,14 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
       progress();
     }
   } catch (failure) {
-    onError({ path: "startup relocation scan", message: failure.message });
+    for (const path of new Set([...missing.keys(), ...previousDeletions.keys()])) onError({ path, message: failure.message });
+    return;
   }
 
   for (const name of missing.keys()) {
     try {
       journal.reconcile(name, await readReconciliationSnapshot(vault, name));
+      onVerified(name);
     } catch (failure) {
       onError({ path: name, message: failure.message });
     }

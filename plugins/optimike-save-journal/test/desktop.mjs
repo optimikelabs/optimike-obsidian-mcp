@@ -1158,16 +1158,20 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
       throw new Error("Hook repair did not restore the Vault hook and surface the incident");
     }
   }, id);
-  mark("retention warning after an unverified clock advance");
+  mark("retention keeps a protected save through a silent forward clock correction");
   const warning = await evaluate(async id => {
     const plugin = app.plugins.plugins[id];
-    const held = journalFixture.event(plugin.receipts, "retention-status", detail => detail.reason === "clock-forward");
+    const prune = async () => {
+      const completed = journalFixture.event(plugin.receipts, "retention-status", detail => detail.purged !== undefined);
+      plugin.send({ type: "prune" });
+      return completed;
+    };
     await journalFixture.advance(45 * 86_400_000);
-    plugin.send({ type: "prune" });
-    await held;
-    return plugin.retentionNotice?.noticeEl.isConnected && plugin.retentionNotice.noticeEl.textContent;
+    const forward = await prune();
+    if (forward.reason || plugin.retentionNotice) throw new Error("A forward correction raised a notice");
+    return plugin.retentionNotice?.noticeEl.isConnected ?? false;
   }, id);
-  assert.match(warning, /pruning is paused|purge du journal de sauvegarde est suspendue/);
+  assert.equal(warning, false);
   assert.deepEqual(reader.restore(saved.sha256), Buffer.from("A recognized save outside the observer\n"));
 }
 
