@@ -6,13 +6,13 @@
     "vault-cache",
     "asset-policy"
   ],
-  "toolCount": 117,
+  "toolCount": 118,
   "classificationCounts": {
     "canonical-unique": 51,
     "alias-redundant": 0,
     "compatibility-historical": 1,
     "governed-operation": 49,
-    "diagnostic": 11,
+    "diagnostic": 12,
     "administration": 5
   },
   "modes": {
@@ -362,6 +362,7 @@
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
       "obsidian_search_replace",
+      "obsidian_sync_alerts",
       "obsidian_update_note",
       "obsidian_validate_format",
       "operon_adopt_task",
@@ -426,6 +427,7 @@
       "obsidian_runtime_maintenance",
       "obsidian_runtime_status",
       "obsidian_search_replace",
+      "obsidian_sync_alerts",
       "obsidian_update_note",
       "obsidian_validate_format",
       "operon_adopt_task",
@@ -560,6 +562,7 @@
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "smart_semantic_search"
@@ -574,6 +577,7 @@
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "smart_semantic_search"
@@ -728,6 +732,7 @@
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "smart_semantic_search"
@@ -746,6 +751,7 @@
           "obsidian_read_note",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "smart_semantic_search"
@@ -873,6 +879,7 @@
           "obsidian_list_notes",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_validate_format",
           "operon_get_configuration",
           "operon_get_task",
@@ -889,6 +896,7 @@
           "obsidian_list_notes",
           "obsidian_read_note",
           "obsidian_runtime_status",
+          "obsidian_sync_alerts",
           "obsidian_validate_format",
           "operon_get_configuration",
           "operon_get_task",
@@ -1250,6 +1258,7 @@
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "operon_adopt_task",
@@ -1314,6 +1323,7 @@
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "operon_adopt_task",
@@ -1687,6 +1697,7 @@
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "operon_adopt_task",
@@ -1750,6 +1761,7 @@
           "obsidian_runtime_maintenance",
           "obsidian_runtime_status",
           "obsidian_search_replace",
+          "obsidian_sync_alerts",
           "obsidian_update_note",
           "obsidian_validate_format",
           "operon_adopt_task",
@@ -4888,6 +4900,48 @@
           "obsidian_search_replace"
         ],
         "modes": [
+          "headless-guarded",
+          "headless-filesystem"
+        ]
+      }
+    },
+    {
+      "name": "obsidian_sync_alerts",
+      "canonicalName": "obsidian_sync_alerts",
+      "classification": "diagnostic",
+      "group": "runtime.status",
+      "family": "sync-alerts",
+      "surfaceClass": "canonical",
+      "annotationClass": "read-only",
+      "registrationModes": [
+        "headless-guarded",
+        "headless-filesystem"
+      ],
+      "profiles": [
+        "standard",
+        "authoring",
+        "tasks",
+        "full",
+        "operational"
+      ],
+      "profileModes": {
+        "standard": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "authoring": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "tasks": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "full": [
+          "headless-guarded",
+          "headless-filesystem"
+        ],
+        "operational": [
           "headless-guarded",
           "headless-filesystem"
         ]
