@@ -707,7 +707,12 @@ après coup. Il n'applique jamais de réparation.
   notifie. D'ici là, une perte d'une écriture non confirmée notifie comme une
   perte prouvée, sans regroupement : le coût de cette règle, ce sont des
   alertes `publication_unconfirmed` en plus pour des écritures légitimes dont
-  le producteur s'est arrêté avant de confirmer (du bruit, jamais du silence). Les corps sont gardés jusqu'à
+  le producteur s'est arrêté avant de confirmer (du bruit, jamais du silence).
+  Un registre écrit par une version antérieure de cette branche garde
+  confirmées les écritures qu'elle a confirmées sur des octets égaux : le
+  registre n'a jamais noté comment une écriture a été confirmée, on ne peut donc
+  pas les distinguer (sa table morte des intentions jeunes est supprimée à
+  l'ouverture). Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
   les empreintes sont gardées et chaque contrôle de la note le signale
   `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné

@@ -711,7 +711,11 @@ detects both cases after the fact. It never applies a repair.
   "unconfirmed", and a proven loss notifies. Until then, a loss of an
   unconfirmed write notifies like a proven loss, never grouped: the cost of
   this rule is extra `publication_unconfirmed` alerts for legitimate writes
-  whose producer stopped before confirming (noise, never silence). Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  whose producer stopped before confirming (noise, never silence). A ledger
+  written by an earlier build of this branch keeps as confirmed the writes it
+  confirmed on equal bytes: the ledger never recorded how a write was
+  confirmed, so they cannot be told apart (its dead table of young intents is
+  removed when it is opened). Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
   note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
   The governed journal keeps each publication until the reconciler has

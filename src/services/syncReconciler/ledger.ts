@@ -159,6 +159,10 @@ export class SyncReconcilerLedger {
     // Every notification, by proposal (the notice table keeps only the last one of a note).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
       proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
+    // Earlier builds marked young intents whose bytes Sync showed elsewhere, to guard a confirmation by bytes; bytes
+    // never confirm now, so the table is dead (the ambiguity column they added to the writes stays, unread). A write those
+    // builds confirmed on equal bytes stays confirmed: the ledger never recorded how a write was confirmed.
+    this.db.exec(`DROP TABLE IF EXISTS sync_reconciler_ambiguous_intents`);
   }
 
   close(): void { this.db.close(); }

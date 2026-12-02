@@ -795,4 +795,19 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   for (const x of r18) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator)`);
+// Recovery identity (I3 review of ff64b775): only the very staged file confirms an intent after a crash; the same
+// bytes left by a tool during the downtime, in a new file or in place, leave it unconfirmed.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-recovery-identity.mjs", import.meta.url))],
+    { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+  const rows = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+  assert.equal(child.status, 0, `recovery identity: ${child.stdout.slice(-2000)} ${child.stderr?.slice(-2000)}`);
+  if (!rows[0]?.skipped) {
+    assert.equal(rows.length, 5, `recovery identity: every case ran ${child.stdout.slice(-500)}`);
+    for (const r of rows) assert.ok(r.ok, `recovery identity ${r.name}: ${JSON.stringify(r)}`);
+  }
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity)`);

@@ -807,4 +807,39 @@ const detect = (versions, ledger, extra = {}) => {
   }
 }
 
+// Migration: a ledger written by e30dea2 (its `bytes_ambiguous` column and its young-intent table) opens cleanly; the
+// dead table is removed; every write keeps its state (a write that build confirmed on equal bytes stays confirmed: the
+// ledger never recorded how a write was confirmed, as OPERATIONS.md says).
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-ledger-e30dea2-")));
+  try {
+    const file = path.join(root, "reconciler.sqlite");
+    let ledger = new SyncReconcilerLedger(file);
+    ledger.recordWrite({ ...write("op-old-confirmed", base, insertAfter(base, "Ancre.", "a"), 1_000) });
+    ledger.recordWrite({ ...write("op-old-ambiguous", base, insertAfter(base, "Ancre.", "b"), 2_000), unconfirmed: true });
+    ledger.close();
+    const db = new DatabaseSync(file);
+    db.exec("ALTER TABLE sync_reconciler_writes ADD COLUMN bytes_ambiguous INTEGER NOT NULL DEFAULT 0");
+    db.exec("UPDATE sync_reconciler_writes SET bytes_ambiguous = 1 WHERE operation_id = 'op-old-ambiguous'");
+    db.exec("CREATE TABLE IF NOT EXISTS sync_reconciler_ambiguous_intents (operation_id TEXT PRIMARY KEY, seen_at_ms INTEGER NOT NULL) STRICT");
+    db.exec("INSERT INTO sync_reconciler_ambiguous_intents VALUES ('op-young', 5000)");
+    db.close();
+    ledger = new SyncReconcilerLedger(file);
+    assert.deepEqual(ledger.writesFor("note.md").map(w => [w.operationId, !!w.unconfirmed]),
+      [["op-old-confirmed", false], ["op-old-ambiguous", true]], "states kept across the migration");
+    assert.ok(ledger.writesFor("note.md").every(w => !("bytesAmbiguous" in w)), "the old mark is no longer read");
+    // An intent marked young under the old build and inscribed now stays unconfirmed, as any intent without the journal's confirmation.
+    ledger.recordWrite({ ...write("op-young", base, insertAfter(base, "Ancre.", "c"), 3_000), unconfirmed: true });
+    assert.deepEqual(ledger.known("op-young"), { unconfirmed: true, inFlight: false });
+    ledger.close();
+    const after = new DatabaseSync(file);
+    const tables = after.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_reconciler_ambiguous_intents'").all();
+    after.close();
+    assert.deepEqual(tables, [], "the dead young-intent table is removed");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log("sync reconciler: ok");
