@@ -383,7 +383,13 @@ peut être renvoyée. Tout autre refus finit en `rejected` avec
 `mutationMayHaveApplied: false`. Un fichier trouvé sous le nom du temporaire
 n'est supprimé que s'il porte l'identité inscrite au journal, ou, tant
 qu'aucune n'est inscrite, s'il est vide. Tout autre fichier reste à côté de la
-note et est inscrit comme témoin. Pour une publication non confirmée, la
+note et est inscrit comme témoin. Chaque suppression renomme d'abord le
+fichier, de façon atomique, vers un nom de quarantaine neuf, le revérifie sous
+ce nom et ne le supprime que s'il est toujours le fichier attendu. Un fichier
+modifié ou déposé sous ce nom entre-temps reste en quarantaine comme témoin, et
+l'issue n'est pas `committed`. Seul un processus qui tenait déjà le fichier
+ouvert et y écrit dans les microsecondes entre cette seconde vérification et
+la suppression n'est pas couvert. Pour une publication non confirmée, la
 reprise n'écrit rien. Elle la confirme seulement si la note est de nouveau le
 fichier même préparé par le processus, avec exactement les octets scellés. Un
 réconciliateur Sync peut la confirmer avec le seul SHA-256 exact écrit. Une

@@ -351,7 +351,12 @@ can be sent again. Any other refusal ends as `rejected` with
 `mutationMayHaveApplied: false`. A file found under the stage name is removed
 only if it carries the stage identity recorded in the journal, or, while none
 is recorded, if it is empty. Anything else stays next to the note and is
-recorded as a witness. For an unconfirmed publication, recover writes nothing.
+recorded as a witness. Every removal first renames the entry, atomically, to a
+fresh quarantine name, checks it again under that name, and deletes it only
+if it is still the expected file. A file changed or put under the name in the
+meantime stays in quarantine as a witness, and the outcome is not
+`committed`. Only a writer that already held the file open and writes in the
+microseconds between that second check and the deletion is not covered. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
 worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
 with only the exact written SHA-256. An intent proven not published is never

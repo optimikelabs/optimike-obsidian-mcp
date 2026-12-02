@@ -163,6 +163,15 @@ async function interrupted(kind, label, point) {
       relative = source.relative;
       idempotencyKey = key("revert-" + label);
       planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: source.planned.planRef });
+    } else if (kind === "rerevert") {
+      // The revert of a removal is a creation: a byte publication that recover can resume.
+      const source = await published(setup, "create", label);
+      relative = source.relative;
+      const first = key("removal-" + label);
+      const removal = await plan(setup, "revert", relative, first, { operationRef: source.planned.planRef });
+      assert.equal((await apply(setup, "revert", removal, first)).body.outcome, "committed");
+      idempotencyKey = key("rerevert-" + label);
+      planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: removal.planRef });
     } else {
       await freshReceipt();
       relative = await newNote(label);
@@ -171,7 +180,7 @@ async function interrupted(kind, label, point) {
     }
   } finally { await setup.close(); }
   const holder = await pausing(point);
-  const pending = apply(holder, kind, planned, idempotencyKey).catch(() => undefined);
+  const pending = apply(holder, kind === "rerevert" ? "revert" : kind, planned, idempotencyKey).catch(() => undefined);
   const worker = Number(await waitFor(holder.marker));
   kill(holder.pid);
   kill(worker);
@@ -425,6 +434,25 @@ try {
           assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
           assert.equal((await bytes(third.relative)).toString(), "Late external edit.\n", "external bytes survive the race");
           await accounted("race " + kind);
+        } finally { await holder.close(); }
+      }
+      // 4. Same bytes, another file, renamed onto the path just before the move:
+      // the removal moves it back, it is not the published note.
+      {
+        const fourth = await published(live, "create", "External-same-bytes");
+        const file = path.join(vault, fourth.relative);
+        const k4 = key("ext-same");
+        const holder = await pausing("before_exchange");
+        try {
+          const raced = await plan(holder, "revert", fourth.relative, k4, { operationRef: fourth.planned.planRef });
+          let other;
+          const result = await paused(holder, "revert", raced, k4, async () => {
+            await writeFile(file + ".same", await readFile(file));
+            await rename(file + ".same", file);
+            other = String((await lstat(file, { bigint: true })).ino);
+          });
+          assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+          assert.equal(String((await lstat(file, { bigint: true })).ino), other, "the other file is back at its path");
         } finally { await holder.close(); }
       }
       record("external", true, `plan, apply and last-moment changes refused for ${kinds.join(" and ")}`);
@@ -715,21 +743,24 @@ try {
     // A file another process leaves under the journaled stage name is never
     // removed: neither by status, nor by recover. Only an empty file without a
     // recorded identity, or the recorded identity itself, would be ours.
-    const kinds = [...(replaceable ? ["replace"] : []), "revert"];
+    const kinds = [...(replaceable ? ["replace"] : []), "revert", "rerevert"];
     for (const kind of kinds) {
       for (const label of ["one-byte", "copy-of-note"]) {
         const { relative, planned, idempotencyKey } = await interrupted(kind, "Foreign-" + label, "after_intent");
         const stage = path.join(path.dirname(path.join(vault, relative)), stageName(relative));
-        const content = label === "one-byte" ? Buffer.from("x") : await readFile(path.join(vault, relative));
+        // The copy is the note itself, or for the revert of a removal the bytes it would create.
+        const content = label === "one-byte" ? Buffer.from("x") : kind === "rerevert"
+          ? Buffer.from(sealed(planned).nextContent, "utf8") : await readFile(path.join(vault, relative));
         await writeFile(stage, content);
+        const tool = kind === "rerevert" ? "revert" : kind;
         const identity = String((await lstat(stage, { bigint: true })).ino);
         const note = await digestOf(relative);
         const resumed = await server();
         try {
-          const first = await observed(resumed, kind, planned);
+          const first = await observed(resumed, tool, planned);
           assert.equal(first.outcome, "outcome_unknown", JSON.stringify(first));
           assert.ok((await readFile(stage)).equals(content), "status kept the foreign file");
-          const result = await recover(resumed, kind, planned, idempotencyKey);
+          const result = await recover(resumed, tool, planned, idempotencyKey);
           assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
           assert.ok((await readFile(stage)).equals(content), `${kind} ${label}: recover kept the foreign file`);
           assert.equal(String((await lstat(stage, { bigint: true })).ino), identity, "same file, not a copy");
@@ -740,6 +771,87 @@ try {
         } finally { await resumed.close(); }
         record(`foreign stage ${kind} ${label}`, true, "kept by status and recover");
       }
+    }
+  }
+
+  if (section("window")) {
+    // N6, N6b, N7, N8 of the third #311 review, on the tranche 14 paths: a file
+    // changes between the check and the deletion. The entry goes to quarantine
+    // first and is deleted only if it is still the expected file.
+    const foreignFor = label => Buffer.from("Foreign " + label + ".\n");
+    const keptAs = async foreign => (await Promise.all((await stages()).map(async name => [name, await bytes(name)])))
+      .filter(([, value]) => value?.equals(foreign)).map(([name]) => name);
+    // A recoverable byte publication on this platform: replace on Linux, the
+    // revert of a removal (a creation) everywhere.
+    const resumable = replaceable ? "replace" : "rerevert";
+    for (const [name, point, act] of [
+      ["N6 bytes into the empty unrecorded stage", "stage_opened", (stage, foreign) => writeFile(stage, foreign, { flag: "a" })],
+      ["N6b file renamed onto the empty unrecorded stage", "stage_opened", async (stage, foreign) => {
+        await writeFile(stage + ".other", foreign); await rename(stage + ".other", stage); }],
+      ["N8 file renamed onto the recorded stage", "stage_written", async (stage, foreign) => {
+        await writeFile(stage + ".other", foreign); await rename(stage + ".other", stage); }],
+    ]) {
+      const foreign = foreignFor(name);
+      const { relative, planned, idempotencyKey } = await interrupted(resumable, "Window-" + point, point);
+      const stage = path.join(path.dirname(path.join(vault, relative)), stageName(relative));
+      const note = await digestOf(relative);
+      const resumed = await pausing("before_clear");
+      try {
+        await delay(2_500);
+        const kindOf = resumable === "rerevert" ? "revert" : resumable;
+        const result = await paused(resumed, kindOf, planned, idempotencyKey, () => act(stage, foreign), recover);
+        assert.notEqual(result.body.outcome, "committed", `${name}: ${JSON.stringify(result.body)}`);
+        assert.equal(await digestOf(relative), note, name + ": the note is unchanged");
+        assert.equal((await keptAs(foreign)).length, 1, name + ": the foreign bytes are kept");
+        await accounted(name);
+      } finally { await resumed.close(); }
+      record(`window ${resumable} ${name}`, true, "kept in quarantine, recorded, not committed");
+    }
+    // N7: the base note displaced by the exchange is rewritten in place before its deletion.
+    if (replaceable) {
+      await freshReceipt();
+      const relative = await newNote("Window-N7");
+      const k = key("window-n7");
+      const holder = await pausing("before_clear");
+      try {
+        const planned = await plan(holder, "replace", relative, k);
+        const result = await paused(holder, "replace", planned, k, async () => {
+          const displaced = (await Promise.all((await stages()).map(async item => [item, await bytes(item)])))
+            .find(([, value]) => value && sha(value) === sha(original));
+          assert.ok(displaced, "the displaced base note is under its stage name");
+          await writeFile(path.join(vault, displaced[0]), foreignFor("N7"));
+        });
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.mutationMayHaveApplied, true);
+        assert.equal((await keptAs(foreignFor("N7"))).length, 1, "N7: the foreign bytes are kept");
+        await accounted("N7");
+      } finally { await holder.close(); }
+      record("window replace N7 displaced note rewritten", true, "kept in quarantine, not committed");
+    }
+    // N8 on the removal: a file is renamed onto the moved note before its deletion.
+    {
+      const setup = await server();
+      let source, k, inverse;
+      try {
+        source = await published(setup, "create", "Window-removal");
+        k = key("window-removal");
+        inverse = await plan(setup, "revert", source.relative, k, { operationRef: source.planned.planRef });
+      } finally { await setup.close(); }
+      const created = await bytes(source.relative);
+      const holder = await pausing("before_clear");
+      try {
+        const result = await paused(holder, "revert", inverse, k, async () => {
+          const moved = (await Promise.all((await stages()).map(async item => [item, await bytes(item)])))
+            .find(([, value]) => value?.equals(created));
+          assert.ok(moved, "the moved note is under its stage name");
+          await writeFile(path.join(vault, moved[0] + ".other"), foreignFor("removal N8"));
+          await rename(path.join(vault, moved[0] + ".other"), path.join(vault, moved[0]));
+        });
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        assert.equal((await keptAs(foreignFor("removal N8"))).length, 1, "removal N8: the foreign file is kept");
+        await accounted("removal N8");
+      } finally { await holder.close(); }
+      record("window revert(create) N8 file renamed onto the moved note", true, "kept in quarantine, not committed");
     }
   }
 

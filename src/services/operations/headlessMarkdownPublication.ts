@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, writeFileSync, type BigIntStats } from "node:fs";
-import { link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
+import { link, lstat, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
@@ -13,7 +13,7 @@ import {
 } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { blockedFile, clearStage, digest, observe } from "./filesystemWriteObservation.js";
+import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
 import {
   MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationIntent,
   type HeadlessPublicationState, type HeadlessRow,
@@ -88,9 +88,46 @@ function ownStageEntry(entry: Observed | undefined, recorded: string | null | un
   return recorded ? usableIdentity(recorded) && entry.identity === recorded : entry.bytes?.byteLength === 0;
 }
 
+type Removal = { removed: true } | { removed: false; name: string; observed: Observed | undefined };
+
+/**
+ * The only way this module deletes an entry. A check by name is not enough:
+ * between it and the deletion another process can write into the file or put
+ * another file under the name. So the entry is first renamed, atomically, to a
+ * fresh quarantine name of this MCP, then checked again under that name, and
+ * deleted only if it is still the expected file. Otherwise it stays in
+ * quarantine and the caller records it as a witness and never reports a
+ * verified outcome. Only a writer that already held the file open and writes
+ * between the second check and the deletion (microseconds) is not covered.
+ */
+async function quarantineRemove(filename: string, relative: string, expected: (entry: Observed) => boolean): Promise<Removal> {
+  await pauseAt("before_clear");
+  const quarantine = path.join(path.dirname(filename), ".optimike-" + randomUUID() + ".tmp");
+  try { await rename(filename, quarantine); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { removed: true };
+    if (["EACCES", "EBUSY", "EPERM"].includes(code ?? "")) return { removed: false, name: path.basename(filename), observed: undefined };
+    throw error;
+  }
+  const entry = await inspect(quarantine, relative).catch(() => undefined);
+  if (entry && expected(entry)) {
+    await rm(quarantine);
+    await syncDirectory(path.dirname(filename));
+    return { removed: true };
+  }
+  await syncDirectory(path.dirname(filename));
+  return { removed: false, name: path.basename(quarantine), observed: entry };
+}
+
+/** Witness record for an entry quarantineRemove kept. */
+function kept(tracked: boolean, id: string, removal: Removal): Journaled | undefined {
+  return removal.removed ? undefined : retain(tracked, id, removal.name, removal.observed, "displaced_external_change");
+}
+
 /** Remove a stage only if it is ours by that rule. Anything else stays. */
 async function clearOwnStage(stage: string, relative: string, recorded: string | null | undefined) {
-  if (ownStageEntry(await inspect(stage, relative).catch(() => undefined), recorded)) await clearStage(stage, relative);
+  if (!ownStageEntry(await inspect(stage, relative).catch(() => undefined), recorded)) return;
+  await quarantineRemove(stage, relative, entry => ownStageEntry(entry, recorded));
 }
 
 function refused(reason: string, message: string, extra: Record<string, unknown> = {}, code = BaseErrorCode.CONFLICT) {
@@ -384,11 +421,21 @@ async function effect(
     if (!displaced || displaced.digest !== command.expectedBefore || displaced.identity !== command.expectedIdentity) {
       return rollbackExchange(context, journal, applying, command, admitted.target, stage, stagedIdentity!, swap);
     }
-    await clearStage(stage, command.relativePath);
+    const removal = await quarantineRemove(stage, command.relativePath, entry => entry.nlink === 1n
+      && entry.identity === command.expectedIdentity && entry.digest === command.expectedBefore);
+    if (!removal.removed) {
+      // Another writer changed the displaced note meanwhile: keep its bytes, claim nothing.
+      return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change", kept(command.recovery === true, applying.id, removal));
+    }
   } else {
     // The stage is the second link of the created note: remove only that name.
     const second = await lstat(stage, { bigint: true }).catch(() => undefined);
-    if (second && filesystemIdentity(second) === stagedIdentity!) await rm(stage);
+    if (second && filesystemIdentity(second) === stagedIdentity!) {
+      const removal = await quarantineRemove(stage, command.relativePath, entry => entry.identity === stagedIdentity);
+      if (!removal.removed) {
+        return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change", kept(command.recovery === true, applying.id, removal));
+      }
+    }
   }
   await syncDirectory(admitted.directory);
   const published = await inspect(admitted.target, command.relativePath);
@@ -424,8 +471,11 @@ async function verifyRemoval(
   }
   // Durable before the moved note goes: a recovery then attributes the absence.
   journal.transaction(tx => tx.recordRemovalVerified(row.id));
-  await rm(stage);
-  await syncDirectory(path.dirname(target));
+  const removal = await quarantineRemove(stage, command.relativePath, entry => entry.nlink === 1n
+    && entry.identity === command.expectedIdentity && entry.digest === command.expectedBefore);
+  if (!removal.removed) {
+    return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked, row.id, removal));
+  }
   await pauseAt("after_check");
   return settle(journal, row, "committed", "published");
 }
@@ -443,14 +493,15 @@ async function rollbackExchange(
     assertVaultBinding(context.root, context.binding);
     try { exchange(target, stage); } catch { /* Classify the observed names below. */ }
   }
-  let witness = await inspect(stage, command.relativePath).catch(() => undefined);
+  const witness = await inspect(stage, command.relativePath).catch(() => undefined);
+  const tracked = command.recovery === true;
   if (witness?.identity === stagedIdentity && witness.digest === after) {
-    await clearStage(stage, command.relativePath);
-    witness = undefined;
+    const removal = await quarantineRemove(stage, command.relativePath, entry => entry.identity === stagedIdentity && entry.digest === after);
+    return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back", kept(tracked, row.id, removal));
   }
   await syncDirectory(path.dirname(target));
   return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back",
-    retain(command.recovery === true, row.id, path.basename(stage), witness, "displaced_external_change"));
+    retain(tracked, row.id, path.basename(stage), witness, "displaced_external_change"));
 }
 
 type Located = { image: BeforeWrite; publication: HeadlessPublicationIntent; directory: string; target: string; stage: string };
@@ -515,8 +566,11 @@ export async function resolvePublication(
       const ours = ownStage !== null && witness?.identity === ownStage && witness.nlink === 1n
         && witness.digest === publication.beforeSha256;
       if (ours) {
-        await rm(stage);
-        await syncDirectory(directory);
+        const removal = await quarantineRemove(stage, image.relativePath, entry => entry.nlink === 1n
+          && entry.identity === ownStage && entry.digest === publication.beforeSha256);
+        if (!removal.removed) {
+          return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
+        }
       }
       // Absence is attributed to the MCP only through its moved note or its verified mark.
       if (ours || publication.reason === "removal_verified") {
@@ -540,12 +594,11 @@ export async function resolvePublication(
   }
   if (witness) {
     if (ownStage !== null && witness.identity === ownStage) {
-      if (publication.kind === "create" && current?.identity === ownStage) {
-        // An interrupted creation left the stage as a second link of the note.
-        await rm(stage);
-      } else {
-        // Our stage, never left under the note's name: remove it, even partial.
-        await clearStage(stage, image.relativePath);
+      // Our stage (an interrupted creation may leave it as a second link of the
+      // note), never left under the note's name: remove it, even partial.
+      const removal = await quarantineRemove(stage, image.relativePath, entry => entry.identity === ownStage);
+      if (!removal.removed) {
+        return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
       }
     } else if (witness.nlink === 1n && ((publication.stageIdentity === null && witness.bytes?.byteLength === 0)
       || (publication.kind === "replace" && usableIdentity(publication.baseIdentity)
@@ -553,7 +606,12 @@ export async function resolvePublication(
       // The worker writes no byte before recording the stage identity, so an
       // unrecorded stage of ours is empty. The original note displaced by our
       // exchange keeps its own identity and the CAS-verified base bytes.
-      await clearStage(stage, image.relativePath);
+      const empty = publication.stageIdentity === null && witness.bytes?.byteLength === 0;
+      const removal = await quarantineRemove(stage, image.relativePath, entry => entry.nlink === 1n && (empty
+        ? entry.bytes?.byteLength === 0 : entry.identity === publication.baseIdentity && entry.digest === publication.beforeSha256));
+      if (!removal.removed) {
+        return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", kept(tracked !== undefined, row.id, removal));
+      }
     } else {
       // Anything else under the stage name came from another writer: keep it.
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", keep);
@@ -661,7 +719,13 @@ async function resumePublication(
   if (leftover && (command.bytes === null || !ownStageEntry(leftover, publication.stageIdentity))) {
     return resolvePublication(context, journal, row, control);
   }
-  if (leftover) await clearStage(stage, image.relativePath);
+  if (leftover) {
+    const removal = await quarantineRemove(stage, image.relativePath, entry => ownStageEntry(entry, publication.stageIdentity));
+    if (!removal.removed) {
+      // Something arrived under the name meanwhile: nothing was dispatched, keep it and stop.
+      return settle(journal, row, "conflict", "not_published", "displaced_external_change", kept(true, row.id, removal));
+    }
+  }
   journal.transaction(tx => tx.reopenPublicationStage(row.id));
   const swap = swapFor(command);
   let admitted: Awaited<ReturnType<typeof admit>>;
