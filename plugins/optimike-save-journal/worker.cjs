@@ -337,7 +337,7 @@ function start() {
       }, path => {
         diskVerified(path);
         unverifiedPaths.delete(path);
-      }, progress);
+      }, progress, fenceDiskCheck, name => unverifiedPaths.add(name));
       pruneRequested = true;
     }
     initialized = true;
@@ -436,8 +436,14 @@ async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, 
 }
 
 
-async function reconcileVault(journal, { vault, configDir }, diskState, onError, onVerified, progress) {
+async function reconcileVault(journal, { vault, configDir }, diskState, onError, onVerified, progress, fence, defer) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
+  const { sha256 } = require("./paths.cjs");
+  async function canReconcile(name) {
+    if (await fence(name)) return true;
+    defer(name);
+    return false;
+  }
   const missing = new Map();
   const previousDeletions = new Map();
   const paths = [...journal.watchedPaths()];
@@ -469,10 +475,14 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
         const snapshot = read ? read.value
           : await readReconciliationSnapshot(vault, name, "snapshot", { root });
         const bytes = snapshot?.bytes ?? null;
-        const expected = bytes === null && journal.reconciliationHead(name);
-        if (expected) missing.set(name, expected);
+        const expected = journal.reconciliationHead(name);
+        const changed = (expected?.sha256 ?? null) !== (bytes && sha256(bytes));
+        // The disk can now hold an editor write queued for durable capture.
+        // Leave that path to its preimage and capture, in the renderer's order.
+        if (changed && !await canReconcile(name)) continue;
+        if (bytes === null && expected) missing.set(name, expected);
         else {
-          journal.reconcile(name, bytes);
+          if (changed) journal.reconcile(name, bytes);
           diskState.set(name, snapshot?.version ?? null);
           onVerified(name);
         }
@@ -493,7 +503,8 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
     for (const [source, destination] of matches) {
       try {
         const bytes = await readReconciliationSnapshot(vault, destination);
-        if (await readReconciliationSnapshot(vault, source, "metadata") === null) {
+        if (await readReconciliationSnapshot(vault, source, "metadata") === null &&
+            await canReconcile(source) && await canReconcile(destination)) {
           const deletion = previousDeletions.get(source);
           if (deletion) journal.reconcilePendingRelocation(deletion, destination, bytes);
           else if (journal.reconcileRelocation(source, destination, bytes)) missing.delete(source);
@@ -511,8 +522,11 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
 
   for (const name of missing.keys()) {
     try {
-      journal.reconcile(name, await readReconciliationSnapshot(vault, name));
-      onVerified(name);
+      const bytes = await readReconciliationSnapshot(vault, name);
+      if (await canReconcile(name)) {
+        journal.reconcile(name, bytes);
+        onVerified(name);
+      }
     } catch (failure) {
       onError({ path: name, message: failure.message });
     }

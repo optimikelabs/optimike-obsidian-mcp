@@ -473,6 +473,50 @@ test("startup compares retained saves before expiring other receipts after a lon
   } finally { reader.close(); await worker.terminate(); }
 });
 
+test("startup leaves a changed path to the queued editor capture without a false disappearance", async t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const saved = append(journal, "Earlier editor text\n", { origin: "editor-save" });
+  const latest = Buffer.from("Intentional editor replacement\n");
+  fs.writeFileSync(path.join(config.vault, saved.path), latest);
+  const directory = journal.directory;
+  journal.close();
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"),
+    { workerData: { ...config, reconcile: true, rendererFences: true } });
+  const reader = openReader(directory);
+  try {
+    let checked = false;
+    let stored = false;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "disk-check-fence") {
+        assert.equal(message.path, saved.path);
+        checked = true;
+        worker.postMessage({ type: "disk-check-fence", id: message.id, result: false });
+      } else if (message.type === "ready") {
+        assert.ok(checked);
+        worker.postMessage({ type: "append", id: 1, input: { path: saved.path, event: "modify",
+          origin: "editor-save", bytes: latest, observedMs: start } });
+      } else if (message.type === "receipt") {
+        assert.equal(message.entry.previousSha256, saved.sha256);
+        assert.equal(message.entry.sha256, hex(latest));
+        stored = true;
+        worker.postMessage({ type: "open-disappearances" });
+      } else if (message.type === "open-disappearances" && message.list) {
+        assert.ok(stored);
+        assert.deepEqual(message.findings, []);
+        const stopped = once(worker, "exit");
+        worker.postMessage({ type: "close" });
+        await stopped;
+        assert.deepEqual([...reader.entries({ path: saved.path })].map(entry => entry.origin),
+          ["editor-save", "editor-save"]);
+        return;
+      } else if (message.type === "disappearances") {
+        assert.fail("A queued editor write appeared as an external disappearance");
+      }
+    }
+  } finally { reader.close(); await worker.terminate(); }
+});
+
 test("one unreadable note keeps its own history while healthy notes prune", async t => {
   const config = fixture(t);
   let wall = start;
@@ -926,8 +970,8 @@ test("file actions require matching file-manager, adapter and Vault events", asy
   };
   const rows = [];
   const capture = {
-    snapshot: () => ({ release() {} }),
-    submit: entry => rows.push([entry.event, entry.path, entry.origin]),
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    submit: entry => { if (!entry.gapOnly) rows.push([entry.event, entry.path, entry.origin]); },
     failed: assert.fail,
   };
   const native = installNativeCapture(vault, View.prototype, capture, fileManager);
@@ -963,6 +1007,72 @@ test("file actions require matching file-manager, adapter and Vault events", asy
     ["delete", "Incoming.md", "external"],
     ["delete", "Incoming.md", "external"],
   ]);
+});
+
+test("stalled preimages yield native saves, renames and folder deletes within one fixed budget", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const started = [];
+  const writes = [];
+  const receipts = [];
+  const warnings = [];
+  let entered;
+  const adapter = {
+    files: { "Note.md": { type: "file" }, Folder: { type: "folder" },
+      "Folder/A.md": { type: "file" }, "Folder/B.md": { type: "file" } },
+    fsPromises: { async writeFile() { writes.push("save"); } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.queue(() => this.fsPromises.writeFile(this.getFullPath(name), text)); },
+    rename() { return this.queue(() => { writes.push("rename"); }); },
+    rmdir() { return this.queue(() => { writes.push("delete"); }); },
+    queue(fn) { return Promise.resolve().then(fn); },
+  };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  const file = { path: "Note.md" };
+  class View {
+    app = { vault };
+    file = file;
+    getViewData() { return "New editor bytes"; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  const manager = { renameFile: (file, destination) => adapter.rename(file.path, destination) };
+  const capture = {
+    snapshot() {
+      const read = Promise.withResolvers();
+      const stage = { result: read.promise, release: t.mock.fn(), complete: read.resolve };
+      started.push(stage);
+      entered();
+      return stage;
+    },
+    submit: (entry, bytes) => receipts.push([entry, bytes]),
+    failed: message => warnings.push(message),
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hooks = installNativeCapture(vault, View.prototype, capture, manager);
+  try {
+    for (const [index, run] of [
+      () => new View().save(),
+      () => manager.renameFile(file, "Renamed.md"),
+      () => adapter.rmdir("Folder"),
+    ].entries()) {
+      const began = new Promise(resolve => { entered = resolve; });
+      const operation = run();
+      await began;
+      t.mock.timers.tick(99);
+      assert.equal(writes.length, index);
+      t.mock.timers.tick(1);
+      await operation;
+      assert.equal(writes.length, index + 1);
+      assert.equal(started[index].release.mock.callCount(), 1);
+      started[index].complete({ value: Buffer.from("Late preimage") });
+      await started[index].result;
+    }
+    assert.deepEqual(writes, ["save", "rename", "delete"]);
+    assert.equal(warnings.length, 3);
+    assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, bytes]), [["editor-save", "New editor bytes"]]);
+    assert.equal(started.length, 3, "the folder did not get a fresh deadline for its second note");
+  } finally { hooks.uninstall(); }
 });
 
 function disappearanceFixture(t) {

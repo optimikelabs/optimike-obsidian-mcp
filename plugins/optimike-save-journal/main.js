@@ -50,7 +50,6 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.queueLimit = MAX_CAPTURE_BYTES;
 
       const capture = {
-        beforeLocalWrite: () => this.initialDiskCheck,
         submit: (entry, bytes, nativeBytes) => this.submit(entry, bytes, nativeBytes),
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
@@ -587,8 +586,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         }
         this.send({ type: "disk-check-fence", id, result: [...writing] });
       } else {
-        const pending = this.nativeWrites.has(name) || [...this.pending.values()]
-          .some(({ entry }) => entry.path === name || entry.fromPath === name);
+        const pending = [...this.nativeWrites.keys()].some(target =>
+          target === name || (target.endsWith("/") && name.startsWith(target))) ||
+          [...this.pending.values()].some(({ entry }) => entry.path === name || entry.fromPath === name);
         this.send({ type: "disk-check-fence", id, result: !this.closing && !pending });
       }
       return;
