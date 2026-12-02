@@ -82,10 +82,13 @@ Pré-requis :
 ```bash
 git clone https://github.com/optimikelabs/optimike-obsidian-mcp.git
 cd optimike-obsidian-mcp
+git checkout "$(git describe --tags --abbrev=0)"
 npm install
 npm run build
 node dist/stdio-proxy.js --tool-profile standard
 ```
+
+`main` est la ligne de développement : elle peut contenir du travail non publié, désactivé tant que vous ne l’activez pas. La ligne `git checkout` installe à la place la dernière version publiée. Pour fixer une version, utilisez son tag, par exemple `git checkout v3.23.4`. Les notes de version sont dans les [releases](https://github.com/optimikelabs/optimike-obsidian-mcp/releases).
 
 Binaires du package :
 
