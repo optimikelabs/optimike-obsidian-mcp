@@ -103,7 +103,24 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   const unchanged = await measure(asOfMs);
   assert.equal(cold.result.paths, count);
   assert.equal(unchanged.result.read, 0);
+  // Let Obsidian observe the write, but reserve recording it for the disk
+  // check. Otherwise its immediate capture can legitimately fence this path.
+  await evaluate(name => {
+    const vault = app.vault;
+    const trigger = vault.trigger;
+    window.fixtureDiskWrite = new Promise(resolve => {
+      vault.trigger = function (event, file, ...args) {
+        if (event === "modify" && file?.path === name) {
+          vault.trigger = trigger;
+          resolve();
+          return;
+        }
+        return trigger.call(this, event, file, ...args);
+      };
+    });
+  }, paths[0]);
   await writeFile(join(vault, paths[0]), "A changed file\n");
+  await evaluate(() => window.fixtureDiskWrite);
   mark("measure changed disk verification");
   const changed = await measure(await matureClock(paths[0]));
   assert.equal(changed.result.read, 1);
@@ -140,11 +157,25 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     await journalFixture.advance(5_000);
     return (await relocated).entry;
   }, { source, destination, id });
+  const moveMs = Math.round(performance.now() - moveStart);
+  mark("verify the protected notes after a 45-day clock advance");
+  await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    await journalFixture.advance(45 * 86_400_000);
+    const pruned = journalFixture.event(plugin.receipts, "retention-status", detail => detail.purged !== undefined);
+    plugin.send({ type: "prune" });
+    await pruned;
+  }, id);
+  const retainedJournalBytes = (await stat(join(state.directory, "journal.sqlite"))).size;
   const reader = readerModule.openReader(state.directory);
   try {
+    for (const index of [0, count - 1]) {
+      const digest = createHash("sha256").update(body(index)).digest("hex");
+      assert.deepEqual(reader.restore(digest), Buffer.from(body(index)));
+    }
     assert.equal(moved.contentSource, "matched-relocation");
     assert.ok([...reader.entries({ path: destination })].some(entry => entry.seq === moved.seq && entry.fromPath === source));
     assert.deepEqual([...reader.disappearances({ path: source })], []);
   } finally { reader.close(); }
-  console.log(JSON.stringify({ count, journalBytes, baseline, cold, unchanged, changed, moveMs: Math.round(performance.now() - moveStart) }));
+  console.log(JSON.stringify({ count, journalBytes, retainedJournalBytes, baseline, cold, unchanged, changed, moveMs }));
 }, { expectedVersion, appAsar, withoutNode: true, offscreen: true, prepareVault, manualClock: true });
