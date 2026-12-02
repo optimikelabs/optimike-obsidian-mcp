@@ -473,6 +473,87 @@ test("startup compares retained saves before expiring other receipts after a lon
   } finally { reader.close(); await worker.terminate(); }
 });
 
+test("startup leaves a changed path to the queued editor capture without a false disappearance", async t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const saved = append(journal, "Earlier editor text\n", { origin: "editor-save" });
+  const latest = Buffer.from("Intentional editor replacement\n");
+  fs.writeFileSync(path.join(config.vault, saved.path), latest);
+  const directory = journal.directory;
+  journal.close();
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"),
+    { workerData: { ...config, reconcile: true, rendererFences: true } });
+  const reader = openReader(directory);
+  try {
+    let checked = false;
+    let stored = false;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "disk-check-fence") {
+        assert.equal(message.path, saved.path);
+        checked = true;
+        worker.postMessage({ type: "disk-check-fence", id: message.id, result: false });
+      } else if (message.type === "ready") {
+        assert.ok(checked);
+        worker.postMessage({ type: "append", id: 1, input: { path: saved.path, event: "modify",
+          origin: "editor-save", bytes: latest, observedMs: start } });
+      } else if (message.type === "receipt") {
+        assert.equal(message.entry.previousSha256, saved.sha256);
+        assert.equal(message.entry.sha256, hex(latest));
+        stored = true;
+        worker.postMessage({ type: "open-disappearances" });
+      } else if (message.type === "open-disappearances" && message.list) {
+        assert.ok(stored);
+        assert.deepEqual(message.findings, []);
+        const stopped = once(worker, "exit");
+        worker.postMessage({ type: "close" });
+        await stopped;
+        assert.deepEqual([...reader.entries({ path: saved.path })].map(entry => entry.origin),
+          ["editor-save", "editor-save"]);
+        return;
+      } else if (message.type === "disappearances") {
+        assert.fail("A queued editor write appeared as an external disappearance");
+      }
+    }
+  } finally { reader.close(); await worker.terminate(); }
+});
+
+test("startup waits for the actual renderer reply even after the periodic fence deadline", async t => {
+  const config = fixture(t);
+  const journal = openJournal(config);
+  const saved = append(journal, "Earlier editor text\n", { origin: "editor-save" });
+  const latest = Buffer.from("Survived the previous process\n");
+  fs.writeFileSync(path.join(config.vault, saved.path), latest);
+  const directory = journal.directory;
+  journal.close();
+  const clock = path.join(__dirname, "worker-clock.cjs");
+  const script = path.join(__dirname, "../worker.cjs");
+  const worker = new Worker(`require(${JSON.stringify(clock)})(${start}); require(${JSON.stringify(script)});`,
+    { eval: true, workerData: { ...config, reconcile: true, rendererFences: true } });
+  try {
+    let answered = false;
+    let fence;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "disk-check-fence") {
+        assert.equal(message.path, saved.path);
+        fence = message;
+        worker.postMessage({ type: "fixture-clock", now: start + 1_001 });
+      } else if (message.type === "fixture-clock") {
+        answered = true;
+        worker.postMessage({ type: "disk-check-fence", id: fence.id, result: true });
+      } else if (message.type === "ready") {
+        assert.ok(answered, "a renderer timeout must not make startup ready");
+        const stopped = once(worker, "exit");
+        worker.postMessage({ type: "close" });
+        await stopped;
+        const reader = openReader(directory);
+        try { assert.deepEqual(reader.restore(hex(latest)), latest); }
+        finally { reader.close(); }
+        return;
+      }
+    }
+  } finally { await worker.terminate(); }
+});
+
 test("one unreadable note keeps its own history while healthy notes prune", async t => {
   const config = fixture(t);
   let wall = start;
@@ -926,8 +1007,8 @@ test("file actions require matching file-manager, adapter and Vault events", asy
   };
   const rows = [];
   const capture = {
-    snapshot: () => ({ release() {} }),
-    submit: entry => rows.push([entry.event, entry.path, entry.origin]),
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    submit: entry => { if (!entry.gapOnly) rows.push([entry.event, entry.path, entry.origin]); },
     failed: assert.fail,
   };
   const native = installNativeCapture(vault, View.prototype, capture, fileManager);
@@ -963,6 +1044,149 @@ test("file actions require matching file-manager, adapter and Vault events", asy
     ["delete", "Incoming.md", "external"],
     ["delete", "Incoming.md", "external"],
   ]);
+});
+
+test("stalled preimages yield native saves, renames and folder deletes within one fixed budget", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const started = [];
+  const writes = [];
+  const receipts = [];
+  const warnings = [];
+  let entered;
+  const adapter = {
+    files: { "Note.md": { type: "file" }, Folder: { type: "folder" },
+      "Folder/A.md": { type: "file" }, "Folder/B.md": { type: "file" } },
+    fsPromises: { async writeFile() { writes.push("save"); } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.queue(() => this.fsPromises.writeFile(this.getFullPath(name), text)); },
+    rename() { return this.queue(() => { writes.push("rename"); }); },
+    rmdir() { return this.queue(() => { writes.push("delete"); }); },
+    queue(fn) { return Promise.resolve().then(fn); },
+  };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  const file = { path: "Note.md" };
+  class View {
+    app = { vault };
+    file = file;
+    getViewData() { return "New editor bytes"; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  const manager = { renameFile: (file, destination) => adapter.rename(file.path, destination) };
+  const capture = {
+    snapshot() {
+      const read = Promise.withResolvers();
+      const stage = { result: read.promise, release: t.mock.fn(), complete: read.resolve };
+      started.push(stage);
+      entered();
+      return stage;
+    },
+    submit: (entry, bytes, _native, { latePreimage } = {}) => {
+      receipts.push([entry, bytes, latePreimage]);
+      if (latePreimage) void latePreimage.result.then(latePreimage.release);
+    },
+    failed: message => warnings.push(message),
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hooks = installNativeCapture(vault, View.prototype, capture, manager);
+  try {
+    for (const [index, run] of [
+      () => new View().save(),
+      () => manager.renameFile(file, "Renamed.md"),
+      () => adapter.rmdir("Folder"),
+    ].entries()) {
+      const began = new Promise(resolve => { entered = resolve; });
+      const operation = run();
+      await began;
+      t.mock.timers.tick(99);
+      assert.equal(writes.length, index);
+      t.mock.timers.tick(1);
+      await operation;
+      assert.equal(writes.length, index + 1);
+      assert.equal(started[index].release.mock.callCount(), Number(index > 0));
+      started[index].complete({ value: Buffer.from("Late preimage") });
+      if (index === 0) {
+        assert.equal((await receipts[0][2].result).bytes, undefined, "a read with no pre-write proof cannot be used");
+      }
+      assert.equal(started[index].release.mock.callCount(), 1);
+    }
+    assert.deepEqual(writes, ["save", "rename", "delete"]);
+    assert.equal(warnings.length, 2, "the native save reports its gap with the durable capture");
+    assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, entry.preimageUnknown, bytes]),
+      [["editor-save", true, "New editor bytes"]]);
+    assert.equal(started.length, 3, "the folder did not get a fresh deadline for its second note");
+  } finally { hooks.uninstall(); }
+});
+
+test("an unknown preimage is recorded with its successful save and remains actionable after restart", t => {
+  const config = fixture(t);
+  let journal = openJournal(config);
+  try {
+    const earlier = append(journal, "Earlier journal copy\n", { origin: "editor-save" });
+    // The external bytes were on disk but the stalled read could not verify them.
+    const save = { origin: "editor-save", path: earlier.path, preimageUnknown: true, captureId: "restart:1" };
+    const latest = append(journal, "New editor text\n", save);
+    assert.equal(latest.previousSha256, null);
+    assert.equal(append(journal, "New editor text\n", save).seq, latest.seq);
+    const alert = journal.checkDisappearances()[0];
+    assert.equal(alert.reasonCode, "preimage-unknown");
+    assert.equal(alert.path, earlier.path);
+    assert.equal(alert.sha256, null);
+    journal.markNotified([alert]);
+    journal.close();
+    journal = openJournal(config);
+    assert.deepEqual(journal.openDisappearances().map(f => f.reasonCode), ["preimage-unknown"]);
+    assert.equal(journal.restoreDisappearance(alert.seq, alert.triggerSeq), null);
+    const reader = openReader(journal.directory);
+    try { assert.deepEqual(reader.restore(latest.sha256), Buffer.from("New editor text\n")); }
+    finally { reader.close(); }
+
+    append(journal, "External overwrite\n", { path: earlier.path });
+    assert.ok(journal.checkDisappearances().some(f => f.seq === latest.seq && !f.reasonCode));
+    journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+    assert.equal(journal.closedDisappearances()[0].reasonCode, "preimage-unknown");
+    assert.ok(journal.openDisappearances().every(f => !f.reasonCode));
+  } finally { journal.close(); }
+});
+
+test("late proof uses the prior head and handling visible incidents leaves later ones open", t => {
+  const { open } = disappearanceFixture(t);
+  const journal = open();
+  const path = "Note.md";
+  const editor = { path, origin: "editor-save" };
+  const initial = append(journal, "A", { ...editor, captureId: "native:A" });
+  const uncertain = { ...editor, preimageUnknown: true };
+  const confirmed = append(journal, "B", { ...uncertain, preimageEvidence: { bytes: Buffer.from("A") } });
+  assert.equal(confirmed.previousSha256, initial.sha256);
+  const reconciled = append(journal, "C", { ...uncertain, preimageEvidence: { verifiedSha256: confirmed.sha256 } });
+  assert.equal(reconciled.previousSha256, confirmed.sha256);
+  const native = append(journal, "D", { ...editor, captureId: "native:D" });
+  const next = append(journal, "E", { ...uncertain, preimageEvidence: { captureId: "native:D" } });
+  assert.equal(next.previousSha256, native.sha256);
+  assert.deepEqual(journal.openDisappearances(), []);
+
+  const unknown = append(journal, "F", { ...uncertain, preimageEvidence: {
+    bytes: Buffer.from("external"), verifiedSha256: next.sha256,
+  } });
+  assert.equal(unknown.previousSha256, null);
+  const repeated = append(journal, "G", { ...uncertain, preimageEvidence: { captureId: "native:D" } });
+  assert.equal(repeated.previousSha256, null);
+  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [unknown.seq, repeated.seq]);
+  const displayed = journal.checkDisappearances();
+  assert.deepEqual(displayed.map(finding => finding.seq), [unknown.seq, repeated.seq]);
+  journal.markNotified(displayed);
+  const reader = openReader(journal.directory);
+  try { assert.equal(reader.restore(require("../paths.cjs").sha256(Buffer.from("external"))), null); }
+  finally { reader.close(); }
+
+  const later = append(journal, "H", { ...uncertain, captureId: "native:H" });
+  assert.equal(append(journal, "H", { ...uncertain, captureId: "native:H" }).seq, later.seq);
+  assert.deepEqual(journal.checkDisappearances().map(finding => finding.seq), [later.seq]);
+  journal.resolveDisappearances(displayed, "ignored");
+  assert.deepEqual(journal.openDisappearances().map(finding => finding.seq), [later.seq]);
+  assert.deepEqual(journal.closedDisappearances().map(finding => finding.seq).sort((a, b) => a - b),
+    [unknown.seq, repeated.seq]);
 });
 
 function disappearanceFixture(t) {

@@ -50,11 +50,25 @@ async function cdpSession(url, signal) {
   return { send, events, close: () => socket.close() };
 }
 
-export async function desktop(executable, run, { install = true, settings, syncedLocation = false,
-  appAsar, expectedVersion, withoutNode = false, offscreen = process.env.SAVE_JOURNAL_TEST_VISIBLE !== "1",
-  initialFiles = {}, prepareVault, manualClock = false, autoEnable = true, pluginSource = plugin } = {}) {
+export async function desktop(executable, run, options = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
+  try {
+    await desktopSession(executable, run, options, { parent, lab, existing: false });
+    if (options.reopen) await desktopSession(executable, options.reopen, options, { parent, lab, existing: true });
+  } finally {
+    const realLab = await realpath(lab);
+    const subpath = relative(parent, realLab);
+    if (!isAbsolute(subpath) && /^save-journal-desktop-[A-Za-z0-9]+$/.test(subpath)) {
+      await rm(realLab, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+}
+
+async function desktopSession(executable, run, { install = true, settings, syncedLocation = false,
+  appAsar, expectedVersion, withoutNode = false, offscreen = process.env.SAVE_JOURNAL_TEST_VISIBLE !== "1",
+  initialFiles = {}, prepareVault, manualClock = false, autoEnable = true, pluginSource = plugin },
+  { parent, lab, existing }) {
   const profile = join(lab, "profile");
   const vault = join(lab, "vault");
   const local = join(lab, "local");
@@ -66,46 +80,48 @@ export async function desktop(executable, run, { install = true, settings, synce
   let done;
   let phase = "launch";
   try {
-    await Promise.all([profile, local, appData, pluginDir].map(dir => mkdir(dir, { recursive: true })));
-    if (appAsar) {
-      if (!expectedVersion || !/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error("Specify the update version");
-      const updates = join(appData, "obsidian");
-      await mkdir(updates);
-      const name = "obsidian-" + expectedVersion + ".asar";
-      await copyFile(appAsar, join(updates, name));
-      // The launcher follows Electron's overridden userData for update files.
-      await copyFile(join(updates, name), join(profile, name));
-    }
-    if (install) {
-      for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
-        await copyFile(join(pluginSource, name), join(pluginDir, name));
+    if (!existing) {
+      await Promise.all([profile, local, appData, pluginDir].map(dir => mkdir(dir, { recursive: true })));
+      if (appAsar) {
+        if (!expectedVersion || !/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error("Specify the update version");
+        const updates = join(appData, "obsidian");
+        await mkdir(updates);
+        const name = "obsidian-" + expectedVersion + ".asar";
+        await copyFile(appAsar, join(updates, name));
+        // The launcher follows Electron's overridden userData for update files.
+        await copyFile(join(updates, name), join(profile, name));
       }
-      if (manualClock) {
-        const preload = join(pluginDir, "worker-clock.cjs");
-        await copyFile(join(dirname(fileURLToPath(import.meta.url)), "worker-clock.cjs"), preload);
-        const worker = join(pluginDir, "worker.cjs");
-        const source = await readFile(worker, "utf8");
-        await writeFile(worker, 'if (!require("node:worker_threads").isMainThread) ' +
-          'require("./worker-clock.cjs")(' + epoch + ');\n' + source);
+      if (install) {
+        for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
+          await copyFile(join(pluginSource, name), join(pluginDir, name));
+        }
+        if (manualClock) {
+          const preload = join(pluginDir, "worker-clock.cjs");
+          await copyFile(join(dirname(fileURLToPath(import.meta.url)), "worker-clock.cjs"), preload);
+          const worker = join(pluginDir, "worker.cjs");
+          const source = await readFile(worker, "utf8");
+          await writeFile(worker, 'if (!require("node:worker_threads").isMainThread) ' +
+            'require("./worker-clock.cjs")(' + epoch + ');\n' + source);
+        }
       }
+      if (settings) {
+        const dir = join(local, pluginId);
+        await mkdir(dir);
+        await jwrite(join(dir, "settings.json"), settings);
+      }
+      await writeFile(join(vault, "Example.md"), "Initial\n");
+      for (const [name, text] of Object.entries(initialFiles)) {
+        if (!/^[\w -]+\.md$/.test(name)) throw new Error("Invalid initial fixture filename");
+        await writeFile(join(vault, name), text);
+      }
+      if (prepareVault) await prepareVault(vault, { local, pluginDir });
+      await jwrite(join(vault, ".obsidian", "community-plugins.json"), install && autoEnable ? [pluginId] : []);
+      await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
+      await jwrite(join(profile, "obsidian.json"), {
+        vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: epoch, open: true } },
+        updateDisabled: true,
+      });
     }
-    if (settings) {
-      const dir = join(local, pluginId);
-      await mkdir(dir);
-      await jwrite(join(dir, "settings.json"), settings);
-    }
-    await writeFile(join(vault, "Example.md"), "Initial\n");
-    for (const [name, text] of Object.entries(initialFiles)) {
-      if (!/^[\w -]+\.md$/.test(name)) throw new Error("Invalid initial fixture filename");
-      await writeFile(join(vault, name), text);
-    }
-    if (prepareVault) await prepareVault(vault, { local, pluginDir });
-    await jwrite(join(vault, ".obsidian", "community-plugins.json"), install && autoEnable ? [pluginId] : []);
-    await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
-    await jwrite(join(profile, "obsidian.json"), {
-      vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: epoch, open: true } },
-      updateDisabled: true,
-    });
     const env = { ...process.env };
     if (withoutNode) {
       for (const key of Object.keys(env)) {
@@ -172,9 +188,13 @@ export async function desktop(executable, run, { install = true, settings, synce
     }
     const identity = await afterNavigation(async () => {
       await new Promise(resolve => {
+        const observer = new MutationObserver(check);
+        observer.observe(document, { childList: true, subtree: true, attributes: true });
         function check() {
-          if (window.app?.workspace?.layoutReady) resolve();
-          else requestAnimationFrame(check);
+          const workspace = window.app?.workspace;
+          if (!workspace) return;
+          observer.disconnect();
+          workspace.onLayoutReady(resolve);
         }
         check();
       });
@@ -274,7 +294,26 @@ export async function desktop(executable, run, { install = true, settings, synce
         } finally { plugin.onWorkerMessage = receive; }
       };
     }, { id: pluginId, epoch, manualClock });
-    await run({ identity, vault, local, evaluate, mark: value => { phase = value; }, send: (method, params) => cdp.send(method, params, sessionId) });
+    let stopped = false;
+    async function stop(mode) {
+      const pid = await evaluate(() => window.require("electron").remote.process.pid);
+      if (pid !== child.pid) throw new Error("Cannot stop an Obsidian process not owned by this fixture");
+      if (mode === "crash") child.kill("SIGKILL");
+      else if (mode === "quit") {
+        await evaluate(() => {
+          const electron = window.require("electron").remote;
+          window.require("node:timers").setImmediate(() => electron.app.quit());
+        }).catch(error => {
+          if (child.exitCode === null && child.signalCode === null) throw error;
+        });
+      } else throw new Error("Unknown fixture shutdown mode");
+      const [code] = await done;
+      stopped = true;
+      if (mode === "quit" && code !== 0) throw new Error("Obsidian did not exit normally");
+    }
+    await run({ identity, vault, local, evaluate, stop, mark: value => { phase = value; },
+      send: (method, params) => cdp.send(method, params, sessionId) });
+    if (stopped) return;
     if (install) {
       phase = "plugin shutdown";
       await evaluate(async id => {
@@ -291,11 +330,6 @@ export async function desktop(executable, run, { install = true, settings, synce
     if (child && child.exitCode === null) child.kill();
     if (done) await done;
     child?.stderr.destroy();
-    // Delete only the fresh fixture created by this invocation.
-    const realLab = await realpath(lab);
-    const subpath = relative(parent, realLab);
-    if (!isAbsolute(subpath) && /^save-journal-desktop-[A-Za-z0-9]+$/.test(subpath)) {
-      await rm(realLab, { recursive: true, force: true, maxRetries: 3 });
-    }
+
   }
 }

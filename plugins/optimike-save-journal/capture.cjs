@@ -4,6 +4,7 @@ const path = require("node:path");
 const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
+const PREIMAGE_BUDGET_MS = 100;
 const JOURNAL_HOOKS = new WeakSet();
 const RENDERER_CONTEXTS = new WeakMap();
 const SYNC_PLUGINS = new Set(["obsidian-livesync", "remotely-save", "remotely-save-pro"]);
@@ -19,13 +20,14 @@ function diskVersion({ size, mtimeNs, ctimeNs, ino }) {
   return [size, mtimeNs, ctimeNs, ino].join(":");
 }
 
-async function readSnapshot(filename, reserve, includeMetadata = false) {
+async function readSnapshot(filename, reserve, includeMetadata = false, observe) {
   const file = await open(filename, "r");
   try {
     const before = await file.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(MAX_CAPTURE_BYTES)) {
       throw new Error("Cannot snapshot this Markdown file within the capture limit");
     }
+    observe?.(diskVersion(before));
     reserve(Number(before.size));
     const bytes = Buffer.allocUnsafe(Number(before.size));
     let offset = 0;
@@ -57,6 +59,37 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
     if (error.code === "ENOENT") return null;
     throw error;
   }
+}
+
+// The adapter can wait for its own queue. Its journal work gets a single
+// budget once that queue starts the operation, regardless of folder size.
+async function boundedPreimages(capture, prepare, warn) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(false);
+    }, PREIMAGE_BUDGET_MS);
+  });
+  const snapshot = async read => {
+    const staged = capture.snapshot(read);
+    const release = () => staged.release();
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      await staged.result;
+      return signal.aborted ? null : staged;
+    } finally { signal.removeEventListener("abort", release); }
+  };
+  try {
+    const complete = await Promise.race([prepare(snapshot, signal), deadline]);
+    if (signal.aborted) warn?.("Pre-write journal check timed out");
+    return complete !== false;
+  } catch (error) {
+    warn?.("Could not check the preimage. " + error.message);
+    return false;
+  } finally { clearTimeout(timer); }
 }
 
 function bindChannelMessages({ port1, port2 }, context) {
@@ -405,38 +438,35 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       const bytes = tracked && size <= MAX_CAPTURE_BYTES
         ? typeof data === "string" ? data : Buffer.from(data)
         : null;
-      if (tracked && scope.local) {
-        await capture.beforeLocalWrite?.();
-        if (capture.beforeLocalWrite && scope.event === "modify") {
-          const snapshot = capture.snapshot(reserve => readSnapshot(filename, reserve).catch(error => {
-            if (error.code === "ENOENT") return null;
-            throw error;
-          }));
-          const { value, error } = await snapshot.result;
-          if (error) {
-            snapshot.release();
-            capture.failed("Could not check the preimage of " + relative + ". " + error.message);
-          } else {
-            capture.submit({ path: relative, event: value === null ? "delete" : "modify",
-              origin: "external", gapOnly: true, observedMs: Date.now() }, snapshot);
-          }
-        }
-      }
       const finish = tracked ? capture.beginWrite?.(relative) : undefined;
       try {
-        const result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
+        let latePreimage;
+        if (tracked && scope.local && scope.event === "modify") {
+          latePreimage = await prepareWritePreimage(relative, filename);
+        }
+        let result;
+        try {
+          result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
+        } catch (error) {
+          latePreimage?.release();
+          throw error;
+        }
         if (tracked) {
+          latePreimage?.written();
           if (scope.trace) scope.trace.reachedWrite = true;
-          if (bytes === null) capture.failed("Markdown save exceeds the capture limit");
-          else {
+          if (bytes === null) {
+            latePreimage?.release();
+            capture.failed("Markdown save exceeds the capture limit");
+          } else {
             scope.written = bytes;
-            capture.submit({
+            scope.writtenCapture = capture.submit({
               path: relative,
               origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
                 : scope.local ? "local" : "external",
               event: scope.event,
+              ...(latePreimage ? { preimageUnknown: true } : {}),
               observedMs: Date.now(),
-            }, bytes);
+            }, bytes, undefined, { latePreimage });
           }
         }
         return result;
@@ -515,48 +545,110 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       }
     }
 
+    async function prepareWritePreimage(name, filename) {
+      let writing = false;
+      let version;
+      let readStartedBeforeWrite = false;
+      const readVersion = () => stat(filename, { bigint: true }).then(state =>
+        state.isFile() ? diskVersion(state) : undefined, () => undefined);
+      const before = readVersion().then(state => {
+        if (!writing) version ??= state;
+        return state;
+      });
+      const staged = capture.snapshot(reserve => readSnapshot(filename, reserve, false, state => {
+        if (writing) return;
+        readStartedBeforeWrite = true;
+        version = state;
+      }).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }));
+      let timer;
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(resolve, PREIMAGE_BUDGET_MS, null);
+      });
+      const result = await Promise.race([staged.result, deadline]);
+      clearTimeout(timer);
+      if (result && !result.error) {
+        capture.submit({ path: notePath(name), event: result.value === null ? "delete" : "modify",
+          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
+        return;
+      }
+
+      // A late read cannot become an external entry. Only use it to identify
+      // bytes that came from before the write, or the pre-write disk version.
+      writing = true;
+      const after = Promise.withResolvers();
+      const proofVersion = version === undefined
+        ? Promise.all([before, after.promise]).then(([pending, written]) =>
+          // The stat was requested before the write, although its callback
+          // missed the deadline. Exclude the state of the completed write.
+          pending && written && pending !== written ? pending : undefined)
+        : Promise.resolve(version);
+      return {
+        version,
+        written() { after.resolve(version === undefined ? readVersion() : undefined); },
+        result: Promise.all([staged.result, proofVersion]).then(([{ value, error }, checkedVersion]) => ({
+          bytes: readStartedBeforeWrite && !error ? value ?? undefined : undefined,
+          version: checkedVersion,
+        })),
+        release: staged.release,
+      };
+    }
+
+    async function submitPreimage(name, filename, snapshot) {
+      const staged = await snapshot(reserve => readSnapshot(filename, reserve).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }));
+      if (!staged) return false;
+      const { value, error } = await staged.result;
+      if (error) {
+        staged.release();
+        throw error;
+      }
+      capture.submit({ path: notePath(name), event: value === null ? "delete" : "modify",
+        origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
+      return true;
+    }
+
     if (typeof adapter.rename === "function") {
       replace(adapter, "rename", rename => function (source, destination, ...args) {
         const action = matchingAction("rename", source, destination);
         const localRename = consumeCall("rename", source, destination) ? { source, destination } : null;
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
-        return operation.run({ action, localRename }, async () => {
-          const sources = action?.children ? [...action.children.keys()] : isNote(source) ? [source] : [];
-          const captures = sources.flatMap(name => [
-            capture.beginWrite?.(name), capture.beginWrite?.(destination + name.slice(source.length)),
-          ]);
+        const folder = adapter.files[source]?.type === "folder";
+        const sources = action?.children?.keys() ?? (isNote(source) ? [source] : []);
+        const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
+          for (const name of sources) {
+            try {
+              if (signal.aborted || !await submitPreimage(name, adapter.getFullPath(name), snapshot)) break;
+            } catch (error) {
+              capture.failed("Could not check the preimage of " + name + ". " + error.message);
+            }
+          }
+        }, message => capture.failed(message + ": " + source));
+        return operation.run({ action, localRename, prepare }, async () => {
+          const finishSource = capture.beginWrite?.(folder ? source + "/" : source);
+          const finishDestination = capture.beginWrite?.(folder ? destination + "/" : destination);
           try {
-            await capture.beforeLocalWrite?.();
+            if (typeof queue !== "function") await prepare();
             return await rename.call(this, source, destination, ...args);
           } finally {
-            for (const finish of captures) finish?.();
+            finishSource?.();
+            finishDestination?.();
           }
         });
       });
-    }
-
-    async function snapshotDeletion(name, deleted, active) {
-      // The adapter serializes saves and destructive work on the same queue.
-      // Read inside that queue, after prior writes and before the destructive call.
-      const names = adapter.files[name]?.type === "folder"
-        ? Object.keys(adapter.files).filter(child => child.startsWith(name + "/") &&
-            adapter.files[child]?.type === "file" && isNote(child))
-        : isNote(name) ? [name] : [];
-      for (const child of names) {
-        active.push(capture.beginWrite?.(child));
-        const snapshot = capture.snapshot(async reserve => readSnapshot(adapter.getFullPath(child), reserve));
-        deleted.set(child, snapshot);
-        await snapshot.result;
-      }
     }
 
     const queue = adapter.queue;
     if (typeof queue === "function") {
       replace(adapter, "queue", queue => function (run, ...args) {
         const scope = operation.getStore();
-        if (!scope?.prepareDelete) return queue.call(this, run, ...args);
-        const prepare = scope.prepareDelete;
-        scope.prepareDelete = null;
+        if (!scope?.prepare) return queue.call(this, run, ...args);
+        const prepare = scope.prepare;
+        scope.prepare = null;
         return queue.call(this, function (...queuedArgs) {
           return operation.run(scope, async () => {
             await prepare();
@@ -574,17 +666,27 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
           return original.call(this, name, ...args);
         }
         const deleted = new Map();
-        const active = [];
-        const prepareDelete = () => snapshotDeletion(name, deleted, active);
+        const folder = adapter.files[name]?.type === "folder";
+        const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
+          const names = folder ? Object.keys(adapter.files) : [name];
+          for (const child of names) {
+            if (signal.aborted) break;
+            if (folder && (!child.startsWith(name + "/") || !isNote(child) ||
+                adapter.files[child]?.type !== "file")) continue;
+            const staged = await snapshot(reserve => readSnapshot(adapter.getFullPath(child), reserve));
+            if (staged) deleted.set(child, staged);
+          }
+        }, message => capture.failed(message + ": " + name));
         const action = matchingAction("delete", name);
         const localDelete = consumeCall("delete", name);
-        return operation.run({ deleted, action, prepareDelete, localDelete }, async () => {
-          if (action || localDelete) await capture.beforeLocalWrite?.();
+        return operation.run({ deleted, action, prepare, localDelete, deletionRoot: folder ? name + "/" : name },
+          async () => {
+          const finish = capture.beginWrite?.(folder ? name + "/" : name);
           try {
-            if (typeof queue !== "function") await prepareDelete();
+            if (typeof queue !== "function") await prepare();
             return await original.call(this, name, ...args);
           } finally {
-            for (const finish of active) finish?.();
+            finish?.();
             for (const snapshot of deleted.values()) {
               if (!snapshot.consumed) snapshot.release();
             }
@@ -614,10 +716,11 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       action.recorded = true;
       return { ...scope, local: true, explicit: true };
     }
-    if (event === "delete" && scope?.deleted?.has(name) &&
+    const deletionRoot = scope?.deletionRoot;
+    if (event === "delete" && deletionRoot &&
+        (deletionRoot === name || (deletionRoot.endsWith("/") && name.startsWith(deletionRoot))) &&
         (action?.source !== name || action.file === file)) {
-      // The adapter already matched the explicit file-manager action for the
-      // folder, and this note was in the pre-delete snapshot of that action.
+      // The adapter matched this delete, even if its snapshot timed out.
       return action && !action.finished && name.startsWith(action.source + "/")
         ? { ...scope, local: true, explicit: true } : scope;
     }
@@ -636,8 +739,9 @@ function observeVault(vault, TFile, capture, native) {
     try {
       const observedMs = Date.now();
       const scope = native?.duringEvent(name, event, file, oldName);
+      const nativeCaptureId = scope?.event === event ? scope.writtenCapture : undefined;
       const bytes = event === "delete" ? scope?.deleted?.get(name) ?? null
-        : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve));
+        : capture.snapshot(reserve => readSnapshot(adapter.getFullPath(name), reserve, !!nativeCaptureId));
       // Compare exact bytes: an external write can beat even the first stat after writeFile.
       capture.submit({
         path: notePath(name),
@@ -647,7 +751,7 @@ function observeVault(vault, TFile, capture, native) {
         observedMs,
         skipIfSame: event === "modify" || event === "create",
         ...(oldName !== undefined ? { fromPath: notePath(oldName) } : {}),
-      }, bytes, scope?.event === event ? scope.written : undefined);
+      }, bytes, scope?.event === event ? scope.written : undefined, { nativeCaptureId });
     } catch (error) {
       capture.failed(error.message);
     }

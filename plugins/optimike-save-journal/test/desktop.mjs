@@ -1402,12 +1402,33 @@ await desktop(exe, async session => {
         plugin.worker.terminate();
         await stopped;
         notices.push(plugin.notice !== previousNotice && !!plugin.notice);
+        if (i === 0) {
+          const start = plugin.startWorker;
+          const retry = Promise.withResolvers();
+          plugin.startWorker = () => retry.resolve();
+          const text = "Saved while the worker is down\n";
+          try {
+            window.fixtureView.editor.setValue(text);
+            await window.fixtureView.save();
+            if (plugin.directory) throw new Error("The worker restarted before the crash test save");
+            if (await app.vault.read(app.vault.getFileByPath("Example.md")) !== text) {
+              throw new Error("Editor save did not reach disk during the worker outage");
+            }
+            await retry.promise;
+          } finally {
+            plugin.startWorker = start;
+            if (!plugin.directory) plugin.startWorker();
+          }
+        }
         plugin.notice.hide();
         await indicatorWhen(() => !!plugin.directory);
       }
       return { notices, gaps: plugin.gaps, detail: plugin.indicator.title };
     }, id);
     assert.deepEqual(restarts.notices, [true, true]);
+    const duringOutage = "Saved while the worker is down\n";
+    await receipt(evaluate, hash(duringOutage), "modify", "editor-save");
+    assert.deepEqual(reader.restore(hash(duringOutage)), Buffer.from(duringOutage));
     assert.ok(restarts.gaps >= 2);
     assert.match(restarts.detail, /Worker outage: .+ to /);
     const resumed = "First save after worker restart";
