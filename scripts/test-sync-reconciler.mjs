@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -743,6 +743,68 @@ const detect = (versions, ledger, extra = {}) => {
   runner.close();
   assert.ok(turns > 1, "the event loop turned while the worker checked");
   assert.deepEqual(fromWorker, await inlineRunner.run(input));
+}
+
+// I3 by construction: equal bytes never confirm a write. Only the governed journal does (the producer's return, the
+// publication acknowledgement, the recovery that checks the published file's identity), through its own inscription.
+{
+  const src = rel => readFileSync(fileURLToPath(new URL(`../src/${rel}`, import.meta.url)), "utf8");
+  const ledgerSrc = src("services/syncReconciler/ledger.ts");
+  const reconcilerSrc = src("services/syncReconciler/reconciler.ts");
+  // The ledger lowers `unconfirmed` in one place only: the inscription keeps the smaller of the stored and the delivered value.
+  const assignments = [...ledgerSrc.matchAll(/\bunconfirmed\s*=(?!=)\s*([^,\n]*)/gu)].map(m => m[1].trim());
+  assert.deepEqual(assignments, ["MIN(sync_reconciler_writes.unconfirmed"], `one lowering of unconfirmed, by inscription ${JSON.stringify(assignments)}`);
+  assert.doesNotMatch(ledgerSrc + reconcilerSrc, /confirmWrite|bytesAmbiguous|bytes_ambiguous/u, "no confirmation outside the inscription");
+  // The reconciler never drops `unconfirmed` from a write, nor sets it false: it only passes on what the journal delivered.
+  assert.doesNotMatch(reconcilerSrc, /unconfirmed\s*:\s*(?:false|_)/u, "the reconciler never confirms a write itself");
+  // Inscriptions come from the producer's listener (after publish() returned) and the journal's pending publications only.
+  const callers = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (file.endsWith(".ts") && /\.recordWrite\(/u.test(readFileSync(file, "utf8"))) callers.push(path.relative(srcRoot, file).replaceAll("\\", "/"));
+    }
+  };
+  const srcRoot = fileURLToPath(new URL("../src/", import.meta.url));
+  walk(srcRoot);
+  assert.deepEqual(callers.sort(), ["mcp-server/tools/governedNoteReplaceTools/runtime.ts", "services/syncReconciler/reconciler.ts"], `inscription callers ${callers}`);
+
+  // Behaviour: an unconfirmed write (in flight or not) whose exact bytes a server device uploaded after it, and that the
+  // note on disk holds, stays unconfirmed; the one in flight is judged at once.
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-i3-")));
+  try {
+    const vault = path.join(root, "vault");
+    mkdirSync(vault);
+    const t = 30_000_000;
+    const human = insertAfter(base, "Ancre.", "Ajout humain.");
+    const server = insertAfter(base, "Première section.", "Ajout serveur (outil).");
+    const other = insertAfter(base, "Dernière section.", "Autre serveur.");
+    writeFileSync(path.join(vault, "note.md"), server);
+    writeFileSync(path.join(vault, "other.md"), other);
+    const versions = { "note.md": [version(HUMAN, t, base), version(HUMAN, t + 10_000, human), version(SERVER, t + 25_000, server)],
+      "other.md": [version(HUMAN, t, base), version(SERVER, t + 25_000, other)] };
+    const history = { list: async notePath => ({ versions: versions[notePath], complete: true }), state: () => ({ state: "ready" }), close() {} };
+    let now = t + 40_000;
+    const ledger = new SyncReconcilerLedger(path.join(root, "state", "reconciler.sqlite"));
+    const reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: [SERVER], now: () => now });
+    reconciler.recordWrite({ ...write("op-i3", base, server, t + 20_000), unconfirmed: true });
+    reconciler.recordWrite({ ...write("op-i3f", base, other, t + 20_000), path: "other.md", unconfirmed: true, inFlight: true });
+    for (let pass = 0; pass < 3; pass++) { await reconciler.checkAll(); now += 60_000; }
+    assert.deepEqual(ledger.known("op-i3"), { unconfirmed: true, inFlight: false }, "a server upload and the disk never confirm");
+    assert.deepEqual(ledger.known("op-i3f").unconfirmed, true, "nor for an intent in flight");
+    assert.equal(reconciler.operation("op-i3f").state !== undefined, true, "the intent in flight is judged");
+    // The human line the write overwrote is cited, and the alert is recorded (notified), whatever the confirmation.
+    const notices = ledger.notifiedProposals();
+    const cited = reconciler.proposals().filter(p => p.findings.some(f => f.missingLines.includes("Ajout humain.")));
+    assert.ok(cited.some(p => notices.has(p.id)), JSON.stringify(reconciler.proposals().flatMap(p => p.findings)));
+    // Only the journal's confirmation confirms it.
+    reconciler.recordWrite(write("op-i3", base, server, t + 20_000));
+    assert.deepEqual(ledger.known("op-i3"), { unconfirmed: false, inFlight: false }, "the producer's confirmation confirms");
+    ledger.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 console.log("sync reconciler: ok");

@@ -75,6 +75,9 @@ judged the person's version or came after it.
 
 Each seed identifies one scenario. The summary records checks **exercised**,
 event counts by one-based position, and watch reads during and after jumps.
+`noise` counts the notified proposals, those citing a loss whose publication is
+unconfirmed (`publication_unconfirmed`), and the scenarios with at least one:
+the cost of the rule that equal bytes never confirm a write.
 Events discarded with the old call stack do not count. A failing run exits 1.
 Its replay file holds the original trace, the failed predicate and a 1-minimal
 witness: removing any write or any event, or lowering a jump, a lag or a copy

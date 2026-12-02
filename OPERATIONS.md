@@ -656,8 +656,8 @@ detects both cases after the fact. It never applies a repair.
   changed within the last lease period, 30 s, measured with the reader's own
   clock) is a publication in flight: a check leaves it alone for 2 minutes,
   measured on a monotonic clock (a reader clock set back does not lengthen it).
-  After that it is watched, but not judged while its owner lives and nothing
-  proves the publication: a slow legitimate write raises no alert. It is judged
+  After that it is watched, but not judged while its owner lives and its bytes
+  do not show it published: a slow legitimate write raises no alert. It is judged
   as unconfirmed once its owner has stopped, once its own publication returned
   without a confirmation (in that process), and in any case 30 minutes after it
   was first seen (the first sight is kept in the governed journal, so a reader
@@ -693,25 +693,25 @@ detects both cases after the fact. It never applies a repair.
   reconciler imports it from there. An intent never confirmed is imported too
   and stays in the governed journal until its publication is settled: its
   losses are reported as `check_unverified` with
-  `reason: "publication_unconfirmed"`, never repaired, until a confirmation
-  arrives: the publication marked published, a `committed` plan after the
-  recovery's verified check, or proof of the publication itself, the write's
-  exact bytes (SHA-256) in a Sync version uploaded by a server device or in
-  the note on disk. When another write of the note left the same bytes, an
+  `reason: "publication_unconfirmed"`, never repaired, until the governed
+  journal confirms it: the publication marked published (its own return), the
+  publication acknowledgement, or a `committed` plan after the recovery's
+  verified check of the published file's identity. Nothing else confirms a
+  write. Equal bytes never do: the write's exact bytes (SHA-256) in a Sync
+  version uploaded by a server device, or in the note on disk, can come from a
+  tool of the server's device outside the governed journal (restoring them),
+  and the history that could tell them apart may be purged or silent at the
+  wrong moment. Those bytes only end "in flight": the write is judged at once
+  and stays unconfirmed. When another write of the note left the same bytes, an
   earlier write found them (a revert puts them back), or Sync shows them before
-  this write (from any device other than a server, or from a server earlier;
-  the whole history is read for an unconfirmed write, and once seen, always:
-  a purged history proves nothing; an intent is looked up in the history from
-  the first pass that sees it, before its inscription), those bytes may come from elsewhere (a tool
-  of the server's device restoring them). An upload more than 30 s older than
-  an unconfirmed write's own time (before any dating by an upload) proves
-  nothing, and bytes found anywhere never confirm a write whose producer is
-  still running (they only end "in flight"):
-  a server upload of these bytes after the last upload of the write just before
-  this one then only ends "in flight" (the write is judged at once), and the
-  write stays unconfirmed for the attribution of losses. The confirmation then replaces
+  this write (from any device other than a server, or from a server more than
+  30 s before the write's own time; the whole history is read for a write in
+  flight), only a server upload of these bytes after the last upload of the
+  write just before this one ends "in flight". The confirmation then replaces
   "unconfirmed", and a proven loss notifies. Until then, a loss of an
-  unconfirmed write notifies like a proven loss, never grouped. Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  unconfirmed write notifies like a proven loss, never grouped: the cost of
+  this rule is extra `publication_unconfirmed` alerts for legitimate writes
+  whose producer stopped before confirming (noise, never silence). Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
   note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
   The governed journal keeps each publication until the reconciler has
@@ -812,7 +812,7 @@ detects both cases after the fact. It never applies a repair.
     proves nothing: it may be a person's.
   - Content written by the server that survives only in a conflict copy is
     reported too, with `reason: "kept_in_conflict_copy"`: it is not lost, but
-    nobody would be told.
+    without this finding no alert would record it.
   - A disappearance is reported as `server_content_missing`, with
     `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
     it intended?" The write's receipt moves to `content_missing` and links to
@@ -878,7 +878,10 @@ detects both cases after the fact. It never applies a repair.
   `tags: [a, b]` as a block list keeps every value but is reported, because the
   line the server wrote is gone. Its lines go into a conflict block of the
   proposal.
-- **Notifications.** Uncertain findings of a note (ambiguous occurrence,
+- **Notifications.** A notification is an alert recorded in the ledger and
+  readable through the API (`notified` in `GET /sync-reconciler`; `/statusz`
+  counts the open proposals). The reconciler sends no message itself: "notifies" never means
+  that an alert was delivered or read. Uncertain findings of a note (ambiguous occurrence,
   reception not proven, place not found, kept in a conflict copy, server copy
   different from the head, missing or unreadable) are grouped: at most one
   notification per note per 24 hours. A proven loss not notified yet always
@@ -967,7 +970,8 @@ detects both cases after the fact. It never applies a repair.
   `proposalId`. A receipt read at commit time always says `awaiting_upload`;
   read it again with `status`. `GET /sync-reconciler?limit=50&offset=0` lists
   watched notes and open proposals, with `severity` (`alert`, `digest` or
-  `unverified`), `notified`, the proposed text and `expectedBeforeSha256`.
+  `unverified`), `notified` (the alert is recorded and readable here; not a
+  delivery), the proposed text and `expectedBeforeSha256`.
   `POST /sync-reconciler/check` checks every watched note now. Both routes use
   `/statusz` authentication and return note content: grant them only to
   clients allowed to read the vault. Apply a proposal yourself through a

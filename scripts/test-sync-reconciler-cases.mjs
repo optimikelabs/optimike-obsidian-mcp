@@ -546,8 +546,9 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.deepEqual(get11("K-own").ledger.map(([, u]) => u), [false], "K-own: confirmed");
   // K3: the lease is judged with the reader's clock: hidden at most one lease period, then watched.
   assert.deepEqual(get11("K3").first, { visible: [], ledger: [] }, "K3: in flight within the lease");
-  // Watched after a lease period; the server's upload of the exact bytes in Sync then confirms it.
-  assert.deepEqual(get11("K3").afterLease, { ledger: [["op-k3", false]], watched: 1 }, "K3: watched after a lease period of the reader's clock");
+  // Watched after a lease period; the server's upload of the exact bytes in Sync never confirms it (a tool of the
+  // server's device uploads the same bytes): it stays unconfirmed, judged at once.
+  assert.deepEqual(get11("K3").afterLease, { ledger: [["op-k3", true]], watched: 1 }, "K3: watched after a lease period of the reader's clock");
   // R: the error of a publication that keeps failing to import stays visible; the others are imported.
   const r1 = get11("R1");
   assert.deepEqual(r1.ledger, [["op-r2", false]], "R1: the second publication is inscribed");
@@ -594,17 +595,18 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     assert.equal(x.childExit, 91, `${id}: the writing process stopped inside the confirmation`);
     assert.equal(x.onDiskAfterStop, `${A}\n`, `${id}: the note held the server's bytes`);
     assert.deepEqual(x.ledger.map(([own]) => own), [true], `${id}: the publication is inscribed ${JSON.stringify(x)}`);
-    // X4d, X1: once its upload in Sync proves the publication, a note deleted 90 s after the write follows the rule of
-    // every confirmed write: a deliberate deletion, the server's lines go to the digest (ledger_invariant_deleted).
+    // X4d, X1: a note deleted 90 s after the write whose bytes Sync shows uploaded by the server follows the deletion
+    // rule: a deliberate deletion, the server's lines go to the digest (ledger_invariant_deleted).
     const level = x.alter === "delete" ? "digest" : "alert";
     assert.ok(x.findings.some(f => f[2] === level && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
     assert.equal(x.notice, level === "alert", `${id}: notified when an alert`);
   }
   // A plan the recovery settled `conflict` proves nothing: the intent is watched, then leaves the journal. The server's
-  // upload of the exact bytes in Sync proves the publication: the write is confirmed and its loss proven.
+  // upload of the exact bytes in Sync never confirms it (a tool of the server's device uploads the same bytes): the
+  // write stays unconfirmed, and its loss is cited and notified.
   for (const id of ["X4", "X4d", "X4a", "X4r", "X1", "X2"]) {
     assert.equal(get12(id).planStatus, "conflict", `${id}: settled conflict by the recovery`);
-    assert.deepEqual(get12(id).ledger, [[true, false]], `${id}: confirmed by its upload in Sync`);
+    assert.deepEqual(get12(id).ledger, [[true, true]], `${id}: unconfirmed despite its upload in Sync`);
     assert.deepEqual(get12(id).pendingAfter, [], `${id}: a settled intent leaves the journal once inscribed`);
   }
   assert.deepEqual(get12("X-ctl-r").ledger, [[true, false]], "X-ctl-r: committed by the recovery, confirmed");
@@ -612,22 +614,21 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   const x5 = get12("X5");
   assert.equal(x5.planStatus, "conflict", "X5: settled conflict after the exchange");
   assert.equal(x5.onDisk, `${A}\n`, "X5: the note held the server's bytes");
-  assert.deepEqual(x5.ledger, [[true, false]], `X5: the intent is kept, watched, and confirmed by its upload in Sync ${JSON.stringify(x5)}`);
+  assert.deepEqual(x5.ledger, [[true, true]], `X5: the intent is kept, watched, and unconfirmed despite its upload in Sync ${JSON.stringify(x5)}`);
   assert.ok(x5.findings.some(f => f[2] === "alert" && f[3].includes(A)) && x5.notice, "X5: cited and notified");
   for (const id of ["X-ctl-c", "X3"]) assert.deepEqual(get12(id).pendingAfter, [["x.md", true]], `${id}: unsettled, kept pending`);
-  // v13: the note was already notified that day. The server's upload in Sync proves the publication (X4n, X3n): the loss
-  // is proven and notifies. Without that upload (X4ns, X3ns) the write stays unconfirmed, and its loss still notifies,
-  // never grouped. X1n: a deletion follows the deletion rule (digest), as for any confirmed write.
+  // v13: the note was already notified that day. With the server's upload in Sync (X4n, X3n) or without it (X4ns, X3ns),
+  // the write stays unconfirmed, and its loss still notifies, never grouped. X1n: a deletion follows the deletion rule
+  // (digest).
   for (const id of ["X4n", "X3n", "X4ns", "X3ns", "X1n"]) {
     const x = get12(id);
     assert.equal(x.childExit, 91, `${id}: stopped inside the confirmation`);
-    assert.deepEqual(x.ledger, [[true, id.endsWith("ns")]], `${id}: ${id.endsWith("ns") ? "unconfirmed" : "confirmed by its upload in Sync"} ${JSON.stringify(x)}`);
+    assert.deepEqual(x.ledger, [[true, true]], `${id}: unconfirmed ${JSON.stringify(x)}`);
     const level = id === "X1n" ? "digest" : "alert";
     assert.ok(x.findings.some(f => f[2] === level && f[3].includes(A)), `${id}: the server line is cited ${JSON.stringify(x.findings)}`);
     assert.equal(x.notifiedForThis, level === "alert", `${id}: notified despite the earlier notification of the day ${JSON.stringify(x)}`);
   }
-  for (const id of ["X4ns", "X3ns"]) assert.ok(get12(id).findings.some(f => f[1] === "publication_unconfirmed"), `${id}: unconfirmed loss`);
-  for (const id of ["X4n", "X3n"]) assert.ok(!get12(id).findings.some(f => f[1] === "publication_unconfirmed"), `${id}: proven loss`);
+  for (const id of ["X4ns", "X3ns", "X4n", "X3n"]) assert.ok(get12(id).findings.some(f => f[1] === "publication_unconfirmed"), `${id}: unconfirmed loss`);
   // N1: an intent in flight is watched after two minutes, even when its owner is alive.
   assert.ok(get12("N1").firstLedgerAtS <= 130, `N1: watched after the in-flight bound ${JSON.stringify(get12("N1"))}`);
   assert.equal(get12("N1").firstNoticeAtS, 300, "N1: the loss at +300 s is notified at once");
@@ -671,8 +672,8 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.ok(get13("P2").callsALastTwoHours <= 5, `P2: at most about two attempts per hour ${JSON.stringify(get13("P2"))}`);
   // P5: a local change during an outage does not bypass the backoff.
   assert.ok(get13("P5").callsInOneHour <= 10, `P5: backoff kept despite the local change ${JSON.stringify(get13("P5"))}`);
-  // D1: the note on disk proves the publication; D2: another device's version holding the bytes proves nothing.
-  assert.deepEqual(get13("D1").afterFirst, [false], "D1: confirmed by the note on disk");
+  // D1: the note on disk holding the bytes never confirms (a tool can leave them); D2: neither does another device's version.
+  assert.deepEqual(get13("D1").afterFirst, [true], "D1: unconfirmed despite the note on disk");
   assert.ok(get13("D1").cited && get13("D1").notice, "D1: the later loss is cited and notified");
   assert.deepEqual(get13("D2").ledger, [true], `D2: unconfirmed ${JSON.stringify(get13("D2"))}`);
   assert.ok(get13("D2").cited && get13("D2").notice, "D2: the unconfirmed loss is cited and notified");
@@ -790,7 +791,7 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
   assert.equal(child.status, 0, `v18 generated cases: ${child.stderr?.slice(-2000)}`);
   const r18 = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-  assert.equal(r18.length, 14, `v18: every case ran ${child.stdout.slice(-500)}`);
+  assert.equal(r18.length, 15, `v18: every case ran ${child.stdout.slice(-500)}`);
   for (const x of r18) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
 }
 

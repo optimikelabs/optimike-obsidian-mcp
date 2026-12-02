@@ -358,9 +358,6 @@ export type PendingPublication = {
   /** An unconfirmed intent whose owner is still running, past the in-flight delay: watched, silent until its
    * publication is proven (its bytes in Sync or on disk). */
   inFlight?: boolean;
-  /** Its owner is still running and its publish() has not returned (in flight or judged by the bound): bytes found
-   * elsewhere never confirm it. */
-  ownerAlive?: boolean;
   /** Its plan is settled without a confirmation (failed or conflict after the publication may have happened): no
    * confirmation will follow, so the intent can leave the journal once inscribed. */
   settled?: boolean;
@@ -668,16 +665,14 @@ export class ObsidianNoteReplaceJournal {
    * have followed the exchange or the link): its intent is delivered as unconfirmed and `settled`. Only publish()
    * removes an intent it settled before the exchange or the link. An intent in flight for longer than
    * `publicationInFlightMs` (monotonic clock) is delivered too while its owner is alive, as `inFlight`: watched, but
-   * not judged as abandoned until its publication is proven. An owner that stopped makes it an ordinary unconfirmed intent.
+   * not judged as abandoned until its bytes show it published (it is never confirmed by them). An owner that stopped makes it an ordinary unconfirmed intent.
    */
   pendingPublications(): PendingPublication[] {
     const now = this.monotonicNow();
     const present = new Set<string>();
     const settled = new Set<string>();
     const inFlight = new Set<string>();
-    const alive = new Set<string>();
-    const young: Record<string, unknown>[] = [];
-    const rows =this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+    const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
       const operationId = String(row.operation_id);
       present.add(operationId);
       if (row.state === "published") return true;
@@ -704,31 +699,23 @@ export class ObsidianNoteReplaceJournal {
           catch { /* kept in memory only */ }
         }
         const judged = now - since >= this.publicationJudgeMs || wall - firstSeen >= this.publicationJudgeMs;
-        if (now - since < this.publicationInFlightMs && !judged) { young.push(row); return false; }
+        if (now - since < this.publicationInFlightMs && !judged) return false;
         // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
         if (!judged) inFlight.add(operationId);
-        alive.add(operationId);
         return true;
       }
       return true;
     });
     for (const operationId of this.inFlightSince.keys()) if (!present.has(operationId)) this.inFlightSince.delete(operationId);
     for (const operationId of this.releasedIntents.keys()) if (!present.has(operationId)) this.releasedIntents.delete(operationId);
-    const toPublication = (row: Record<string, unknown>): PendingPublication => ({
+    return rows.map(row => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
       ...(row.state === "intent" ? { unconfirmed: true } : {}),
       ...(row.state === "intent" && inFlight.has(String(row.operation_id)) ? { inFlight: true } : {}),
-      ...(row.state === "intent" && alive.has(String(row.operation_id)) ? { ownerAlive: true } : {}),
       ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
-    });
-    const delivered: PendingPublication[] & { young?: PendingPublication[] } = rows.map(toPublication);
-    // The intents still young (their owner runs, within the in-flight delay) are not delivered, but are shown apart (not
-    // enumerable: the list itself is unchanged): the reconciler looks at once whether Sync already shows their bytes
-    // elsewhere, before a purge of the history could hide it.
-    Object.defineProperty(delivered, "young", { value: young.map(row => ({ ...toPublication(row), unconfirmed: true, ownerAlive: true })), enumerable: false });
-    return delivered;
+    }));
   }
 
   clearPendingPublication(operationId: string): void {

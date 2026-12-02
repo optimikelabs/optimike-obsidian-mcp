@@ -642,7 +642,7 @@ après coup. Il n'applique jamais de réparation.
   en vol : un contrôle n'y touche pas pendant 2 minutes, mesurées sur une
   horloge monotone (une horloge du lecteur qui recule ne les allonge pas).
   Au-delà, elle est surveillée, mais pas jugée tant que son propriétaire vit
-  et que rien ne prouve la publication : une écriture légitime lente ne
+  et que ses octets ne la montrent pas publiée : une écriture légitime lente ne
   déclenche pas d'alerte. Elle est jugée comme non confirmée dès que son
   propriétaire est arrêté, dès que sa propre publication a rendu la main sans
   confirmation (dans ce processus), et en tout cas 30 minutes après avoir été
@@ -687,27 +687,27 @@ après coup. Il n'applique jamais de réparation.
   intention jamais confirmée est reprise aussi et reste dans le journal
   gouverné jusqu'à ce que sa publication soit réglée : ses pertes sont
   signalées `check_unverified` avec `reason: "publication_unconfirmed"`, jamais
-  réparées, jusqu'à une confirmation : publication marquée publiée, plan
-  `committed` après le contrôle vérifié de la reprise, ou preuve de la
-  publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
-  version Sync envoyée par un appareil serveur ou dans la note sur le disque.
-  Quand une autre écriture de la note a laissé les mêmes octets, qu'une
-  écriture antérieure les avait trouvés (un retour arrière les remet), ou que
-  Sync les montre avant cette écriture (envoyés par un appareil qui n'est pas un
-  serveur, ou par un serveur plus tôt ; l'historique entier est lu pour une
-  écriture non confirmée, et une fois vus, toujours : un historique purgé ne
-  prouve rien ; une intention est cherchée dans l'historique dès le premier
-  passage qui la voit, avant son inscription), ces octets peuvent venir d'ailleurs (un outil de l'appareil du
-  serveur qui les restaure). Un envoi antérieur de plus de 30 s à l'heure propre
-  d'une écriture non confirmée (avant tout recalage sur un envoi) ne prouve
-  rien, et des octets trouvés où que ce soit ne confirment jamais une écriture
-  dont le producteur tourne encore (ils mettent seulement fin à l'état « en
-  vol ») : un envoi serveur de ces octets après le dernier envoi de
-  l'écriture qui précède celle-ci met seulement fin à l'état « en vol »
-  (l'écriture est jugée aussitôt), et l'écriture reste non confirmée pour
-  l'attribution des pertes. La confirmation remplace alors « non confirmée », et
-  une perte prouvée notifie. D'ici là, une perte d'une écriture non confirmée
-  notifie comme une perte prouvée, sans regroupement. Les corps sont gardés jusqu'à
+  réparées, jusqu'à ce que le journal gouverné la confirme : publication
+  marquée publiée (son propre retour), accusé de publication, ou plan
+  `committed` après le contrôle vérifié de la reprise, qui vérifie l'identité
+  du fichier publié. Rien d'autre ne confirme une écriture. Des octets égaux,
+  jamais : les octets exacts de l'écriture (SHA-256) dans une version Sync
+  envoyée par un appareil serveur, ou dans la note sur le disque, peuvent venir
+  d'un outil de l'appareil du serveur, hors du journal gouverné (qui les
+  restaure), et l'historique qui permettrait de les distinguer peut être purgé
+  ou muet au mauvais moment. Ces octets mettent seulement fin à l'état « en
+  vol » : l'écriture est jugée aussitôt et reste non confirmée. Quand une autre
+  écriture de la note a laissé les mêmes octets, qu'une écriture antérieure les
+  avait trouvés (un retour arrière les remet), ou que Sync les montre avant
+  cette écriture (envoyés par un appareil qui n'est pas un serveur, ou par un
+  serveur plus de 30 s avant l'heure propre de l'écriture ; l'historique entier
+  est lu pour une écriture en vol), seul un envoi serveur de ces octets après le
+  dernier envoi de l'écriture qui précède celle-ci met fin à l'état « en vol ».
+  La confirmation remplace alors « non confirmée », et une perte prouvée
+  notifie. D'ici là, une perte d'une écriture non confirmée notifie comme une
+  perte prouvée, sans regroupement : le coût de cette règle, ce sont des
+  alertes `publication_unconfirmed` en plus pour des écritures légitimes dont
+  le producteur s'est arrêté avant de confirmer (du bruit, jamais du silence). Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
   les empreintes sont gardées et chaque contrôle de la note le signale
   `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné
@@ -829,7 +829,7 @@ après coup. Il n'applique jamais de réparation.
     personne.
   - Du contenu écrit par le serveur qui ne survit que dans une copie de
     conflit est signalé aussi, avec `reason: "kept_in_conflict_copy"` : il
-    n'est pas perdu, mais personne ne serait prévenu.
+    n'est pas perdu, mais sans ce constat aucune alerte ne l'enregistrerait.
   - Une disparition est signalée `server_content_missing`, avec
     `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
     voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers
@@ -900,7 +900,11 @@ après coup. Il n'applique jamais de réparation.
   de code. Rien ne le fait taire : réécrire `tags: [a, b]` en liste à puces
   garde toutes les valeurs mais est signalé, car la ligne écrite par le serveur
   a disparu. Ses lignes vont dans un bloc de conflit de la proposition.
-- **Notifications.** Les constats incertains d'une note (occurrence ambiguë,
+- **Notifications.** Une notification est une alerte enregistrée dans le
+  registre et consultable par l'API (`notified` dans `GET /sync-reconciler` ;
+  `/statusz` compte les propositions ouvertes). Le réconciliateur n'envoie lui-même aucun
+  message : « notifie » ne veut jamais dire qu'une alerte a été livrée ou lue.
+  Les constats incertains d'une note (occurrence ambiguë,
   réception non prouvée, place introuvable, gardé en copie de conflit, copie
   du serveur différente de la tête, absente ou illisible) sont regroupés : au
   plus une notification par note et par 24 heures. Une perte prouvée pas
@@ -999,7 +1003,8 @@ après coup. Il n'applique jamais de réparation.
     relisez-le avec `status`.
   - `GET /sync-reconciler?limit=50&offset=0` liste les notes surveillées et les
     propositions ouvertes, avec `severity` (`alert`, `digest` ou
-    `unverified`), `notified`, le texte proposé et `expectedBeforeSha256`.
+    `unverified`), `notified` (alerte enregistrée et consultable ici, pas une
+    livraison), le texte proposé et `expectedBeforeSha256`.
   - `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
   - Les deux routes utilisent l'authentification de `/statusz` et renvoient le
     contenu des notes : ne les ouvrez qu'aux clients autorisés à lire le coffre.

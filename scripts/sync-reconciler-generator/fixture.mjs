@@ -273,7 +273,12 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       } else if (watch.unwatchedAt !== undefined) {
         check("I5", 0, false, "watched for a week of real time", `closed without a jump after ${Math.round((watch.unwatchedAt - watch.since) / MINUTE)} min`);
       }
-      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after } };
+      // Cost of the rule that bytes never confirm: notified proposals citing a loss whose publication is unconfirmed.
+      const notices = ledger.notifiedProposals();
+      const notified = ledger.proposals({}).filter(p => notices.has(p.id));
+      const noise = { notified: notified.length,
+        unconfirmed: notified.filter(p => p.findings.some(f => f.reason === "publication_unconfirmed")).length };
+      return { violations, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise };
     };
     if (offline || availableAt === undefined) { inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen }); return finish(); }
     // A write whose producer is still alive and never returned is in flight: the

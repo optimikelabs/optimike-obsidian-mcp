@@ -46,16 +46,12 @@ export type LedgerWrite = {
   sequence?: number;
   /** Its publication was journaled as an intent but never confirmed (a crash in between): it may not have happened. */
   unconfirmed?: boolean;
-  /** An unconfirmed intent whose writing operation is still alive: watched, but silent until its publication is proven. */
+  /** An unconfirmed intent whose writing operation is still alive: watched, but silent until its bytes show it published (they never confirm it). */
   inFlight?: boolean;
   /** Estimated commit time on Sync's clock (the reconciler's wall clock corrected by the jumps it saw), when recorded. */
   syncAtMs?: number;
   /** The reconciler's observed time when it recorded the write. */
   seenObservedMs?: number;
-  /** Its bytes were once seen elsewhere before it: they can never confirm it. */
-  bytesAmbiguous?: boolean;
-  /** Its producer is still running and has not returned (from the governed journal, not stored). */
-  ownerAlive?: boolean;
 };
 
 export type FindingKind =

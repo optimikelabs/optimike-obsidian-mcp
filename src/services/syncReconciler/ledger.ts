@@ -143,14 +143,11 @@ export class SyncReconcilerLedger {
     // was confirmed (a crash between intent and confirmation leaves it unconfirmed).
     ensureColumn(this.db, "sync_reconciler_writes", "publication_rank", "ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
     ensureColumn(this.db, "sync_reconciler_writes", "unconfirmed", "ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
-    // An unconfirmed intent whose writing operation is still alive: watched, silent until its publication is proven.
+    // An unconfirmed intent whose writing operation is still alive: watched, silent until its bytes show it published (they never confirm it).
     ensureColumn(this.db, "sync_reconciler_writes", "in_flight", "ALTER TABLE sync_reconciler_writes ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0");
     // The commit time on Sync's clock as estimated at inscription, and the observed time of the inscription.
     ensureColumn(this.db, "sync_reconciler_writes", "sync_at_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN sync_at_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_writes", "seen_observed_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN seen_observed_ms INTEGER");
-    // The write's bytes were once seen elsewhere before it (another write, another device, an earlier upload): they can
-    // never confirm it, even after the history that showed them is purged.
-    ensureColumn(this.db, "sync_reconciler_writes", "bytes_ambiguous", "ALTER TABLE sync_reconciler_writes ADD COLUMN bytes_ambiguous INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "wall_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN wall_start_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_watch", "observed_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN observed_start_ms INTEGER");
@@ -159,10 +156,6 @@ export class SyncReconcilerLedger {
     ensureColumn(this.db, "sync_reconciler_proposals", "observed_at_ms", "ALTER TABLE sync_reconciler_proposals ADD COLUMN observed_at_ms INTEGER");
     // Observed time: the elapsed time the reconciler saw pass, on both clocks, across restarts (downtime not counted).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT`);
-    // Intents not inscribed yet (their producer just started) whose bytes Sync already showed elsewhere: the mark passes
-    // to their inscription, so a history purged in between never makes a confirmation possible.
-    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_ambiguous_intents (
-      operation_id TEXT PRIMARY KEY, seen_at_ms INTEGER NOT NULL) STRICT`);
     // Every notification, by proposal (the notice table keeps only the last one of a note).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
       proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
@@ -186,32 +179,12 @@ export class SyncReconcilerLedger {
       .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
         write.sequence ?? null, write.unconfirmed ? 1 : 0, write.unconfirmed && write.inFlight ? 1 : 0,
         write.syncAtMs ?? null, write.seenObservedMs ?? null);
-    if (this.db.prepare(`SELECT 1 FROM sync_reconciler_ambiguous_intents WHERE operation_id = ?`).get(write.operationId)) {
-      this.markBytesAmbiguous(write.operationId);
-      this.db.prepare(`DELETE FROM sync_reconciler_ambiguous_intents WHERE operation_id = ?`).run(write.operationId);
-    }
-  }
-
-  /** An intent not inscribed yet whose bytes were seen elsewhere before it: its inscription will carry the mark. */
-  markIntentAmbiguous(operationId: string, seenAtMs: number): void {
-    if (this.known(operationId)) { this.markBytesAmbiguous(operationId); return; }
-    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_ambiguous_intents (operation_id, seen_at_ms) VALUES (?, ?)`).run(operationId, seenAtMs);
-  }
-
-  /** The write's bytes were seen elsewhere before it: they can never confirm it. */
-  markBytesAmbiguous(operationId: string): void {
-    this.db.prepare(`UPDATE sync_reconciler_writes SET bytes_ambiguous = 1 WHERE operation_id = ?`).run(operationId);
   }
 
   /** Correct a write's commit time on Sync's clock (only ever earlier): Sync's own history showed it earlier. */
   correctSyncAt(operationId: string, syncAtMs: number): void {
     this.db.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
       .run(syncAtMs, syncAtMs, operationId);
-  }
-
-  /** The publication of an unconfirmed write is proven (its exact bytes seen in Sync or on disk): it is confirmed. */
-  confirmWrite(operationId: string): void {
-    this.db.prepare(`UPDATE sync_reconciler_writes SET unconfirmed = 0, in_flight = 0 WHERE operation_id = ?`).run(operationId);
   }
 
   writesFor(notePath: string): LedgerWrite[] {
@@ -231,7 +204,6 @@ export class SyncReconcilerLedger {
       ...(Number(row.unconfirmed) && Number(row.in_flight) ? { inFlight: true } : {}),
       ...(row.sync_at_ms === null || row.sync_at_ms === undefined ? {} : { syncAtMs: Number(row.sync_at_ms) }),
       ...(row.seen_observed_ms === null || row.seen_observed_ms === undefined ? {} : { seenObservedMs: Number(row.seen_observed_ms) }),
-      ...(Number(row.bytes_ambiguous) ? { bytesAmbiguous: true } : {}),
     }));
   }
 
@@ -423,7 +395,5 @@ export class SyncReconcilerLedger {
       AND (? IS NULL OR observed_at_ms IS NULL OR observed_at_ms < ?)`)
       .run(olderThanMs, retainedObservedMs ?? null, this.observedNow() - (retainedObservedMs ?? 0));
     this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
-    // A mark whose intent never got inscribed (its plan cleared before publication) is old news.
-    this.db.prepare(`DELETE FROM sync_reconciler_ambiguous_intents WHERE seen_at_ms < ?`).run(olderThanMs);
   }
 }
