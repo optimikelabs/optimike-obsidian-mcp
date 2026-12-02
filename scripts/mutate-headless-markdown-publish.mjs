@@ -47,8 +47,8 @@ const cases = [
     'untouched ? "not_published" : "unconfirmed", untouched ? PUBLICATION_UNCONFIRMED', "crashes"],
   ["never-published-after-readback", "author", publication, 'settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED)',
     'settle(journal, applying, "conflict", "not_published", PUBLICATION_UNCONFIRMED)', "lastminute"],
-  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back", retain(command.recovery',
-    '"not_published", "headless_exchange_rolled_back", retain(command.recovery', "lastminute", { posix: true }],
+  ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back", kept(tracked, row.id, removal)',
+    '"not_published", "headless_exchange_rolled_back", kept(tracked, row.id, removal)', "lastminute", { posix: true }],
   ["committed-without-readback", "author", publication,
     "if (!published || published.digest !== after || published.identity !== stagedIdentity || published.nlink !== 1n) {", "if (false) {", "lastminute"],
   ["unconfirmed-reported-committed", "author", planner, 'return { status: "failed", reason: publication === "published"',
@@ -119,7 +119,8 @@ const cases = [
 
   ["matching-bytes-attributed", "fix", publication, "return ownStage !== null && current.identity === ownStage", "return true", "attribution"],
   ["own-stage-left-in-vault", "fix", publication,
-    "                // Our stage, never left under the note's name: remove it, even partial.\n                await clearStage(stage, image.relativePath);", "", "crashes"],
+    "const removal = await quarantineRemove(stage, image.relativePath, entry => entry.identity === ownStage);",
+    "const removal = { removed: true };", "crashes"],
 
   ["unrecorded-nonempty-stage-removed", "review-2", publication, "(publication.stageIdentity === null && witness.bytes?.byteLength === 0)",
     "(publication.stageIdentity === null)", "attribution"],
