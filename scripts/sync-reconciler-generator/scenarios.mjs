@@ -9,8 +9,13 @@
 // often the one just before the current text (an undo, a backup). The
 // wall clock jumps by one hour to six weeks, on a log scale, forward or back,
 // sometimes while the server is stopped (as Secure Time Seeding does on
-// Windows), and usually comes back later.
+// Windows), and usually comes back later. The machine may sleep (wall time
+// passes, the monotonic clock stands still). A write may target any earlier
+// version Sync holds, inside the ledger or not. A person on another device may
+// add a note or put back an earlier version, and the server's Sync client may
+// not receive it, nor the person's final version: a loss then shows in Sync only.
 export const JUMP_HOURS = [1, 6, 24, 72, 192, 504, 1008];
+export const SUSPEND_MINUTES = [5, 30, 120, 480, 720];
 
 export function generate(seed) {
   let state = seed >>> 0;
@@ -29,6 +34,7 @@ export function generate(seed) {
   for (let id = 1, total = 1 + draw(3); id <= total; id++) {
     const plan = { type: "plan", id, copies: 1 + draw(3) };
     if (id > 1 && draw(3) === 0) plan.revert = true;
+    else if (draw(4) === 0) plan.target = draw(4);
     events.push(plan);
     const outcome = draw(6);
     if (outcome === 0) { events.push({ type: "failBefore", id }); continue; }
@@ -40,10 +46,14 @@ export function generate(seed) {
     if (draw(2)) events.push(close, { type: "send", id });
     else events.push({ type: "send", id }, close);
   }
-  // The restoring tool acts before the person's episode.
+  // Other devices and the restoring tool act before the person's episode.
+  if (draw(3) === 0) insert({ type: "deviceEdit", device: draw(2) ? "phone" : "tablet", received: draw(4) !== 0 });
+  if (draw(5) === 0) insert({ type: "deviceRestore", device: draw(2) ? "phone" : "tablet", pick: draw(4), received: draw(4) !== 0 });
   if (draw(3) === 0) insert({ type: "restoreTool", pick: draw(4) });
   const action = ["overwrite", "edit", "delete", "preserve"][draw(4)];
-  events.push({ type: action, device: draw(2) ? "phone" : "tablet" }, { type: "receive" });
+  events.push({ type: action, device: draw(2) ? "phone" : "tablet" });
+  // The server's Sync client is paused, stopped or failing one time in four.
+  if (draw(4)) events.push({ type: "receive" });
   if (draw(2)) insert({ type: "restart" });
   if (draw(2)) insert({ type: "reorder" });
   if (draw(2)) insert({ type: "sameBytes" });
@@ -57,6 +67,7 @@ export function generate(seed) {
     const at = insert(jump);
     if (draw(8)) insert({ type: "jumpBack" }, at + 1);
   }
+  if (draw(6) === 0) insert({ type: "suspend", minutes: SUSPEND_MINUTES[draw(SUSPEND_MINUTES.length)] });
   events.push({ type: "online" });
   return events;
 }
@@ -73,6 +84,7 @@ export function valid(events) {
       case "plan":
         if (remote || pending !== null || writes.has(e.id) || ![1, 2, 3].includes(e.copies)) return false;
         if (e.revert !== undefined && e.revert !== true) return false;
+        if (e.target !== undefined && (e.revert || !Number.isInteger(e.target) || e.target < 0 || e.target > 3)) return false;
         writes.set(e.id, "plan");
         pending = e.id;
         break;
@@ -90,6 +102,13 @@ export function valid(events) {
         break;
       case "send":
         if (!["published", "confirm", "failAfter"].includes(writes.get(e.id)) || remote) return false;
+        break;
+      case "deviceEdit": case "deviceRestore":
+        if (remote || !["tablet", "phone"].includes(e.device) || typeof e.received !== "boolean") return false;
+        if (e.type === "deviceRestore" && (!Number.isInteger(e.pick) || e.pick < 0 || e.pick > 3)) return false;
+        break;
+      case "suspend":
+        if (!Number.isInteger(e.minutes) || e.minutes < 1 || e.minutes > 720) return false;
         break;
       case "restoreTool":
         if (remote || !Number.isInteger(e.pick) || e.pick < 0 || e.pick > 3) return false;
@@ -119,7 +138,7 @@ export function valid(events) {
       default: return false;
     }
   }
-  return delivered;
+  return remote;
 }
 
 // Removal of one write's whole set of events, or of one event, kept while the
@@ -148,6 +167,8 @@ export async function reduce(events, reproduces) {
         if (e.stopped) simpler.push({ ...e, stopped: false });
       }
       if (e.type === "lag" && e.minutes > 1) simpler.push({ ...e, minutes: 1 });
+      if (e.type === "suspend") for (const minutes of SUSPEND_MINUTES) if (minutes < e.minutes) simpler.push({ ...e, minutes });
+      if (e.type === "jump" && e.down > 1) simpler.push({ ...e, down: 1 });
       if (e.type === "plan" && e.copies > 1) simpler.push({ ...e, copies: 1 });
       for (const s of simpler) {
         const candidate = current.map((x, j) => j === i ? s : x);

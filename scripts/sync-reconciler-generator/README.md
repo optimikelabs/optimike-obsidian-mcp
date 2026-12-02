@@ -5,8 +5,8 @@ Build with `npm ci` and `npm run build`. Run the fixed regressions first with
 preserved on this branch, including the version-order and wall-clock regressions.
 
 ```sh
-node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 2048 --output ./results
-node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 10000 --reduce-limit 5 --output ./long-results
+node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 4096 --output ./results
+node scripts/sync-reconciler-generator/run.mjs --seed 5000000 --count 16500 --reduce-limit 5 --output ./long-results
 node scripts/sync-reconciler-generator/run.mjs --replay ./results/<case>.json [--tail 240 --verbose]
 ```
 
@@ -22,19 +22,26 @@ system to go several times faster (SQLite syncs dominate the run time).
 
 One to three governed writes, one to three identical occurrences per write. A
 write may **revert** the previous one (it puts back the bytes that write
-found). Its intent may fail cleanly before the exchange, **die** with its
+found), or **target** any earlier version Sync holds, inside the ledger or not
+(the original text, a person's version). Its intent may fail cleanly before the exchange, **die** with its
 process before the exchange (the intent stays in the journal), or, for the
 last write, stay **stuck** after the exchange with its process alive. A tool
 outside MCP on the server's machine may **restore an earlier version** exactly
 (most often the one just before the current text); the server's Sync client
-uploads it. Then device edits, overwrites, note deletion, delivery delay,
-history order and retention, outage and SQLite contention.
+uploads it. A person on another device may **add a note** or **put back an
+earlier version**. The server's Sync client may not receive these versions,
+nor the person's final one (one time in four): a loss then shows in Sync only.
+The server's client uploads a write only while the disk still holds it. Then
+device edits, overwrites, note deletion, delivery delay, history order and
+retention, outage and SQLite contention.
 
 **Time.** `real` is the time that passes; Sync stamps versions with it. The
 server's wall clock is `real` plus an offset, and its monotonic clock counts
 from the start of its process. A **jump** moves the wall clock by one hour to
 six weeks (log scale, forward or back), sometimes while the server is stopped
-(as Secure Time Seeding does on Windows), and usually comes back later. No
+(as Secure Time Seeding does on Windows), and usually comes back later. The
+machine may **sleep** five minutes to twelve hours: wall time passes, the
+monotonic clock stands still. No
 fault is coded for a known defect: all come from these draws.
 
 Weights draw faults far more often than production sees them, so a short
@@ -53,14 +60,15 @@ budget reaches them; their shapes follow production.
   read of both disk and Sync ends this exception.
 - **I3** An operation that never reached the disk is never confirmed in the
   ledger, whatever bytes a tool or another write later leaves.
-- **I4** A deletion whose last governed text was uploaded after it was written
-  cites the removed lines in the digest (an alert also counts when the disk
-  had already lost them).
+- **I4** A deletion the server's disk received, whose last governed text was
+  uploaded after it was written, cites the removed lines in the digest (an
+  alert also counts when the disk had already lost them).
 - **I5** Once a published write is watched, the note stays watched for a week
   of real time. The state is read at every pass, during a jump and after the
   clock comes back.
 
-Every deadline is measured on `real`. A proposal belongs to the episode when it
+Every deadline is measured on `real` and extended by the time the server was
+stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it
 judged the person's version or came after it.
 
 ## Results

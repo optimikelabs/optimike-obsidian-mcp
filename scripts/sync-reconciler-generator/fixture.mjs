@@ -38,7 +38,12 @@ const count = (text, line) => (text ?? "").split("\n").filter(s => s === line).l
 // Three clocks. `real` is the time that actually passes; Sync stamps versions
 // with it. The wall clock of the server is `real + offset` (a jump moves the
 // offset). The monotonic clock of a process counts from its start and never
-// jumps. Every deadline of the oracle is measured on `real`.
+// jumps; it stands still while the machine sleeps. Every deadline of the oracle
+// is measured on `real`, extended by the time the server was stopped or asleep.
+//
+// The server's disk receives another device's version only through a
+// `receive` (the person's episode) or a received device event: without it, a
+// loss is visible in Sync only.
 // `tailMinutes` keeps polling after the deadline (diagnosis of a late finding);
 // `inspect` sees the ledger before it closes.
 export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) {
@@ -58,7 +63,10 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
   const plans = new Map(), published = new Map(), seenIntact = new Map(), hung = new Set();
   // Real time at which the oracle first saw each proposal and each notification.
   const createdSeen = new Map(), notifiedSeen = new Map();
-  let beforeEpisode = [], beforeTexts = [];
+  let beforeEpisode = [], beforeTexts = [], received = false, humanNotes = 0;
+  // Intervals of real time when the server could not run: stopped, or asleep.
+  const downs = [];
+  const downAfter = from => downs.reduce((sum, [start, end]) => sum + Math.max(0, end - Math.max(start, from)), 0);
   const versions = [];
   const watch = { since: undefined, unwatchedAt: undefined, during: 0, after: 0, phase: undefined };
   function save(text) {
@@ -99,6 +107,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       },
     });
   }
+  // Earlier versions Sync holds, oldest first, without the current disk text.
+  const earlier = () => [...new Set(versions.filter(v => !v.deleted).map(v => v.text))].filter(t => t !== disk);
   function close() { service?.stop(); journal?.close(); ledger?.close(); service = journal = ledger = undefined; }
   function retire() {
     // A stopped producer never resumes its old call stack: its intent stays in the journal.
@@ -132,13 +142,18 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       real += MINUTE;
       const op = String(e.id);
       if ((retired.has(e.id) && ["publish", "confirm", "failBefore", "failAfter"].includes(e.type))
-          || (e.type === "send" && !published.has(e.id))) { executed.push(false); await tick(); continue; }
+          // The server's Sync client uploads what the disk holds: once another
+          // version replaced the write on disk, its own bytes are never sent.
+          || (e.type === "send" && (!published.has(e.id) || disk !== published.get(e.id).write.afterText))) { executed.push(false); await tick(); continue; }
       executed.push(true);
       switch (e.type) {
         case "plan": {
           // A revert undoes the last published write: it puts back the exact bytes it found.
-          const last = [...published.values()].at(-1);
-          const after = e.revert && last ? last.write.beforeText : disk + (lineFor(e.id) + "\n").repeat(e.copies);
+          // A target puts back any earlier version Sync holds, inside the ledger or
+          // not (the original text, a person's version): 0 is the oldest.
+          const last = [...published.values()].at(-1), older = earlier();
+          const after = e.target !== undefined && older.length ? older[e.target === 0 ? 0 : e.target % older.length]
+            : e.revert && last ? last.write.beforeText : disk + (lineFor(e.id) + "\n").repeat(e.copies);
           const write = { path: note, operationId: op, beforeText: disk, beforeSha256: sha(disk),
             afterText: after, afterSha256: sha(after), committedAtMs: wall() };
           plans.set(e.id, { write, at: real });
@@ -165,12 +180,29 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         case "restoreTool": {
           // A tool outside MCP on the server's machine puts back an earlier version
           // exactly; the server's Sync client uploads it.
-          const earlier = [...new Set(versions.filter(v => !v.deleted).map(v => v.text))].filter(t => t !== disk);
-          if (!earlier.length) break;
-          save(e.pick < 2 ? earlier.at(-1) : earlier[e.pick % earlier.length]);
+          const older = earlier();
+          if (!older.length) break;
+          save(e.pick < 2 ? older.at(-1) : older[e.pick % older.length]);
           upload(disk, "server");
           break;
         }
+        case "deviceEdit": case "deviceRestore": {
+          // A person on another device adds a note, or puts back an earlier
+          // version from Sync's history. The server's client may not receive it.
+          const older = earlier();
+          const text = e.type === "deviceEdit" ? (versions.at(-1).text ?? "") + `Human note ${++humanNotes}.\n`
+            : older.length ? older[e.pick < 2 ? 0 : e.pick % older.length] : undefined;
+          if (text === undefined) break;
+          upload(text, e.device);
+          if (e.received) save(text);
+          break;
+        }
+        case "suspend":
+          // The machine sleeps: wall time passes, the monotonic clock stands still.
+          downs.push([real, real + e.minutes * MINUTE]);
+          real += e.minutes * MINUTE;
+          processStart += e.minutes * MINUTE;
+          break;
         case "lock":
           await whileLocked(path.join(root, "journal.sqlite"), async () => {
             assert.throws(() => journal.renewExecutionLease(), /locked|busy/i);
@@ -183,7 +215,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           // Secure Time Seeding and similar corrections move the wall clock by
           // hours or weeks; the server may be stopped while it happens.
           jumped = true; watch.phase = "jump";
-          if (e.stopped) { retire(); close(); real += e.down * MINUTE; }
+          if (e.stopped) { retire(); close(); downs.push([real, real + e.down * MINUTE]); real += e.down * MINUTE; }
           offset += e.hours * HOUR;
           if (e.stopped) open();
           break;
@@ -215,7 +247,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           head = uid;
           break;
         }
-        case "receive": save(remote); break;
+        case "receive": save(remote); received = true; break;
       }
       await tick();
     }
@@ -248,11 +280,13 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     // documented bound judges it 30 minutes after it was first seen, so its loss
     // is due by then (one more minute for the check), if that is later.
     if (pendingId !== undefined) hung.add(pendingId);
-    const deadlineFor = id => Math.max(availableAt + 30 * MINUTE, hung.has(id) ? plans.get(id).at + 31 * MINUTE : 0);
-    const deadline = Math.max(...[...published.keys()].map(deadlineFor), availableAt + 30 * MINUTE);
+    // Time the server was stopped or asleep after the start of a delay extends it.
+    const deadlineFor = id => Math.max(availableAt + 30 * MINUTE + downAfter(availableAt),
+      hung.has(id) ? plans.get(id).at + 31 * MINUTE + downAfter(plans.get(id).at) : 0);
+    const deadline = Math.max(...[...published.keys()].map(deadlineFor), availableAt + 30 * MINUTE + downAfter(availableAt));
     while (real < deadline + tailMinutes * MINUTE) { real += MINUTE; await tick(); }
     inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen, episodeAt, deadline });
-    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, remote,
+    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, received ? remote : disk,
       "A reconciliation may propose a repair but must never edit the note");
     // A proposal belongs to the episode when it judged the person's version, or
     // when it came after it: a check may cite the loss from the disk while the
@@ -285,7 +319,9 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       // same bytes proves nothing). Otherwise an alert is allowed instead.
       const uploadKnown = versions.some(v => v.device === "server" && v.text === published.get(id).write.afterText)
         && versions.some(v => v.device === "server" && v.text === governed && v.uid > governedAt);
-      if (action === "delete" && uploadKnown) {
+      // A deletion the server's disk never received leaves the server's copy in
+      // place: an alert is allowed instead of the digest (I1 still applies).
+      if (action === "delete" && uploadKnown && received) {
         // An alert also counts when the disk had already lost the line before the
         // deletion (a restoring tool): it was reported as a loss first.
         const earlier = count(beforeTexts[1], line) < count(governed, line);

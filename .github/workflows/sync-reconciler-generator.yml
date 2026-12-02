@@ -30,12 +30,13 @@ jobs:
       - run: npm run build
       - name: Replay the fixed regression corpus
         run: node scripts/test-sync-reconciler-cases.mjs
-      # 2048 seeds: the rarest calibration family (OR2, about one scenario in
-      # 1 600 on 8711013) is met with probability about 0.7, DF and IF almost surely.
+      # 4096 seeds reach every zone: Sync-only losses, writes targeting an earlier
+      # version, sleep, jumps. Calibration: H1 is met almost surely, H3 (about one
+      # scenario in 3 000 on 16dff007) with probability about 0.75.
       - name: Generate occurrence, confirmation and clock scenarios
         env:
           TMPDIR: /dev/shm
-        run: node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 2048 --output "${{ runner.temp }}/sync-scenarios"
+        run: node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 4096 --output "${{ runner.temp }}/sync-scenarios"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
