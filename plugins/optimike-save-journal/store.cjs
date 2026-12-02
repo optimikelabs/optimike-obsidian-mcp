@@ -611,9 +611,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           }
           const previous = head.get(fromPath ?? name)?.sha256 ?? matchedDeletion?.sha256 ?? null;
           const proof = input.preimageEvidence;
-          const latest = (checkPreimage || origin === "editor-save") && latestAtPath.get(name);
-          // Late bytes are proof only. Never store them as an earlier version.
-          const verified = checkPreimage && proof && (proof.bytes != null ? sha256(proof.bytes) === previous
+          const latest = (checkPreimage || input.preimageCaptureId || origin === "editor-save") && latestAtPath.get(name);
+          // Late bytes are proof only. A complete read of a note with no
+          // history establishes that this is a first write, not a lost version.
+          const verified = checkPreimage && proof && (proof.bytes != null
+            ? (previous === null && !latest) || sha256(proof.bytes) === previous
             : (previous === null && proof.version === null) ||
               (previous && proof.verifiedSha256 === previous) ||
               (proof.captureId && proof.captureId === latest?.captureId && latest.sha256 === previous));
@@ -621,7 +623,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const previousSha256 = unknownPreimage ? null : previous;
           if (event === "delete" && origin === "external" && !localWrite && !digest && !previousSha256 &&
               (latestMoveAway.get(name)?.seq ?? 0) > (latestAtPath.get(name)?.seq ?? 0)) return null;
-          if (gapOnly && ((!previousSha256 && !input.writePreimage) || previousSha256 === digest)) return null;
+          if (gapOnly && (!previousSha256 || previousSha256 === digest)) return null;
           if (skipIfSame && digest && previousSha256 === digest) {
             const latest = latestAtPath.get(name);
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
@@ -674,9 +676,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
           if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
-          const preimage = input.preimageCaptureId && captured.get(input.preimageCaptureId);
-          const overwritesPreimage = preimage?.path === name && preimage.origin === "external" &&
-            preimage.sha256 && hash && preimage.sha256 !== hash;
+          // A stable pre-read can be deduplicated against an external version
+          // the watcher already captured. Use that live entry for the same check.
+          const ownPreimage = input.preimageCaptureId && captured.get(input.preimageCaptureId);
+          const preimage = (ownPreimage?.path === name ? ownPreimage : undefined) ??
+            ((input.preimageCaptureId || verified) && latest?.sha256 === previousSha256 ? latest : null);
+          const overwritesPreimage = origin !== "editor-save" && preimage?.origin === "external" &&
+            !preimage.localWrite && preimage.event !== "delete" && preimage.sha256 && hash && preimage.sha256 !== hash;
           if (!matchedRelocation && (overwritesPreimage || (scan && [name, fromPath].some(target => target &&
               localHistory.get(seq, target, target))))) {
             queueCheck.run(seq);

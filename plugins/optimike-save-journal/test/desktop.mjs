@@ -12,9 +12,14 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
   throw new Error("Pass the Obsidian Desktop executable and expected app version on Windows");
 }
 const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
+const firstWriteNotes = ["Editor", "Console", "Sync"].map(route => "First write - " + route + ".md");
+const beforeFirstWrite = "Existing note\nLine to remove\n";
 const options = {
   expectedVersion, appAsar, withoutNode: true,
-  ...(disappearanceOnly ? { manualClock: true, initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
+  ...(disappearanceOnly ? { manualClock: true, initialFiles: {
+    "Untracked copy.md": "Same bytes in an untracked copy\n",
+    ...Object.fromEntries(firstWriteNotes.map(path => [path, beforeFirstWrite])),
+  } } : {}),
 };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
@@ -522,6 +527,45 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   assert.ok(reportedPreimage.seq < reportedPreimage.triggerSeq);
   assert.deepEqual(reportedPreimage.missing, ["Unseen external line"]);
   assert.deepEqual(reader.restore(hash(consoleExternal)), Buffer.from(consoleExternal));
+
+  mark("first editor, console and Sync writes establish the journal baseline");
+  assert.ok(firstWriteNotes.every(path => [...reader.entries({ path })].length === 0));
+  const [editorPath, consolePath, syncPath] = firstWriteNotes;
+  const firstText = "Existing note\n";
+  await saveNote(evaluate, editorPath, firstText);
+  await evaluate(async ({ consolePath, syncPath, text }) => {
+    await app.vault.modify(app.vault.getFileByPath(consolePath), text);
+    const sync = app.internalPlugins.plugins.sync.instance;
+    sync.vault ??= app.vault;
+    sync.localFiles ??= {};
+    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
+      { path: syncPath, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+  }, { consolePath, syncPath, text: firstText });
+  for (const path of [consolePath, syncPath]) {
+    await receipt(evaluate, hash(firstText), "modify", "external", false, path);
+  }
+
+  mark("a console overwrite reports external bytes already recorded by the observer");
+  const observedPath = "Already observed.md";
+  const baseline = "Baseline\n";
+  const observedText = baseline + "Already observed external line\n";
+  await saveNote(evaluate, observedPath, baseline);
+  await writeFile(join(vault, observedPath), observedText);
+  const { entry: seen } = await receipt(evaluate, hash(observedText), "modify", "external", false, observedPath);
+  const noticed = await evaluate(async ({ id, path, seq, baseline }) => {
+    const plugin = app.plugins.plugins[id];
+    const alert = journalFixture.event(plugin.receipts, "disappearance-notified", detail => detail.sequences.includes(seq));
+    await app.vault.modify(app.vault.getFileByPath(path), baseline);
+    await alert;
+    return true;
+  }, { id, path: observedPath, seq: seen.seq, baseline });
+  assert.equal(noticed, true);
+  assert.deepEqual([...reader.disappearances({ path: observedPath })].map(f => [f.seq, f.details.missing]),
+    [[seen.seq, ["Already observed external line"]]]);
+  for (const path of firstWriteNotes) {
+    assert.deepEqual([...reader.entries({ path })].map(entry => entry.sha256), [hash(firstText)]);
+    assert.deepEqual([...reader.disappearances({ path })], []);
+  }
 
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }

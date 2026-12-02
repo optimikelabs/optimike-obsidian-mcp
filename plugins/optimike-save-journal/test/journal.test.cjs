@@ -1194,7 +1194,7 @@ test("an intercepted overwrite reports the external preimage and its exact bytes
   let journal = open();
   const initial = save(journal, "Known line\n");
   const preimage = put(journal, "Known line\nExternal line\n", {
-    writePreimage: true, gapOnly: true, captureId: "native:before",
+    gapOnly: true, captureId: "native:before",
   });
   const ending = put(journal, "Known line\n", {
     preimageCaptureId: "native:before", captureId: "native:after",
@@ -1224,15 +1224,48 @@ test("post-write echo and late reads cannot hide an unknown external preimage", 
   assert.deepEqual(journal.openDisappearances().map(f => [f.seq, f.actorId]), [[uncertain.seq, "unknown"]]);
 });
 
-test("a paired preimage adds no alert for a surviving change or an intentional local edit", t => {
+test("the first write does not turn an existing unjournaled file into an external contribution", t => {
+  const { open, put } = disappearanceFixture(t);
+  const journal = open();
+  for (const origin of ["editor-save", "external", "local"]) {
+    const path = origin + ".md";
+    const before = "before:" + origin;
+    assert.equal(put(journal, "One\nTwo\n", { path, gapOnly: true, captureId: before }), null);
+    const first = put(journal, "One\n", { path, origin, preimageCaptureId: before });
+    assert.equal(first.previousSha256, null);
+  }
+  const late = put(journal, "One\n", { path: "Slow first Sync write.md", preimageUnknown: true,
+    preimageEvidence: { bytes: Buffer.from("One\nTwo\n") } });
+  assert.equal(late.previousSha256, null);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(journal.openDisappearances(), []);
+});
+
+test("an intercepted non-editor write reports an already journaled external contribution", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  for (const origin of ["external", "local", "editor-save"]) {
+    const path = origin + ".md";
+    const before = "before:" + origin;
+    save(journal, "One\n", { path });
+    const outside = put(journal, "One\nFrom outside\n", { path });
+    assert.equal(put(journal, "One\nFrom outside\n", { path, gapOnly: true, captureId: before }), null);
+    const replaced = put(journal, "One\n", { path, origin, preimageCaptureId: before });
+    const found = journal.checkDisappearances().filter(f => f.path === path);
+    assert.deepEqual(found.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+      origin === "editor-save" ? [] : [[outside.seq, replaced.seq, ["From outside"]]]);
+  }
+});
+
+test("a paired preimage adds no alert for a surviving external contribution", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   save(journal, "A\n");
-  put(journal, "A\nB\n", { writePreimage: true, gapOnly: true, captureId: "before" });
+  put(journal, "A\nB\n", { gapOnly: true, captureId: "before" });
   put(journal, "B\n", { origin: "local", preimageCaptureId: "before" });
   assert.deepEqual(journal.checkDisappearances(), []);
-  assert.equal(put(journal, "B\n", { writePreimage: true, gapOnly: true, captureId: "already-known" }), null);
-  put(journal, "C\n", { origin: "local", preimageCaptureId: "already-known" });
+  assert.equal(put(journal, "B\n", { gapOnly: true, captureId: "already-known" }), null);
+  put(journal, "C\nB\n", { origin: "local", preimageCaptureId: "already-known" });
   assert.deepEqual(journal.checkDisappearances(), []);
 });
 

@@ -572,7 +572,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       if (result && !result.error && performance.now() < expiresAt) {
         const present = result.value !== null;
         const id = capture.submit({ path: notePath(name), event: present ? "modify" : "delete",
-          origin: "external", gapOnly: true, ...(present ? { writePreimage: true } : {}), observedMs: Date.now() }, staged);
+          origin: "external", gapOnly: true, observedMs: Date.now() }, staged);
         return { preimageCaptureId: present ? id : undefined };
       }
 
