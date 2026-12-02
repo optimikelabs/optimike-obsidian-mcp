@@ -79,11 +79,16 @@ export type CheckOutcome = {
   awaitingUpload?: LedgerWrite[];
 };
 
-const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000, 6 * 3_600_000];
+// Checks back off to 30 minutes at most: a loss only Sync shows (the server's disk never receives it) is cited at most
+// 30 minutes after it, with at most two history reads per hour and watched note.
+const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 1_800_000];
 /** Longest wait before a failed check is tried again. */
 const FAILED_CHECK_RETRY_MAX_MS = 30 * 60_000;
 /** Longest surveillance of a write whose upload Sync never shows; then it is abandoned, and that is notified. */
 const UPLOAD_WAIT_MAX_MS = 30 * 24 * 3_600_000;
+/** How much earlier than an unconfirmed write's time an upload may be and still prove it (clock tolerance): an earlier
+ * version with its bytes existed before it and proves nothing. */
+const UNCONFIRMED_UPLOAD_LEAD_MS = 30_000;
 /** Largest elapsed time counted between two passes: a jump of either clock never counts as more. */
 const OBSERVED_STEP_MAX_MS = 3_600_000;
 /** A difference between the wall and monotonic elapsed times above this is a jump of the wall clock. */
@@ -119,6 +124,8 @@ export class SyncReconciler {
   private lastClocks?: { mono: number; wall: number };
   /** How far this server's wall clock is ahead of Sync's, as far as the jumps this process saw tell (0 at start). */
   private skewMs = 0;
+  /** Intents whose producer is still running, as the governed journal said at the last import. */
+  private producing = new Set<string>();
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
   private pending?: PendingPublications;
@@ -158,6 +165,7 @@ export class SyncReconciler {
       this.lastError = `pending_list_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
       return;
     }
+    this.producing = new Set(writes.filter(w => w.unconfirmed && w.ownerAlive).map(w => w.operationId));
     for (const write of writes) {
       try {
         // A publication already inscribed is not watched again (an acknowledgement that keeps failing never extends
@@ -425,6 +433,25 @@ export class SyncReconciler {
       // it did not see). The writes are then dated by Sync: moved back to the newest change when everything is older,
       // and to their own upload when Sync shows it (the first server upload of their bytes after the previous write's;
       // a time is only ever moved back, so a wrong match can only widen the history read).
+      // Each write is dated by its own upload when Sync shows it (the first server upload of its bytes after the previous
+      // write's): a time is only ever moved back, so a wrong match can only widen the history read. That date orders the
+      // write for detection; it never proves an unconfirmed write (whether the upload is its own is the very question):
+      // its proof uses the time it had before any dating by an upload.
+      const proofAt = new Map(inscribed.map(w => [w.operationId, w.committedAtMs]));
+      const datedByUploads = (list: HistoryVersion[]) => {
+        const ordered = [...list].sort((a, b) => a.uid - b.uid);
+        const bytes = (v: HistoryVersion, w: LedgerWrite) => !v.deleted && this.servers.has(v.device) &&
+          (v.sha256 === w.afterSha256 || (v.text !== null && sha256(v.text) === w.afterSha256));
+        let after = -Infinity;
+        for (const w of inscribed) {
+          const own = ordered.find(v => v.uid > after && bytes(v, w));
+          if (own && own.ts < w.committedAtMs) {
+            w.committedAtMs = own.ts;
+            this.options.ledger.correctSyncAt(w.operationId, w.committedAtMs);
+          }
+          if (own) after = Math.max(after, ...ordered.filter(v => bytes(v, w)).map(v => v.uid));
+        }
+      };
       const latest = inscribed.at(-1);
       const graceOver = (w: LedgerWrite) => w.committedAtMs <= syncNow - this.graceMs || elapsed(w) >= this.graceMs;
       const localChanged = !!latest && (typeof local.localText !== "string" || sha256(local.localText) !== latest.afterSha256);
@@ -436,23 +463,16 @@ export class SyncReconciler {
           const shift = latest.committedAtMs - newest;
           inscribed = inscribed.map(w => ({ ...w, committedAtMs: w.committedAtMs - shift }));
         }
-        const ordered = [...whole.versions].sort((a, b) => a.uid - b.uid);
-        const bytes = (v: HistoryVersion, w: LedgerWrite) => !v.deleted && this.servers.has(v.device) &&
-          (v.sha256 === w.afterSha256 || (v.text !== null && sha256(v.text) === w.afterSha256));
-        let after = -Infinity;
-        for (const w of inscribed) {
-          const own = ordered.find(v => v.uid > after && bytes(v, w));
-          if (own) { w.committedAtMs = Math.min(w.committedAtMs, own.ts); after = Math.max(after, ...ordered.filter(v => bytes(v, w)).map(v => v.uid)); }
-          this.options.ledger.correctSyncAt(w.operationId, w.committedAtMs);
-        }
+        datedByUploads(whole.versions);
         since = Math.min(...inscribed.map(w => w.committedAtMs)) - this.marginMs;
         listed = { versions: whole.versions.filter(v => v.ts >= since), complete: whole.complete };
       }
+      else datedByUploads(listed.versions);
       // An unconfirmed write is never confirmed by bytes that existed before it anywhere Sync shows: the whole history is
       // read for it (rare: a process stopped between publication and confirmation).
       const known = inscribed.some(w => w.unconfirmed) ? (await fullHistory()).versions : undefined;
       const versions = this.bound(listed.versions);
-      const all = this.confirmPublished(inscribed, versions, local, known ?? versions);
+      const all = this.confirmPublished(inscribed, versions, local, known ?? versions, proofAt);
       const awaitingUpload = this.extendFromUpload(row.path, all, versions, syncNow, wallCommit);
       // An intent still in flight (its operation alive) is watched but not judged until its publication is proven.
       const ledger = all.filter(w => !w.inFlight);
@@ -574,20 +594,23 @@ export class SyncReconciler {
    * the write is judged at once, and it stays unconfirmed for the attribution of losses.
    */
   private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">,
-    known: HistoryVersion[] = versions): LedgerWrite[] {
+    known: HistoryVersion[] = versions, proofAt: Map<string, number> = new Map()): LedgerWrite[] {
     return writes.map((write, index) => {
       if (!write.unconfirmed || write.beforeSha256 === write.afterSha256) return write;
+      const at = proofAt.get(write.operationId) ?? write.committedAtMs;
       // Bytes another write left, or bytes an earlier write found (a revert puts them back; a tool can restore them), may
       // come from elsewhere: only the order of versions can tell, and it never confirms. So may bytes any device other
       // than a server uploaded, or a server uploaded before this write: they existed before it.
       const same = writes.filter((other, at) => other !== write &&
         (other.afterSha256 === write.afterSha256 || (at < index && other.beforeSha256 === write.afterSha256)));
-      const existed = known.some(v => !v.deleted && (v.sha256 === write.afterSha256 || (v.text !== null && sha256(v.text) === write.afterSha256)) &&
-        (!this.servers.has(v.device) || v.ts < write.committedAtMs - this.marginMs));
+      // Once seen ambiguous, always: a history that later lost those versions (purged) proves nothing.
+      const existed = !!write.bytesAmbiguous || known.some(v => !v.deleted && (v.sha256 === write.afterSha256 || (v.text !== null && sha256(v.text) === write.afterSha256)) &&
+        (!this.servers.has(v.device) || v.ts < at - UNCONFIRMED_UPLOAD_LEAD_MS));
+      if ((existed || same.length) && !write.bytesAmbiguous) this.options.ledger.markBytesAmbiguous(write.operationId);
       let uploaded: boolean;
       let onDisk = false;
       if (!same.length && !existed) {
-        uploaded = this.firstUpload(write, versions) !== undefined;
+        uploaded = versions.some(v => this.carries(v, write) && v.ts >= at - UNCONFIRMED_UPLOAD_LEAD_MS);
         onDisk = typeof local.localText === "string" && !local.localUnreadable && sha256(local.localText) === write.afterSha256;
       } else {
         const prior = writes[index - 1];
@@ -597,6 +620,9 @@ export class SyncReconciler {
         return write;
       }
       if (!uploaded && !onDisk) return write;
+      // A write whose producer is still running has not returned: bytes found elsewhere end "in flight" (it is judged
+      // at once), but only its own confirmation, or the recovery once it stopped, confirms it.
+      if (write.inFlight || this.producing.has(write.operationId)) { const { inFlight: _inFlight, ...judged } = write; return judged; }
       this.options.ledger.confirmWrite(write.operationId);
       const { unconfirmed: _unconfirmed, inFlight: _inFlight, ...confirmed } = write;
       return confirmed;

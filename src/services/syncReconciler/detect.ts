@@ -52,6 +52,10 @@ export type LedgerWrite = {
   syncAtMs?: number;
   /** The reconciler's observed time when it recorded the write. */
   seenObservedMs?: number;
+  /** Its bytes were once seen elsewhere before it: they can never confirm it. */
+  bytesAmbiguous?: boolean;
+  /** Its producer is still running and has not returned (from the governed journal, not stored). */
+  ownerAlive?: boolean;
 };
 
 export type FindingKind =
@@ -1204,7 +1208,9 @@ function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => 
   for (const w of writes) {
     const before = index(w.beforeText!);
     const after = index(w.afterText!);
-    if (previous) interval(previous, before.counts, false);
+    // A write whose publication is not confirmed may never have happened: it does not cut the timeline (its base is a
+    // past observation), it only adds what it wrote.
+    if (previous && !w.unconfirmed) interval(previous, before.counts, false);
     for (const [token, list] of retired) {
       let back = Math.min((before.counts.get(token) ?? 0) - ownedCount(token), list.reduce((s, o) => s + o.n, 0));
       for (let i = list.length - 1; i >= 0 && back > 0; i--) {
@@ -1222,16 +1228,18 @@ function journalLosses(writes: readonly LedgerWrite[], index: (text: string) => 
       }
     }
     for (const [token, n] of after.counts) {
-      const added = n - (before.counts.get(token) ?? 0);
+      // An unconfirmed write only owns what no other write already owns (its base is a past observation): a line it
+      // would have put back stays the earlier write's.
+      const added = n - Math.max(before.counts.get(token) ?? 0, w.unconfirmed ? ownedCount(token) : 0);
       if (added <= 0) continue;
       owned.set(token, [...(owned.get(token) ?? []), { writer: w.operationId, n: added }]);
       // The line as this write wrote it (a YAML value can be written several ways), for findings and coverage.
       rawOf.set(`${w.operationId}\u0000${token}`, after.raw(token) ?? token);
     }
-    // After an unconfirmed write, the occurrences it would have removed still count as present.
-    if (w.unconfirmed && previous) {
+    // After an unconfirmed write, what it would have removed still counts as present, and what it added is there too.
+    if (w.unconfirmed) {
       const kept = new Map(after.counts);
-      for (const [token, n] of previous) kept.set(token, Math.max(n, kept.get(token) ?? 0));
+      for (const [token, n] of previous ?? before.counts) kept.set(token, Math.max(n, kept.get(token) ?? 0));
       previous = kept;
     } else previous = after.counts;
   }

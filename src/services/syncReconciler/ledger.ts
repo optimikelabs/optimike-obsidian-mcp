@@ -148,6 +148,9 @@ export class SyncReconcilerLedger {
     // The commit time on Sync's clock as estimated at inscription, and the observed time of the inscription.
     ensureColumn(this.db, "sync_reconciler_writes", "sync_at_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN sync_at_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_writes", "seen_observed_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN seen_observed_ms INTEGER");
+    // The write's bytes were once seen elsewhere before it (another write, another device, an earlier upload): they can
+    // never confirm it, even after the history that showed them is purged.
+    ensureColumn(this.db, "sync_reconciler_writes", "bytes_ambiguous", "ALTER TABLE sync_reconciler_writes ADD COLUMN bytes_ambiguous INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "wall_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN wall_start_ms INTEGER");
     ensureColumn(this.db, "sync_reconciler_watch", "observed_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN observed_start_ms INTEGER");
@@ -181,6 +184,11 @@ export class SyncReconcilerLedger {
         write.syncAtMs ?? null, write.seenObservedMs ?? null);
   }
 
+  /** The write's bytes were seen elsewhere before it: they can never confirm it. */
+  markBytesAmbiguous(operationId: string): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET bytes_ambiguous = 1 WHERE operation_id = ?`).run(operationId);
+  }
+
   /** Correct a write's commit time on Sync's clock (only ever earlier): Sync's own history showed it earlier. */
   correctSyncAt(operationId: string, syncAtMs: number): void {
     this.db.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
@@ -209,6 +217,7 @@ export class SyncReconcilerLedger {
       ...(Number(row.unconfirmed) && Number(row.in_flight) ? { inFlight: true } : {}),
       ...(row.sync_at_ms === null || row.sync_at_ms === undefined ? {} : { syncAtMs: Number(row.sync_at_ms) }),
       ...(row.seen_observed_ms === null || row.seen_observed_ms === undefined ? {} : { seenObservedMs: Number(row.seen_observed_ms) }),
+      ...(Number(row.bytes_ambiguous) ? { bytesAmbiguous: true } : {}),
     }));
   }
 

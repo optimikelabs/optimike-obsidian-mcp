@@ -695,8 +695,13 @@ après coup. Il n'applique jamais de réparation.
   écriture antérieure les avait trouvés (un retour arrière les remet), ou que
   Sync les montre avant cette écriture (envoyés par un appareil qui n'est pas un
   serveur, ou par un serveur plus tôt ; l'historique entier est lu pour une
-  écriture non confirmée), ces octets peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
-  restaure) : un envoi serveur de ces octets après le dernier envoi de
+  écriture non confirmée, et une fois vus, toujours : un historique purgé ne
+  prouve rien), ces octets peuvent venir d'ailleurs (un outil de l'appareil du
+  serveur qui les restaure). Un envoi antérieur de plus de 30 s à l'heure propre
+  d'une écriture non confirmée (avant tout recalage sur un envoi) ne prouve
+  rien, et des octets trouvés où que ce soit ne confirment jamais une écriture
+  dont le producteur tourne encore (ils mettent seulement fin à l'état « en
+  vol ») : un envoi serveur de ces octets après le dernier envoi de
   l'écriture qui précède celle-ci met seulement fin à l'état « en vol »
   (l'écriture est jugée aussitôt), et l'écriture reste non confirmée pour
   l'attribution des pertes. La confirmation remplace alors « non confirmée », et
@@ -710,7 +715,8 @@ après coup. Il n'applique jamais de réparation.
   journal gouverné à son passage suivant, et la note est surveillée.
 - **Historique.** Après chaque écriture, le réconciliateur relit l'historique
   Sync de la note à intervalles croissants (15 s, 45 s, 2 min, 5 min, 15 min,
-  1 h, puis 6 h). Il relit aussi après un changement local, au plus toutes les
+  puis toutes les 30 min : une perte que seul Sync montre, sans que le disque du
+  serveur la reçoive, est citée au plus 30 minutes après). Il relit aussi après un changement local, au plus toutes les
   10 s, pendant `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture
   du serveur (168 h, soit 7 jours, par défaut). Un contrôle lit au plus les
   400 versions les plus récentes et 16 Mio de texte. Les versions plus
@@ -849,7 +855,9 @@ après coup. Il n'applique jamais de réparation.
   exacts : lignes du corps avec leurs répétitions, valeurs du frontmatter par
   chemin YAML complet. Seul le retrait fait par une écriture gouvernée arrête
   le compte d'une occurrence, et seulement une fois cette écriture confirmée :
-  ce qu'une écriture non confirmée aurait retiré reste compté. Une occurrence
+  ce qu'une écriture non confirmée aurait retiré reste compté. Une écriture non
+  confirmée ne coupe pas la chronologie (sa base est une observation passée) et
+  ne possède que ce qu'aucune autre écriture ne possède déjà. Une occurrence
   qu'une écriture gouvernée a retirée, puis retrouvée dans la base d'une
   écriture serveur suivante (un outil l'a remise), est de nouveau comptée pour
   l'écriture qui l'avait ajoutée. La suppression d'une note dont le texte

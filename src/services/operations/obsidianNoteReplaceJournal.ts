@@ -358,6 +358,9 @@ export type PendingPublication = {
   /** An unconfirmed intent whose owner is still running, past the in-flight delay: watched, silent until its
    * publication is proven (its bytes in Sync or on disk). */
   inFlight?: boolean;
+  /** Its owner is still running and its publish() has not returned (in flight or judged by the bound): bytes found
+   * elsewhere never confirm it. */
+  ownerAlive?: boolean;
   /** Its plan is settled without a confirmation (failed or conflict after the publication may have happened): no
    * confirmation will follow, so the intent can leave the journal once inscribed. */
   settled?: boolean;
@@ -672,6 +675,7 @@ export class ObsidianNoteReplaceJournal {
     const present = new Set<string>();
     const settled = new Set<string>();
     const inFlight = new Set<string>();
+    const alive = new Set<string>();
     const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
       const operationId = String(row.operation_id);
       present.add(operationId);
@@ -702,6 +706,7 @@ export class ObsidianNoteReplaceJournal {
         if (now - since < this.publicationInFlightMs && !judged) return false;
         // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
         if (!judged) inFlight.add(operationId);
+        alive.add(operationId);
         return true;
       }
       return true;
@@ -714,6 +719,7 @@ export class ObsidianNoteReplaceJournal {
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
       ...(row.state === "intent" ? { unconfirmed: true } : {}),
       ...(row.state === "intent" && inFlight.has(String(row.operation_id)) ? { inFlight: true } : {}),
+      ...(row.state === "intent" && alive.has(String(row.operation_id)) ? { ownerAlive: true } : {}),
       ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
     }));
   }

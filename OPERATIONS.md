@@ -700,8 +700,12 @@ detects both cases after the fact. It never applies a repair.
   the note on disk. When another write of the note left the same bytes, an
   earlier write found them (a revert puts them back), or Sync shows them before
   this write (from any device other than a server, or from a server earlier;
-  the whole history is read for an unconfirmed write), those bytes may come from
-  elsewhere (a tool of the server's device restoring them):
+  the whole history is read for an unconfirmed write, and once seen, always:
+  a purged history proves nothing), those bytes may come from elsewhere (a tool
+  of the server's device restoring them). An upload more than 30 s older than
+  an unconfirmed write's own time (before any dating by an upload) proves
+  nothing, and bytes found anywhere never confirm a write whose producer is
+  still running (they only end "in flight"):
   a server upload of these bytes after the last upload of the write just before
   this one then only ends "in flight" (the write is judged at once), and the
   write stays unconfirmed for the attribution of losses. The confirmation then replaces
@@ -713,8 +717,9 @@ detects both cases after the fact. It never applies a repair.
   inscribed it: when that inscription fails, the reconciler imports it from the
   governed journal at its next pass, and the note is watched.
 - **History.** After each write, the reconciler reads the note's Sync version
-  history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, 1 h, then
-  6 h), and on a local change at most every 10 s, for
+  history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, then
+  every 30 min: a loss only Sync shows, the server's disk never receiving it,
+  is cited at most 30 minutes later), and on a local change at most every 10 s, for
   `MCP_SYNC_RECONCILER_WATCH_HOURS` after the last server write (168 h, that is
   7 days, by default). A check reads at most the 400 newest versions and 16 MiB
   of text. Older versions are not judged, and the check says so (see
@@ -831,7 +836,9 @@ detects both cases after the fact. It never applies a repair.
   to 8), reading each destination's Sync head before its file. Tokens are exact: body lines with their repetitions,
   frontmatter values by full YAML path. Only a governed write's own removal
   stops counting an occurrence, and only once that write is confirmed: what an
-  unconfirmed write would have removed is still counted. An occurrence a
+  unconfirmed write would have removed is still counted. An unconfirmed write
+  does not cut the timeline (its base is a past observation) and only owns what
+  no other write already owns. An occurrence a
   governed write removed, then found again in a later server write's base (a
   tool put it back), is counted again for the write that added it. The
   deletion of a note whose server text reached Sync goes to the digest, even
