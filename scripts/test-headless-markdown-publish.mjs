@@ -1680,6 +1680,15 @@ try {
       OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: scope,
       OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: prefix + ",\n" + accent.normalize("NFD").replaceAll("/", "\\"),
     });
+    for (const empty of [undefined, ""]) {
+      const closed = await server({ OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: empty });
+      try {
+        const denied = await plan(closed, "create", "Allowed/DefaultDenied.md", key("default-deny"));
+        assert.ok(denied.error);
+        assert.equal(denied.body.error.details?.reasonCode, "headless_markdown_publish_path_forbidden");
+        assert.equal(await bytes("Allowed/DefaultDenied.md"), undefined);
+      } finally { await closed.close(); }
+    }
     let seed = 0x5eed13;
     const random = upper => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % upper; };
     let accepted = 0;
