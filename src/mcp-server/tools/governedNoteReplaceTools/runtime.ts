@@ -66,6 +66,7 @@ import { defaultFilesystemJournal, FilesystemNoteBackend, filesystemJournalPath,
 import { FilesystemRevert } from "../../../services/operations/filesystemRevert.js";
 import { HeadlessBaseRowsPatch } from "../../../services/headlessBaseRowsPatch.js";
 import { headlessWitnessesAbsent } from "../../../services/operations/headlessJournalWitnesses.js";
+import { startHeadlessSyncReconciler } from "../../../services/syncReconciler/index.js";
 import {
   AdministrativeClosureService,
   type AdministrativeClosureReasonCode,
@@ -1396,6 +1397,12 @@ export function createGovernedNoteReplaceRuntime(
     },
   );
   const filesystem = headless ? new FilesystemNoteBackend(headless, journalPath, journal) : undefined;
+  const reconciler = headless ? startHeadlessSyncReconciler(headless, journalPath) : undefined;
+  if (filesystem && reconciler) {
+    filesystem.setPublishedListener(write => reconciler.recordWrite(write));
+    // A publication whose inscription failed stays in the governed journal until the reconciler imports it.
+    reconciler.setPendingSource({ list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) });
+  }
   const backend = new GovernedAtomicWriteBackend(filesystem ?? new RestAtomicWriteBackend(obsidianService!), journal);
   const adapter = new ObsidianNoteReplaceOperationAdapter(
     backend,

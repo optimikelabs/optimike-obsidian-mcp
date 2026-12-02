@@ -1,0 +1,403 @@
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
+
+/**
+ * Largest note body kept (above the 5 MiB Sync accepts for a note). A larger write keeps its hashes only, and
+ * every check of that note then reports it as not verified (`ledger_body_missing`), never as checked.
+ */
+export const LEDGER_TEXT_LIMIT = 8 * 1024 * 1024;
+
+export type WatchRow = {
+  path: string;
+  untilMs: number;
+  nextCheckMs: number;
+  step: number;
+  lastCheckedMs: number | null;
+  lastHeadUid: number | null;
+  lastHeadSha256: string | null;
+  lastLocalStamp: string | null;
+  lastError: string | null;
+  /** The one early retry a successful check elsewhere may give a failing path, spent until the path succeeds again
+   * (left unchanged by an update that does not set it). */
+  retrySpent?: boolean;
+  /** Wall time and observed time when the surveillance started (null for a surveillance older than the observed clock). */
+  wallStartMs?: number | null;
+  observedStartMs?: number | null;
+  /** The last complete check still waited for an upload of a write: the surveillance ends only through a last check. */
+  awaitingUpload?: boolean;
+};
+
+export type ProposalRow = {
+  id: string;
+  path: string;
+  headUid: number;
+  headSha256: string | null;
+  status: RepairProposal["status"];
+  state: "open" | "superseded" | "cleared";
+  text: string;
+  findings: Finding[];
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export type OperationReconciliation = {
+  state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published" | "content_missing";
+  checkedAt?: string;
+  proposalId?: string;
+};
+
+/**
+ * Add a column if it is missing, safely when several processes open the same database at once: the column is read
+ * again inside an immediate transaction (which serializes the migrations), and a column another process added
+ * first counts as success.
+ */
+function ensureColumn(db: DatabaseSync, table: string, column: string, sql: string): void {
+  const present = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => String(row.name) === column);
+  if (present()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!present()) {
+      try { db.exec(sql); } catch (error) {
+        if (!/duplicate column name/iu.test(String((error as Error)?.message ?? error))) throw error;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const LEDGER_BUSY_TIMEOUT_MS = 5_000;
+const LEDGER_OPEN_RETRY_MS = 15_000;
+
+/** A lock held by another connection or process (SQLITE_BUSY, SQLITE_LOCKED). */
+function busySqlite(error: unknown): boolean {
+  const e = error as { errcode?: number; message?: string } | undefined;
+  const code = (e?.errcode ?? 0) & 0xff;
+  return code === 5 || code === 6 || /database is locked|database table is locked|SQLITE_BUSY/iu.test(String(e?.message ?? error));
+}
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+function waitFor(milliseconds: number): void {
+  Atomics.wait(pause, 0, 0, milliseconds);
+}
+
+/** Private reconciler state, stored next to the governed journal (outside the vault). */
+export class SyncReconcilerLedger {
+  private readonly db: DatabaseSync;
+
+  constructor(filename: string) {
+    mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(filename);
+    // Every statement of this connection waits for another process's lock (up to 5 s) instead of failing at once.
+    this.db.exec(`PRAGMA busy_timeout = ${LEDGER_BUSY_TIMEOUT_MS}`);
+    // Opening, switching to WAL and migrating can still meet another process's lock (several processes opening one
+    // database at once): retried within a bounded delay; beyond it, a clear error. The migration is transactional.
+    const deadline = Date.now() + LEDGER_OPEN_RETRY_MS;
+    for (;;) {
+      try { this.initialize(); break; } catch (error) {
+        if (!busySqlite(error) || Date.now() >= deadline) {
+          this.db.close();
+          throw error;
+        }
+        waitFor(20 + Math.floor(Math.random() * 30));
+      }
+    }
+    for (const file of [filename, `${filename}-wal`, `${filename}-shm`]) {
+      if (!existsSync(file)) continue;
+      try { chmodSync(file, 0o600); } catch { /* Windows ACLs apply. */ }
+    }
+  }
+
+  private initialize(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_writes (
+        operation_id TEXT PRIMARY KEY, path TEXT NOT NULL, before_sha256 TEXT NOT NULL, after_sha256 TEXT NOT NULL,
+        before_text TEXT, after_text TEXT, committed_at_ms INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'awaiting_upload', checked_at_ms INTEGER, proposal_id TEXT
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_sync_reconciler_writes_path ON sync_reconciler_writes(path, committed_at_ms);
+      CREATE TABLE IF NOT EXISTS sync_reconciler_watch (
+        path TEXT PRIMARY KEY, until_ms INTEGER NOT NULL, next_check_ms INTEGER NOT NULL, step INTEGER NOT NULL,
+        last_checked_ms INTEGER, last_head_uid INTEGER, last_head_sha256 TEXT, last_local_stamp TEXT, last_error TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_proposals (
+        id TEXT PRIMARY KEY, path TEXT NOT NULL, head_uid INTEGER NOT NULL, head_sha256 TEXT,
+        status TEXT NOT NULL, state TEXT NOT NULL, text TEXT NOT NULL, findings_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_sync_reconciler_proposals_open ON sync_reconciler_proposals(state, path);
+      CREATE TABLE IF NOT EXISTS sync_reconciler_notices (
+        path TEXT PRIMARY KEY, notified_at_ms INTEGER NOT NULL, proposal_id TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS sync_reconciler_proven_notices (
+        path TEXT NOT NULL, signature TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (path, signature)
+      ) STRICT;
+    `);
+    // The publication rank given by the governed journal before the note changed, and whether that publication
+    // was confirmed (a crash between intent and confirmation leaves it unconfirmed).
+    ensureColumn(this.db, "sync_reconciler_writes", "publication_rank", "ALTER TABLE sync_reconciler_writes ADD COLUMN publication_rank INTEGER");
+    ensureColumn(this.db, "sync_reconciler_writes", "unconfirmed", "ALTER TABLE sync_reconciler_writes ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0");
+    // An unconfirmed intent whose writing operation is still alive: watched, silent until its bytes show it published (they never confirm it).
+    ensureColumn(this.db, "sync_reconciler_writes", "in_flight", "ALTER TABLE sync_reconciler_writes ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0");
+    // The commit time on Sync's clock as estimated at inscription, and the observed time of the inscription.
+    ensureColumn(this.db, "sync_reconciler_writes", "sync_at_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN sync_at_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_writes", "seen_observed_ms", "ALTER TABLE sync_reconciler_writes ADD COLUMN seen_observed_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
+    ensureColumn(this.db, "sync_reconciler_watch", "wall_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN wall_start_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_watch", "observed_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN observed_start_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_watch", "awaiting_upload", "ALTER TABLE sync_reconciler_watch ADD COLUMN awaiting_upload INTEGER NOT NULL DEFAULT 0");
+    // The observed time of a proposal's last change: pruning needs both clocks to call it old.
+    ensureColumn(this.db, "sync_reconciler_proposals", "observed_at_ms", "ALTER TABLE sync_reconciler_proposals ADD COLUMN observed_at_ms INTEGER");
+    // Observed time: the elapsed time the reconciler saw pass, on both clocks, across restarts (downtime not counted).
+    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT`);
+    // Every notification, by proposal (the notice table keeps only the last one of a note).
+    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
+      proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
+    // Earlier builds marked young intents whose bytes Sync showed elsewhere, to guard a confirmation by bytes; bytes
+    // never confirm now, so the table is dead (the ambiguity column they added to the writes stays, unread). A write those
+    // builds confirmed on equal bytes stays confirmed: the ledger never recorded how a write was confirmed.
+    this.db.exec(`DROP TABLE IF EXISTS sync_reconciler_ambiguous_intents`);
+  }
+
+  close(): void { this.db.close(); }
+
+  recordWrite(write: LedgerWrite): void {
+    const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
+    // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early), and an intent whose
+    // operation stopped replaces one in flight; nothing else changes, and neither ever goes back.
+    this.db.prepare(`INSERT INTO sync_reconciler_writes
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed, in_flight,
+       sync_at_ms, seen_observed_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(operation_id) DO UPDATE SET unconfirmed = MIN(sync_reconciler_writes.unconfirmed, excluded.unconfirmed),
+        in_flight = MIN(sync_reconciler_writes.in_flight, excluded.in_flight),
+        publication_rank = COALESCE(sync_reconciler_writes.publication_rank, excluded.publication_rank),
+        sync_at_ms = COALESCE(sync_reconciler_writes.sync_at_ms, excluded.sync_at_ms),
+        seen_observed_ms = COALESCE(sync_reconciler_writes.seen_observed_ms, excluded.seen_observed_ms)`)
+      .run(write.operationId, write.path, write.beforeSha256, write.afterSha256, keep(write.beforeText), keep(write.afterText), write.committedAtMs,
+        write.sequence ?? null, write.unconfirmed ? 1 : 0, write.unconfirmed && write.inFlight ? 1 : 0,
+        write.syncAtMs ?? null, write.seenObservedMs ?? null);
+  }
+
+  /** Correct a write's commit time on Sync's clock (only ever earlier): Sync's own history showed it earlier. */
+  correctSyncAt(operationId: string, syncAtMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
+      .run(syncAtMs, syncAtMs, operationId);
+  }
+
+  writesFor(notePath: string): LedgerWrite[] {
+    // Publication order: the rank the governed journal gave each publication before it changed the note (kept
+    // through a crash and a late import); for writes recorded without one, the order of inscription. Never the clock.
+    const rows = this.db.prepare(`SELECT rowid AS inscription, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath);
+    // Entries without a rank predate ranks (migration): they come first, in inscription order. Ranked entries keep
+    // their rank order, whatever the order of their inscription. A single legacy entry never reorders the others.
+    const legacy = rows.filter(row => row.publication_rank === null);
+    const ranked = rows.filter(row => row.publication_rank !== null).sort((a, b) => Number(a.publication_rank) - Number(b.publication_rank));
+    return [...legacy, ...ranked].map((row, position) => ({
+      operationId: String(row.operation_id), path: String(row.path),
+      beforeSha256: String(row.before_sha256), afterSha256: String(row.after_sha256),
+      beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
+      committedAtMs: Number(row.committed_at_ms), sequence: position + 1,
+      ...(Number(row.unconfirmed) ? { unconfirmed: true } : {}),
+      ...(Number(row.unconfirmed) && Number(row.in_flight) ? { inFlight: true } : {}),
+      ...(row.sync_at_ms === null || row.sync_at_ms === undefined ? {} : { syncAtMs: Number(row.sync_at_ms) }),
+      ...(row.seen_observed_ms === null || row.seen_observed_ms === undefined ? {} : { seenObservedMs: Number(row.seen_observed_ms) }),
+    }));
+  }
+
+  /** Whether an operation is already inscribed, whether it is still unconfirmed, and whether it is still in flight. */
+  known(operationId: string): { unconfirmed: boolean; inFlight: boolean } | undefined {
+    const row = this.db.prepare(`SELECT unconfirmed, in_flight FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    return row ? { unconfirmed: Number(row.unconfirmed) === 1, inFlight: Number(row.unconfirmed) === 1 && Number(row.in_flight) === 1 } : undefined;
+  }
+
+  setOperationState(operationId: string, state: OperationReconciliation["state"], checkedAtMs: number, proposalId?: string): void {
+    this.db.prepare(`UPDATE sync_reconciler_writes SET state = ?, checked_at_ms = ?, proposal_id = ? WHERE operation_id = ?`)
+      .run(state, checkedAtMs, proposalId ?? null, operationId);
+  }
+
+  operation(operationId: string): OperationReconciliation | undefined {
+    const row = this.db.prepare(`SELECT state, checked_at_ms, proposal_id FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    if (!row) return undefined;
+    return {
+      state: row.state as OperationReconciliation["state"],
+      ...(row.checked_at_ms === null ? {} : { checkedAt: new Date(Number(row.checked_at_ms)).toISOString() }),
+      ...(row.proposal_id === null ? {} : { proposalId: String(row.proposal_id) }),
+    };
+  }
+
+  watch(notePath: string, untilMs: number, nextCheckMs: number, wallNowMs?: number): void {
+    // A new surveillance records when it started, on the wall clock and on the observed clock.
+    this.db.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step, wall_start_ms, observed_start_ms) VALUES (?, ?, ?, 0, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET until_ms = max(until_ms, excluded.until_ms), next_check_ms = min(next_check_ms, excluded.next_check_ms), step = 0`)
+      .run(notePath, untilMs, nextCheckMs, wallNowMs ?? null, wallNowMs === undefined ? null : this.observedNow());
+  }
+
+  /** The observed clock (ms): elapsed time the reconciler saw pass, never advanced by a clock jump. */
+  observedNow(): number {
+    const row = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_ms'`).get();
+    return row ? Number(row.value) : 0;
+  }
+
+  /** Advance the observed clock by an elapsed time already bounded by the caller. */
+  advanceObserved(deltaMs: number): number {
+    this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_ms', ?)
+      ON CONFLICT(key) DO UPDATE SET value = value + excluded.value`).run(Math.max(0, Math.floor(deltaMs)));
+    return this.observedNow();
+  }
+
+  watched(): WatchRow[] {
+    return this.db.prepare(`SELECT * FROM sync_reconciler_watch ORDER BY next_check_ms`).all().map(row => ({
+      path: String(row.path), untilMs: Number(row.until_ms), nextCheckMs: Number(row.next_check_ms), step: Number(row.step),
+      lastCheckedMs: row.last_checked_ms === null ? null : Number(row.last_checked_ms),
+      lastHeadUid: row.last_head_uid === null ? null : Number(row.last_head_uid),
+      lastHeadSha256: row.last_head_sha256 as string | null,
+      lastLocalStamp: row.last_local_stamp as string | null,
+      lastError: row.last_error as string | null,
+      retrySpent: Number(row.retry_spent) === 1,
+      wallStartMs: row.wall_start_ms === null || row.wall_start_ms === undefined ? null : Number(row.wall_start_ms),
+      observedStartMs: row.observed_start_ms === null || row.observed_start_ms === undefined ? null : Number(row.observed_start_ms),
+      awaitingUpload: Number(row.awaiting_upload) === 1,
+    }));
+  }
+
+  updateWatch(row: WatchRow): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
+      last_head_sha256 = ?, last_local_stamp = ?, last_error = ?, retry_spent = COALESCE(?, retry_spent),
+      awaiting_upload = COALESCE(?, awaiting_upload) WHERE path = ?`)
+      .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError,
+        row.retrySpent === undefined ? null : row.retrySpent ? 1 : 0,
+        row.awaitingUpload === undefined ? null : row.awaitingUpload ? 1 : 0, row.path);
+  }
+
+  /** Extend a surveillance to `untilMs` (never shortens it). */
+  extendWatch(notePath: string, untilMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET until_ms = max(until_ms, ?) WHERE path = ?`).run(untilMs, notePath);
+  }
+
+  /**
+   * Bring every watch whose last check failed (not a truncated history) due now, once per failure episode: a path that
+   * fails alone is not tried again on every success elsewhere, only along its own backoff.
+   */
+  retryFailedChecks(nowMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, retry_spent = 1
+      WHERE last_error IS NOT NULL AND last_error <> 'history_truncated' AND next_check_ms > ? AND retry_spent = 0`).run(nowMs, nowMs);
+  }
+
+  unwatch(notePath: string): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
+  }
+
+  openProposal(notePath: string): ProposalRow | undefined {
+    return this.proposals({ path: notePath, state: "open" })[0];
+  }
+
+  proposals(filter: { path?: string; state?: ProposalRow["state"] } = {}): ProposalRow[] {
+    const rows = this.db.prepare(`SELECT * FROM sync_reconciler_proposals
+      WHERE (? IS NULL OR path = ?) AND (? IS NULL OR state = ?) ORDER BY created_at_ms DESC LIMIT 500`)
+      .all(filter.path ?? null, filter.path ?? null, filter.state ?? null, filter.state ?? null);
+    return rows.map(row => ({
+      id: String(row.id), path: String(row.path), headUid: Number(row.head_uid), headSha256: row.head_sha256 as string | null,
+      status: row.status as ProposalRow["status"], state: row.state as ProposalRow["state"], text: String(row.text),
+      findings: JSON.parse(String(row.findings_json)) as Finding[],
+      createdAtMs: Number(row.created_at_ms), updatedAtMs: Number(row.updated_at_ms),
+    }));
+  }
+
+  /** Last notification for a note (one per note and per day). */
+  notice(notePath: string): { notifiedAtMs: number; proposalId: string } | undefined {
+    const row = this.db.prepare(`SELECT notified_at_ms, proposal_id FROM sync_reconciler_notices WHERE path = ?`).get(notePath);
+    return row ? { notifiedAtMs: Number(row.notified_at_ms), proposalId: String(row.proposal_id) } : undefined;
+  }
+
+  recordNotice(notePath: string, atMs: number, proposalId: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_notifications VALUES (?, ?, ?)`).run(proposalId, notePath, atMs);
+    this.db.prepare(`INSERT INTO sync_reconciler_notices VALUES (?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET notified_at_ms = excluded.notified_at_ms, proposal_id = excluded.proposal_id`).run(notePath, atMs, proposalId);
+  }
+
+  /** Proven losses of a note already notified, by signature. */
+  /** Run `work` in one SQLite transaction: all of it is durable, or none of it. */
+  transaction<T>(work: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Close a note's loss episode: its proven losses may notify again. */
+  clearProven(notePath: string): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);
+  }
+
+  /** Close the episodes of the proven losses a check no longer sees (restored): if lost again, they notify again. */
+  keepProven(notePath: string, current: readonly string[]): void {
+    const keep = new Set(current);
+    for (const signature of this.provenNotified(notePath)) {
+      if (!keep.has(signature)) this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ? AND signature = ?`).run(notePath, signature);
+    }
+  }
+
+  provenNotified(notePath: string): Set<string> {
+    return new Set(this.db.prepare(`SELECT signature FROM sync_reconciler_proven_notices WHERE path = ?`).all(notePath)
+      .map(row => String(row.signature)));
+  }
+
+  recordProven(notePath: string, signatures: readonly string[], atMs: number): void {
+    const insert = this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_proven_notices VALUES (?, ?, ?)`);
+    for (const signature of signatures) insert.run(notePath, signature, atMs);
+  }
+
+  notifiedProposals(): Set<string> {
+    return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notifications UNION SELECT proposal_id FROM sync_reconciler_notices`)
+      .all().map(row => String(row.proposal_id)));
+  }
+
+  insertProposal(row: ProposalRow): void {
+    this.db.prepare(`INSERT INTO sync_reconciler_proposals
+      (id, path, head_uid, head_sha256, status, state, text, findings_json, created_at_ms, updated_at_ms, observed_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs,
+        this.observedNow());
+  }
+
+  settleProposals(notePath: string, state: "superseded" | "cleared", nowMs: number): void {
+    this.db.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ?, observed_at_ms = ? WHERE path = ? AND state = 'open'`)
+      .run(state, nowMs, this.observedNow(), notePath);
+  }
+
+  counts(): { watchedPaths: number; openProposals: number; openConflicts: number; openUnverified: number; trackedWrites: number } {
+    const one = (sql: string) => Number(this.db.prepare(sql).get()!.n);
+    return {
+      watchedPaths: one(`SELECT count(*) AS n FROM sync_reconciler_watch`),
+      openProposals: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'proposed'`),
+      openConflicts: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'conflict'`),
+      openUnverified: one(`SELECT count(*) AS n FROM sync_reconciler_proposals WHERE state = 'open' AND status = 'unverified'`),
+      trackedWrites: one(`SELECT count(*) AS n FROM sync_reconciler_writes`),
+    };
+  }
+
+  /**
+   * Forget writes no longer watched, keeping open proposals. A settled proposal goes only when both the wall clock and
+   * the observed time (`retainedObservedMs`) call it old: a wall clock that jumped never removes a recent one.
+   */
+  prune(olderThanMs: number, retainedObservedMs?: number): void {
+    this.db.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
+      .run(olderThanMs);
+    this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?
+      AND (? IS NULL OR observed_at_ms IS NULL OR observed_at_ms < ?)`)
+      .run(olderThanMs, retainedObservedMs ?? null, this.observedNow() - (retainedObservedMs ?? 0));
+    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
+  }
+}

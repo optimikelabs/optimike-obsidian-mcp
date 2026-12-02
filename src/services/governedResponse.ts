@@ -62,6 +62,7 @@ function compactReceipt(value: unknown, toolName: string): unknown {
     "recoveryRef",
     "replacesConcurrentEdit",
     "restoredByPlanRef",
+    "upstreamReconciliation",
     "confirmation",
   ]) {
     if (receipt[key] !== undefined) result[key] = receipt[key];

@@ -1,0 +1,45 @@
+name: Generated Sync reconciliation cases
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sync-reconciler-generator.yml'
+      - 'scripts/sync-reconciler-generator/**'
+      - 'scripts/test-sync-reconciler-cases.mjs'
+      - 'scripts/test-support/sync-reconciler-*.mjs'
+      - 'src/services/syncReconciler/**'
+      - 'src/services/operations/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Replay the fixed regression corpus
+        run: node scripts/test-sync-reconciler-cases.mjs
+      # 4096 seeds reach every zone: Sync-only losses, writes targeting an earlier
+      # version, sleep, jumps. Calibration: H1 is met almost surely, H3 (about one
+      # scenario in 3 000 on 16dff007) with probability about 0.75.
+      - name: Generate occurrence, confirmation and clock scenarios
+        env:
+          TMPDIR: /dev/shm
+        run: node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 4096 --output "${{ runner.temp }}/sync-scenarios"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-scenario-results
+          path: ${{ runner.temp }}/sync-scenarios
+          if-no-files-found: ignore

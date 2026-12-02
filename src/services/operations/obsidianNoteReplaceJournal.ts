@@ -195,6 +195,15 @@ export type ObsidianNoteReplaceJournalOptions = {
   proposalTraceRetentionMs?: number;
   purgeIntervalMs?: number;
   executionLeaseMs?: number;
+  /** How long an intent of a running owner counts as in flight (this reader's monotonic clock) before it is watched. */
+  publicationInFlightMs?: number;
+  /** Clock that never goes back, for the in-flight delay and lease heartbeats (default: `now` when given, else
+   * `performance.now()`). */
+  monotonicNow?: () => number;
+  /** How long an intent may stay in flight, even when its owner is alive, before it is judged as unconfirmed. */
+  publicationJudgeMs?: number;
+  /** Attempts of a publication confirmation that meets another process's lock (each one waits the busy timeout). */
+  confirmationAttempts?: number;
   executionSweepIntervalMs?: number;
   sqliteBusyTimeoutMs?: number;
   startupRetryWindowMs?: number;
@@ -311,6 +320,49 @@ function sameRequestInput(
   );
 }
 
+/**
+ * Add a column if it is missing, safely when several processes open the same database at once: the column is read
+ * again inside an immediate transaction (which serializes the migrations), and a column another process added
+ * first counts as success.
+ */
+function ensureColumn(db: DatabaseSync, table: string, column: string, sql: string): void {
+  const present = () => db.prepare(`PRAGMA table_info(${table})`).all().some(row => String(row.name) === column);
+  if (present()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!present()) {
+      try { db.exec(sql); } catch (error) {
+        if (!/duplicate column name/iu.test(String((error as Error)?.message ?? error))) throw error;
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** A verified publication, as the Sync reconciler records it. */
+export type PendingPublication = {
+  operationId: string;
+  path: string;
+  beforeSha256: string;
+  afterSha256: string;
+  beforeText: string | null;
+  afterText: string | null;
+  committedAtMs: number;
+  /** Publication rank, given by the journal when the publication is recorded. */
+  sequence?: number;
+  /** The intent was recorded but its publication on disk was never confirmed (a crash in between). */
+  unconfirmed?: boolean;
+  /** An unconfirmed intent whose owner is still running, past the in-flight delay: watched, silent until its
+   * publication is proven (its bytes in Sync or on disk). */
+  inFlight?: boolean;
+  /** Its plan is settled without a confirmation (failed or conflict after the publication may have happened): no
+   * confirmation will follow, so the intent can leave the journal once inscribed. */
+  settled?: boolean;
+};
+
 export class ObsidianNoteReplaceJournal {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -326,6 +378,16 @@ export class ObsidianNoteReplaceJournal {
   private readonly startupRetryDelayMs: number;
   private readonly filesystemWitnessesAbsent?: ObsidianNoteReplaceJournalOptions["filesystemWitnessesAbsent"];
   private readonly executionOwner = { instanceId: randomUUID() };
+  /** Lease heartbeats of other instances, with the time (this reader's clock) they were first seen. */
+  private readonly ownerHeartbeats = new Map<string, { heartbeat: string; seenAt: number }>();
+  /** When each intent in flight was first seen (this reader's clock). */
+  private readonly inFlightSince = new Map<string, number>();
+  private readonly publicationInFlightMs: number;
+  private readonly monotonicNow: () => number;
+  private readonly publicationJudgeMs: number;
+  private readonly confirmationAttempts: number;
+  /** Intents this instance's publish() left without a confirmation, with when it returned (monotonic clock). */
+  private readonly releasedIntents = new Map<string, number>();
   private nextPurgeAt = 0;
   private nextExecutionSweepAt = 0;
   private walCheckpointRequired = false;
@@ -344,6 +406,10 @@ export class ObsidianNoteReplaceJournal {
     this.proposalTraceRetentionMs = options.proposalTraceRetentionMs ?? 365 * 24 * 60 * 60 * 1000;
     this.purgeIntervalMs = options.purgeIntervalMs ?? 60 * 60 * 1000;
     this.executionLeaseMs = options.executionLeaseMs ?? 30_000;
+    this.publicationInFlightMs = options.publicationInFlightMs ?? 120_000;
+    this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
+    this.publicationJudgeMs = options.publicationJudgeMs ?? 30 * 60_000;
+    this.confirmationAttempts = Math.max(1, Math.floor(options.confirmationAttempts ?? 3));
     this.executionSweepIntervalMs = options.executionSweepIntervalMs ?? 1_000;
     this.sqliteBusyTimeoutMs = Math.max(
       1,
@@ -462,6 +528,26 @@ export class ObsidianNoteReplaceJournal {
             PRIMARY KEY (target_digest, attempt_id)
           )
         `);
+        // Publication intents for the Sync reconciler: written before the note changes on disk, with the
+        // publication rank given at that moment, and kept until the reconciler has inscribed them.
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS sync_reconciler_publications (
+            rank INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL,
+            before_sha256 TEXT NOT NULL,
+            after_sha256 TEXT NOT NULL,
+            before_text TEXT,
+            after_text TEXT,
+            committed_at_ms INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('intent', 'published'))
+          ) STRICT
+        `);
+        this.migratePendingPublications();
+        ensureColumn(this.db, "sync_reconciler_publications", "owner", "ALTER TABLE sync_reconciler_publications ADD COLUMN owner TEXT");
+        // When a reader first saw the intent in flight (wall clock), kept across reader restarts: it only ever brings
+        // the judgement earlier, never later.
+        ensureColumn(this.db, "sync_reconciler_publications", "first_seen_ms", "ALTER TABLE sync_reconciler_publications ADD COLUMN first_seen_ms INTEGER");
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -513,6 +599,129 @@ export class ObsidianNoteReplaceJournal {
 
   /** A dispatched FDM preparation is never automatically replayed after an
    * uncertain response, including after restart. The target is stored hashed. */
+  /** Rows of the first pending table (before ranks existed) move to the ranked table, in their order. */
+  private migratePendingPublications(): void {
+    const old = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_reconciler_pending_publications'").get();
+    if (!old) return;
+    this.db.exec(`INSERT OR IGNORE INTO sync_reconciler_publications
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state)
+      SELECT operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, 'published'
+      FROM sync_reconciler_pending_publications ORDER BY rowid;
+      DROP TABLE sync_reconciler_pending_publications;`);
+  }
+
+  private insertPublication(write: PendingPublication, state: "intent" | "published"): number {
+    const row = this.db.prepare(`INSERT INTO sync_reconciler_publications
+      (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, state, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(operation_id) DO UPDATE SET state = excluded.state RETURNING rank`)
+      .get(write.operationId, write.path, write.beforeSha256, write.afterSha256, write.beforeText, write.afterText, write.committedAtMs, state,
+        this.executionOwner.instanceId);
+    return Number(row!.rank);
+  }
+
+  /**
+   * A publication about to change a note on disk, with its publication rank (durable, given now, never
+   * recomputed). It stays until the reconciler confirms its inscription; a crash leaves it for the recovery.
+   */
+  recordPublicationIntent(write: PendingPublication): number {
+    return this.insertPublication(write, "intent");
+  }
+
+  /** The note now holds the publication (its filesystem publication is confirmed). */
+  markPublicationPublished(operationId: string): void {
+    this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
+  }
+
+  /**
+   * Whether the owner of a publication intent is still running, judged with this reader's clock: its lease heartbeat
+   * must change within a lease period of this reader's time. Its own expiry time is trusted only at first sight and only
+   * to declare it dead, so a clock ahead on the owner's side cannot hide a stopped owner for longer than a lease period.
+   */
+  private publicationOwnerAlive(owner: string): boolean {
+    const row = this.db.prepare("SELECT heartbeat_at, expires_at FROM obsidian_note_replace_runtime_leases WHERE instance_id = ?")
+      .get(owner) as { heartbeat_at: string; expires_at: string | null } | undefined;
+    if (!row) return false;
+    const now = this.monotonicNow();
+    const seen = this.ownerHeartbeats.get(owner);
+    if (seen?.heartbeat === row.heartbeat_at) return now - seen.seenAt < this.executionLeaseMs;
+    if (!seen) {
+      const expiresAt = Date.parse(row.expires_at ?? "");
+      if (Number.isFinite(expiresAt) && expiresAt <= this.now()) return false;
+    }
+    this.ownerHeartbeats.set(owner, { heartbeat: row.heartbeat_at, seenAt: now });
+    return true;
+  }
+
+  /** Keep a confirmed publication for the Sync reconciler until it confirms the inscription; returns its rank. */
+  recordPendingPublication(write: PendingPublication): number {
+    return this.insertPublication(write, "published");
+  }
+
+  /**
+   * Publications not inscribed yet, in publication rank. An intent of this running instance is a publication in
+   * flight: it is left alone (its confirmation will mark it). An intent of an instance that stopped is returned as
+   * `unconfirmed`, and stays here until its publication is settled: a committed plan confirms it (the recovery's
+   * verified commit). A failed or conflicting plan proves nothing here (the recovery settles it after a crash that may
+   * have followed the exchange or the link): its intent is delivered as unconfirmed and `settled`. Only publish()
+   * removes an intent it settled before the exchange or the link. An intent in flight for longer than
+   * `publicationInFlightMs` (monotonic clock) is delivered too while its owner is alive, as `inFlight`: watched, but
+   * not judged as abandoned until its bytes show it published (it is never confirmed by them). An owner that stopped makes it an ordinary unconfirmed intent.
+   */
+  pendingPublications(): PendingPublication[] {
+    const now = this.monotonicNow();
+    const present = new Set<string>();
+    const settled = new Set<string>();
+    const inFlight = new Set<string>();
+    const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+      const operationId = String(row.operation_id);
+      present.add(operationId);
+      if (row.state === "published") return true;
+      // An intent whose receipt confirms the publication is published, whatever happened to its own flag.
+      const plan = this.get(operationId);
+      if (plan?.filesystem?.publicationConfirmed || plan?.status === "committed") { row.state = "published"; return true; }
+      // Settled without a confirmation: the note may hold the server's bytes, so it is watched, unconfirmed.
+      if (plan && (plan.status === "failed" || plan.status === "conflict")) { settled.add(operationId); return true; }
+      // An intent whose owner is still running (this instance or another with a fresh lease) is in flight, for a
+      // bounded time of this reader's clock.
+      const owner = row.owner === null ? undefined : String(row.owner);
+      // An intent this instance's publish() released (it returned without a confirmation) is not in flight any more.
+      const released = owner === this.executionOwner.instanceId && this.releasedIntents.has(operationId);
+      if (owner && !released && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
+        const since = this.inFlightSince.get(operationId) ?? now;
+        this.inFlightSince.set(operationId, since);
+        // The first sight is also kept in the shared journal (wall clock): a reader that restarts does not start over.
+        // A wall clock that jumps ahead can only judge it sooner; one that goes back is covered by the monotonic delay.
+        const wall = this.now();
+        let firstSeen = row.first_seen_ms === null || row.first_seen_ms === undefined ? undefined : Number(row.first_seen_ms);
+        if (firstSeen === undefined) {
+          firstSeen = wall;
+          try { this.db.prepare("UPDATE sync_reconciler_publications SET first_seen_ms = ? WHERE operation_id = ? AND first_seen_ms IS NULL").run(wall, operationId); }
+          catch { /* kept in memory only */ }
+        }
+        const judged = now - since >= this.publicationJudgeMs || wall - firstSeen >= this.publicationJudgeMs;
+        if (now - since < this.publicationInFlightMs && !judged) return false;
+        // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
+        if (!judged) inFlight.add(operationId);
+        return true;
+      }
+      return true;
+    });
+    for (const operationId of this.inFlightSince.keys()) if (!present.has(operationId)) this.inFlightSince.delete(operationId);
+    for (const operationId of this.releasedIntents.keys()) if (!present.has(operationId)) this.releasedIntents.delete(operationId);
+    return rows.map(row => ({
+      operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
+      afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
+      committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
+      ...(row.state === "intent" ? { unconfirmed: true } : {}),
+      ...(row.state === "intent" && inFlight.has(String(row.operation_id)) ? { inFlight: true } : {}),
+      ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
+    }));
+  }
+
+  clearPendingPublication(operationId: string): void {
+    this.db.prepare("DELETE FROM sync_reconciler_publications WHERE operation_id = ?").run(operationId);
+  }
+
   hasDatePreparationFence(targetDigest: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM obsidian_date_preparation_fences WHERE target_digest = ?").get(targetDigest);
   }
@@ -934,7 +1143,41 @@ export class ObsidianNoteReplaceJournal {
   }
 
   confirmFilesystemPublication(operationId: string, attemptId: string): void {
-    this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true });
+    // The receipt and the publication intent move together: a confirmed publication is never left "in flight".
+    // The periodic sweeps open their own transaction: run them first, then read the row without them inside.
+    this.maybeMarkInterruptedPlans();
+    this.maybePurgeTerminalPlans();
+    // Another process's write lock (each attempt waits the busy timeout) is tried again a bounded number of times.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        this.confirmFilesystemPublicationOnce(operationId, attemptId);
+        return;
+      } catch (error) {
+        if (attempt >= this.confirmationAttempts || !isTransientSqliteContention(error)) throw error;
+        waitSynchronously(50 * attempt);
+      }
+    }
+  }
+
+  private confirmFilesystemPublicationOnce(operationId: string, attemptId: string): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.updateFilesystemAttempt(operationId, attemptId, { publicationConfirmed: true }, this.readPlan(operationId));
+      this.db.prepare("UPDATE sync_reconciler_publications SET state = 'published' WHERE operation_id = ?").run(operationId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* BEGIN itself failed: no transaction is open */ }
+      throw error;
+    }
+  }
+
+  /**
+   * publish() returned without confirming this publication (whatever the cause). In this process the intent is no
+   * longer in flight: it is judged as unconfirmed at once. After a lease period, a plan left `applying` by this instance
+   * is also marked interrupted by the sweep, as after a crash, so it is never left `applying` for good.
+   */
+  releasePublication(operationId: string): void {
+    if (!this.releasedIntents.has(operationId)) this.releasedIntents.set(operationId, this.monotonicNow());
   }
 
   recordFilesystemDivergence(operationId: string, observation: Exclude<NonNullable<ObsidianNoteReplacePlan["filesystem"]>["divergentObservation"], undefined>,
@@ -1004,8 +1247,8 @@ export class ObsidianNoteReplaceJournal {
     if (Number(result.changes) !== 1) throw new ObsidianNoteReplaceConcurrencyError();
   }
 
-  private updateFilesystemAttempt(operationId: string, attemptId: string, evidence: Partial<NonNullable<ObsidianNoteReplacePlan["filesystem"]>>): void {
-    const current = this.get(operationId);
+  private updateFilesystemAttempt(operationId: string, attemptId: string, evidence: Partial<NonNullable<ObsidianNoteReplacePlan["filesystem"]>>,
+    current = this.get(operationId)): void {
     if (!current?.filesystem || current.status !== "applying" ||
         current.executionOwner?.attemptId !== attemptId) throw new ObsidianNoteReplaceConcurrencyError();
     const updated = { ...current, filesystem: { ...current.filesystem, ...evidence } };
@@ -1415,10 +1658,14 @@ export class ObsidianNoteReplaceJournal {
         .all() as Array<{ operation_id: string; payload_json: string }>;
       for (const row of rows) {
         const current = JSON.parse(row.payload_json) as ObsidianNoteReplacePlan;
-        // A deferred observer needs no lease. Its attempt fence still prevents replay.
+        // A deferred observer needs no lease. Its attempt fence still prevents replay. A plan whose publication this
+        // instance released a lease period ago is interrupted even though this instance's lease is fresh.
+        const releasedAt = this.releasedIntents.get(row.operation_id);
+        const abandoned = releasedAt !== undefined && current.executionOwner?.instanceId === this.executionOwner.instanceId &&
+          this.monotonicNow() - releasedAt >= this.executionLeaseMs;
         if (
           current.settlementDeferred ||
-          this.executionOwnerHasFreshLease(current.executionOwner)
+          (!abandoned && this.executionOwnerHasFreshLease(current.executionOwner))
         )
           continue;
         const interrupted: ObsidianNoteReplacePlan = {

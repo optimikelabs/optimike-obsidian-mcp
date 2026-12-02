@@ -15,6 +15,7 @@ import { getHttpRequestState } from "./httpRequestState.js";
 import { readUpstreamSync, type UpstreamSyncEvidence } from "../../services/upstreamSyncEvidence.js";
 import { externalSemanticGenerationConfigured } from "../../services/externalSemanticGeneration.js";
 import { readSemanticIndexStatus } from "../../services/semanticIndexStatus.js";
+import { activeSyncReconciler, syncReconcilerStatus } from "../../services/syncReconciler/index.js";
 
 export type ReadinessState = "ready" | "degraded" | "critical";
 export type ResponseProvenance =
@@ -138,6 +139,8 @@ const KNOWN_HTTP_ROUTES = new Set([
   "/mcp",
   "/readyz",
   "/statusz",
+  "/sync-reconciler",
+  "/sync-reconciler/check",
 ]);
 const KNOWN_HTTP_METHODS = new Set(["DELETE", "GET", "OPTIONS", "POST"]);
 
@@ -677,10 +680,46 @@ export function createHttpObservability(options: HealthOptions = {}) {
       ...snapshot,
       ...(snapshot.runtimeMode.startsWith("headless-") && {
         ...(options.vaultCacheService?.getSyncConflicts() ?? { syncConflictFiles: [], syncConflictCount: 0 }),
+        syncReconciler: syncReconcilerStatus(),
       }),
       ...(externalSemanticGenerationConfigured() && { semanticIndex: await readSemanticIndexStatus() }),
       controls,
     });
+  };
+
+  // Repair proposals are exposed for review only; this server never applies them.
+  const syncReconcilerHandler = (c: Context) => {
+    const reconciler = activeSyncReconciler();
+    if (!reconciler) return c.json({ status: syncReconcilerStatus(), watched: [], proposals: [] }, 404);
+    const state = c.req.query("state");
+    const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
+    const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
+    const all = reconciler.proposals(state === "all" ? undefined : state === "superseded" || state === "cleared" ? state : "open");
+    const notified = reconciler.notifiedProposals();
+    return c.json({
+      page: { offset, limit, total: all.length },
+      status: syncReconcilerStatus(),
+      watched: reconciler.watched().map(row => ({
+        path: row.path, nextCheckAt: new Date(row.nextCheckMs).toISOString(), watchUntil: new Date(row.untilMs).toISOString(),
+        lastCheckedAt: row.lastCheckedMs === null ? null : new Date(row.lastCheckedMs).toISOString(),
+        lastHeadUid: row.lastHeadUid, lastHeadSha256: row.lastHeadSha256, lastError: row.lastError,
+      })),
+      proposals: all.slice(offset, offset + limit)
+        .map(row => ({
+          id: row.id, path: row.path, status: row.status, state: row.state, headUid: row.headUid,
+          severity: row.status === "unverified" ? "unverified" : row.findings.some(f => (f.severity ?? "alert") === "alert") ? "alert" : "digest",
+          notified: notified.has(row.id),
+          expectedBeforeSha256: row.headSha256, findings: row.findings, text: row.text,
+          createdAt: new Date(row.createdAtMs).toISOString(), updatedAt: new Date(row.updatedAtMs).toISOString(),
+        })),
+    });
+  };
+
+  const syncReconcilerCheckHandler = async (c: Context) => {
+    const reconciler = activeSyncReconciler();
+    if (!reconciler) return c.json({ status: syncReconcilerStatus(), results: [] }, 404);
+    const results = await reconciler.checkAll();
+    return c.json({ status: syncReconcilerStatus(), results });
   };
 
   return {
@@ -689,5 +728,7 @@ export function createHttpObservability(options: HealthOptions = {}) {
     livenessHandler,
     readinessHandler,
     statusHandler,
+    syncReconcilerHandler,
+    syncReconcilerCheckHandler,
   };
 }

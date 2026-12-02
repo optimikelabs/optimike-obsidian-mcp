@@ -170,6 +170,14 @@ const EnvSchema = z
     OBSIDIAN_SHARED_CACHE_DB_PATH: z.string().optional(),
     MCP_HEADLESS_GOVERNED_JOURNAL_PATH: z.string().refine(path.isAbsolute).optional(),
     MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE: z.enum(["true", "false"]).default("false"),
+    MCP_SYNC_RECONCILER: z.enum(["true", "false"]).default("false"),
+    MCP_SYNC_RECONCILER_OB_CLI: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_READER_PATH: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_READER_HOME: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_SERVER_DEVICES: z.string().optional(),
+    MCP_SYNC_RECONCILER_WINDOW_SECONDS: z.coerce.number().int().min(1).max(600).default(12),
+    MCP_SYNC_RECONCILER_WATCH_HOURS: z.coerce.number().int().min(1).max(24 * 31).default(168),
+    MCP_SYNC_RECONCILER_SCHEDULE_SECONDS: z.string().regex(/^\d+(,\d+)*$/u).optional(),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
       .int()
@@ -653,6 +661,16 @@ export const config = {
     ),
   headlessGovernedJournalPath: env.MCP_HEADLESS_GOVERNED_JOURNAL_PATH,
   headlessAllowTransientAbsence: env.MCP_HEADLESS_ALLOW_TRANSIENT_ABSENCE === "true",
+  syncReconciler: {
+    enabled: env.MCP_SYNC_RECONCILER === "true",
+    obCli: env.MCP_SYNC_RECONCILER_OB_CLI,
+    readerPath: env.MCP_SYNC_RECONCILER_READER_PATH,
+    readerHome: env.MCP_SYNC_RECONCILER_READER_HOME,
+    serverDevices: (env.MCP_SYNC_RECONCILER_SERVER_DEVICES ?? "").split(",").map(name => name.trim()).filter(Boolean),
+    windowSeconds: env.MCP_SYNC_RECONCILER_WINDOW_SECONDS,
+    watchHours: env.MCP_SYNC_RECONCILER_WATCH_HOURS,
+    scheduleSeconds: env.MCP_SYNC_RECONCILER_SCHEDULE_SECONDS?.split(",").map(Number),
+  },
   headlessGovernedStateDirectory: path.join(
     process.env.LOCALAPPDATA || process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),
     "optimike-obsidian-mcp", "headless-governed",

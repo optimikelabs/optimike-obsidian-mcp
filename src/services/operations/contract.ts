@@ -53,6 +53,12 @@ export type OperationReceipt = {
   afterProof?: OperationProof;
   replacesConcurrentEdit?: ConcurrentEditReplacement;
   restoredByPlanRef?: string;
+  /** Headless Sync reconciler view of a committed write. A repair is only proposed, never applied. */
+  upstreamReconciliation?: {
+    state: "awaiting_upload" | "uploaded" | "overwritten" | "never_published" | "content_missing";
+    checkedAt?: string;
+    proposalId?: string;
+  };
   postflight: {
     source?: "filesystem-reread";
     reason?: "modified_time_settlement" | "headless_atomic_exchange_unavailable" | "headless_displaced_edit"

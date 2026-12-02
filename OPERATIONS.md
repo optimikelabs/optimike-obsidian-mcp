@@ -636,6 +636,444 @@ See the [headless profile](docs/headless-server-profile.md#upstream-sync-evidenc
 for upstream states and the [producer guide](docs/semantic-index-producer.md#service-mode)
 for index freshness.
 
+### Sync overwrite reconciler (experimental)
+
+An Obsidian Sync upload carries no parent version. When two devices upload the
+same note within seconds, the later upload can replace the earlier one without
+a merge or a conflict copy. A governed write from this server can erase a
+person's edit, and another device can erase a governed write. The reconciler
+detects both cases after the fact. It never applies a repair.
+
+- **Ledger.** Each verified governed publication records the replaced bytes
+  (base) and the published bytes in `<governed journal>.sync-reconciler.sqlite`,
+  outside the vault, in publication order. Before a governed write changes the
+  note on disk, the governed journal records a publication intent with its
+  publication rank; if that intent cannot be made durable, the publication is
+  refused before the note changes. The rank decides the order, never the
+  clock, and it is kept through a crash and a late import (entries recorded
+  before ranks existed come first, without reordering ranked ones). An intent
+  of a running owner (this process, or another one whose lease heartbeat
+  changed within the last lease period, 30 s, measured with the reader's own
+  clock) is a publication in flight: a check leaves it alone for 2 minutes,
+  measured on a monotonic clock (a reader clock set back does not lengthen it).
+  After that it is watched, but not judged while its owner lives and its bytes
+  do not show it published: a slow legitimate write raises no alert. It is judged
+  as unconfirmed once its owner has stopped, once its own publication returned
+  without a confirmation (in that process), and in any case 30 minutes after it
+  was first seen (the first sight is kept in the governed journal, so a reader
+  that restarts does not start over): no intent stays silent for good. A confirmation that meets
+  another process's lock is tried again (three attempts, each waiting the busy
+  timeout); a plan its own process left `applying` is marked interrupted after a
+  lease period, as after a crash. A writer whose clock runs ahead can hide a stopped publication for one lease
+  period at most. Its confirmation moves with
+  the governed receipt, in one transaction, so a confirmed publication is
+  never left in flight. Each pending publication is imported on its own: a
+  persistent error on one (counted in `pendingImportErrors`, its message kept
+  in `lastPendingImportError` until that publication is imported) never blocks
+  the next, and a publication already inscribed never extends its
+  surveillance again. A proposal and its notification are recorded in one transaction; every
+  notification stays visible by proposal. A check that saw an older head than
+  one already recorded never replaces it. A surveillance ends only after a
+  last check that completed (not failed, not truncated); while the history is
+  unavailable, it goes on, and a loss is cited as soon as it can be. A check
+  that keeps failing is tried again along the same intervals, at most every 30 minutes, so a loss is
+  cited at most 30 minutes after the history returns, even when the wall clock
+  went back (a due time further away than any interval is due at once). A check that succeeds
+  elsewhere brings a failed one due at once, once per failure episode: a path
+  that fails alone follows its own backoff (at most two attempts per hour once
+  capped), and a local change of a failing note does not bypass it. A loss episode closes only after a complete check, per
+  occurrence; an incomplete history gives no repair text. The intent is marked published when
+  the publication is confirmed, and removed once the reconciler has inscribed
+  it. An intent is removed without inscription only when the publication
+  itself settled it unpublished (`failed` or `conflict`) before the exchange or
+  the link put the server's bytes in place. A plan settled `failed` or
+  `conflict` later (by the recovery after a crash, or after the exchange)
+  proves nothing: its intent is watched as unconfirmed, then leaves the
+  governed journal. After a crash at any point, the
+  reconciler imports it from there. An intent never confirmed is imported too
+  and stays in the governed journal until its publication is settled: its
+  losses are reported as `check_unverified` with
+  `reason: "publication_unconfirmed"`, never repaired, until the governed
+  journal confirms it: the publication marked published (its own return), the
+  publication acknowledgement, or a `committed` plan after the recovery's
+  verified check of the published file's identity. Nothing else confirms a
+  write. Equal bytes never do: the write's exact bytes (SHA-256) in a Sync
+  version uploaded by a server device, or in the note on disk, can come from a
+  tool of the server's device outside the governed journal (restoring them),
+  and the history that could tell them apart may be purged or silent at the
+  wrong moment. Those bytes only end "in flight": the write is judged at once
+  and stays unconfirmed. When another write of the note left the same bytes, an
+  earlier write found them (a revert puts them back), or Sync shows them before
+  this write (from any device other than a server, or from a server more than
+  30 s before the write's own time; the whole history is read for a write in
+  flight), only a server upload of these bytes after the last upload of the
+  write just before this one ends "in flight". The confirmation then replaces
+  "unconfirmed", and a proven loss notifies. Until then, a loss of an
+  unconfirmed write notifies like a proven loss, never grouped: the cost of
+  this rule is extra `publication_unconfirmed` alerts for legitimate writes
+  whose producer stopped before confirming (noise, never silence). A ledger
+  written by an earlier build of this branch keeps as confirmed the writes it
+  confirmed on equal bytes: the ledger never recorded how a write was
+  confirmed, so they cannot be told apart (its dead table of young intents is
+  removed when it is opened). Bodies up to 8 MiB are kept, above the 5 MiB Sync
+  accepts for a note; a larger write keeps hashes only and every check of that
+  note reports it as `check_unverified` with `reason: "ledger_body_missing"`.
+  The governed journal keeps each publication until the reconciler has
+  inscribed it: when that inscription fails, the reconciler imports it from the
+  governed journal at its next pass, and the note is watched.
+- **History.** After each write, the reconciler reads the note's Sync version
+  history at increasing intervals (15 s, 45 s, 2 min, 5 min, 15 min, then
+  every 30 min: a loss only Sync shows, the server's disk never receiving it,
+  is cited at most 30 minutes later), and on a local change at most every 10 s, for
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` after the last server write (168 h, that is
+  7 days, by default). A check reads at most the 400 newest versions and 16 MiB
+  of text. Older versions are not judged, and the check says so (see
+  **Unverified checks**).
+- **Line endings.** A note entirely in CRLF and a leading byte order mark
+  are normalised before comparison, so a note saved with CRLF on one device and
+  LF on another is not a loss. The equivalence holds for the whole document,
+  never line by line: in a note that mixes endings, a lone CR, a CRLF line
+  turned LF or a U+FEFF removed inside the text is a change of a server line.
+  A proposal keeps the head's bytes (its CRLF when the head is entirely CRLF).
+- **Detection.** The reconciler rebuilds the document Sync should have
+  produced, then compares it with the head. It replays each version onto the
+  previous result by a three-way merge with that version's base, and counts
+  lines per section.
+  - A governed server write uses the exact bytes it replaced as its base.
+  - Another version uses at least its own device's previous version. A version
+    older than `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s) is assumed received.
+    Inside that window, the closest version by content wins.
+  - A pure merge by a Sync client brings nothing new and is skipped. A server
+    version without a governed write is such a merge, and its removals are
+    never replayed.
+  - A second reading compares versions pairwise, as in the feasibility study.
+    It catches a merge that dropped a line inside a chain the replay trusted.
+    A device never overwrites its own earlier version.
+  - A value is not lost when its own author replaced it later, starting from a
+    version that still held it. A later edit made on a stale copy does not
+    count as a replacement.
+  - Repetition is counted only for lines that are repeatable by intent:
+    present in the first version, or written twice by a governed write. Other
+    lines count by presence, because Sync itself duplicates lines.
+  - Lines kept in a conflict copy count as presented. A conflict copy whose
+    edit removed a line still in the note is reported as
+    `conflict_copy_pending`. A note deleted or moved less than the window after
+    a server write is reported as `unknown`, unless the written lines exist in
+    another note of the folder. Frontmatter Date Manager values are not
+    content, but their presence still shows which version a device had.
+- **Content written by the server.** The server also checks the note against
+  the exact bytes of its own writes, not only against the Sync history.
+  - A place is the gap between two neighbouring lines of the bytes the server
+    wrote, ignoring blank lines and copies of the line itself. The neighbours
+    are widened (more lines above and below, then the file edges, which are
+    explicit anchors) until they identify a single gap: a repeated template
+    ("## Tuesday / ### Morning" under every day) cannot match another day.
+  - A place is followed from text to text by aligning the lines: the result
+    of each server write, the bytes the next write started from (others'
+    changes), and the head. When a neighbour changed, the run next to the other
+    one is the place; when both changed, the unique neighbours found in the
+    server's bytes locate it again. When the place is gone between two server
+    writes, the line is counted anywhere in the next write's starting bytes, and
+    a shortfall is a loss. A place that can no longer be located otherwise is
+    reported as `check_unverified` with `reason: "place_not_found"`, never as
+    present; only a governed write that removes the line ends it quietly.
+  - The frontmatter is parsed as YAML and checked by full key path, value and
+    type (the number `12` is not the string `"12"`), in any order and layout.
+    Aliases count as what they decode to, a block value by its decoded value
+    (`|` and `>` differ) and by its lines, an object of a list by its first
+    field whose value is distinct across the list (`id: froid`; without one,
+    the attachment is reported as not verifiable), and a quoted key is found
+    for the repair. A construct
+    the model does not cover (custom tag, complex or merge key) is reported as
+    `check_unverified` with `reason: "yaml_unmodeled"` and its line: a plugin that sorts the keys, or rewrites
+    `tags: [a, b]` as a block list, loses nothing, while a value moved under
+    another key is lost (`workflow.qa` is not `workflow.prod`; a list written
+    without indentation is read as such). A key whose value is a list, a map or
+    a block counts too, and a block value counts line by line. A value the
+    server wrote must stay in the next write's starting bytes and in the head
+    (or a conflict copy). Only the real frontmatter delimiters and the managed
+    date keys are excluded: a body line `---` or `updated: …` is content.
+  - The expected number at a place is every occurrence the server's bytes hold
+    there, not only the ones it inserted: a copy that was already there cannot
+    stand in for a lost one. Between two server writes, the next write must
+    start from as many occurrences as the previous one left, unless that write
+    changes the count itself; the head must hold as many as the last write left.
+    An occurrence restored later at its place cancels the loss.
+  - When other occurrences shared the place, the lost one may be a person's:
+    the finding carries `reason: "ambiguous_occurrence"`.
+  - A Sync merge keeps a single copy of the same line inserted at the same
+    place by two writers, and no version shows the other copy. This is
+    reported with the same reason when the server copy merged a person's
+    version before the next write, or when the server uploaded its result over
+    a version it never received. When a person's version uploaded within the
+    window after the server's (reception not proven) changed the neighbours of
+    the server's line, and holds that line there (its previous version did not)
+    but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
+    this from a person adding a line next to the server's right after
+    receiving it, so some of these are false alerts.
+  - A value is superseded only when a governed write removed it (its own
+    diff). Another value for the same key, even in the server's later bytes,
+    proves nothing: it may be a person's.
+  - Content written by the server that survives only in a conflict copy is
+    reported too, with `reason: "kept_in_conflict_copy"`: it is not lost, but
+    without this finding no alert would record it.
+  - A disappearance is reported as `server_content_missing`, with
+    `certainty: "intent_unknown"`: "a line added by the agent disappeared: was
+    it intended?" The write's receipt moves to `content_missing` and links to
+    the proposal.
+  - This also fires when a person deleted the line on purpose: one extra alert
+    costs a click, while a silent loss breaks the promise. Content written by
+    people keeps the time-window rule and stays silent after a deliberate
+    deletion.
+- **Severity.** A finding is an `alert` unless the history proves a person
+  received the line and then changed it: a version of that device held the
+  line at its place, as the server left it, and that device's very next
+  version, with nothing uploaded in between, holds fewer, and adds no line
+  another device had uploaded before (otherwise it merged a version it
+  received late, and the drop may be that merge's). It is then a `digest`
+  entry, shown in the daily summary. A base inferred from content is never
+  proof.
+- **Ledger invariant.** Exact, from the server's journal alone, and never
+  cancelled by the rules above. For each note, between the result of server
+  write N and the base of write N+1, then from the last write to the final
+  state, every occurrence of a token the server wrote that is gone must be
+  covered by a finding. For a renamed note, the rename links are followed (up
+  to 8), reading each destination's Sync head before its file. Tokens are exact: body lines with their repetitions,
+  frontmatter values by full YAML path. Only a governed write's own removal
+  stops counting an occurrence, and only once that write is confirmed: what an
+  unconfirmed write would have removed is still counted. An unconfirmed write
+  does not cut the timeline (its base is a past observation) and only owns what
+  no other write already owns. An occurrence a
+  governed write removed, then found again in a later server write's base (a
+  tool put it back), is counted again for the write that added it. The
+  deletion of a note whose server text reached Sync goes to the digest, even
+  when the write that left that text is not confirmed. The final state is the Sync head; for a note
+  renamed upstream, the note at the path Sync gives as related; for a note
+  deleted upstream, nothing (the server's lines go to the digest with
+  `reason: "ledger_invariant_deleted"`, an alert when the deletion came right
+  after the write); with no Sync history, the server's copy. When the final
+  state cannot be read (a renamed note not found, a head whose bytes are not
+  valid UTF-8, no history and no copy), the note is reported as
+  `check_unverified` (`renamed_target_unknown`, `head_bytes_unreadable`,
+  `final_state_unknown`), never as checked. Writes still in their grace period
+  are judged once Sync shows them. Coverage is counted by write and by
+  occurrence: a finding of another write, or a `check_unverified` finding
+  (such as `place_not_found`), never covers a loss. A loss no other finding
+  covers is reported as `server_content_missing` with
+  `reason: "ledger_invariant"`. Among identical occurrences,
+  `max(0, occurrences the server wrote − occurrences left)` are certainly the
+  server's: they are a proven loss, notified as such, and only a finding that
+  is not uncertain covers them. Only the rest is `ledger_invariant_ambiguous`
+  (still an alert, grouped notifications). The bound holds over several
+  intervals: of the occurrences lost ambiguously, at most `final − still
+  owned` can be another writer's copy, the rest become proven. An occurrence
+  a person put back
+  later, checked against the recorded shortfall, is a `digest` with
+  `ledger_invariant_restored`. The heuristics may add context or lower the
+  severity; they never remove these findings.
+- **Raw floor.** After everything else, every raw line a governed write added
+  counts by occurrence, whatever its role: YAML, YAML comment, code block,
+  table, indentation line. An occurrence missing from the final state that no
+  other finding cites is reported as `server_content_missing` with
+  `reason: "raw_floor"` (an alert; `raw_floor_ambiguous`, `raw_floor_restored`,
+  `raw_floor_deleted` as for the invariant). For a managed date of the real
+  frontmatter, only its value is left out (a comment next to it counts); a
+  blank line counts inside a code block. Nothing silences it: rewriting
+  `tags: [a, b]` as a block list keeps every value but is reported, because the
+  line the server wrote is gone. Its lines go into a conflict block of the
+  proposal.
+- **Notifications.** A notification is an alert recorded in the ledger and
+  readable through the API (`notified` in `GET /sync-reconciler`; `/statusz`
+  counts the open proposals). The reconciler sends no message itself: "notifies" never means
+  that an alert was delivered or read. Uncertain findings of a note (ambiguous occurrence,
+  reception not proven, place not found, kept in a conflict copy, server copy
+  different from the head, missing or unreadable) are grouped: at most one
+  notification per note per 24 hours. A proven loss not notified yet always
+  notifies, even when the note was notified earlier that day; so does a loss
+  of a write whose publication is not confirmed (`publication_unconfirmed`):
+  nothing proves it false. A digest-only
+  proposal does not notify. A finding's reason, severity and certainty, and
+  the proposed text, are part of its identity: when a loss kept in a conflict
+  copy becomes a proven loss (the copy was deleted), the proposal is replaced
+  and notifies. A check that finds the note whole closes the loss episode (a
+  write whose publication is not confirmed never keeps it open): a
+  later loss notifies again, even the same day. The episode is closed per
+  loss: an occurrence restored then lost again notifies again while another
+  loss stays open.
+- **No digest without exact proof.** The exact finding is always kept. Without
+  knowing who changed a line, the server cannot tell a wanted change from a
+  loss: an upload time, two consecutive versions of one device or a "format"
+  reading prove nothing (spaces, indentation, case and markers often carry
+  meaning in Markdown). So every change of a server line notifies
+  immediately: a value, a date, a negation, a task box, a link, a case,
+  spaces, an indentation, a list marker, a rewrapped paragraph, a removed
+  blank line. The only equivalences are document-wide line endings (CRLF/LF)
+  and a byte order mark. When a close line stands at the same place, the
+  proposal offers the choice between both versions and never puts the old
+  line back beside the new one. An exact proof from the client save journal
+  will later explain such a change (`retouchExplainedByClientJournal`); until
+  then none is explained. A YAML list is ordered (by position), except
+  `tags`, `aliases`, `cssclasses`; duplicated keys are not verifiable
+  (`yaml_duplicate_keys`).
+- **Unverified checks.** A check that cannot judge says so; it is never silent.
+  When the history exceeds the version or byte budget, when the reader returns
+  an incomplete history, or when a check fails, the reconciler opens an
+  `unverified` proposal with a `check_unverified` finding (an alert) and its
+  `reason`: `history_too_large`, `history_truncated`, `ledger_body_missing`,
+  `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown`,
+  `rename_chain_too_long`, `rename_chain_loop`, `related_bytes_unreadable`,
+  `related_history_incomplete`, `head_body_missing`, `final_yaml_unparseable`,
+  `publication_unconfirmed`, `yaml_unmodeled` or the error. When the final
+  state cannot be checked, the proposal has no repair text. A check whose findings have no repair text still opens an
+  `unverified` proposal.
+- **Server copy.** When the server's own copy stays different from the Sync
+  head, it is compared too and reported as `local_copy_diverged`, with the
+  lines that differ (`reason: "server_copy_differs_from_sync_head"` when the
+  replay explains nothing). The same lines in another order are reported with
+  `local_copy_order_differs`; a missing copy with `local_copy_missing`; a copy
+  whose bytes are not valid UTF-8 with `local_copy_unreadable` (its decoded
+  text could match a line it does not hold). The server writes from that copy,
+  so this matters.
+  In `conflict` mode the `obsidian-headless` client can keep a local version of
+  a file durably, on any device including the server, while Sync's remote state
+  is consistent: replicas then never converge on that file.
+- **Proposal.** The rebuilt document with the head's managed dates. A line
+  that is not repeatable appears once. Pending conflict copies are merged in.
+  When only server content is missing, the proposal is the head with the lost
+  lines put back at their place. A frontmatter value goes back at its YAML
+  path without removing anything present: a list item is added to the list
+  (inline or block), a missing key is created under its parents, and a scalar
+  replaces the head's value only when the head still holds the value the
+  server's write replaced. Otherwise the value is presented in a conflict block
+  and the proposal is a `conflict`. When the place is gone, the lines go at the
+  end of the note and the proposal is a `conflict` (a person places them). A
+  proposal whose frontmatter would not be valid YAML (a duplicated key) is not
+  offered, even when the head is empty: the finding stays, as `unverified`,
+  without a repair. A note whose final state cannot be read gets no repair text
+  either. A proposal keeps the head's bytes: a head entirely in CRLF gets CRLF
+  throughout; in a head that mixes endings, each restored line comes back with
+  its own bytes. A later governed write that applies a
+  proposal of this reconciler counts as that restoration.
+  For a note deleted or moved right after a server write, the proposal is the
+  content the server last wrote, as a `conflict`. A task a person changed
+  while the server changed it too can appear twice in a proposal (both
+  versions): read it before applying.
+- **Cost.** Detection runs in a worker thread with a 60 s budget and a 512 MB
+  heap, so a check never blocks the MCP event loop and a large note cannot
+  exhaust the server's memory. Measured on a synthetic daily note: 0.4 s for
+  2,000 lines and 30 versions, 2.0 s for 100 versions, about 6 to 8 s for
+  5,000 lines.
+
+  A note of about 900 KB with a long history used to exhaust the
+  worker's memory; it is now checked on its newest 16 MiB and reported
+  `history_too_large`.
+- **Exposure.** `/statusz` reports `syncReconciler`, including
+  `openUnverified`. A committed governed write reports
+  `upstreamReconciliation.state`: `awaiting_upload`, `uploaded`,
+  `overwritten`, `content_missing` or `never_published`, with its
+  `proposalId`. A receipt read at commit time always says `awaiting_upload`;
+  read it again with `status`. `GET /sync-reconciler?limit=50&offset=0` lists
+  watched notes and open proposals, with `severity` (`alert`, `digest` or
+  `unverified`), `notified` (the alert is recorded and readable here; not a
+  delivery), the proposed text and `expectedBeforeSha256`.
+  `POST /sync-reconciler/check` checks every watched note now. Both routes use
+  `/statusz` authentication and return note content: grant them only to
+  clients allowed to read the vault. Apply a proposal yourself through a
+  governed plan bound to that hash.
+
+The history API is internal to the proprietary `obsidian-headless` client. The
+adapter (`scripts/obsidian-sync-history-adapter.mjs`) loads the installed client
+only if its version and SHA-256 are qualified (0.0.14). It stops the client
+before any file sync and refuses pushes. Any other client release reports
+`historyClient.state: "refused"`, and no check runs. The reader needs its own
+Sync device: run `ob sync-setup` for an empty directory outside the vault,
+under a separate `HOME`. The client keeps one link per remote vault and `HOME`,
+so sharing the server's `HOME` unlinks the server.
+
+```bash
+MCP_SYNC_RECONCILER=true
+MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
+MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
+MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
+MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
+```
+
+Known behaviours to expect:
+
+- **An alert can clear by itself.** Each check judges the current history. If
+  a later check finds nothing (someone restored the line, or a conflict copy
+  was merged), the open proposal is closed with `state: "cleared"` and stays
+  listed. Read cleared proposals before concluding nothing happened.
+- **Watching ends.** A note is watched for `MCP_SYNC_RECONCILER_WATCH_HOURS`
+  after the last server write to it (7 days by default), or after that
+  write's first upload Sync shows when it came later: a server that stayed
+  off with its Sync client sends late, and the window then runs from that
+  upload. It stays bounded: never beyond the upload (or the current time, if
+  Sync dates it in the future) plus the setting. While Sync shows no upload of
+  a write (nor of a later write of the note), the note stays watched, with the
+  same capped checks, up to 30 days after that write; then the surveillance is
+  abandoned and that is notified (`check_unverified` with
+  `reason: "watch_abandoned_without_upload"`, citing the write's lines), at the
+  first pass after the bound, whatever the timing of the last check. A
+  surveillance ends only when both the wall clock and the observed time have
+  reached its end. The observed time is the elapsed time the reconciler saw pass
+  on both its monotonic and wall clocks, at most an hour per pass, kept across
+  restarts (downtime is not counted), and at least the window itself must have
+  been observed. A clock jump either way therefore never ends a surveillance
+  sooner: at worst it lasts longer. Sync stamps its versions with its own clock,
+  on arrival: every time compared with a version (history read, upload proof,
+  grace period, order of a write and a deletion) is taken on Sync's clock, as the
+  wall clock corrected by the jumps the reconciler saw; when the readings
+  disagree, the earliest wins (a learned correction never dates a write later
+  than its wall time), so a doubtful clock reads more history and judges sooner,
+  never later. When Sync shows nothing since the writes although the note
+  changed, or when a write past its grace has no upload in what was read, the
+  whole history is read and the writes are dated by Sync: moved back to the
+  newest change when everything is older, and to their own upload when Sync
+  shows it; the correction is kept. Proposals and notices are
+  pruned only when both clocks call them old. A device that comes
+  back online later and uploads a stale copy is not judged. Raise the setting
+  if devices stay offline longer.
+- **Deleted or renamed.** A note deleted upstream long after a server write is
+  a deliberate act: the server's lines go to the digest
+  (`ledger_invariant_deleted`), even when a note of the folder holds them.
+- **Deleted or renamed right after a server write.** Sync may bring back a note
+  deleted within seconds of a server write: the server's upload recreates it.
+  A note renamed within seconds can leave the old path recreated as a
+  duplicate. When the history shows the deletion followed by the server's
+  upload, or another note of the folder holds a version of this one with the
+  server's lines, the reconciler reports `deleted_note_restored` in the digest
+  (`reason`: `deletion_undone` or `rename_left_duplicate`). When the person's
+  device restored the note before its deletion reached Sync, no version shows
+  the deletion and nothing is reported. Check the folder after deleting or
+  renaming a note the agent just wrote.
+- **Large notes.** A check reads at most 16 MiB of history (newest versions
+  first) in a 512 MB worker. Beyond, older versions are not judged and the
+  proposal is `unverified`.
+
+Limits. For content written by people, the server sees only the Sync history
+and its own copy:
+
+- An edit lost on a person's device before any upload is in no version. For
+  example, two people insert the same line at the same place within
+  milliseconds, or a client in `conflict` mode replaces an unsent local edit
+  with a downloaded version.
+- The server cannot observe a person's device whose local copy diverges from
+  the Sync head, while the head and the server copy are right.
+- A person's device offline longer than the window may upload a stale merge
+  that drops another person's line. The drop is taken as deliberate. If the
+  dropped line was written by the server, it is reported.
+- A device that deletes or retypes its own line. Inside the window, this is
+  indistinguishable from Sync dropping it.
+- A deliberate deletion of a person's line within the window after receiving
+  it is reported as a loss (a false alert).
+
+By design, a deliberate deletion of server content is always reported: as a
+digest entry when the history proves the deletion, as an alert otherwise.
+
+Values changed several times on one line can also yield false alerts, and the
+proposal may place a restored line in another section than the original.
+
 ## Degraded Mode
 
 If Obsidian REST is unavailable but the shared cache is warm, the backend can still serve read-only operations for:

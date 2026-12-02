@@ -619,6 +619,511 @@ Configurez le lecteur MCP avec `OBSIDIAN_SYNC_HEARTBEAT_FILE`,
 [profil serveur](docs/headless-server-profile.fr.md#preuve-de-synchronisation-amont)
 et le [mode service du producteur](docs/semantic-index-producer.fr.md#mode-service).
 
+### Réconciliateur d'écrasements Sync (expérimental)
+
+Un envoi Obsidian Sync ne porte aucune version parente. Quand deux appareils
+envoient la même note à quelques secondes d'intervalle, le dernier envoi peut
+remplacer le précédent sans fusion ni copie de conflit. Une écriture gouvernée
+de ce serveur peut effacer la modification d'une personne, et un autre appareil
+peut effacer une écriture gouvernée. Le réconciliateur détecte les deux cas
+après coup. Il n'applique jamais de réparation.
+
+- **Journal.** Chaque publication gouvernée vérifiée note les octets remplacés
+  (base) et les octets publiés dans `<journal gouverné>.sync-reconciler.sqlite`,
+  hors du coffre, dans l'ordre de publication. Avant qu'une écriture gouvernée
+  change la note sur disque, le journal gouverné inscrit une intention de
+  publication avec son rang ; si cette intention ne peut pas être rendue
+  durable, la publication est refusée avant de toucher la note. Ce rang
+  décide de l'ordre, jamais l'horloge, et il est conservé à travers un arrêt
+  et une reprise tardive (les entrées antérieures aux rangs passent d'abord,
+  sans réordonner les autres). Une intention d'un propriétaire encore actif (ce
+  processus, ou un autre dont le battement de bail a changé pendant la dernière
+  période de bail, 30 s, mesurée avec l'horloge du lecteur) est une publication
+  en vol : un contrôle n'y touche pas pendant 2 minutes, mesurées sur une
+  horloge monotone (une horloge du lecteur qui recule ne les allonge pas).
+  Au-delà, elle est surveillée, mais pas jugée tant que son propriétaire vit
+  et que ses octets ne la montrent pas publiée : une écriture légitime lente ne
+  déclenche pas d'alerte. Elle est jugée comme non confirmée dès que son
+  propriétaire est arrêté, dès que sa propre publication a rendu la main sans
+  confirmation (dans ce processus), et en tout cas 30 minutes après avoir été
+  vue (cette première observation est gardée dans le journal gouverné : un
+  lecteur qui redémarre ne repart pas de zéro) : aucune intention ne reste
+  muette indéfiniment. Une confirmation qui
+  rencontre le verrou d'un autre processus est retentée (trois essais, chacun
+  attendant le délai d'attente SQLite) ; un plan que son propre processus a
+  laissé `applying` est marqué interrompu après une période de bail, comme après
+  un arrêt. Une instance dont l'horloge avance ne peut cacher une publication
+  arrêtée que pendant une période de bail au plus. Sa confirmation suit le reçu gouverné, dans une
+  même transaction : une publication confirmée ne reste jamais en vol. Chaque
+  publication en attente est reprise isolément : une erreur persistante sur
+  l'une (comptée dans `pendingImportErrors`, son message gardé dans
+  `lastPendingImportError` jusqu'à ce que cette publication soit reprise) ne
+  bloque pas la suivante, et une publication déjà inscrite ne relance jamais
+  sa surveillance. Une
+  proposition et sa notification sont enregistrées dans une même
+  transaction ; chaque notification reste consultable par proposition. Un
+  contrôle qui a vu une tête plus ancienne qu'une tête déjà enregistrée ne la
+  remplace jamais. Une surveillance ne se termine qu'après un dernier contrôle
+  complet (ni en échec, ni tronqué) ; tant que l'historique est indisponible,
+  elle continue, et une perte est citée dès qu'elle peut l'être. Un contrôle
+  qui échoue encore est retenté selon les mêmes intervalles, au plus toutes les 30 minutes : une perte
+  est citée au plus 30 minutes après le retour de l'historique, même si
+  l'horloge murale a reculé (une échéance plus lointaine que tout intervalle
+  est due aussitôt). Un contrôle
+  réussi ailleurs remet aussitôt à l'heure un contrôle en échec, une fois par
+  épisode d'échec : un chemin qui échoue seul suit son propre espacement (au
+  plus deux essais par heure une fois le plafond atteint), et un changement
+  local d'une note en échec ne le contourne pas.
+  Un épisode de perte ne se clôt qu'après un contrôle complet, occurrence par
+  occurrence ; un historique incomplet ne donne pas de texte de réparation. L'intention passe
+  à publiée quand la publication est confirmée, et disparaît une fois inscrite
+  par le réconciliateur. Elle n'est retirée sans inscription que si la
+  publication elle-même l'a réglée « non publiée » (`failed` ou `conflict`)
+  avant que l'échange ou le lien ne mette les octets du serveur en place. Un
+  plan réglé `failed` ou `conflict` plus tard (par la reprise après un arrêt,
+  ou après l'échange) ne prouve rien : son intention est surveillée comme non
+  confirmée, puis quitte le journal gouverné. Après un
+  arrêt à n'importe quel moment, le réconciliateur la reprend de là. Une
+  intention jamais confirmée est reprise aussi et reste dans le journal
+  gouverné jusqu'à ce que sa publication soit réglée : ses pertes sont
+  signalées `check_unverified` avec `reason: "publication_unconfirmed"`, jamais
+  réparées, jusqu'à ce que le journal gouverné la confirme : publication
+  marquée publiée (son propre retour), accusé de publication, ou plan
+  `committed` après le contrôle vérifié de la reprise, qui vérifie l'identité
+  du fichier publié. Rien d'autre ne confirme une écriture. Des octets égaux,
+  jamais : les octets exacts de l'écriture (SHA-256) dans une version Sync
+  envoyée par un appareil serveur, ou dans la note sur le disque, peuvent venir
+  d'un outil de l'appareil du serveur, hors du journal gouverné (qui les
+  restaure), et l'historique qui permettrait de les distinguer peut être purgé
+  ou muet au mauvais moment. Ces octets mettent seulement fin à l'état « en
+  vol » : l'écriture est jugée aussitôt et reste non confirmée. Quand une autre
+  écriture de la note a laissé les mêmes octets, qu'une écriture antérieure les
+  avait trouvés (un retour arrière les remet), ou que Sync les montre avant
+  cette écriture (envoyés par un appareil qui n'est pas un serveur, ou par un
+  serveur plus de 30 s avant l'heure propre de l'écriture ; l'historique entier
+  est lu pour une écriture en vol), seul un envoi serveur de ces octets après le
+  dernier envoi de l'écriture qui précède celle-ci met fin à l'état « en vol ».
+  La confirmation remplace alors « non confirmée », et une perte prouvée
+  notifie. D'ici là, une perte d'une écriture non confirmée notifie comme une
+  perte prouvée, sans regroupement : le coût de cette règle, ce sont des
+  alertes `publication_unconfirmed` en plus pour des écritures légitimes dont
+  le producteur s'est arrêté avant de confirmer (du bruit, jamais du silence).
+  Un registre écrit par une version antérieure de cette branche garde
+  confirmées les écritures qu'elle a confirmées sur des octets égaux : le
+  registre n'a jamais noté comment une écriture a été confirmée, on ne peut donc
+  pas les distinguer (sa table morte des intentions jeunes est supprimée à
+  l'ouverture). Les corps sont gardés jusqu'à
+  8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
+  les empreintes sont gardées et chaque contrôle de la note le signale
+  `check_unverified` avec `reason: "ledger_body_missing"`. Le journal gouverné
+  garde chaque publication jusqu'à son inscription par le réconciliateur :
+  quand cette inscription échoue, le réconciliateur la reprend depuis le
+  journal gouverné à son passage suivant, et la note est surveillée.
+- **Historique.** Après chaque écriture, le réconciliateur relit l'historique
+  Sync de la note à intervalles croissants (15 s, 45 s, 2 min, 5 min, 15 min,
+  puis toutes les 30 min : une perte que seul Sync montre, sans que le disque du
+  serveur la reçoive, est citée au plus 30 minutes après). Il relit aussi après un changement local, au plus toutes les
+  10 s, pendant `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture
+  du serveur (168 h, soit 7 jours, par défaut). Un contrôle lit au plus les
+  400 versions les plus récentes et 16 Mio de texte. Les versions plus
+  anciennes ne sont pas jugées, et le contrôle le dit (voir **Contrôles non
+  vérifiés**).
+- **Fins de ligne.** Une note entièrement en CRLF et une marque d'ordre des
+  octets en tête sont normalisées avant comparaison : une note enregistrée en
+  CRLF sur un appareil et en LF sur un autre n'est pas une perte. L'équivalence
+  vaut pour le document entier, jamais ligne par ligne : dans une note à fins
+  mixtes, un CR isolé, une ligne CRLF devenue LF ou un U+FEFF retiré au milieu
+  du texte est un changement d'une ligne du serveur. Une proposition garde les
+  octets de la tête (ses CRLF quand la tête est entièrement en CRLF).
+- **Détection.** Le réconciliateur reconstruit le document que Sync aurait dû
+  produire, puis le compare à la tête. Il rejoue chaque version sur le résultat
+  précédent, par une fusion à trois versions avec la base de cette version, et
+  compte les lignes par section.
+  - Une écriture gouvernée du serveur a pour base les octets exacts qu'elle a
+    remplacés.
+  - Une autre version part au moins de la version précédente du même appareil.
+    Une version plus ancienne que `MCP_SYNC_RECONCILER_WINDOW_SECONDS` (12 s)
+    est supposée reçue. Dans cette fenêtre, la plus proche par le contenu
+    l'emporte.
+  - Une fusion pure faite par un client Sync n'apporte rien et est ignorée.
+    Une version du serveur sans écriture gouvernée est une telle fusion, et ses
+    suppressions ne sont jamais rejouées.
+  - Une seconde lecture compare les versions deux à deux, comme dans l'étude.
+    Elle rattrape une fusion qui a perdu une ligne dans une chaîne que le rejeu
+    a crue. Un appareil n'écrase jamais sa propre version précédente.
+  - Une valeur n'est pas perdue quand son auteur l'a remplacée ensuite, en
+    partant d'une version qui la contenait encore. Une modification faite sur
+    une copie périmée ne compte pas comme un remplacement.
+  - Les répétitions ne comptent que pour les lignes répétables par intention :
+    présentes dans la première version, ou écrites deux fois par une écriture
+    gouvernée. Les autres lignes comptent par présence, car Sync duplique
+    lui-même des lignes.
+  - Une ligne gardée dans une copie de conflit compte comme présentée. Une copie
+    de conflit qui supprime une ligne encore présente dans la note est signalée
+    `conflict_copy_pending`.
+  - Une note supprimée ou déplacée moins d'une fenêtre après une écriture du
+    serveur est signalée `unknown`, sauf si les lignes écrites existent dans
+    une autre note du dossier.
+  - Les valeurs gérées par Frontmatter Date Manager ne sont pas du contenu. Leur
+    présence indique tout de même quelle version un appareil avait.
+- **Contenu écrit par le serveur.** Le serveur vérifie aussi la note contre les
+  octets exacts de ses propres écritures, pas seulement contre l'historique
+  Sync.
+  - Une place est l'intervalle entre deux lignes voisines des octets écrits
+    par le serveur, sans compter les lignes vides ni les copies de la ligne
+    elle-même. Les voisines s'élargissent (plus de lignes au-dessus et
+    au-dessous, puis les bords du fichier, qui sont des repères explicites)
+    jusqu'à désigner un seul intervalle : un modèle répété (« ## Mardi /
+    ### Matin » sous chaque jour) ne peut pas désigner un autre jour.
+  - Une place est suivie d'un texte à l'autre en alignant les lignes : le
+    résultat de chaque écriture du serveur, les octets dont part l'écriture
+    suivante (les changements des autres), puis la tête. Quand une voisine a
+    changé, la série collée à l'autre est la place ; quand les deux ont changé,
+    les voisines uniques trouvées dans les octets du serveur la retrouvent.
+    Quand la place disparaît entre deux écritures du serveur, la ligne est
+    comptée partout dans les octets dont part l'écriture suivante, et un manque
+    est une perte. Une place introuvable autrement est signalée
+    `check_unverified` avec `reason: "place_not_found"`, jamais comme
+    présente ; seule une écriture gouvernée qui retire la ligne y met fin sans
+    constat.
+  - Le frontmatter est lu comme du YAML et vérifié par chemin de clé complet,
+    par valeur et par type (le nombre `12` n'est pas la chaîne `"12"`), dans
+    n'importe quel ordre et n'importe quelle présentation. Un alias compte pour
+    ce qu'il désigne, un bloc par sa valeur décodée (`|` et `>` diffèrent) et
+    par ses lignes, un objet de liste par le premier champ dont la valeur est
+    distincte dans la liste (`id: froid` ; sans un tel champ, le rattachement
+    est signalé invérifiable), et une clé entre guillemets est retrouvée pour la
+    réparation. Une construction
+    que le modèle ne couvre pas (étiquette personnalisée, clé complexe ou de
+    fusion) est signalée `check_unverified` avec `reason: "yaml_unmodeled"` et
+    sa ligne : un
+    plugin qui trie les clés, ou qui réécrit `tags: [a, b]` en liste à puces, ne
+    perd rien, alors qu'une valeur passée sous une autre clé est perdue
+    (`workflow.qa` n'est pas `workflow.prod` ; une liste sans indentation est lue
+    comme telle). Une clé dont la valeur est une liste, un dictionnaire ou un
+    bloc compte aussi, et un bloc compte ligne par ligne. Une valeur écrite par
+    le serveur doit rester dans les octets dont part l'écriture suivante et dans
+    la tête (ou une copie de conflit). Seuls les vrais délimiteurs du
+    frontmatter et les clés de dates gérées sont exclus : une ligne `---` ou
+    `updated: …` dans le corps est du contenu.
+  - Le nombre attendu à une place est le nombre d'occurrences que les octets du
+    serveur y contiennent, pas seulement celles qu'il a insérées : une copie
+    déjà présente ne peut pas remplacer une occurrence perdue. Entre deux
+    écritures du serveur, l'écriture suivante doit partir d'autant
+    d'occurrences que la précédente en a laissé, sauf si elle change ce nombre
+    elle-même ; la tête doit en contenir autant que la dernière écriture en a
+    laissé. Une occurrence rétablie plus tard à sa place annule la perte.
+  - Quand d'autres occurrences partageaient la place, celle qui manque peut
+    être celle d'une personne : le constat porte
+    `reason: "ambiguous_occurrence"`.
+  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au même
+    endroit par deux auteurs, et aucune version ne montre l'autre. C'est
+    signalé avec la même raison quand la copie du serveur a fusionné la version
+    d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
+    résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
+    d'une personne envoyée dans la fenêtre après celle du serveur (réception
+    non prouvée) a changé les voisines de la ligne du serveur et contient cette
+    ligne à cet endroit (sa version précédente ne la contenait pas), mais pas
+    plus que la version du serveur, le constat porte
+    `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
+    d'une personne qui ajoute une ligne à côté de celle du serveur juste après
+    l'avoir reçue : une partie de ces constats sont de fausses alertes.
+  - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
+    propre différence). Une autre valeur pour la même clé, même dans les octets
+    d'une écriture suivante du serveur, ne prouve rien : elle peut venir d'une
+    personne.
+  - Du contenu écrit par le serveur qui ne survit que dans une copie de
+    conflit est signalé aussi, avec `reason: "kept_in_conflict_copy"` : il
+    n'est pas perdu, mais sans ce constat aucune alerte ne l'enregistrerait.
+  - Une disparition est signalée `server_content_missing`, avec
+    `certainty: "intent_unknown"` : « une ligne ajoutée par l'agent a disparu :
+    voulu ? ». Le reçu de l'écriture passe à `content_missing` et pointe vers
+    la proposition.
+  - Ce signal part aussi quand une personne a supprimé la ligne exprès : une
+    alerte de trop coûte un clic, une perte silencieuse casse la promesse. Le
+    contenu écrit par des personnes garde la règle de la fenêtre et reste
+    silencieux après une suppression volontaire.
+- **Gravité.** Un constat est une `alert`, sauf si l'historique prouve qu'une
+  personne a reçu la ligne puis l'a changée : une version de cet appareil
+  contenait la ligne à sa place, telle que le serveur l'avait laissée, et la
+  version suivante du même appareil, sans rien envoyé entre les deux, en
+  contient moins et n'ajoute aucune ligne qu'un autre appareil avait déjà
+  envoyée (sinon, elle a fusionné une version reçue en retard, et la perte
+  peut venir de cette fusion). Il va alors au récapitulatif quotidien
+  (`digest`). Une base déduite du contenu n'est jamais une preuve.
+- **Invariant du journal.** Exact, fondé sur le seul journal du serveur, et
+  jamais neutralisé par les règles ci-dessus. Pour chaque note, entre le
+  résultat de l'écriture serveur N et la base de l'écriture N+1, puis de la
+  dernière écriture à l'état final, chaque occurrence d'un jeton écrit par le
+  serveur et disparu doit être couverte par un constat. Pour une note
+  renommée, les liens de renommage sont suivis (jusqu'à 8), en lisant la tête
+  Sync de chaque destination avant son fichier. Les jetons sont
+  exacts : lignes du corps avec leurs répétitions, valeurs du frontmatter par
+  chemin YAML complet. Seul le retrait fait par une écriture gouvernée arrête
+  le compte d'une occurrence, et seulement une fois cette écriture confirmée :
+  ce qu'une écriture non confirmée aurait retiré reste compté. Une écriture non
+  confirmée ne coupe pas la chronologie (sa base est une observation passée) et
+  ne possède que ce qu'aucune autre écriture ne possède déjà. Une occurrence
+  qu'une écriture gouvernée a retirée, puis retrouvée dans la base d'une
+  écriture serveur suivante (un outil l'a remise), est de nouveau comptée pour
+  l'écriture qui l'avait ajoutée. La suppression d'une note dont le texte
+  serveur a atteint Sync va au récapitulatif, même quand l'écriture qui a
+  laissé ce texte n'est pas confirmée. L'état final est la tête Sync ; pour une note
+  renommée ailleurs, la note au chemin que Sync donne comme lié ; pour une note
+  supprimée ailleurs, rien (les lignes du serveur vont au récapitulatif avec
+  `reason: "ledger_invariant_deleted"`, une alerte quand la suppression suit de
+  près l'écriture) ; sans historique Sync, la copie du serveur. Quand l'état
+  final ne peut pas être lu (note renommée introuvable, tête dont les octets ne
+  sont pas de l'UTF-8 valide, ni historique ni copie), la note est signalée
+  `check_unverified` (`renamed_target_unknown`, `head_bytes_unreadable`,
+  `final_state_unknown`), jamais comme contrôlée. Une écriture encore dans son
+  délai de grâce est jugée dès que Sync la montre. La couverture se compte par
+  écriture et par occurrence : un constat d'une autre écriture, ou un constat
+  `check_unverified` (comme `place_not_found`), ne couvre jamais une perte. Une
+  perte qu'aucun autre constat ne couvre est signalée `server_content_missing`
+  avec `reason: "ledger_invariant"`. Parmi des occurrences identiques,
+  `max(0, occurrences écrites par le serveur − occurrences restantes)` sont
+  forcément celles du serveur : c'est une perte prouvée, notifiée comme telle,
+  et seul un constat qui n'est pas incertain la couvre. Seul le reste est
+  `ledger_invariant_ambiguous` (toujours une alerte, notification regroupée).
+  La borne vaut sur plusieurs intervalles : des occurrences perdues de façon
+  ambiguë, au plus `final − encore détenues` peuvent être la copie d'un autre
+  auteur, le reste devient prouvé.
+  Une occurrence qu'une
+  personne a remise ensuite, vérifiée contre le manque enregistré, est un
+  `digest` avec `ledger_invariant_restored`. Les heuristiques peuvent ajouter
+  du contexte ou baisser la gravité ; elles ne suppriment jamais ces
+  constats.
+- **Plancher texte brut.** Après tout le reste, chaque ligne brute ajoutée par
+  une écriture gouvernée se compte par occurrence, quel que soit son rôle :
+  YAML, commentaire YAML, bloc de code, tableau, ligne d'indentation. Une
+  occurrence absente de l'état final et qu'aucun autre constat ne cite est
+  signalée `server_content_missing` avec `reason: "raw_floor"` (une alerte ;
+  `raw_floor_ambiguous`, `raw_floor_restored`, `raw_floor_deleted` comme pour
+  l'invariant). Pour une date gérée du vrai frontmatter, seule sa valeur est
+  écartée (un commentaire à côté compte) ; une ligne vide compte dans un bloc
+  de code. Rien ne le fait taire : réécrire `tags: [a, b]` en liste à puces
+  garde toutes les valeurs mais est signalé, car la ligne écrite par le serveur
+  a disparu. Ses lignes vont dans un bloc de conflit de la proposition.
+- **Notifications.** Une notification est une alerte enregistrée dans le
+  registre et consultable par l'API (`notified` dans `GET /sync-reconciler` ;
+  `/statusz` compte les propositions ouvertes). Le réconciliateur n'envoie lui-même aucun
+  message : « notifie » ne veut jamais dire qu'une alerte a été livrée ou lue.
+  Les constats incertains d'une note (occurrence ambiguë,
+  réception non prouvée, place introuvable, gardé en copie de conflit, copie
+  du serveur différente de la tête, absente ou illisible) sont regroupés : au
+  plus une notification par note et par 24 heures. Une perte prouvée pas
+  encore notifiée notifie toujours, même si la note a déjà été notifiée dans la
+  journée ; de même pour une perte d'une écriture dont la publication n'est pas
+  confirmée (`publication_unconfirmed`) : rien ne prouve qu'elle soit fausse. Une proposition qui ne contient que des entrées du récapitulatif ne
+  notifie pas. La raison, la gravité et la certitude d'un constat, et le texte
+  proposé, font partie de son identité : quand une perte gardée en copie de
+  conflit devient une perte prouvée (la copie a été supprimée), la proposition
+  est remplacée et notifie. Un contrôle qui trouve la note intacte clôt
+  l'épisode de perte (une écriture dont la publication n'est pas confirmée ne le
+  garde jamais ouvert) : une perte suivante notifie de nouveau, même le jour
+  même. L'épisode se clôt perte par perte : une occurrence rétablie puis
+  reperdue notifie de nouveau pendant qu'une autre perte reste ouverte.
+- **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
+  gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un
+  changement voulu d'une perte : une heure de téléversement, deux versions
+  consécutives d'un même appareil ou une lecture « de forme » ne prouvent
+  rien (espaces, indentation, casse et marqueurs portent souvent du sens en
+  Markdown). Tout changement d'une ligne écrite par le serveur notifie donc
+  tout de suite : valeur, date, négation, case de tâche, lien, casse,
+  espaces, indentation, marqueur de liste, paragraphe replié, ligne vide
+  retirée. Les seules équivalences sont les fins de ligne (CRLF/LF) et la
+  marque d'ordre des octets, pour tout le document. Quand une ligne proche se
+  trouve au même endroit, la proposition présente le choix entre les deux
+  versions et ne remet jamais l'ancienne à côté de la nouvelle. Une preuve
+  exacte du journal client de sauvegardes expliquera plus tard un tel
+  changement (`retouchExplainedByClientJournal`) ; d'ici là, aucun ne l'est.
+  Une liste YAML est ordonnée (par position), sauf `tags`, `aliases`,
+  `cssclasses` ; des clés dupliquées sont invérifiables (`yaml_duplicate_keys`).
+- **Contrôles non vérifiés.** Un contrôle qui ne peut pas juger le dit ; il
+  n'est jamais silencieux. Quand l'historique dépasse le budget de versions ou
+  d'octets, quand le lecteur renvoie un historique incomplet ou quand un
+  contrôle échoue, le réconciliateur ouvre une proposition `unverified` avec
+  un constat `check_unverified` (une alerte) et sa raison (`reason`) :
+  `history_too_large`, `history_truncated`, `ledger_body_missing`,
+  `renamed_target_unknown`, `head_bytes_unreadable`, `final_state_unknown`,
+  `rename_chain_too_long`, `rename_chain_loop`, `related_bytes_unreadable`,
+  `related_history_incomplete`, `head_body_missing`, `final_yaml_unparseable`,
+  `publication_unconfirmed`, `yaml_unmodeled` ou l'erreur. Quand l'état final
+  ne peut pas être vérifié, la proposition n'a pas de texte de réparation. Un contrôle dont les constats n'ont pas de texte de réparation
+  ouvre quand même une proposition `unverified`.
+- **Copie du serveur.** Quand la copie du serveur reste différente de la tête
+  Sync, elle est comparée aussi et signalée `local_copy_diverged`, avec les
+  lignes qui diffèrent (`reason: "server_copy_differs_from_sync_head"` quand
+  le rejeu n'explique rien). Les mêmes lignes dans un autre ordre sont
+  signalées avec `local_copy_order_differs` ; une copie absente avec
+  `local_copy_missing` ; une copie dont les octets ne sont pas de l'UTF-8
+  valide avec `local_copy_unreadable` (son texte décodé pourrait ressembler à
+  une ligne qu'elle ne contient pas). Le serveur écrit à partir de cette
+  copie : c'est important. En mode `conflict`, le client `obsidian-headless` peut garder
+  durablement une version locale d'un fichier, sur n'importe quel appareil y
+  compris le serveur, alors que l'état distant de Sync est cohérent : les
+  répliques ne convergent alors jamais sur ce fichier.
+- **Proposition.** Le document reconstruit, avec les dates gérées de la tête.
+  Une ligne non répétable n'y figure qu'une fois. Les copies de conflit en
+  attente y sont fusionnées. Quand seul du contenu du serveur manque, la
+  proposition est la tête avec les lignes perdues remises à leur place. Une
+  valeur de frontmatter revient à son chemin YAML sans rien retirer de
+  présent : un élément de liste s'ajoute à la liste (en ligne ou à puces), une
+  clé absente est recréée sous ses parents, et une valeur simple ne remplace
+  celle de la tête que si la tête contient encore la valeur que l'écriture du
+  serveur avait remplacée. Sinon, la valeur est présentée dans un bloc de
+  conflit et la proposition est un `conflict`. Quand la place a disparu, les
+  lignes vont en fin de note et la proposition est un `conflict` : une
+  personne les place. Une proposition dont le frontmatter ne serait pas un YAML
+  valide (clé en double) n'est pas proposée, même quand la tête est vide : le
+  constat reste, en `unverified`, sans réparation. Une note dont l'état final
+  est illisible n'a pas de texte de réparation non plus. Une proposition garde
+  les octets de la tête : une tête entièrement en CRLF reçoit des CRLF partout ;
+  dans une tête à fins mixtes, chaque ligne restaurée revient avec ses propres
+  octets. Une écriture gouvernée qui applique
+  ensuite une proposition de ce réconciliateur compte comme cette
+  restauration.
+  Pour une note supprimée ou déplacée juste après une écriture du serveur, la
+  proposition est le dernier contenu écrit par le serveur, en `conflict`. Une
+  tâche qu'une personne a changée pendant que le serveur la changeait aussi
+  peut figurer deux fois dans une proposition (les deux versions) : la relire
+  avant de l'appliquer.
+- **Coût.** La détection tourne dans un worker avec un budget de 60 s et un tas
+  de 512 Mo : un contrôle ne bloque jamais la boucle d'événements MCP, et une
+  grosse note ne peut pas épuiser la mémoire du serveur. Mesuré sur une note
+  quotidienne synthétique :
+  - 0,4 s pour 2 000 lignes et 30 versions ;
+  - 2,0 s pour 100 versions ;
+  - 6 à 8 s environ pour 5 000 lignes.
+
+  Une note d'environ 900 Ko avec un long historique épuisait la mémoire du
+  worker ; elle est désormais contrôlée sur ses 16 Mio les plus récents et
+  signalée `history_too_large`.
+- **Exposition.** `/statusz` donne `syncReconciler`, dont `openUnverified`.
+  Une écriture gouvernée validée donne `upstreamReconciliation.state` :
+  `awaiting_upload`, `uploaded`, `overwritten`, `content_missing` ou
+  `never_published`, avec son `proposalId`.
+  - Un reçu lu au moment de la validation dit toujours `awaiting_upload` :
+    relisez-le avec `status`.
+  - `GET /sync-reconciler?limit=50&offset=0` liste les notes surveillées et les
+    propositions ouvertes, avec `severity` (`alert`, `digest` ou
+    `unverified`), `notified` (alerte enregistrée et consultable ici, pas une
+    livraison), le texte proposé et `expectedBeforeSha256`.
+  - `POST /sync-reconciler/check` contrôle tout de suite chaque note surveillée.
+  - Les deux routes utilisent l'authentification de `/statusz` et renvoient le
+    contenu des notes : ne les ouvrez qu'aux clients autorisés à lire le coffre.
+  - Pour appliquer une proposition, passez vous-même par un plan gouverné lié à
+    cette empreinte.
+
+L'API d'historique est interne au client propriétaire `obsidian-headless`.
+L'adaptateur (`scripts/obsidian-sync-history-adapter.mjs`) charge le client
+installé seulement si sa version et son SHA-256 sont qualifiés (0.0.14). Il
+arrête le client avant toute synchronisation de fichier et refuse les envois.
+Toute autre version donne `historyClient.state: "refused"`, et aucun contrôle
+ne tourne. Le lecteur doit être un appareil Sync distinct : lancez
+`ob sync-setup` pour un dossier vide hors du coffre, sous un `HOME` séparé. Le
+client garde une liaison par coffre distant et par `HOME` ; partager le `HOME`
+du serveur délie le serveur.
+
+```bash
+MCP_SYNC_RECONCILER=true
+MCP_SYNC_RECONCILER_OB_CLI=/usr/local/lib/node_modules/obsidian-headless/cli.js
+MCP_SYNC_RECONCILER_READER_PATH=/data/sync-history-reader
+MCP_SYNC_RECONCILER_READER_HOME=/data/sync-history-home
+MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
+```
+
+Comportements à connaître :
+
+- **Une alerte peut se refermer seule.** Chaque contrôle juge l'historique
+  actuel. Si un contrôle suivant ne trouve plus rien (quelqu'un a remis la
+  ligne, ou une copie de conflit a été fusionnée), la proposition ouverte est
+  close avec `state: "cleared"` et reste listée. Lisez les propositions closes
+  avant de conclure qu'il ne s'est rien passé.
+- **La surveillance s'arrête.** Une note est surveillée pendant
+  `MCP_SYNC_RECONCILER_WATCH_HOURS` après la dernière écriture du serveur
+  (7 jours par défaut), ou après le premier envoi de cette écriture que montre
+  Sync, s'il est venu plus tard : un serveur resté éteint avec son client Sync
+  envoie en retard, et la fenêtre part alors de cet envoi. Elle reste bornée :
+  jamais au-delà de l'envoi (ou de l'heure courante, si Sync le date dans le
+  futur) plus le réglage. Tant que Sync ne montre aucun envoi d'une écriture (ni
+  d'une écriture suivante de la note), la note reste surveillée, avec les mêmes
+  contrôles plafonnés, jusqu'à 30 jours après cette écriture ; la surveillance
+  est alors abandonnée, et c'est notifié (`check_unverified` avec
+  `reason: "watch_abandoned_without_upload"`, qui cite les lignes de
+  l'écriture), au premier passage après l'échéance, quel que soit le moment du
+  dernier contrôle. Une surveillance ne se termine que quand l'horloge murale
+  et le temps observé ont tous deux atteint son échéance. Le temps observé est
+  le temps que le réconciliateur a vu passer sur son horloge monotone et sur
+  l'horloge murale, au plus une heure par passage, conservé d'un redémarrage à
+  l'autre (le temps d'arrêt n'est pas compté), et au moins la fenêtre elle-même
+  doit avoir été observée. Un saut d'horloge, dans un sens ou dans l'autre, ne
+  ferme donc jamais une surveillance plus tôt : au pire, il la prolonge. Sync
+  date ses versions avec sa propre horloge, à l'arrivée : toute heure comparée à
+  une version (lecture de l'historique, preuve d'envoi, délai de grâce, ordre
+  d'une écriture et d'une suppression) est prise sur l'horloge de Sync, estimée
+  comme l'horloge murale corrigée des sauts que le réconciliateur a vus ; quand
+  les lectures divergent, la plus ancienne l'emporte (une correction apprise ne
+  date jamais une écriture après son heure murale) : une horloge douteuse fait
+  lire plus d'historique et juger plus tôt, jamais plus tard. Quand Sync ne
+  montre rien depuis les écritures alors que la note a changé, ou qu'une
+  écriture passée son délai de grâce n'a pas d'envoi dans ce qui a été lu,
+  l'historique entier est relu et les écritures sont datées par Sync : reculées
+  au changement le plus récent quand tout est plus ancien, et à leur propre
+  envoi quand Sync le montre ; la correction est conservée. Les propositions et les
+  notifications ne sont purgées que quand les deux horloges les disent
+  anciennes. Un appareil qui revient en ligne plus tard et envoie
+  une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
+  restent hors ligne plus longtemps.
+- **Note supprimée ou renommée.** Une note supprimée ailleurs longtemps après
+  une écriture du serveur est un acte voulu : les lignes du serveur vont au
+  récapitulatif (`ledger_invariant_deleted`), même quand une note du dossier
+  les contient.
+- **Note supprimée ou renommée juste après une écriture du serveur.** Sync
+  peut ramener une note supprimée quelques secondes après une écriture du
+  serveur : l'envoi du serveur la recrée. Une note renommée dans les mêmes
+  secondes peut laisser l'ancien chemin recréé, en doublon. Quand
+  l'historique montre la suppression suivie de l'envoi du serveur, ou qu'une
+  autre note du dossier contient une version de celle-ci avec les lignes du
+  serveur, le réconciliateur signale `deleted_note_restored` au récapitulatif
+  (`reason` : `deletion_undone` ou `rename_left_duplicate`). Quand l'appareil
+  de la personne a rétabli la note avant que sa suppression n'atteigne Sync,
+  aucune version ne montre la suppression, et rien n'est signalé. Vérifiez le
+  dossier après avoir supprimé ou renommé une note que l'agent vient
+  d'écrire.
+- **Grosses notes.** Un contrôle lit au plus 16 Mio d'historique (versions
+  récentes d'abord) dans un worker de 512 Mo. Au-delà, les versions anciennes
+  ne sont pas jugées et la proposition est `unverified`.
+
+Limites : pour le contenu écrit par des personnes, le serveur ne voit que
+l'historique Sync et sa propre copie.
+
+- Une modification perdue sur l'appareil d'une personne avant tout envoi
+  n'existe dans aucune version. Par exemple, deux personnes insèrent la même
+  ligne au même endroit à quelques millisecondes d'écart. Ou bien un client en
+  mode `conflict` remplace une modification locale non envoyée par une version
+  téléchargée.
+- Le serveur ne peut pas observer l'appareil d'une personne dont la copie
+  locale diverge de la tête Sync, alors que la tête et la copie du serveur sont
+  justes.
+- L'appareil d'une personne resté hors ligne plus longtemps que la fenêtre peut
+  envoyer une fusion périmée qui perd la ligne d'une autre personne. La perte
+  est prise pour un geste volontaire. Si la ligne perdue avait été écrite par
+  le serveur, elle est signalée.
+- Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
+  est indiscernable d'une perte par Sync.
+- Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre
+  après réception, est signalée comme perte (fausse alerte).
+
+Par conception, une suppression volontaire du contenu du serveur est toujours
+signalée : au récapitulatif quand l'historique prouve la suppression, en
+alerte sinon.
+
+Une valeur modifiée plusieurs fois sur une même ligne peut aussi donner de
+fausses alertes. Enfin, la proposition peut replacer une ligne restaurée dans
+une autre section que l'originale.
+
 ## Mode dégradé
 
 Si Obsidian REST n’est plus joignable mais que le cache partagé est chaud, le backend peut encore servir des opérations de lecture seule pour :
