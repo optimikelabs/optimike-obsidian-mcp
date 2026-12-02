@@ -11,7 +11,7 @@ const { openJournal } = require(join(plugin, "store.cjs"));
 const { openReader } = require(join(plugin, "reader.cjs"));
 const seed = Number(process.env.JOURNAL_PROPERTY_SEED ?? 0x330d2026) >>> 0;
 const budget = Number(process.env.JOURNAL_PROPERTY_CASES ?? 144);
-const checkMikeEdits = process.env.JOURNAL_PROPERTY_F4 === "1";
+const checkMikeEdits = process.env.JOURNAL_PROPERTY_F4 !== "0";
 const sha = text => createHash("sha256").update(text).digest("hex");
 assert.ok(Number.isSafeInteger(budget) && budget > 0, "Scenario budget must be a positive integer");
 
@@ -68,7 +68,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     }
   });
   const failures = new Map();
-  const checks = { F1: 0, F2: 0, F3: 0 };
+  const checks = { F1: 0, F2: 0, F3: 0, F4: 0, formatting: 0 };
   for (const [i, scenario] of scenarios().entries()) {
     if (i && i % 250 === 0) { batch++; reopen(); }
     const { route, known, reload, external, remove, delay, slow, extra } = scenario;
@@ -142,6 +142,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
       skipIfSame: route === "fs",
       origin: editor ? "editor-save" : route === "vault" || route === "adapter" ? "local" : "external",
       editorBaseSha256: route === "editor" ? sha(displayed) : undefined,
+      unattestedEditor: route === "plugin-editor",
     });
     if (extra === "reopen") reopen();
 
@@ -192,7 +193,49 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     }
     if (checkMikeEdits && known && !external && !unverified && ["vault", "adapter", "plugin-editor"].includes(route) &&
         !changed.split("\n").includes(line)) {
+      checks.F4++;
       failed("F4: plugin removal of Mike's text", namesRecoverableLine(line));
+    }
+  }
+  if (checkMikeEdits) {
+    // The oracle uses the fixture's transformation and verifies the recovered bytes.
+    const layouts = ["same", "words", "line", "link", "property", "list value", "type"];
+    let state = seed ^ 0x4634;
+    const pick = limit => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 8) % limit;
+    };
+    batch++; reopen();
+    for (let i = 0; i < budget; i++) {
+      if (i && i % 250 === 0) { batch++; reopen(); }
+      const path = "Formatting " + i + ".md";
+      const mode = layouts[pick(layouts.length)];
+      const origin = ["external", "local", "editor-save"][pick(3)];
+      const original = "---\ncréation: 2026-12-01\nmodification: 2026-12-02\nstatus: 'active'\ntags: [one, two]\npriority: 1\n---\n\nCafé important\nAnother line\n[[Destination|link]]\n";
+      const text = ["---", "priority: " + (mode === "type" ? '"1"' : "1"),
+        "tags: " + (mode === "list value" ? "[one]" : "[one, two]"),
+        "status: " + (mode === "property" ? '"inactive"' : '"active"'),
+        "modification: 2026-12-03", "création: 2026-12-03", "---", "",
+        mode === "words" ? "Cafe\u0301" : "Cafe\u0301 important",
+        mode === "line" ? "" : "Another line",
+        mode === "link" ? "link" : "[[Destination|link]]",
+      ].map((line, n) => n > 6 && pick(2) ? "  " + line + "  " : line).join("\r\n") + "\r\n";
+      const append = (bytes, attrs) => journal.append({
+        path, bytes: Buffer.from(bytes), event: "modify", observedMs: ++now, ...attrs,
+      });
+      const saved = append(original, { origin: "editor-save" });
+      const trigger = append(text, { origin, unattestedEditor: origin === "editor-save" });
+      const findings = journal.checkDisappearances().filter(f => f.path === path);
+      journal.markNotified(findings);
+      const expected = { words: "Café important", line: "Another line", link: "[[Destination|link]]",
+        property: 'status: "active"', "list value": 'tags.[]: "two"', type: "priority: 1" }[mode];
+      const finding = findings.find(f => f.seq === saved.seq && f.triggerSeq === trigger.seq);
+      const label = expected ? "F4: content loss despite formatting" : "F4: equivalent formatting stays silent";
+      const matches = expected ? finding?.details?.missing.includes(expected) &&
+        reader.restore(saved.sha256)?.equals(Buffer.from(original)) : !findings.length;
+      if (expected) checks.F4++;
+      else checks.formatting++;
+      if (!matches && !failures.has(label)) failures.set(label, { i, mode, origin, expected, findings });
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));

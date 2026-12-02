@@ -221,9 +221,12 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     if (method === "process" && section?.path === name && !section.used &&
         /\bapp\.js:\d+:\d+\)?$/.test(frame)) {
       section.used = true;
-      return true;
+      return "intentional";
     }
-    return CORE_WRITES[method]?.test(frame) && /\bapp\.js:\d+:\d+\)?$/.test(frame);
+    if (!CORE_WRITES[method]?.test(frame) || !/\bapp\.js:\d+:\d+\)?$/.test(frame)) return false;
+    if (method === "process" && /\b(?:updateInternalLinks|renameProperty|saveFrontmatter)\b/.test(frame) &&
+        !frames.some(item => [...item.matchAll(PLUGIN_FRAME)].length)) return "intentional";
+    return true;
   }
 
   function consumeCall(method, name, data) {
@@ -231,7 +234,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     if (!call || call.used || call.method !== method || call.path !== name || isRemote()) return false;
     if (method !== "delete" && call.data !== data) return false;
     call.used = true;
-    return true;
+    return call;
   }
   function replace(target, key, factory) {
     let own = Object.getOwnPropertyDescriptor(target, key);
@@ -457,8 +460,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       if (typeof original !== "function") continue;
       replace(vault, method, original => function vaultWithProvenance(file, data, ...args) {
         const name = typeof file === "string" ? file : file?.path;
-        const claim = knownLocalCaller(vaultWithProvenance, method, name)
-          ? { method: target, path: name === undefined ? undefined : normalizePath(name),
+        const provenance = knownLocalCaller(vaultWithProvenance, method, name);
+        const claim = provenance
+          ? { method: target, intentional: provenance === "intentional", path: name === undefined ? undefined : normalizePath(name),
             data: target === "rename" && typeof data === "string" ? normalizePath(data) : data } : null;
         return localCall.run(claim, () => original.call(this, file, data, ...args));
       });
@@ -497,11 +501,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
             capture.failed("Markdown save exceeds the capture limit");
           } else {
             scope.written = bytes;
-            const token = scope.editorData !== undefined && scope.editorData === data ? scope.editorToken : undefined;
+            const fromEditor = scope.editorData !== undefined && scope.editorData === data;
+            const token = fromEditor ? scope.editorToken : undefined;
             scope.writtenCapture = capture.submit({
               path: relative,
-              origin: scope.editorData !== undefined && scope.editorData === data ? "editor-save"
-                : scope.local ? "local" : "external",
+              origin: fromEditor ? "editor-save" : scope.local ? "local" : "external",
+              ...(fromEditor && !token?.editorBase ? { unattestedEditor: true } : {}),
+              ...(scope.intentionalLocal ? { intentionalLocal: true } : {}),
               event: scope.event,
               ...(latePreimage ? { preimageUnknown: true } : {}),
               ...(preimageCaptureId ? { preimageCaptureId } : {}),
@@ -540,8 +546,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const recovered = !remote && method === "write" && recovery?.path === name &&
           recovery.data === args[0] && !recovery.used;
         if (recovered) recovery.used = true;
-        const local = editorData !== undefined || recovered || consumeCall(method, name, args[0]);
-        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace, local },
+        const call = !recovered && editorData === undefined && consumeCall(method, name, args[0]);
+        const local = editorData !== undefined || recovered || Boolean(call);
+        return operation.run({ path: name, event, editorData, editorToken: traced ? trace?.editorToken : token, trace,
+          local, intentionalLocal: recovered || call?.intentional },
           () => original.call(this, name, ...args));
       });
     }

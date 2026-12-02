@@ -92,7 +92,7 @@ async function desktopSession(executable, run, { install = true, settings, synce
         await copyFile(join(updates, name), join(profile, name));
       }
       if (install) {
-        for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
+        for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "content.cjs", "vendor-yaml.cjs", "vendor-yaml.LICENSE", "paths.cjs", "worker.cjs"]) {
           await copyFile(join(pluginSource, name), join(pluginDir, name));
         }
         if (manualClock) {

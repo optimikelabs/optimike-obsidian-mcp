@@ -563,7 +563,8 @@ test("one unreadable note keeps its own history while healthy notes prune", asyn
   const savedBad = append(journal, "Bad history\n", { path: bad, origin: "editor-save" });
   const savedGood = append(journal, "Good history\n", { path: good, origin: "editor-save" });
   for (const name of [bad, good]) {
-    append(journal, "Intermediate " + name, { path: name, origin: "local" });
+    append(journal, (name === bad ? "Bad history\n" : "Good history\n") + "Intermediate " + name,
+      { path: name, origin: "local" });
     append(journal, name, { path: name, origin: "editor-save" });
   }
   fs.mkdirSync(path.join(config.vault, bad));
@@ -1294,10 +1295,12 @@ test("an additive external write after an editor rename leaves the rename intact
 test("a paired preimage adds no alert for a surviving external contribution", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
-  save(journal, "A\n");
+  const saved = save(journal, "A\n");
   put(journal, "A\nB\n", { gapOnly: true, captureId: "before" });
   put(journal, "B\n", { origin: "local", preimageCaptureId: "before" });
-  assert.deepEqual(journal.checkDisappearances(), []);
+  const losses = journal.checkDisappearances();
+  assert.deepEqual(losses.map(f => [f.seq, f.details.missing]), [[saved.seq, ["A"]]]);
+  journal.markNotified(losses);
   assert.equal(put(journal, "B\n", { gapOnly: true, captureId: "already-known" }), null);
   put(journal, "C\nB\n", { origin: "local", preimageCaptureId: "already-known" });
   assert.deepEqual(journal.checkDisappearances(), []);
@@ -1509,7 +1512,7 @@ test("the ten ordinary editing cases leave no disappearance", t => {
   ]) {
     write("external", name, before);
     write("editor-save", name, edited);
-    write("local", name, followup);
+    write("local", name, followup, { intentionalLocal: ["F7-link-update", "F8-file-recovery"].includes(name) });
     write("external", name, followup + "\nSynced addition\n");
     assert.deepEqual(journal.checkDisappearances(), [], name);
   }
@@ -1572,6 +1575,24 @@ test("a pending late-retention check survives reopen and a restored effect can b
   journal.prune();
   assert.deepEqual(journal.restoreDisappearance(original.seq, secondTrigger.seq),
     Buffer.from("Title\nImportant\n"));
+});
+
+test("the configured managed date list replaces defaults and applies only to top-level YAML", t => {
+  const config = fixture(t);
+  fs.mkdirSync(config.root);
+  fs.writeFileSync(path.join(config.root, "settings.json"), JSON.stringify({ managedDateFields: ["updated"] }));
+  const journal = openJournal(config);
+  try {
+    const initial = "---\ncréation: yesterday\nupdated: yesterday\nnested:\n  updated: retained\n---\nBody\n";
+    const saved = append(journal, initial, { origin: "editor-save" });
+    append(journal, initial.replace("updated: yesterday", "updated: today"), { origin: "local" });
+    assert.deepEqual(journal.checkDisappearances(), []);
+    append(journal, "---\ncréation: today\nupdated: tomorrow\nnested:\n  updated: removed\n---\nBody\n", { origin: "local" });
+    const [finding] = journal.checkDisappearances();
+    assert.equal(finding.seq, saved.seq);
+    assert.deepEqual(finding.details.missing, ['création: "yesterday"', 'nested.updated: "retained"']);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from(initial));
+  } finally { journal.close(); }
 });
 
 test("pure order changes alert on exact reversal, while a corrupt note cannot block a healthy one", t => {

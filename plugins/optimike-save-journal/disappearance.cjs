@@ -1,5 +1,6 @@
 const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
+const { contentBytes, contentLabel, managedFields } = require("./content.cjs");
 
 const EXCERPT_LINES = 4;
 const EXCERPT_BYTES = 160;
@@ -81,18 +82,20 @@ function excerpt(bytes = EMPTY) {
   return bytes.toString("utf8", 0, length).trimEnd() + (length < bytes.length ? "…" : "");
 }
 
-function isAttributedMove(entry) {
-  return entry.localWrite && entry.event === "rename" && entry.fromPath &&
+function isAttributedMove(entry, includeEditor = false) {
+  return (entry.localWrite || (includeEditor && entry.origin === "editor-save")) && entry.event === "rename" && entry.fromPath &&
     entry.sha256 && entry.sha256 === entry.previousSha256;
 }
 
-function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory } = {}) {
+function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads, externalHistory, contentOnly, managed = managedFields() } = {}) {
   const contexts = new Map();
   const structural = new Map();
   const destinations = new Map();
   const claimedExternalEffects = new Set();
   let priorSaveHash;
   let priorSaveBytes;
+  let priorContentHash;
+  let priorContent;
   function bytes(hash) {
     if (!hash) return EMPTY;
     if (hash === priorSaveHash) return priorSaveBytes;
@@ -101,10 +104,22 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     if (blob.length > MAX_COMPARISON_BYTES) throw new Error("A version exceeds the 16 MiB comparison limit");
     return blob;
   }
+  function projection(hash, source) {
+    if (hash && hash === priorContentHash) return priorContent;
+    return contentBytes(source ?? bytes(hash), managed);
+  }
+  function label(line) {
+    return contentLabel(Buffer.from(line, "latin1").toString("utf8"));
+  }
+  function effectExcerpt(line) {
+    return excerpt(Buffer.from(label(line)));
+  }
   function context(name) {
     if (contexts.has(name)) return contexts.get(name);
-    const before = lineCounts(bytes(beforeHeads?.get(name)));
-    const after = lineCounts(bytes(heads.get(name)));
+    const old = projection(beforeHeads?.get(name));
+    const current = projection(heads.get(name));
+    const before = lineCounts(old);
+    const after = lineCounts(current);
     const depleted = new Set();
     const revived = new Set();
     for (const [line, count] of before) {
@@ -113,7 +128,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     for (const [line, count] of after) {
       if ((before.get(line) ?? 0) < count) revived.add(fingerprint(line));
     }
-    const result = { before, after, depleted, revived };
+    const result = { before, after, depleted, revived, old, current };
     contexts.set(name, result);
     return result;
   }
@@ -122,7 +137,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     yield;
     if (!observed) continue;
     const path = destinations.get(observed.path) ?? observed.path;
-    if (isAttributedMove(observed)) {
+    if (isAttributedMove(observed, contentOnly)) {
       // Earlier saves follow the bytes through this move. Later uses of the
       // old path have already been visited in reverse chronological order.
       destinations.set(observed.fromPath, path);
@@ -146,6 +161,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const revived = [];
     let saved;
     if (entry.event === "delete") {
+      if (contentOnly) continue;
       if (!hash || (beforeHeads && prior)) continue;
     } else if (entry.event === "rename") {
       if (hash === entry.sha256 && hash && !from) continue;
@@ -156,40 +172,48 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         saved = bytes(entry.sha256);
         // The rename may have survived a local properties update. Only bytes
         // still shared with that renamed version can disappear now.
-        for (const [line, count] of lineCounts(saved)) {
+        for (const [line, count] of lineCounts(projection(entry.sha256, saved))) {
           if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
-          missing.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
+          missing.push(effectExcerpt(line));
           if (missing.length === EXCERPT_LINES) break;
         }
         if (!missing.length) continue;
       }
     } else {
       if (!entry.sha256 || hash === entry.sha256 || (beforeHeads && !prior)) continue;
+      const state = context(entry.path);
+      if (beforeHeads && !state.depleted.size && (contentOnly || !state.revived.size) &&
+          hash !== entry.previousSha256) continue;
       const previous = bytes(entry.previousSha256);
       saved = bytes(entry.sha256);
       priorSaveHash = entry.previousSha256;
       priorSaveBytes = previous;
-      const delta = changedLines(previous, saved);
+      const savedContent = prior === entry.sha256 ? state.old : projection(entry.sha256, saved);
+      const priorContentBytes = hash === entry.previousSha256 ? state.current : projection(entry.previousSha256, previous);
+      priorContentHash = entry.previousSha256;
+      priorContent = priorContentBytes;
+      const delta = changedLines(priorContentBytes, savedContent);
       if (!delta.length) {
         // An order-only edit has evidence of reversal when the external write
         // puts back the exact preimage. Other edits may preserve that ordering.
-        if (!entry.previousSha256 || entry.previousSha256 === entry.sha256 ||
+        if (contentOnly || priorContentBytes.equals(savedContent) || !entry.previousSha256 || entry.previousSha256 === entry.sha256 ||
             hash !== entry.previousSha256 || (beforeHeads && prior !== entry.sha256)) continue;
       } else {
-        const { before, after, depleted, revived: gained } = context(entry.path);
+        const { before, after, depleted, revived: gained } = state;
         // Fingerprints shortlist potential losses. Exact keys and multiplicities
         // below decide them, including if two different lines hash alike.
         const relevant = delta.filter(([line, direction]) => {
+          if (contentOnly && direction < 0) return false;
           if (!beforeHeads) return true;
           const shortlist = direction > 0 ? depleted : gained;
           return shortlist.size && shortlist.has(fingerprint(line)) &&
             ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
         });
         if (!relevant.length) continue;
-        const full = delta.length > 12 ? lineCounts(saved) : null;
+        const full = prior === entry.sha256 ? before : delta.length > 12 ? lineCounts(savedContent) : null;
         const thresholds = full ?? new Map();
         const expected = line => {
-          if (!full && !thresholds.has(line)) thresholds.set(line, countLine(saved, line));
+          if (!full && !thresholds.has(line)) thresholds.set(line, countLine(savedContent, line));
           return thresholds.get(line) ?? 0;
         };
         for (const [line, direction] of relevant) {
@@ -203,7 +227,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           }
           const excerpts = direction > 0 ? missing : revived;
           if (excerpts.length < EXCERPT_LINES) {
-            excerpts.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
+            excerpts.push(effectExcerpt(line));
           }
         }
         if (!missing.length && !revived.length) continue;
