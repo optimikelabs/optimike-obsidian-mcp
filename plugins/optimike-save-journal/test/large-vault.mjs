@@ -155,6 +155,11 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     await created;
     const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
     await journalFixture.advance(5_000);
+    // Both Vault events are durable. Submit the real quiet cutoff directly
+    // so the benchmark does not depend on the worker poll phase.
+    const cutoffMs = plugin.syncQuietCutoff();
+    if (cutoffMs === null) throw new Error("Sync was not quiet");
+    plugin.send({ type: "sync-quiet", cutoffMs });
     return (await relocated).entry;
   }, { source, destination, id });
   const moveMs = Math.round(performance.now() - moveStart);
