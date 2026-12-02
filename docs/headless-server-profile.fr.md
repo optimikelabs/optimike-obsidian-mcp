@@ -44,7 +44,9 @@ propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dé
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
 même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
 Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
-`base_order_locale_unavailable`. La pagination suit le tri.
+`base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
+page explicite, le service prend la limite de vue bornée entre 1 et 500,
+ou 20 si la vue n’a pas de limite.
 
 Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
 sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
@@ -59,7 +61,11 @@ chemin et les expressions simples entre barres obliques. Un réglage illisible
 (y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
-peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+peut encore entrer dans la sélection. Un fichier ordinaire dont le nom contient
+un deux-points peut être écarté uniquement si un filtre positif et obligatoire
+`file.inFolder()` ou `file.path.startsWith()` de la Base ou de la vue active
+prouve que son dossier est hors de la sélection. Un préfixe doit désigner au
+moins un composant de dossier complet. Un changement détecté pendant la lecture
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,

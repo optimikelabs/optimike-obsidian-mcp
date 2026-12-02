@@ -98,7 +98,12 @@ function looseEquals(actual: unknown, expected: string | number | boolean | null
   return Number(actual) === Number(expected);
 }
 
-function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, depth = 0): Predicate {
+function validFolderArgument(value: string): boolean {
+  return value !== "" && value.split("/").every(part => part && !part.startsWith(".") && !/[:\\]/u.test(part));
+}
+
+function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
+  depth = 0, requiredFolders?: Set<string>): Predicate {
   checkFilterBudget(budget, depth);
   if (typeof value === "string" && value.length <= 1024) {
     const expression = value.trim();
@@ -119,10 +124,13 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, d
         keys.add(argument);
         return (_note, properties) => properties?.has(argument);
       }
-      if (method[1] === "path.startsWith") return note => note.startsWith(argument);
-      if (!argument || argument.split("/").some(part => !part || part.startsWith(".") || /[:\\]/u.test(part))) {
-        return requiresDesktop("folder_argument");
+      if (method[1] === "path.startsWith") {
+        const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
+        if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
+        return note => note.startsWith(argument);
       }
+      if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
+      requiredFolders?.add(normalizeVaultPathIdentity(argument + "/").toLowerCase());
       return note => note.startsWith(argument + "/");
     }
     const comparison = compare.exec(expression);
@@ -157,7 +165,8 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, d
   const { operator, parts } = filterGroup(value);
   if (!parts.length || operator === "not" && parts.length !== 1) return requiresDesktop("filter_shape");
   // Check all branches before evaluating any row.
-  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1)));
+  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1,
+    operator === "and" ? requiredFolders : undefined)));
 }
 
 function validStoredOrder(value: unknown): value is string[] {
@@ -277,14 +286,24 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string, ev
 
   const budget = { nodes: 0 };
   const filterKeys = new Set<string>();
-  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget, filterKeys) : everyRow;
-  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys) : everyRow;
+  // Only required, positive folder bounds can prove a directory is out of scope.
+  const requiredFolders = new Set<string>();
+  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget, filterKeys, 0, requiredFolders) : everyRow;
+  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys, 0, requiredFolders) : everyRow;
   const matches = combine("and", [rootFilter, viewFilter]);
   return {
     properties: projection,
     filterKeys,
     viewSort,
     viewLimit,
+    storedLimit: typeof limit === "number" ? limit : undefined,
+    isOutsideRequiredFolders: (parent: string) => {
+      const prefix = normalizeVaultPathIdentity(parent).toLowerCase();
+      for (const folder of requiredFolders) {
+        if (!prefix.startsWith(folder) && !folder.startsWith(prefix)) return true;
+      }
+      return false;
+    },
     matches: (diskPath: string) => {
       if (diskPath.split("/").some(component => component.startsWith("."))) return false;
       return matches(normalizeVaultPathIdentity(diskPath)) !== false;

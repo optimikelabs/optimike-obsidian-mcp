@@ -86,6 +86,10 @@ module.exports = class NativeOracle extends Plugin {
     this.probe = specification.probe ?? { source: "Probe.md", target: "Ready.md" };
     await this.waitForMetadata();
 
+    if (specification.corpus === "bases-bridge-query") {
+      await this.captureBridgeQueries(specification);
+      return;
+    }
     if (specification.nativeQueries) {
       await this.captureNativeQueries(specification);
       return;
@@ -132,6 +136,36 @@ module.exports = class NativeOracle extends Plugin {
       files,
       notes,
       bases,
+    });
+  }
+
+  async captureBridgeQueries({ corpus, nativeQueries }) {
+    const id = "obsidian-bases-bridge";
+    const plugins = this.app.plugins;
+    if (!plugins.getPlugin(id)) await plugins.enablePlugin(id);
+    const bridge = plugins.getPlugin(id);
+    if (typeof bridge?.handleBaseQuery !== "function") throw new Error("Missing Bridge query route");
+
+    const observations = [];
+    for (const { id, path, request } of nativeQueries) {
+      const response = {
+        statusCode: 200, headersSent: false, writableEnded: false,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) {
+          this.payload = payload;
+          this.headersSent = this.writableEnded = true;
+          return this;
+        },
+      };
+      // The same handler as the live POST route, with no REST listener.
+      await bridge.handleBaseQuery({ params: { id: encodeURIComponent(path) }, body: request }, response, false);
+      const { total, page, evaluate, rows, warnings } = response.payload;
+      observations.push({ id, status: response.statusCode, total, page, evaluate, rows, warnings });
+    }
+    await this.write({
+      schemaVersion: 2, status: "captured", obsidianVersion: apiVersion, corpus,
+      basesApi: "Bridge.handleBaseQuery", bridgeVersion: bridge.manifest.version,
+      locale: Intl.Collator().resolvedOptions().locale, notes: {}, bases: [], nativeQueries: observations,
     });
   }
 

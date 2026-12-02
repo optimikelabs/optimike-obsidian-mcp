@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const testFile = "scripts/test-headless-bases-selection.mjs";
 const utilityTest = "filesystem answers and refusals match the native Bases query utility corpus";
 const viewSelectionTest = "view limits and file predicates replay the Desktop base:query captures";
+const bridgeTest = "pagination and scoped inventory match the captured Bridge query route";
 const names = {
   order: "headlessBaseOrder",
   compiler: "headlessBaseSelectionCompiler",
@@ -36,7 +37,19 @@ const viewSelectionMutations = [
   ["compiler", "bare comparison cannot be negated as a whole", 'if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand))', 'if (false)', ["negate-bare-comparison"]],
 ].map(entry => [...entry, viewSelectionTest]);
 
+const bridgeMutations = [
+  ["service", "stored limit supplies the default page size", 'request.limit ?? selection.storedLimit ?? 20', 'request.limit ?? 20', ["page-zero"]],
+  ["service", "explicit page size takes precedence", 'request.limit ?? selection.storedLimit ?? 20', 'selection.storedLimit ?? request.limit ?? 20', ["page-zero-explicit"]],
+  ...(process.platform !== "win32" ? [
+    ["service", "file outside a required folder does not block the Base", '!selection.isOutsideRequiredFolders(entry.colonFileParent)', 'true', ["scope-root"]],
+    ["service", "file in a possible folder still blocks the Base", '!selection.isOutsideRequiredFolders(entry.colonFileParent)', 'false', ["scope-overlap-parent"]],
+    ["compiler", "a partial path component does not bound a folder", 'argument.slice(0, Math.max(0, argument.lastIndexOf("/")))', 'argument.replace(/\\/$/u, "")', ["scope-starts-with-partial"]],
+    ["compiler", "an OR branch is not a required folder", 'operator === "and" ? requiredFolders : undefined', 'requiredFolders', ["scope-or"]],
+  ] : []),
+].map(entry => [...entry, bridgeTest]);
+
 const mutations = [
+  ...bridgeMutations,
   ...viewSelectionMutations,
   ["order", "natural numbers", "numeric: true", "numeric: false", ["order-0-1"]],
   ["order", "default name order", "return compare(left.file.name, right.file.name);", "return compare(left.file.path, right.file.path);", ["order-2-0"]],

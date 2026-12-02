@@ -39,6 +39,11 @@ function collision(): never {
     { reasonCode: PATH_NORMALIZATION_COLLISION });
 }
 
+function clampInt(value: number, fallback: number, max: number): number {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.min(max, Math.max(1, Math.trunc(num))) : fallback;
+}
+
 function propertyKey(reference: string): string | undefined {
   if (fileProperties.has(reference)) return undefined;
   const key = noteKey.exec(reference)?.[1];
@@ -87,7 +92,13 @@ function requestFilterReferences(filter: unknown, references: Set<string>, depth
   }
 }
 
-type InventoryEntry = { diskPath: string; identity: string; colliding: boolean; excluded: boolean };
+type InventoryEntry = {
+  diskPath: string;
+  identity: string;
+  colliding: boolean;
+  excluded: boolean;
+  colonFileParent?: string;
+};
 type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 
 export class HeadlessBaseSelectionService {
@@ -111,14 +122,18 @@ export class HeadlessBaseSelectionService {
         const policySuffix = entry.isDirectory() ? "/" : "";
         const excluded = ancestorExcluded || isVaultPathExcluded(diskPath + policySuffix, this.exclusions) ||
             isVaultPathExcluded(identity + policySuffix, this.exclusions);
-        if (/[:\\\x00-\x1f\ufffd]/u.test(entry.name) || entry.name.endsWith(".")) {
+        const colon = entry.name.includes(":");
+        // A colon in a regular file's basename makes that file unsafe to open,
+        // but the already-verified parent directory still bounds its scope.
+        if (/[\\\x00-\x1f\ufffd]/u.test(entry.name) || entry.name.endsWith(".") || colon && !entry.isFile()) {
           return requiresDesktop("entry_identity");
         }
         const colliding = ancestorCollision || collisions.has(entry.name);
         if (entry.isDirectory()) {
           await walk(path.join(directory, entry.name), diskPath + "/", colliding, excluded);
         } else if (entry.isFile()) {
-          paths.set(diskPath, { diskPath, identity, colliding, excluded });
+          paths.set(diskPath, { diskPath, identity, colliding, excluded,
+            ...(colon && { colonFileParent: prefix }) });
         } else {
           return requiresDesktop("entry_type");
         }
@@ -153,11 +168,16 @@ export class HeadlessBaseSelectionService {
     const definitions = [...entries.values()].filter(entry => entry.identity === baseId);
     if (definitions.length > 1 || definitions[0]?.colliding) return collision();
     const definition = definitions[0];
-    if (!definition || definition.excluded) return requiresDesktop("base_identity");
+    if (!definition || definition.excluded || definition.colonFileParent !== undefined) return requiresDesktop("base_identity");
     const reader = new HeadlessVaultReader(root);
     const before = await reader.readBase(definition.diskPath);
     const selection = compileHeadlessBaseSelection(before.content, request.view, Boolean(request.evaluate));
     const { viewLimit } = selection;
+    for (const entry of entries.values()) {
+      if (entry.colonFileParent !== undefined && !selection.isOutsideRequiredFolders(entry.colonFileParent)) {
+        return requiresDesktop("entry_identity");
+      }
+    }
 
     // Reuse the Bridge's property-table predicates over the same proven values.
     // Native function expressions and formula references need Desktop.
@@ -174,7 +194,7 @@ export class HeadlessBaseSelectionService {
 
     // The live Bridge calls base:query, whose row universe is getMarkdownFiles().
     const matched = [...entries.values()].filter(entry =>
-      path.posix.extname(entry.identity).toLowerCase() === ".md" &&
+      entry.colonFileParent === undefined && path.posix.extname(entry.identity).toLowerCase() === ".md" &&
       selection.matches(entry.diskPath) && !isIgnored(entry.identity));
     if (matched.some(entry => entry.colliding)) return collision();
     const viewKeys = selection.viewSort.map(item => {
@@ -292,14 +312,15 @@ export class HeadlessBaseSelectionService {
     if (entries.size !== confirmation.size ||
         [...entries.values()].some(entry => {
           const current = confirmation.get(entry.diskPath);
-          return current?.colliding !== entry.colliding || current.excluded !== entry.excluded;
+          return current?.colliding !== entry.colliding || current.excluded !== entry.excluded ||
+            current.colonFileParent !== entry.colonFileParent;
         })) {
       return changed("inventory_changed");
     }
     if (settings !== await readBaseExclusionSettings(root)) return changed("obsidian_config_changed");
 
-    const page = Math.min(1_000_000, Math.max(1, Math.trunc(request.page ?? 1)));
-    const limit = Math.min(500, Math.max(1, Math.trunc(request.limit ?? 20)));
+    const page = clampInt(request.page ?? 1, 1, 1_000_000);
+    const limit = clampInt(request.limit ?? selection.storedLimit ?? 20, 20, 500);
     const start = (page - 1) * limit;
     return {
       source: "filesystem-selection",

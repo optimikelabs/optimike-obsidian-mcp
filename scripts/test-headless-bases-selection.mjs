@@ -6,11 +6,13 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
 import { build as buildUtilityCorpus } from "./native-oracle/bases-utility-corpus.mjs";
+import { buildBridgeQueryCorpus } from "./native-oracle/bases-bridge-query-corpus.mjs";
 import { buildViewSelectionCorpus } from "./native-oracle/bases-view-selection-corpus.mjs";
 import { pinnedDigest } from "./native-oracle/corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
@@ -249,7 +251,8 @@ test("view limits and file predicates replay the Desktop base:query captures", a
       return 0;
     });
     const page = request.page ?? 1;
-    const limit = request.limit ?? 20;
+    const storedLimit = parse(files[base]).views.find(view => view.name === probe.view).limit;
+    const limit = Math.max(1, Math.min(500, request.limit ?? storedLimit ?? 20));
     const start = (page - 1) * limit;
     const expected = filtered.slice(start, start + limit).map(({ file, frontmatter }) => {
       const key = property?.slice("note.".length);
@@ -265,6 +268,50 @@ test("view limits and file predicates replay the Desktop base:query captures", a
   }
   t.diagnostic("Native base:query: " + accepted + " identical, " + declined +
     " refused, 0 accepted discrepancies");
+});
+
+test("pagination and scoped inventory match the captured Bridge query route", async t => {
+  const capture = await fixture("bases-bridge-query-1.15.1");
+  const input = buildBridgeQueryCorpus();
+  assert.equal(capture.obsidianVersion, "1.15.1");
+  assert.equal(capture.basesApi, "Bridge.handleBaseQuery");
+  assert.equal(capture.corpusDigest, input.corpusDigest);
+  assert.equal(capture.artifact.sha256, pinnedDigest);
+  assert.match(capture.bridgeSha256, /^[0-9a-f]{64}$/u);
+  assert.deepEqual(capture.nativeQueries.map(({ id }) => id), input.nativeQueries.map(({ id }) => id));
+  const evidence = new Map(capture.nativeQueries.map(probe => [probe.id, probe]));
+  assert.ok(evidence.get("scope-overlap-parent").rows.some(row => row.file.path === "Shelf/Good old/x: 1.md"));
+  let accepted = 0;
+  let declined = 0;
+  for (const { id, path: base, request, refused, colon } of selectedProbes(input.nativeQueries)) {
+    if (colon && process.platform === "win32") continue;
+    const folders = colon ? /^(?:Shelf|Loose)\//u : id.startsWith("page-capped") ? /^Large\//u : /^Pagination\//u;
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) => file === base || folders.test(file)));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(base, request);
+    const { status, ...observed } = evidence.get(id);
+    assert.equal(status, 200, id + ": Bridge status");
+    if (refused) {
+      await assert.rejects(query, error => requiresDesktop(error) && error.details.feature === refused, id);
+      declined++;
+    } else {
+      const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
+      const { evaluate, total, page, rows, warnings } = JSON.parse(JSON.stringify(result));
+      assert.deepEqual({ id, evaluate, total, page, rows, warnings }, observed, id);
+      accepted++;
+    }
+  }
+  t.diagnostic("Bridge route: " + accepted + " identical, " + declined + " refused, 0 accepted discrepancies");
+});
+
+test("unsafe directory identities still refuse a scoped Base", { skip: process.platform === "win32" }, async t => {
+  const input = buildBridgeQueryCorpus();
+  const base = "Bases/scope-root.base";
+  const root = await vault(t, {
+    [base]: input.files[base], "Shelf/Good/a.md": "# Safe note", "Other: directory/hidden.md": "# Unsafe parent",
+  });
+  const result = new HeadlessBaseSelectionService(root).queryBase(base, {});
+  await assert.rejects(result, error => requiresDesktop(error) && error.details.feature === "entry_identity");
 });
 
 test("stored sort visibility in order is case-sensitive", async t => {

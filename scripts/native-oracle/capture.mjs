@@ -45,7 +45,7 @@ function desktopProfile() {
   };
 }
 
-async function provision(work, { bases, corpusId, files, rename, nativeQueries }) {
+async function provision(work, { bases, corpusId, files, rename, nativeQueries }, bridgeDir) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -53,7 +53,17 @@ async function provision(work, { bases, corpusId, files, rename, nativeQueries }
     id: pluginId, name: "Native Oracle", version: "1.0.0",
     minAppVersion: pinnedVersion, description: "Captures synthetic vault metadata and Bases rows.", isDesktopOnly: true,
   });
-  await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
+  const installed = [pluginId];
+  if (bridgeDir) {
+    const bridgeId = "obsidian-bases-bridge";
+    const directory = join(work, "vault", ".obsidian", "plugins", bridgeId);
+    await mkdir(directory);
+    for (const file of ["main.js", "manifest.json"]) {
+      await copyFile(join(bridgeDir, file), join(directory, file));
+    }
+    installed.push(bridgeId);
+  }
+  await json(join(work, "vault", ".obsidian", "community-plugins.json"), installed);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
   const probe = corpusId === snapshotCorpusId ? snapshotProbe : undefined;
   await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, probe, rename, nativeQueries });
@@ -90,13 +100,16 @@ async function main() {
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "snapshot-input": { type: "string" }, "rename-probe": { type: "boolean" },
     "rename-property-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" },
-    "bases-view-selection": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "bases-view-selection": { type: "boolean" }, "bases-bridge-query": { type: "string" },
+    deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["snapshot-input"], values["bases-view-selection"]];
+  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["snapshot-input"], values["bases-view-selection"], values["bases-bridge-query"]];
   if (chosen.filter(Boolean).length > 1) throw new Error("Choose one corpus");
-  const corpus = values["bases-view-selection"]
-    ? (await import("./bases-view-selection-corpus.mjs")).buildViewSelectionCorpus()
+  const bridgeDir = values["bases-bridge-query"] && await realpath(values["bases-bridge-query"]);
+  const corpus = bridgeDir
+    ? (await import("./bases-bridge-query-corpus.mjs")).buildBridgeQueryCorpus()
+    : values["bases-view-selection"] ? (await import("./bases-view-selection-corpus.mjs")).buildViewSelectionCorpus()
     : values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
     : values["rename-property-probe"] ? renamePropertyProbe : values["snapshot-input"]
       ? await readSnapshotInput(values["snapshot-input"]) : await loadCorpus(values.input);
@@ -105,7 +118,7 @@ async function main() {
   const localRoot = await realpath(root);
   const displayRoot = values["xvfb-root"] && await realpath(values["xvfb-root"]);
   if (displayRoot && !displayRoot.startsWith(localRoot + "/")) throw new Error("Portable Xvfb must be under the Linux temporary directory");
-  await withCaptureWorkspace(localRoot, (work) => capture(work, displayRoot, values, corpus));
+  await withCaptureWorkspace(localRoot, (work) => capture(work, displayRoot, { ...values, bridgeDir }, corpus));
 }
 
 function sandboxArgs(work, displayRoot) {
@@ -154,7 +167,7 @@ export async function capture(work, displayRoot, values, corpus, {
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
-    await provision(work, corpus);
+    await provision(work, corpus, values.bridgeDir);
     await install(work, values.deb && resolve(values.deb));
     const launch = bwrapLaunch(work, displayRoot, optIn, abort.signal);
     const child = spawnProcess(launch.command, launch.args, launch.options);
@@ -167,13 +180,14 @@ export async function capture(work, displayRoot, values, corpus, {
       throw new Error("Desktop capture missing or observed an unexpected version");
     }
     capture.corpusDigest = corpus.corpusDigest;
+    if (values.bridgeDir) capture.bridgeSha256 = await getDigest(join(values.bridgeDir, "main.js"));
     capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {
       env: clean, encoding: "utf8",
     }).trim();
     capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
     const count = capture.nativeQueries
-      ? capture.nativeQueries.length + " base:query calls"
+      ? capture.nativeQueries.length + " " + capture.basesApi + " calls"
       : capture.bases.filter((base) => base.status === "observed").length + "/" + corpus.bases.length + " Bases views";
     console.log(`Captured ${Object.keys(capture.notes).length} notes and ${count} on Obsidian ${pinnedVersion}.`);
   } finally {

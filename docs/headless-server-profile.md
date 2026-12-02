@@ -36,6 +36,8 @@ view sort, or the default filename sort. Supported saved sorts use filenames,
 paths or numeric properties with missing values last. The local selector
 requires an unambiguous ASCII path order that agrees across the checked Desktop
 collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Without an explicit request page size, the service uses the stored limit,
+clamped to 1–500, or 20 when the view has no limit.
 If Node.js ICU lacks any of those locales, the selector returns
 `base_order_locale_unavailable`. Pagination follows sorting.
 
@@ -51,6 +53,10 @@ simple slash-delimited expressions. Unreadable settings (including an `app.json`
 with a UTF-8 BOM), unsupported
 expressions and detected alternate config directories require Desktop.
 MCP path exclusions cause a refusal if a candidate can still be selected.
+A regular file whose basename contains a colon can be set aside only if a
+required, positive `file.inFolder()` or literal `file.path.startsWith()` on the
+Base or active view proves its parent directory is disjoint from the selection.
+A prefix must establish at least one complete folder component.
 A change detected during the read is transient. Retry the query after the
 vault settles.
 
