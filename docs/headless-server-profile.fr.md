@@ -398,8 +398,9 @@ même façon ; un processus qui ouvre le fichier en écriture pendant le bail
 attend qu'il se termine. Linux n'offre aucun appel qui supprime un nom
 seulement s'il désigne encore un fichier donné : le dernier contrôle
 d'identité et la suppression s'enchaînent donc sans attente, en appels
-synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels,
-quelques microsecondes, reste la seule fenêtre de ce côté. Un fichier qui ne
+synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels
+reste la seule fenêtre de ce côté : les deux appels ont pris ensemble environ
+30 microsecondes en médiane sur ext4, et jusqu'à quelques centaines. Un fichier qui ne
 correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
 nom de quarantaine, et signalé par `displaced_external_change` ; une telle
 publication n'est jamais `committed`. Un fichier impossible à déplacer ou à

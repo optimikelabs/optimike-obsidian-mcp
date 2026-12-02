@@ -219,8 +219,8 @@ export function quarantineName(stage: string) {
  * - Linux: a read lease fails while any writer holds the file open, and a new
  *   writer waits for its release. No call removes a name only if it still
  *   designates a given file, so the last identity check and the unlink run back
- *   to back, synchronously: a rename onto the name between those two calls,
- *   a few microseconds, is the window left.
+ *   to back, synchronously: a rename onto the name between those two calls
+ *   (tens of microseconds) is the window left.
  * - Without the native runtime, or where leases are refused: the same
  *   synchronous check and unlink, without writer detection.
  */

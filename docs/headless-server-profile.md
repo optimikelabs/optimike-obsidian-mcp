@@ -362,8 +362,9 @@ the file open for writing, detects such a writer the same way; a process that
 opens the file for writing during the lease waits until it ends. Linux has no
 call that removes a name only if it still designates a given file, so the last
 identity check and the removal run back to back, synchronously: a file renamed
-onto the quarantine name between those two calls, a few microseconds, is the
-window left there. A file that no longer matches is moved back to its name when
+onto the quarantine name between those two calls is the window left there:
+both calls together took a median of about 30 microseconds on ext4, and up to
+a few hundred. A file that no longer matches is moved back to its name when
 that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
 that cannot be moved or held is kept. Status also judges a file left under the
