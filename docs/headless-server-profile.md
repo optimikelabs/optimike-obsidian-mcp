@@ -348,25 +348,41 @@ recognized by the base note identity and SHA-256. Before removing a file, the
 worker moves it to the stage's quarantine name (`.optimike-<uuid>.quarantine`,
 the same UUID as the stage) with one native rename that never replaces an
 existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
-on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows. It then
-checks the file again there: identity, link count, and size or SHA-256. It removes the file only if
-it still matches. Otherwise it moves the file back to its name when that name
-is free, or leaves it under the quarantine name, and reports
+on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, with
+namespaced paths so that paths longer than 259 characters work. It then checks
+the file again there: identity, link count, and size or SHA-256. It removes the
+file only if it still matches, and only while the quarantine name still
+designates the checked file. On Windows the worker first holds the file with a
+handle that admits readers only: while that hold lasts, no other process can
+rename a file onto the quarantine name, rename or delete it, or open it for
+writing, and the worker deletes the file through that same handle. A process
+that already holds the file open for writing makes the hold fail, and the file
+is kept. On Linux a read lease, which the kernel refuses while any process holds
+the file open for writing, detects such a writer the same way; a process that
+opens the file for writing during the lease waits until it ends. Linux has no
+call that removes a name only if it still designates a given file, so the last
+identity check and the removal run back to back, synchronously: a file renamed
+onto the quarantine name between those two calls, a few microseconds, is the
+window left there. A file that no longer matches is moved back to its name when
+that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
-that cannot be moved, for example one held open on Windows, is kept. Status
-also judges a file left under the quarantine name by an interruption, with the
-same rules. Any other file found under the stage name is kept and reported the
-same way. What remains: a process that already held the file open and writes
-to it between the second check and the removal, a window of about one
-millisecond. Without the native rename (no FFI runtime, or a filesystem that
-lacks it), the worker links the new name and removes the old one only if it
-still designates the linked file; a file renamed onto the old name between that
-check and the removal would be lost. A foreign file placed under a stage's
-quarantine name makes status report `displaced_external_change` even when the
-publication was made, and a created note can then keep a second link until
-that file is removed. On a filesystem without hard links, creation is not
-possible and a removal that falls back to linking leaves the hidden stage file
-in place. On Linux and macOS the identity
+that cannot be moved or held is kept. Status also judges a file left under the
+quarantine name by an interruption, with the same rules. Any other file found
+under the stage name is kept and reported the same way. On macOS, and without
+the FFI runtime, there is no hold or lease: the same synchronous check and removal remain, and a
+writer that already held the file open loses what it writes after the check.
+On a Linux filesystem that refuses leases (for example a network or 9p mount)
+the writer case stays open the same way. Without the native rename (no FFI
+runtime, or a filesystem that lacks it), the worker records the file identity,
+links the new name, and removes the old name only if it still designates that
+file, through the same checked removal; if another file took the new name after
+the link, it is left alone, and the worker undoes only a link that still
+designates its own file. A foreign file placed under a stage's quarantine name
+makes status report `displaced_external_change` even when the publication was
+made, and a created note can then keep a second link until that file is
+removed. On a filesystem without hard links, creation is not possible and a
+removal that falls back to linking leaves the hidden stage file in place.
+On Linux and macOS the identity
 includes the file birth time; a filesystem that reports none refuses
 publication with `headless_stage_identity_unavailable`. Under Docker, keep the
 vault on a named volume or on the Linux disk: a bind mount from a Windows path

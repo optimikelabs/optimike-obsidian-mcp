@@ -382,28 +382,45 @@ base. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
 UUID) par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
-`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows. Il le revérifie
-ensuite sous ce nom :
-identité, nombre de liens, et taille ou SHA-256. Il ne le supprime que s'il
-correspond encore. Sinon, il le remet sous son nom si ce nom est libre, ou le
-laisse sous le nom de quarantaine, et le signale par
-`displaced_external_change` ; une telle publication n'est jamais `committed`.
-Un fichier impossible à déplacer, par exemple ouvert sous Windows, est gardé.
-Le statut juge aussi, avec les mêmes règles, un fichier laissé sous le nom de
-quarantaine par une interruption. Tout autre fichier trouvé sous le nom du
-fichier temporaire est gardé et signalé de la même façon. Ce qui reste : un
-processus qui tenait déjà le fichier ouvert et y écrit entre la seconde
-vérification et la suppression, une fenêtre d'environ une milliseconde. Sans
-le renommage natif (pas de module FFI, ou un système de fichiers qui ne le
-permet pas), le processus crée un lien vers le nouveau nom et ne supprime
-l'ancien que s'il désigne encore le fichier lié ; un fichier renommé sur
-l'ancien nom entre ce contrôle et la suppression serait perdu. Un fichier
-étranger déposé sous le nom de quarantaine d'un fichier temporaire fait
-annoncer `displaced_external_change` même quand la publication est faite, et
-une note créée peut alors garder un second lien jusqu'à la suppression de ce
-fichier. Sur un système de fichiers sans liens physiques, la création est
-impossible, et une suppression qui passe par le lien laisse le fichier
-temporaire caché en place.
+`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins
+préfixés pour que les chemins de plus de 259 caractères fonctionnent. Il le
+revérifie ensuite sous ce nom : identité, nombre de liens, et taille ou
+SHA-256. Il ne le supprime que s'il correspond encore, et seulement tant que le
+nom de quarantaine désigne encore le fichier vérifié. Sous Windows, le
+processus tient d'abord le fichier par un handle qui n'admet que des lecteurs :
+tant qu'il le tient, aucun autre processus ne peut renommer un fichier sur le
+nom de quarantaine, ni renommer ou supprimer ce fichier, ni l'ouvrir en
+écriture, et le processus supprime le fichier par ce même handle. Un processus
+qui tenait déjà le fichier ouvert en écriture fait échouer cette prise, et le
+fichier est gardé. Sous Linux, un bail de lecture, que le noyau refuse tant
+qu'un processus tient le fichier ouvert en écriture, détecte cet écrivain de la
+même façon ; un processus qui ouvre le fichier en écriture pendant le bail
+attend qu'il se termine. Linux n'offre aucun appel qui supprime un nom
+seulement s'il désigne encore un fichier donné : le dernier contrôle
+d'identité et la suppression s'enchaînent donc sans attente, en appels
+synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels,
+quelques microsecondes, reste la seule fenêtre de ce côté. Un fichier qui ne
+correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
+nom de quarantaine, et signalé par `displaced_external_change` ; une telle
+publication n'est jamais `committed`. Un fichier impossible à déplacer ou à
+tenir est gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
+sous le nom de quarantaine par une interruption. Tout autre fichier trouvé sous
+le nom du fichier temporaire est gardé et signalé de la même façon. Sous macOS,
+et sans module FFI, ni prise ni bail : le même contrôle synchrone suivi de la suppression
+reste, et un écrivain qui tenait déjà le fichier ouvert perd ce qu'il écrit
+après le contrôle. Sur un système de fichiers Linux qui refuse les baux (par
+exemple un montage réseau ou 9p), le cas de l'écrivain reste ouvert de la même
+façon. Sans le renommage natif (pas de module FFI, ou un système de fichiers
+qui ne le permet pas), le processus relève l'identité du fichier, crée un lien
+vers le nouveau nom et ne supprime l'ancien que s'il désigne encore ce fichier,
+par la même suppression contrôlée ; si un autre fichier a pris le nouveau nom
+après le lien, il n'y touche pas, et il ne retire que son propre lien quand ce
+nom le désigne encore. Un fichier étranger déposé sous le nom de quarantaine
+d'un fichier temporaire fait annoncer `displaced_external_change` même quand la
+publication est faite, et une note créée peut alors garder un second lien
+jusqu'à la suppression de ce fichier. Sur un système de fichiers sans liens
+physiques, la création est impossible, et une suppression qui passe par le lien
+laisse le fichier temporaire caché en place.
 Sous Linux et macOS, l'identité inclut la date de création du fichier ; un
 système de fichiers qui n'en fournit pas refuse la publication avec
 `headless_stage_identity_unavailable`. Sous Docker, placez le coffre sur un
