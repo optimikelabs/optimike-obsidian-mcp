@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, renameSync, watch, writeSync } from "node:fs";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1381,6 +1381,127 @@ try {
       assert.ok((await holding(late)).length, "Q10b: the writer's bytes survive");
       await clearLeftovers();
       record("quarantine Q10b writer holding the stage open, kept before the last step create", true, "kept, not committed");
+    }
+    /** Stop the server and its worker at a point; return what a later status needs. */
+    const stopOnly = async (kind, point, label, folder = "Allowed") => {
+      await freshReceipt();
+      const relative = kind === "create" ? `${folder}/${label}-${++sequence}.md` : await newNote(label);
+      const idempotencyKey = key(label);
+      const holder = await pausing(point);
+      const planned = await plan(holder, kind, relative, idempotencyKey);
+      const pending = apply(holder, kind, planned.body, idempotencyKey).catch(() => undefined);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      return { relative, planned: planned.body, stageName: stageNameOf(relative) };
+    };
+    // N5: an error during a recovery (here a folder made read-only) is not a
+    // foreign file. The publication stays unsettled, and the next recovery
+    // finishes it: committed, one link, nothing left.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const folder = `Allowed/N5-${++sequence}`;
+      await mkdir(path.join(vault, folder));
+      const { relative, planned } = await stopOnly("create", "publish_before_clear_quarantined", "N5", folder);
+      let first, second;
+      await chmod(path.join(vault, folder), 0o555);
+      try {
+        const resumed = await server();
+        try { first = await settled(resumed, "create", planned, 5_000); } finally { await resumed.close(); }
+      } finally { await chmod(path.join(vault, folder), 0o755); }
+      assert.notEqual(first.outcome, "committed", "N5 first " + JSON.stringify(first));
+      assert.notEqual(first.refusal?.reasonCode ?? first.reason, "displaced_external_change", "N5 first " + JSON.stringify(first));
+      const resumed = await server();
+      try { second = await settled(resumed, "create", planned); } finally { await resumed.close(); }
+      assert.equal(second.outcome, "committed", "N5 second " + JSON.stringify(second));
+      assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "N5: the note keeps a single link");
+      assert.deepEqual(await stages(), [], "N5: nothing left");
+      await rm(path.join(vault, folder), { recursive: true, force: true });
+      record("quarantine N5 error during a recovery, retried create", true, `${first.outcome}, then committed`);
+    }
+    // R1: a read-only stage file is ours all the same: removed, nothing left.
+    {
+      const { stageName, planned } = await stopOnly("create", "stage_written", "R1");
+      await chmod(path.join(vault, stageName), 0o444);
+      const resumed = await server();
+      let body;
+      try { body = await settled(resumed, "create", planned); } finally { await resumed.close(); }
+      assert.equal(body.outcome, "failed", "R1 " + JSON.stringify(body));
+      assert.equal(body.refusal?.reasonCode ?? body.reason, "publication_unconfirmed", "R1 " + JSON.stringify(body));
+      assert.deepEqual(await stages(), [], "R1: the read-only stage is removed");
+      record("quarantine R1 read-only stage removed create", true, "removed, nothing left");
+    }
+    // V7m: deterministic guard on the last step. A test seam queues a rename of
+    // a foreign file onto the removed name right after the last check. With the
+    // check and the removal back to back, it lands after the removal and the
+    // foreign file survives; an `await` slipped between them would remove it.
+    {
+      await freshReceipt();
+      const content = "Foreign file renamed by a microtask.\n";
+      const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+      await writeFile(spare, content);
+      const relative = `Allowed/V7m-${++sequence}.md`;
+      const idempotencyKey = key("v7m");
+      const live = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_ONTO_REMOVED: spare });
+      let result;
+      try {
+        const planned = await plan(live, "create", relative, idempotencyKey);
+        result = await apply(live, "create", planned.body, idempotencyKey);
+      } finally { await live.close(); }
+      assert.equal(result.body.outcome, "committed", "V7m " + JSON.stringify(result.body));
+      assert.equal((await holding(content)).length, 1, "V7m: the foreign file survives the removal");
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine V7m rename queued right after the last check create", true, "foreign file survives");
+    }
+    // V7w: a process opens the quarantined file for writing while the removal
+    // runs. Windows refuses the open; on Linux the open waits on the lease and
+    // the last step keeps the file. Its bytes are never lost.
+    {
+      const { planned, stageName } = await stopOnly("create", "stage_written", "V7w");
+      const late = "Bytes written by a late opener.\n";
+      const resumed = await pausing("remove_before_unlink");
+      let body, wrote = false;
+      try {
+        const first = status(resumed, "create", planned);
+        await waitFor(resumed.marker);
+        const opening = open(path.join(vault, quarantineOf(stageName)), "a").then(handle => handle, () => undefined);
+        await delay(300);
+        await rm(resumed.marker, { force: true });
+        await first;
+        const handle = await opening;
+        if (handle) { await handle.write(late); await handle.close(); wrote = true; }
+        body = await settled(resumed, "create", planned);
+      } finally { await resumed.close(); }
+      assert.notEqual(body.outcome, "committed", "V7w " + JSON.stringify(body));
+      if (wrote) assert.equal((await holding(late)).length, 1, "V7w: the late writer's bytes survive");
+      await clearLeftovers();
+      record("quarantine V7w writer opening during the removal create", true, wrote ? "bytes kept, not committed" : "open refused");
+    }
+    // V7p: the same on the publishing path of a replacement, while the
+    // displaced original is removed. Never committed with the bytes lost.
+    if (replaceable) {
+      await freshReceipt();
+      const relative = await newNote("V7p");
+      const idempotencyKey = key("v7p");
+      const late = "Bytes appended to the displaced original.\n";
+      const holder = await pausing("remove_before_unlink");
+      let result, opening;
+      try {
+        const planned = await plan(holder, "replace", relative, idempotencyKey);
+        result = await paused(holder, "replace", planned.body, idempotencyKey, "remove_before_unlink", async () => {
+          opening = open(path.join(vault, quarantineOf(stageNameOf(relative))), "a").then(handle => handle, () => undefined);
+          await delay(300);
+        });
+      } finally { await holder.close(); }
+      const handle = await opening;
+      if (handle) { await handle.write(late); await handle.close(); }
+      assert.ok(handle, "V7p: the open completes once the removal lets go");
+      assert.notEqual(result.body.outcome, "committed", "V7p " + JSON.stringify(result.body));
+      assert.equal((await holding(late)).length, 1, "V7p: the late writer's bytes survive");
+      await clearLeftovers();
+      record("quarantine V7p writer opening during the removal on the publishing path replace", true, "bytes kept, not committed");
     }
     if (replaceable) {
       // Q3b: a stop while the displaced original is in quarantine, nothing changed: committed, nothing left.

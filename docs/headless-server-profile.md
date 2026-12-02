@@ -356,11 +356,24 @@ file only if it still matches, and only while the quarantine name still
 designates the checked file. On Windows the worker first holds the file with a
 handle that admits readers only: while that hold lasts, no other process can
 rename a file onto the quarantine name, rename or delete it, or open it for
-writing, and the worker deletes the file through that same handle. A process
-that already holds the file open for writing makes the hold fail, and the file
-is kept. On Linux a read lease, which the kernel refuses while any process holds
-the file open for writing, detects such a writer the same way; a process that
-opens the file for writing during the lease waits until it ends. Linux has no
+writing, and the worker deletes the file through that same handle, read-only
+attribute included. A process that already holds the file open for writing
+makes the hold fail. On Linux a read lease, which the kernel refuses while any
+process holds the file open for writing, detects such a writer the same way; a
+process that opens the file for writing during the lease waits, and the last
+step sees that it waits and keeps the file. In both cases, and on any error
+during a removal (access refused, read-only folder, I/O), the file stays in
+quarantine and the publication stays unsettled (`outcome_unknown`): the next
+status tries again and judges the file by the same rules, so a file a writer
+changed is kept and reported. The kernel grants the lease only to the owner of
+the file or to a process with `CAP_LEASE`; otherwise the removal goes on
+without writer detection, with no error. Run the server under the same uid as
+the owner of the notes, or grant `CAP_LEASE` (Docker: `--cap-add LEASE`; a
+container's root does not have it by default). `obsidian_runtime_status`
+reports it under `headlessMarkdownPlans.removalWriterDetection` when
+publication is enabled (`available: false` with a reason when the server does
+not own the vault root and lacks `CAP_LEASE`); a note owned by another uid
+than the vault root also lacks detection. Linux has no
 call that removes a name only if it still designates a given file, so the last
 identity check and the removal run back to back, synchronously: a file renamed
 onto the quarantine name between those two calls is the window left there:
@@ -374,7 +387,7 @@ always goes by name and needs write access to the folder, so another process of
 the same user can always rename a file onto that name in between. A file that no longer matches is moved back to its name when
 that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
-that cannot be moved or held is kept. Status also judges a file left under the
+that cannot be moved is kept. Status also judges a file left under the
 quarantine name by an interruption, with the same rules. Any other file found
 under the stage name is kept and reported the same way. On macOS, and without
 the FFI runtime, there is no hold or lease: the same synchronous check and removal remain, and a

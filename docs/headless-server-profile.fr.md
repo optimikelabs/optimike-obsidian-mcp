@@ -390,12 +390,27 @@ nom de quarantaine désigne encore le fichier vérifié. Sous Windows, le
 processus tient d'abord le fichier par un handle qui n'admet que des lecteurs :
 tant qu'il le tient, aucun autre processus ne peut renommer un fichier sur le
 nom de quarantaine, ni renommer ou supprimer ce fichier, ni l'ouvrir en
-écriture, et le processus supprime le fichier par ce même handle. Un processus
-qui tenait déjà le fichier ouvert en écriture fait échouer cette prise, et le
-fichier est gardé. Sous Linux, un bail de lecture, que le noyau refuse tant
-qu'un processus tient le fichier ouvert en écriture, détecte cet écrivain de la
-même façon ; un processus qui ouvre le fichier en écriture pendant le bail
-attend qu'il se termine. Linux n'offre aucun appel qui supprime un nom
+écriture, et le processus supprime le fichier par ce même handle, attribut
+lecture seule compris. Un processus qui tenait déjà le fichier ouvert en
+écriture fait échouer cette prise. Sous Linux, un bail de lecture, que le noyau
+refuse tant qu'un processus tient le fichier ouvert en écriture, détecte cet
+écrivain de la même façon ; un processus qui ouvre le fichier en écriture
+pendant le bail attend, et la dernière étape voit qu'il attend et garde le
+fichier. Dans ces deux cas, et pour toute erreur pendant une suppression (accès
+refusé, dossier en lecture seule, erreur d'entrée-sortie), le fichier reste en
+quarantaine et la publication reste non réglée (`outcome_unknown`) : le statut
+suivant réessaie et juge le fichier avec les mêmes règles, si bien qu'un fichier
+modifié par un écrivain est gardé et signalé. Le noyau n'accorde le bail qu'au
+propriétaire du fichier ou à un processus qui a `CAP_LEASE` ; sinon, la
+suppression continue sans détection d'écrivain, et sans erreur. Lancez le
+serveur sous le même uid que le propriétaire des notes, ou accordez-lui
+`CAP_LEASE` (Docker : `--cap-add LEASE` ; le root d'un conteneur ne l'a pas par
+défaut). `obsidian_runtime_status` l'indique sous
+`headlessMarkdownPlans.removalWriterDetection` quand la publication est activée
+(`available: false` avec un motif quand le serveur n'est pas propriétaire de la
+racine du coffre et n'a pas `CAP_LEASE`) ; une note qui appartient à un autre
+uid que la racine du coffre n'a pas non plus de détection. Linux n'offre aucun
+appel qui supprime un nom
 seulement s'il désigne encore un fichier donné : le dernier contrôle
 d'identité et la suppression s'enchaînent donc sans attente, en appels
 synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels
@@ -411,8 +426,8 @@ d'écrire dans le dossier, si bien qu'un autre processus du même utilisateur
 peut toujours renommer un fichier sur ce nom entre les deux. Un fichier qui ne
 correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
 nom de quarantaine, et signalé par `displaced_external_change` ; une telle
-publication n'est jamais `committed`. Un fichier impossible à déplacer ou à
-tenir est gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
+publication n'est jamais `committed`. Un fichier impossible à déplacer est
+gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
 sous le nom de quarantaine par une interruption. Tout autre fichier trouvé sous
 le nom du fichier temporaire est gardé et signalé de la même façon. Sous macOS,
 et sans module FFI, ni prise ni bail : le même contrôle synchrone suivi de la suppression

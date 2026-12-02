@@ -172,10 +172,10 @@ const cases = [
     ["const result = linux ? call(-100, from, -100, to, 1) : call(from, to, 4);", "if (move(path.toNamespacedPath(from), path.toNamespacedPath(to), 0) === 0)"],
     ["const result = linux ? call(-100, from, -100, to, 0) : call(from, to, 0);", "if (move(path.toNamespacedPath(from), path.toNamespacedPath(to), 1) === 0)"], "quarantine"],
   ["fallback-identity-not-checked", "review-5", publication,
-    "if (!source || filesystemIdentity(source) !== moving || await removeIfSame(from, moving) !== \"removed\") {", "if ((await (await import(\"node:fs/promises\")).rm(from)), false) {", "quarantine"],
+    "if (source && filesystemIdentity(source) === moving)\n        removal = await removeIfSame(from, moving).catch((error) => error);", "removal = await (await import(\"node:fs/promises\")).rm(from).then(() => \"removed\");", "quarantine"],
   ["link-then-unlink-move", "review-5", publication,
-    ["? undefined : nativeRenameNoReplace();", "if (!source || filesystemIdentity(source) !== moving || await removeIfSame(from, moving) !== \"removed\") {"],
-    ["? undefined : undefined;", "if ((await (await import(\"node:fs/promises\")).rm(from)), false) {"], "quarantine"],
+    ["? undefined : nativeRenameNoReplace();", "if (source && filesystemIdentity(source) === moving)\n        removal = await removeIfSame(from, moving).catch((error) => error);"],
+    ["? undefined : undefined;", "removal = await (await import(\"node:fs/promises\")).rm(from).then(() => \"removed\");"], "quarantine"],
   // Review 6: long paths, the fallback's undo, and the removal itself (hold, lease, last check).
   ["long-path-not-namespaced", "review-6", exchange, "if (move(path.toNamespacedPath(from), path.toNamespacedPath(to), 0) === 0)",
     "if (move(from, to, 0) === 0)", "quarantine", { windows: true }],
@@ -196,6 +196,15 @@ const cases = [
   ["descriptor-check-skipped", "review-6", publication,
     "        if (check && !await check())\n            return \"kept\";\n        await pauseAt(\"remove_before_unlink\");",
     "        await pauseAt(\"remove_before_unlink\");", "quarantine", { posix: true }],
+  // Review 7: errors are retried, a writer waiting on the lease is seen, the last step stays synchronous.
+  ["last-check-async", "review-7", publication, "        queueRenameOnto(file);\n        if (filesystemIdentity(entry) !== identity)",
+    "        queueRenameOnto(file);\n        await new Promise(resolve => setTimeout(resolve, 1));\n        if (filesystemIdentity(entry) !== identity)", "quarantine", { posix: true }],
+  ["writer-waiting-ignored", "review-7", publication, "        if (lease?.writerWaiting())\n            throw busy();\n", "", "quarantine", { posix: true }],
+  ["errors-settle-as-kept", "review-7", publication, "async function removeIfSame(file, identity, check) {",
+    "async function removeIfSame(file, identity, check) { return removeIfSameRaw(file, identity, check).catch(() => \"kept\"); }\nasync function removeIfSameRaw(file, identity, check) {",
+    "quarantine", { posix: true }],
+  ["readonly-attribute-dropped", "review-7", exchange, "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2 | 0x10,", "const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2,",
+    "quarantine", { windows: true }],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 

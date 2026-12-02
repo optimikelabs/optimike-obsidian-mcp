@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, unlinkSync, writeFileSync, type BigIntStats,
+  appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
+  type BigIntStats,
 } from "node:fs";
 import { link, lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -270,19 +271,43 @@ export function quarantineName(stage: string) {
   return stage.replace(/\.tmp$/u, ".quarantine");
 }
 
+/** A changed or blocked file is not ours: `inspect` reports it as an McpError.
+ * Any other error (access, I/O) is thrown, so the caller retries later. */
+function foreignOnly(error: unknown): undefined {
+  if (error instanceof McpError) return undefined;
+  throw error;
+}
+
+/** Test seam, inert unless NODE_ENV=test: right after the last check, queue a
+ * rename of a foreign file onto the removed name. It lands after a synchronous
+ * removal, and before it if an `await` ever slips between the two. */
+function queueRenameOnto(file: string) {
+  const spare = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_RENAME_ONTO_REMOVED : undefined;
+  if (spare) queueMicrotask(() => { try { renameSync(spare, file); } catch { /* Gone or refused. */ } });
+}
+
+function busy() {
+  return Object.assign(new Error("Another process holds the file open for writing."), { code: "EBUSY" });
+}
+
 /**
  * Remove `file` only while it still designates `identity` and, when given,
  * passes `check`. Never a file that another process renamed onto the name, nor
- * one held open for writing:
+ * one held open for writing. `kept` means the file is not ours (changed or
+ * replaced); a writer that holds the file, and any error (access, I/O), are
+ * thrown instead, so the publication stays unsettled and a later recovery
+ * tries again.
  * - Windows: a handle that admits readers only holds the name, so no other
  *   process can replace, rename or delete it, nor open it for writing, until
  *   the file is deleted through that handle. A writer that already holds the
- *   file open makes the hold fail, and the file is kept.
- * - Linux: a read lease fails while any writer holds the file open, and a new
- *   writer waits for its release. No call removes a name only if it still
- *   designates a given file, so the last identity check and the unlink run back
- *   to back, synchronously: a rename onto the name between those two calls
- *   (tens of microseconds) is the window left.
+ *   file open makes the hold fail.
+ * - Linux: a read lease fails while any writer holds the file open. A process
+ *   that opens it for writing during the lease breaks it and waits; the last
+ *   step sees the broken lease and keeps the file. The kernel grants the lease
+ *   only to the file owner or to a process with `CAP_LEASE`. No call removes a
+ *   name only if it still designates a given file, so the last identity check
+ *   and the unlink run back to back, synchronously: a rename onto the name
+ *   between those two calls (tens of microseconds) is the window left.
  * - Without the native runtime, or where leases are refused: the same
  *   synchronous check and unlink, without writer detection.
  */
@@ -291,32 +316,44 @@ async function removeIfSame(file: string, identity: string, check?: () => Promis
   if (pin) {
     let held;
     try { held = pin(file); } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "kept";
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+      throw error;
     }
     try {
-      const entry = await lstat(file, { bigint: true }).catch(() => undefined);
-      if (!entry || filesystemIdentity(entry) !== identity) return "kept";
+      if (filesystemIdentity(await lstat(file, { bigint: true })) !== identity) return "kept";
       if (check && !await check()) return "kept";
       await pauseAt("remove_before_unlink");
+      queueRenameOnto(file);
       held.remove();
       return "removed";
-    } catch { return "kept"; } finally { held.close(); }
+    } finally { held.close(); }
   }
   let fd: number;
   try { fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "kept";
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "absent";
+    // A symbolic link or a special file under our name is not ours.
+    if (code === "ELOOP" || code === "ENXIO") return "kept";
+    throw error;
   }
   let lease;
   try {
-    try { lease = nativeWriterLease()?.(fd); } catch { return "kept"; }
+    lease = nativeWriterLease()?.(fd);
     if (filesystemIdentity(fstatSync(fd, { bigint: true })) !== identity) return "kept";
     if (check && !await check()) return "kept";
     await pauseAt("remove_before_unlink");
     // Back to back, no await in between: the window left on this path.
-    if (filesystemIdentity(lstatSync(file, { bigint: true })) !== identity) return "kept";
+    let entry;
+    try { entry = lstatSync(file, { bigint: true }); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+      throw error;
+    }
+    queueRenameOnto(file);
+    if (filesystemIdentity(entry) !== identity) return "kept";
+    if (lease?.writerWaiting()) throw busy();
     unlinkSync(file);
     return "removed";
-  } catch { return "kept"; } finally {
+  } finally {
     lease?.release();
     closeSync(fd);
   }
@@ -352,10 +389,12 @@ async function moveNoReplace(from: string, to: string) {
   // Another file took the new name after the link: it is not ours to remove.
   if (!linked || filesystemIdentity(linked) !== moving) throw changed();
   const source = await lstat(from, { bigint: true }).catch(() => undefined);
-  if (!source || filesystemIdentity(source) !== moving || await removeIfSame(from, moving) !== "removed") {
-    // Another file took the old name, or the file is held: undo our own link only.
-    await removeIfSame(to, moving);
-    throw changed();
+  let removal: Removal | Error = "kept";
+  if (source && filesystemIdentity(source) === moving) removal = await removeIfSame(from, moving).catch((error: Error) => error);
+  if (removal !== "removed") {
+    // Another file took the old name, the file is held, or an error: undo our own link only.
+    await removeIfSame(to, moving).catch(() => undefined);
+    throw removal instanceof Error ? removal : changed();
   }
 }
 
@@ -367,7 +406,8 @@ async function moveNoReplace(from: string, to: string) {
  * removal goes through `removeIfSame`. A file that no longer matches is never
  * removed: it goes back to its name when that name is free, or stays under the
  * quarantine name, where a recovery judges it again. A file that cannot be
- * moved or held is kept.
+ * moved is kept. A file held by a writer, or an error, is thrown with the file
+ * left in quarantine, where a later recovery judges it.
  */
 async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
   point: string): Promise<Removal> {
@@ -378,7 +418,7 @@ async function removeVerified(stage: string, relative: string, checked: string, 
   }
   await pauseAt(point + "_quarantined");
   const removal = await removeIfSame(quarantine, checked, async () => {
-    const observed = await inspect(quarantine, relative).catch(() => undefined);
+    const observed = await inspect(quarantine, relative).catch(foreignOnly);
     return Boolean(observed && observed.identity === checked && expected(observed));
   });
   if (removal === "removed") return "removed";
@@ -747,7 +787,7 @@ export async function resolvePublication(
     await pauseAt("recovery_quarantine_check");
     const parkedIdentity = parked.identity;
     const removal = expected ? await removeIfSame(quarantine, parkedIdentity, async () => {
-      const recheck = await inspect(quarantine, image.relativePath).catch(() => undefined);
+      const recheck = await inspect(quarantine, image.relativePath).catch(foreignOnly);
       return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));
     }) : "kept";
     if (removal === "kept") {

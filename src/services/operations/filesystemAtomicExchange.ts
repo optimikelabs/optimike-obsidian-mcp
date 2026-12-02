@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -112,7 +113,8 @@ let removalPin: ((file: string) => RemovalPin) | null | undefined;
 // CreateFileW and SetFileInformationByHandle constants.
 const DELETE = 0x10000, FILE_READ_ATTRIBUTES = 0x80, FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
 const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_DISPOSITION_INFO = 4, FILE_DISPOSITION_INFO_EX = 21;
-const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2, ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_SHARING_VIOLATION = 32;
+// DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE: a read-only file is removed as `rm` would.
+const FILE_DISPOSITION_DELETE_POSIX = 0x1 | 0x2 | 0x10, ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_SHARING_VIOLATION = 32;
 
 /**
  * Windows only. Open a file for deletion with a share mode that admits readers
@@ -160,19 +162,23 @@ export function nativeRemovalPin(): ((file: string) => RemovalPin) | undefined {
   return removalPin ?? undefined;
 }
 
-/** A read lease on an open file, released after the removal. */
-export type WriterLease = { release(): void };
+/** A read lease on an open file, released after the removal. `writerWaiting`
+ * reports a process that opened the file for writing during the lease: it is
+ * blocked in its open and would write into the removed file. */
+export type WriterLease = { release(): void; writerWaiting(): boolean };
 let writerLease: ((fd: number) => WriterLease | undefined) | null | undefined;
 
 // fcntl constants (Linux): F_SETSIG, F_SETLEASE, F_RDLCK, F_UNLCK; SIGURG is ignored by default.
-const F_SETSIG = 10, F_SETLEASE = 1024, F_RDLCK = 0, F_UNLCK = 2, SIGURG = 23;
+const F_SETSIG = 10, F_SETLEASE = 1024, F_GETLEASE = 1025, F_RDLCK = 0, F_UNLCK = 2, SIGURG = 23;
 
 /**
  * Linux only. Take a read lease on a file opened read-only. The kernel refuses
  * it (`EBUSY` here) while any process holds the file open for writing, and a
  * process that opens it for writing afterwards waits until the lease is
- * released. Returns `undefined` when the filesystem or the owner does not
- * allow leases: the caller then has no writer detection.
+ * released, then sees its open complete; `writerWaiting` reports it before
+ * the removal. The kernel grants a lease only to the file owner or to a
+ * process with `CAP_LEASE`. Returns `undefined` when the filesystem or the
+ * owner does not allow it: the caller then has no writer detection.
  */
 export function nativeWriterLease(): ((fd: number) => WriterLease | undefined) | undefined {
   if (writerLease !== undefined) return writerLease ?? undefined;
@@ -190,10 +196,44 @@ export function nativeWriterLease(): ((fd: number) => WriterLease | undefined) |
         if (error === errno.EAGAIN) throw codedError("EBUSY", "Another process holds the file open for writing.");
         return undefined;
       }
-      return { release() { fcntl(fd, F_SETLEASE, "int", F_UNLCK); } };
+      return {
+        release() { fcntl(fd, F_SETLEASE, "int", F_UNLCK); },
+        // A pending writer breaks the lease: F_GETLEASE no longer reports F_RDLCK.
+        writerWaiting: () => fcntl(fd, F_GETLEASE, "int", 0) !== F_RDLCK,
+      };
     };
   } catch {
     // Missing addon or symbol: no writer detection.
   }
   return writerLease ?? undefined;
+}
+
+/** Linux `CAP_LEASE` (capability 28) in the effective set of this process. */
+function hasLeaseCapability() {
+  try {
+    const line = readFileSync("/proc/self/status", "utf8").split("\n").find(entry => entry.startsWith("CapEff:"));
+    return line !== undefined && (BigInt("0x" + line.slice(7).trim()) & (1n << 28n)) !== 0n;
+  } catch { return false; }
+}
+
+/**
+ * How a removal detects a process that holds the file open for writing, for
+ * the runtime diagnostics. On Linux the lease needs the server to own the notes
+ * (judged on the vault root) or `CAP_LEASE`; without it, removals proceed
+ * without writer detection.
+ */
+export function removalWriterDetection(root: string): { available: boolean; mechanism: string; reason?: string } {
+  if (process.platform === "win32") {
+    return nativeRemovalPin()
+      ? { available: true, mechanism: "windows_exclusive_hold" }
+      : { available: false, mechanism: "none", reason: "native_runtime_unavailable" };
+  }
+  if (process.platform !== "linux") return { available: false, mechanism: "none", reason: "platform_without_leases" };
+  if (!nativeWriterLease()) return { available: false, mechanism: "none", reason: "native_runtime_unavailable" };
+  let owner: number | undefined;
+  try { owner = statSync(root).uid; } catch { /* Reported below. */ }
+  if (owner !== undefined && (owner === process.geteuid?.() || hasLeaseCapability())) {
+    return { available: true, mechanism: "linux_read_lease" };
+  }
+  return { available: false, mechanism: "linux_read_lease", reason: "server_does_not_own_vault_files_and_lacks_cap_lease" };
 }
