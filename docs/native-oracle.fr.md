@@ -19,6 +19,21 @@ Le lanceur télécharge [le paquet Debian officiel d’Obsidian 1.15.1](https://
 
 La [procédure Xvfb sans installation système](native-oracle.md#capture) extrait les paquets Ubuntu sous `~/tmp`. L’option `--deb` réutilise une copie du paquet épinglé. Le fichier de sortie doit être nouveau. Le dossier Xvfb portable et le fichier de sortie restent sous la responsabilité de l’opérateur.
 
+Après `npm ci`, ajoutez `--bases-view-selection` pour capturer les limites de vue et les
+filtres sur les fichiers. Ce corpus appelle le gestionnaire natif `base:query`
+sur les vues d’origine et conserve les lignes JSON ordonnées et leur
+frontmatter en cache. Après compilation du serveur, rejouez la capture avec
+`node --test scripts/test-headless-bases-selection.mjs`. Dans un checkout
+isolé, `node scripts/mutate-headless-bases-selection.mjs --view-selection`
+éprouve les mêmes cas en modifiant le build le temps de chaque mutation.
+
+Pour capturer la pagination et la portée de l’inventaire via la route réelle du
+Bridge, compilez le plugin avec `npm ci --prefix plugins/obsidian-bases-bridge`
+puis `npm run build --prefix plugins/obsidian-bases-bridge`. Passez ensuite
+`--bases-bridge-query plugins/obsidian-bases-bridge/build` à la commande de
+capture. Le lanceur installe ce build dans le coffre isolé et appelle le
+gestionnaire de requête dans Desktop. Le même test de rejeu vérifie la capture.
+
 ### Données lues
 
 - Inventaire via `Vault.getFiles()` et SHA-256 du contenu lu par `Vault.read()` pour chaque chemin Markdown. La capture indique le système de fichiers du coffre synthétique.

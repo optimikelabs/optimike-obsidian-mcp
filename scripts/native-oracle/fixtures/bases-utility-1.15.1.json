@@ -530,7 +530,7 @@
     {"id":"display-5-true","requiresDesktop":"formulas"},
     {"id":"display-6-false","expected":{"evaluate":false,"total":2,"page":1,"rows":[{"file":{"path":"Cases/display-6-false/a.md","name":"a"},"props":{"note.value":1}},{"file":{"path":"Cases/display-6-false/z.md","name":"z"},"props":{"note.value":2}}],"warnings":[]}},
     {"id":"display-6-true","requiresDesktop":"formulas"},
-    {"id":"display-7-false","requiresDesktop":"view_limit"},
+    {"id":"display-7-false","expected":{"evaluate":false,"total":1,"page":1,"rows":[{"file":{"path":"Cases/display-7-false/a.md","name":"a"},"props":{"note.value":1}}],"warnings":[]}},
     {"id":"display-7-true","requiresDesktop":"formulas"},
     {"id":"display-8-false","requiresDesktop":"base_structure"},
     {"id":"display-8-true","requiresDesktop":"formulas"},
