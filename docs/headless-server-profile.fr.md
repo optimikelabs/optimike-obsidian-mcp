@@ -74,6 +74,26 @@ Une réponse acceptée indique `source: filesystem-selection`,
 observation vérifiée du disque local. La fraîcheur amont de Sync reste inconnue.
 Le réglage est désactivé par défaut et reste sans effet dans les autres modes.
 
+### Compilateur expérimental de configurations ciblées
+
+`OBSIDIAN_HEADLESS_BASES_TARGET=true` active la compilation en
+`headless-readonly` et prend la priorité sur la sélection stricte des Bases.
+Cette option est désactivée par défaut. Cette étape ne renvoie aucune ligne.
+Une configuration admise renvoie `target_execution_unavailable` tant que
+l'évaluateur est absent.
+
+Le compilateur relève les dépendances des filtres globaux et de la vue choisie,
+des colonnes, tris, regroupements, propriétés configurées et formules renvoyées.
+Il exige `evaluate:true` et refuse les filtres et tris ajoutés par la requête.
+Les refus indiquent la position de la construction et, selon le cas, la
+position dans l'expression. Ils omettent l'expression et le nom de la vue.
+Toute référence active à `file.ctime` ou `file.mtime` renvoie
+`file_date_provenance`, y compris dans les tris portant sur des colonnes affichées et les branches de
+repli des formules, tant que la provenance des dates sur une copie synchronisée
+reste à qualifier. Une clé de tri absente de l'ordre des colonnes est
+relevée comme inactive.
+
+
 ## Liens filesystem facultatifs
 
 Définir `OBSIDIAN_HEADLESS_LINK_INDEX=true` en mode `headless-readonly`

@@ -230,6 +230,9 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "reasonCode",
   "validationIssues",
   "filterNode",
+  "targetBaseFeature",
+  "targetBaseConstruction",
+  "targetBaseOffset",
   // Bases engine refusal: bounded, schema-checked formula diagnosis.
   "formulaCheck",
   // Note-name refusal (shared rule): closed hint and a validated suggestion.
@@ -669,6 +672,19 @@ function safeMcpErrorDetails(
     : undefined;
 }
 
+const TARGET_BASE_FEATURES = new Set([
+  "base_shape", "base_yaml", "base_yaml_structure", "column_size",
+  "evaluate_required", "expression_arity", "expression_context", "expression_depth",
+  "expression_file_reference", "expression_function", "expression_reference", "expression_size_or_type",
+  "expression_syntax", "expression_token", "file_date_provenance", "filter_depth",
+  "filter_group", "formula_cycle", "formula_depth", "formula_identifier",
+  "formula_missing", "formulas_shape", "properties_shape", "property_options",
+  "property_reference", "request_filter", "request_sort", "sort_direction",
+  "sort_shape", "target_execution_unavailable", "unsupported_option", "view_columns",
+  "view_identity", "view_limit", "view_missing", "view_type",
+  "views_shape",
+]);
+
 function isSafeDiagnosticString(field: string, value: string): boolean {
   if (field === "requestId") return UUID.test(value);
   if (field === "timestamp") {
@@ -690,6 +706,10 @@ function isSafeDiagnosticString(field: string, value: string): boolean {
     return ["disabled", "stalled", "error", "running", "evidence_unavailable", "pull_too_old"].includes(value);
   }
   if (field === "filterNode") return isBaseQueryFilterNode(value);
+  if (field === "targetBaseFeature") return TARGET_BASE_FEATURES.has(value);
+  if (field === "targetBaseConstruction") {
+    return value.length <= 256 && /^(?:base|filters|views|properties|formulas|request)(?:\.(?:and|or|keys|type|direction|limit|columnSize|order|columns|sort|groupBy|property|filters|evaluate|filter|view)|\[[0-9]{1,6}\])*$/u.test(value);
+  }
   if (field === "hint") return isNoteNameHint(value) || isNativeMoveHint(value);
   // A suggestion is only released if it satisfies the shared name rule itself.
   if (CALLER_DERIVED_PUBLIC_FIELDS.has(field)) return checkNoteName(value, { extensions: null }).ok;
@@ -724,6 +744,7 @@ function isSafeDiagnosticValue(
     ]).has(field);
   }
   if (typeof value === "number") {
+    if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&
