@@ -41,10 +41,12 @@ const cases = [
   ["status-settles-under-hold", publication, "        if (hold)\n            return { operationId, phase: \"idle\" };\n", "", recovery,
     "crashes --points=after_stage"],
   ["displaced-not-restored", publication, "                    nativeExclusiveFilesystemMove()?.(stage, target);", "                    void 0;", recovery, "displaced"],
-  ["resume-clears-foreign-stage", publication, "if (leftover && (command.bytes === null || !ownStageEntry(leftover, publication.stageIdentity))) {",
+  ["resume-clears-foreign-stage", publication, "if (leftover && (command.bytes === null || !ownStageBytes(leftover, publication.stageIdentity, command.bytes))) {",
     "if (leftover && command.bytes === null) {", recovery, "foreign"],
   ["any-unrecorded-stage-is-ours", publication, ": entry.bytes?.byteLength === 0;", ": true;", recovery, "foreign,window"],
-  ["quarantine-recheck-skipped", publication, "if (entry && expected(entry)) {", "if (entry) {", recovery, "window"],
+  // The quarantine is the shared #311 helper: its rechecks are mutated by the tranche 13 runner;
+  // here they must also hold on the tranche 14 paths.
+  ["shared-quarantine-recheck-skipped", publication, "if (observed && observed.identity === checked && expected(observed)) {", "if (true) {", recovery, "window"],
   ["revert-unverified-source", revert, "if (source.status !== \"committed\") {", "if (false) {", recovery, "revert"],
   ["recover-exposed-without-opt-in", policy, "return config.headlessMarkdownRecovery && publicationFamilies().length > 0;",
     "return publicationFamilies().length > 0;", recovery, "inert", true],

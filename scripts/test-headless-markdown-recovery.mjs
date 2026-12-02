@@ -795,7 +795,7 @@ try {
       const { relative, planned, idempotencyKey } = await interrupted(resumable, "Window-" + point, point);
       const stage = path.join(path.dirname(path.join(vault, relative)), stageName(relative));
       const note = await digestOf(relative);
-      const resumed = await pausing("before_clear");
+      const resumed = await pausing("recovery_before_clear");
       try {
         await delay(2_500);
         const kindOf = resumable === "rerevert" ? "revert" : resumable;
@@ -812,7 +812,7 @@ try {
       await freshReceipt();
       const relative = await newNote("Window-N7");
       const k = key("window-n7");
-      const holder = await pausing("before_clear");
+      const holder = await pausing("publish_before_clear");
       try {
         const planned = await plan(holder, "replace", relative, k);
         const result = await paused(holder, "replace", planned, k, async () => {
@@ -838,7 +838,7 @@ try {
         inverse = await plan(setup, "revert", source.relative, k, { operationRef: source.planned.planRef });
       } finally { await setup.close(); }
       const created = await bytes(source.relative);
-      const holder = await pausing("before_clear");
+      const holder = await pausing("publish_before_clear");
       try {
         const result = await paused(holder, "revert", inverse, k, async () => {
           const moved = (await Promise.all((await stages()).map(async item => [item, await bytes(item)])))

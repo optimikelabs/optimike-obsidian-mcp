@@ -13,6 +13,7 @@ import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headles
 import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown } from "./headlessMarkdownApply.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
+import { normalizeDateKey } from "./filesystemDatePolicy.js";
 import { ObsidianNoteReplaceJournal, ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 /** Newly created user-authored frontmatter is a change from the empty document.
@@ -66,15 +67,15 @@ const absence = (p: Pick<NoteCreatePreflight, "path" | "bindingFingerprint">) =>
 export class NoteCreateOperationAdapter {
   constructor(private readonly backend: NoteCreateBackend, private readonly journal: ObsidianNoteReplaceJournal,
     private readonly now = Date.now,
-    private readonly authorize: (phase: "plan" | "apply", path: string, content: string) => void =
-      (phase, path, content) =>
+    private readonly authorize: (phase: "plan" | "apply", path: string, content: string, keys?: string[]) => void =
+      (phase, path, content, keys) =>
         assertWriteAllowed({ operation: phase === "plan" ? "obsidian_note_create_plan" : "obsidian_note_create_apply",
           action: phase, target: path, targetType: "filePath", contentLength: content.length,
           // The Bridge may add qualified timestamp fields after the exclusive
           // create. They are observed postflight, not authored by this MCP
           // request. User-supplied protected keys remain rejected because they
           // are parsed directly from the sealed content here.
-          frontmatterKeys: noteCreateFrontmatterKeys(content) }),
+          frontmatterKeys: keys ?? noteCreateFrontmatterKeys(content) }),
     private readonly headlessPlanner?: HeadlessMarkdownPlanner,
   ) {}
   get planningOnly() { return Boolean(this.headlessPlanner); }
@@ -149,7 +150,14 @@ export class NoteCreateOperationAdapter {
         throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Headless Markdown publication is unavailable.");
       }
       this.sealed(row);
-      if (row.status === "planned") this.authorize("apply", row.path, row.nextContent);
+      if (row.status === "planned") {
+        // The sealed content holds the dates the engine prepared from the date
+        // policy; the caller could not supply those keys (the seal refuses them).
+        // Every other key, protected ones included, is still checked here.
+        const engine = new Set((await this.headlessPlanner.engineDateKeys()).map(normalizeDateKey));
+        this.authorize("apply", row.path, row.nextContent,
+          noteCreateFrontmatterKeys(row.nextContent).filter(name => !engine.has(normalizeDateKey(name))));
+      }
       row = await applyHeadlessMarkdown(this.journal, this.headlessPlanner, row);
       return this.receipt(row, row.status === "committed" ? "verified" : "unverified");
     }

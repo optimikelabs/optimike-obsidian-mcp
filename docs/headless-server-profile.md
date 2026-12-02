@@ -323,10 +323,20 @@ same bytes. Treat it as possibly published. Status removes the worker's own
 stage file, even partial, recognized by its recorded identity. The worker
 writes no byte before recording that identity, so without it status removes
 only an empty file. For a replacement it also removes the displaced original,
-recognized by the base note identity and SHA-256. It keeps any other file found
-under the stage name and reports it as `displaced_external_change`. On Linux and
-macOS the identity includes the file birth time; a filesystem that reports none
-refuses publication with `headless_stage_identity_unavailable`. A publication that cannot be confirmed ends as `failed`
+recognized by the base note identity and SHA-256. Before removing a file, the
+worker moves it to a `.optimike-<uuid>.quarantine` name next to the note and
+checks it again there: identity, link count, and size or SHA-256. It removes
+the file only if it still matches. Otherwise it moves the file back to its name
+when that name is free, or leaves it under the quarantine name, and reports
+`displaced_external_change`; such a publication is never `committed`. A file
+that cannot be moved, for example one held open on Windows, is kept. Any other
+file found under the stage name is kept and reported the same way. The only
+case not covered is a process that already held the file open and writes to it
+between the second check and the removal. On Linux and macOS the identity
+includes the file birth time; a filesystem that reports none refuses
+publication with `headless_stage_identity_unavailable`. Under Docker, keep the
+vault on a named volume or on the Linux disk: a bind mount from a Windows path
+reports no birth time and is refused, by design. A publication that cannot be confirmed ends as `failed`
 with `mutationMayHaveApplied: true`. The intents stay readable in rank order for
 a later Sync reconciler, with the stage identity, the admitted receipt and the
 settlement reason. `not_published` is recorded only when the worker stopped
@@ -351,12 +361,9 @@ can be sent again. Any other refusal ends as `rejected` with
 `mutationMayHaveApplied: false`. A file found under the stage name is removed
 only if it carries the stage identity recorded in the journal, or, while none
 is recorded, if it is empty. Anything else stays next to the note and is
-recorded as a witness. Every removal first renames the entry, atomically, to a
-fresh quarantine name, checks it again under that name, and deletes it only
-if it is still the expected file. A file changed or put under the name in the
-meantime stays in quarantine as a witness, and the outcome is not
-`committed`. Only a writer that already held the file open and writes in the
-microseconds between that second check and the deletion is not covered. For an unconfirmed publication, recover writes nothing.
+recorded as a witness. Recover and revert remove files only through the
+quarantine described above, and a file they keep is never reported as
+`committed`. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
 worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
 with only the exact written SHA-256. An intent proven not published is never
