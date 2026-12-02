@@ -60,7 +60,6 @@ export async function desktop(executable, run, { install = true, settings, synce
   const local = join(lab, "local");
   const appData = join(lab, "roaming");
   const pluginDir = join(vault, ".obsidian", "plugins", pluginId);
-  const signal = AbortSignal.timeout(120_000);
   const epoch = Date.now();
   let child;
   let cdp;
@@ -100,7 +99,7 @@ export async function desktop(executable, run, { install = true, settings, synce
       if (!/^[\w -]+\.md$/.test(name)) throw new Error("Invalid initial fixture filename");
       await writeFile(join(vault, name), text);
     }
-    if (prepareVault) await prepareVault(vault, { local });
+    if (prepareVault) await prepareVault(vault, { local, pluginDir });
     await jwrite(join(vault, ".obsidian", "community-plugins.json"), install && autoEnable ? [pluginId] : []);
     await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
     await jwrite(join(profile, "obsidian.json"), {
@@ -114,6 +113,7 @@ export async function desktop(executable, run, { install = true, settings, synce
       }
       env.Path = join(process.env.SystemRoot, "System32");
     }
+    const signal = AbortSignal.timeout(120_000);
     child = spawn(resolve(executable), [
       "--user-data-dir=" + profile,
       "--remote-debugging-address=127.0.0.1",

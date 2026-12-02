@@ -429,15 +429,24 @@ test("startup compares retained saves before expiring other receipts after a lon
   const journal = openJournal({ ...config, now: () => wall, monotonicNow: () => wall - start });
   const base = "Base\n";
   const text = base + "Human contribution\n";
+  const outside = base + "Remote replacement\n";
+  const filename = path.join(config.vault, "Note.md");
+  const old = new Date(Date.UTC(2025, 0, 10, 12));
   append(journal, base);
   const saved = append(journal, text, { origin: "editor-save" });
   const spare = append(journal, "Unwatched receipt\n", { path: "Spare.md" });
-  fs.writeFileSync(path.join(config.vault, saved.path), text);
+  fs.writeFileSync(filename, text);
+  fs.utimesSync(filename, old, old);
+  const before = fs.statSync(filename, { bigint: true });
   wall += 29 * DAY;
   journal.prune();
   const directory = journal.directory;
   journal.close();
-  fs.writeFileSync(path.join(config.vault, saved.path), base);
+  fs.writeFileSync(filename, outside);
+  fs.utimesSync(filename, old, old);
+  const after = fs.statSync(filename, { bigint: true });
+  assert.equal(after.size, before.size);
+  assert.equal(after.mtimeNs, before.mtimeNs);
   wall += 2 * DAY;
 
   const clock = path.join(__dirname, "worker-clock.cjs");
@@ -450,6 +459,7 @@ test("startup compares retained saves before expiring other receipts after a lon
     for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
       if (message.type === "disappearances") {
         assert.deepEqual(message.findings.map(f => f.seq), [saved.seq]);
+        assert.equal(message.findings[0].headSha256, hex(outside));
         signaled = true;
       }
       if (message.type === "retention-status" && message.purged) {

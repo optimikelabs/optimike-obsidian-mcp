@@ -420,9 +420,35 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   await evaluate(text => window.fixtureView.editor.setValue(text), watched);
   await save(evaluate, watched);
   const third = (await receipt(evaluate, hash(watched), "modify", "editor-save")).entry;
+  const mtime = Date.UTC(2025, 0, 10, 12);
+  await evaluate(async ({ id, note, mtime }) => {
+    const fs = window.require("node:fs/promises");
+    const filename = app.vault.adapter.getFullPath(note);
+    await fs.utimes(filename, new Date(mtime), new Date(mtime));
+    const { ctimeMs } = await fs.stat(filename);
+    const plugin = app.plugins.plugins[id];
+    const checked = journalFixture.event(plugin.receipts, "disk-check");
+    plugin.send({ type: "disk-check", asOfMs: ctimeMs + 2_000 });
+    await checked;
+  }, { id, note, mtime });
   await setEnabled(evaluate, false);
-  const outside = external + "Remote while journal was off\n";
-  await writeFile(join(vault, note), outside);
+  const before = await stat(join(vault, note), { bigint: true });
+  const outside = external + "Remote update\n";
+  await evaluate(async ({ note, outside, mtime }) => {
+    const sync = app.internalPlugins.plugins.sync.instance;
+    sync.vault ??= app.vault;
+    sync.localFiles ??= {};
+    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(outside).buffer },
+      { path: note, uid: 1, folder: false, ctime: 0, mtime });
+  }, { note, outside, mtime });
+  const after = await stat(join(vault, note), { bigint: true });
+  assert.equal(after.size, before.size);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.equal(after.mtimeMs, BigInt(mtime));
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.birthtimeNs, before.birthtimeNs);
+  assert.notEqual(after.ctimeNs, before.ctimeNs);
+  assert.deepEqual(await readFile(join(vault, note)), Buffer.from(outside));
   await setEnabled(evaluate, true);
   const localAfterBoot = outside + "Another local edit\n";
   await evaluate(text => window.fixtureView.editor.setValue(text), localAfterBoot);

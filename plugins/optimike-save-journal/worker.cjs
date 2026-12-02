@@ -3,6 +3,8 @@ const { isMainThread, parentPort, Worker, workerData } = require("node:worker_th
 const DISK_CHECK_MS = 5 * 60_000;
 const SYNC_STATE_POLL_MS = 500;
 const RECENT_WRITE_MS = 2_000;
+const STARTUP_READS = 16;
+const STARTUP_READ_BYTES = 64 * 1024 * 1024;
 
 if (isMainThread) {
   // Called in Electron's main process. Workers are threads in that process,
@@ -322,13 +324,20 @@ function start() {
     // Capture disk differences durably first. The expensive comparison can
     // then run after ready, fenced by the trigger sequence.
     if (workerData.reconcile) {
+      let lastProgress = -Infinity;
+      const progress = () => {
+        const now = performance.now();
+        if (now - lastProgress < 500) return;
+        lastProgress = now;
+        parentPort.postMessage({ type: "startup-progress" });
+      };
       await reconcileVault(journal, workerData, diskState, failure => {
         unverifiedPaths.add(failure.path);
         reportDiskError(failure);
       }, path => {
         diskVerified(path);
         unverifiedPaths.delete(path);
-      }, () => parentPort.postMessage({ type: "startup-progress" }));
+      }, progress);
       pruneRequested = true;
     }
     initialized = true;
@@ -431,21 +440,47 @@ async function reconcileVault(journal, { vault, configDir }, diskState, onError,
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const missing = new Map();
   const previousDeletions = new Map();
-  for (const name of journal.watchedPaths()) {
-    try {
-      const snapshot = await readReconciliationSnapshot(vault, name, "snapshot");
-      const bytes = snapshot?.bytes ?? null;
-      const expected = bytes === null && journal.reconciliationHead(name);
-      if (expected) missing.set(name, expected);
-      else {
-        journal.reconcile(name, bytes);
-        diskState.set(name, snapshot?.version ?? null);
-        onVerified(name);
+  const paths = [...journal.watchedPaths()];
+  const { realpath } = require("node:fs/promises");
+  const root = paths.length ? realpath(vault) : undefined;
+  const deferredRead = new Error("Read this note separately on startup");
+  // Read every file, with bounded I/O and memory. Apply changes in the
+  // original order so receipt and relocation ordering remain deterministic.
+  for (let index = 0; index < paths.length; index += STARTUP_READS) {
+    const batch = paths.slice(index, index + STARTUP_READS);
+    let reserved = 0;
+    const reserve = size => {
+      if (reserved + size > STARTUP_READ_BYTES) throw deferredRead;
+      reserved += size;
+    };
+    const reads = await Promise.allSettled(batch.map(name =>
+      readReconciliationSnapshot(vault, name, "snapshot", { root, reserve }).finally(progress)));
+    for (const [offset, name] of batch.entries()) {
+      try {
+        let read = reads[offset];
+        if (read?.status === "rejected") {
+          if (read.reason !== deferredRead) throw read.reason;
+          // Finish this batch serially. Release the other buffers so the
+          // deferred file can use the full budget without reordering receipts.
+          reads.length = offset;
+          read = undefined;
+        }
+        if (read) reads[offset] = undefined;
+        const snapshot = read ? read.value
+          : await readReconciliationSnapshot(vault, name, "snapshot", { root });
+        const bytes = snapshot?.bytes ?? null;
+        const expected = bytes === null && journal.reconciliationHead(name);
+        if (expected) missing.set(name, expected);
+        else {
+          journal.reconcile(name, bytes);
+          diskState.set(name, snapshot?.version ?? null);
+          onVerified(name);
+        }
+      } catch (failure) {
+        onError({ path: name, message: failure.message });
       }
-    } catch (failure) {
-      onError({ path: name, message: failure.message });
+      progress();
     }
-    progress();
   }
   for (const deletion of journal.pendingDeletions()) {
     if (journal.canSettleDeletion(deletion)) previousDeletions.set(deletion.path, deletion);
