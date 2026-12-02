@@ -885,6 +885,41 @@ test("plugin persists real bytes outside the vault without launching any executa
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
 });
 
+test("a streamed editor base proves which version the editor was displaying", async t => {
+  const config = fixture(t);
+  fs.writeFileSync(path.join(config.vault, "Note.md"), "Base\n");
+  let journal = openJournal(config);
+  append(journal, "Base\n", { origin: "editor-save" });
+  journal.close();
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  const external = "Base\n" + "a".repeat(65_530) + "📒".repeat(100_000) + "\ud800!\n";
+  plugin.showDisappearances = async () => {};
+  plugin.onload();
+  try {
+    await plugin.initialDiskCheck;
+    assert.ok(plugin.directory, plugin.lastGap);
+    const common = { path: "Note.md", event: "modify", observedMs: Date.now() };
+    const preimageCaptureId = plugin.submit({ ...common, origin: "external", gapOnly: true }, external);
+    plugin.submit({ ...common, origin: "editor-save", preimageCaptureId }, "Base\n", undefined,
+      { editorBase: { text: external } });
+  } finally {
+    plugin.onunload();
+    await plugin.stopped;
+  }
+  journal = openJournal(config);
+  const reader = openReader(journal.directory);
+  try {
+    const entries = [...reader.entries()];
+    assert.deepEqual(entries.map(row => row.origin), ["editor-save", "external", "editor-save"]);
+    assert.deepEqual(reader.restore(entries[1].sha256), Buffer.from(external));
+    assert.deepEqual(journal.checkDisappearances(), [], "the editor deliberately removed the version it displayed");
+  } finally {
+    reader.close();
+    journal.close();
+  }
+});
+
 test("a recovery download streams bounded chunks and preserves the exact saved version", { timeout: 10_000 }, async t => {
   const config = fixture(t);
   const bytes = Buffer.from("saved line\n".repeat(140_000));

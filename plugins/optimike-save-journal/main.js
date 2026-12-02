@@ -1,6 +1,6 @@
 const { Notice, Modal, ButtonComponent, Plugin, MarkdownView, FileSystemAdapter, TFile, normalizePath, getLanguage } = require("obsidian");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 const RESTART_LIMIT = 5;
 const HEALTHY_MS = 60_000;
@@ -409,13 +409,21 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         const available = this.queueLimit - (this.queuedBytes + this.snapshotBytes - reserved + size);
         if (available < 0) throw new Error("Capture queue byte limit reached");
         const retainedEvidence = evidence?.bytes?.byteLength > available ? undefined : evidence;
-        item.size = size + (retainedEvidence?.bytes?.byteLength ?? 0);
+        const evidenceSize = retainedEvidence?.bytes?.byteLength ?? 0;
+        const baseSize = (editorBase?.text.length ?? 0) * 2;
+        const baseFits = baseSize <= available - evidenceSize;
+        item.size = size + evidenceSize + (baseFits ? baseSize : 0);
         this.queuedBytes += item.size - reserved;
+        // A very large old editor buffer must not crowd a new capture out of
+        // the queue. Hash it in short turns if it cannot be held for the worker.
+        const editorProof = !editorBase ? {} : baseFits ? { editorBaseText: editorBase.text }
+          : { editorBaseSha256: await (editorBase.sha256 ??= hashInSlices(editorBase.text)) };
+        if (!this.pending.has(id)) return;
         item.request = {
           type: "append", id,
           input: { ...entry, bytes: value ?? null, snapshotFailed: !!error, captureId: this.sessionId + ":" + id,
             ...(retainedEvidence ? { preimageEvidence: retainedEvidence } : {}),
-            ...(editorBase ? { editorBaseText: editorBase.text } : {}) },
+            ...editorProof },
         };
       } catch (error) {
         this.release(id);
@@ -1006,6 +1014,17 @@ function textSliceEnd(text, offset) {
   const lead = text.charCodeAt(end - 1);
   const trail = text.charCodeAt(end);
   return lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff ? end - 1 : end;
+}
+
+async function hashInSlices(text) {
+  const hash = createHash("sha256");
+  for (let offset = 0; offset < text.length;) {
+    const end = textSliceEnd(text, offset);
+    hash.update(text.slice(offset, end));
+    offset = end;
+    if (offset < text.length) await yieldTurn();
+  }
+  return hash.digest("hex");
 }
 
 async function matchesCapture(observed, expected) {
