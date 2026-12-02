@@ -67,7 +67,8 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
         if (probing) return;
         probing = true;
         try {
-          const current = await evaluate(() => performance.now());
+          await evaluate(() => document.readyState);
+          const current = performance.now();
           if (last !== undefined) samples.push(current - last);
           last = current;
           if (samples.length === 45) resolve();
@@ -117,31 +118,21 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     leaf.view.requestSave = () => { leaf.view.dirty = true; };
     leaf.view.editor.setValue(text);
     const plugin = app.plugins.plugins[id];
-    const receipt = (type, matches) => new Promise(resolve => {
-      plugin.receipts.addEventListener(type, function receive(event) {
-        const entry = event.detail.entry;
-        if (!entry || !matches(entry)) return;
-        plugin.receipts.removeEventListener(type, receive);
-        resolve(entry);
-      });
-    });
+    const receipt = (type, matches) => journalFixture.event(plugin.receipts, type, ({ entry }) =>
+      entry && matches(entry));
     const saved = receipt("durable", entry => entry.origin === "editor-save" && entry.path === source);
-    const quiet = plugin.syncQuietCutoff;
-    plugin.syncQuietCutoff = () => null;
-    try {
-      await leaf.view.save();
-      await saved;
-      const deleted = receipt("durable", entry => entry.event === "delete" && entry.path === source);
-      await app.vault.delete(file, true);
-      await deleted;
-      const created = receipt("durable", entry => entry.event === "create" && entry.path === destination);
-      await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
-        { path: destination, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
-      await created;
-      const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
-      plugin.send({ type: "sync-quiet", cutoffMs: Number.MAX_SAFE_INTEGER });
-      return await relocated;
-    } finally { plugin.syncQuietCutoff = quiet; }
+    await leaf.view.save();
+    await saved;
+    const deleted = receipt("durable", entry => entry.event === "delete" && entry.path === source);
+    await app.vault.delete(file, true);
+    await deleted;
+    const created = receipt("durable", entry => entry.event === "create" && entry.path === destination);
+    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
+      { path: destination, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+    await created;
+    const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
+    await journalFixture.advance(5_000);
+    return (await relocated).entry;
   }, { source, destination, id });
   const reader = readerModule.openReader(state.directory);
   try {
@@ -150,4 +141,4 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     assert.deepEqual([...reader.disappearances({ path: source })], []);
   } finally { reader.close(); }
   console.log(JSON.stringify({ baseline, cold, unchanged, changed, moveMs: Math.round(performance.now() - moveStart) }));
-}, { expectedVersion, appAsar, withoutNode: true, offscreen: true, prepareVault });
+}, { expectedVersion, appAsar, withoutNode: true, offscreen: true, prepareVault, manualClock: true });

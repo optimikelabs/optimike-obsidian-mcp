@@ -392,6 +392,8 @@ test("a missing durable receipt restarts the worker and replays its exact bytes 
   const timers = fakeWorkerTimers(window);
   const plugin = create();
   const timeout = AbortSignal.timeout(10_000);
+  // The unref'ed worker and abort signal do not keep the unit process alive.
+  // This watchdog bounds its lifetime while completion comes from receipts.
   const keepAlive = setTimeout(() => {}, 10_000);
   const submit = (path, bytes) =>
     plugin.submit({ path, event: "modify", origin: "editor-save", observedMs: Date.now() }, bytes);
@@ -1000,25 +1002,27 @@ test("the disk check uses the supplied freshness clock for the same unchanged sn
 test("a missing quiet-state reply still releases a deletion at the durable two-minute deadline", async t => {
   const config = fixture(t);
   const journal = openJournal(config);
-  const observedMs = Date.now() - 118_000;
-  const saved = append(journal, "Retained bytes\n", { origin: "editor-save", observedMs: observedMs - 1 });
-  append(journal, null, { event: "delete", waitForRelocation: true, observedMs });
-  const deadline = journal.nextDeletion();
+  const saved = append(journal, "Retained bytes\n", { origin: "editor-save", observedMs: start - 1 });
+  append(journal, null, { event: "delete", waitForRelocation: true, observedMs: start });
   const directory = journal.directory;
   journal.close();
-  const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: config });
+  const clock = path.join(__dirname, "worker-clock.cjs");
+  const script = path.join(__dirname, "../worker.cjs");
+  const worker = new Worker(`require(${JSON.stringify(clock)})(${start}); require(${JSON.stringify(script)});`,
+    { eval: true, workerData: config });
   try {
     let held = false;
     for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "ready") worker.postMessage({ type: "fixture-clock", now: start + 119_999 });
       if (message.type === "sync-state-request" && !held) {
         const reader = openReader(directory);
         try { assert.deepEqual([...reader.disappearances()], []); }
         finally { reader.close(); }
         held = true;
+        worker.postMessage({ type: "fixture-clock", now: start + 120_000 });
       }
       if (message.type === "disappearances") {
         assert.ok(held);
-        assert.ok(Date.now() >= deadline);
         assert.deepEqual(message.findings.map(f => f.seq), [saved.seq]);
         return;
       }

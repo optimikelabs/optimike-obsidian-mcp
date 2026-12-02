@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, copyFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, copyFile, realpath, rm, readFile, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { join, relative, isAbsolute, resolve } from "node:path";
+import { join, relative, isAbsolute, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -52,7 +52,7 @@ async function cdpSession(url, signal) {
 
 export async function desktop(executable, run, { install = true, settings, syncedLocation = false,
   appAsar, expectedVersion, withoutNode = false, offscreen = process.env.SAVE_JOURNAL_TEST_VISIBLE !== "1",
-  initialFiles = {}, prepareVault } = {}) {
+  initialFiles = {}, prepareVault, manualClock = false } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");
@@ -61,6 +61,7 @@ export async function desktop(executable, run, { install = true, settings, synce
   const appData = join(lab, "roaming");
   const pluginDir = join(vault, ".obsidian", "plugins", pluginId);
   const signal = AbortSignal.timeout(120_000);
+  const epoch = Date.now();
   let child;
   let cdp;
   let done;
@@ -80,6 +81,14 @@ export async function desktop(executable, run, { install = true, settings, synce
       for (const name of ["manifest.json", "main.js", "capture.cjs", "store.cjs", "disappearance.cjs", "paths.cjs", "worker.cjs"]) {
         await copyFile(join(plugin, name), join(pluginDir, name));
       }
+      if (manualClock) {
+        const preload = join(pluginDir, "worker-clock.cjs");
+        await copyFile(join(dirname(fileURLToPath(import.meta.url)), "worker-clock.cjs"), preload);
+        const worker = join(pluginDir, "worker.cjs");
+        const source = await readFile(worker, "utf8");
+        await writeFile(worker, 'if (!require("node:worker_threads").isMainThread) ' +
+          'require("./worker-clock.cjs")(' + epoch + ');\n' + source);
+      }
     }
     if (settings) {
       const dir = join(local, pluginId);
@@ -95,7 +104,7 @@ export async function desktop(executable, run, { install = true, settings, synce
     await jwrite(join(vault, ".obsidian", "community-plugins.json"), install ? [pluginId] : []);
     await jwrite(join(vault, ".obsidian", "core-plugins.json"), ["file-explorer"]);
     await jwrite(join(profile, "obsidian.json"), {
-      vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: Date.now(), open: true } },
+      vaults: { [randomBytes(8).toString("hex")]: { path: vault, ts: epoch, open: true } },
       updateDisabled: true,
     });
     const env = { ...process.env };
@@ -203,6 +212,68 @@ export async function desktop(executable, run, { install = true, settings, synce
         if (!app.plugins.plugins[id]) throw new Error("Isolated plugin failed to load");
       }, pluginId);
     }
+    await evaluate(({ id, epoch, manualClock }) => {
+      const fixture = window.journalFixture = {
+        event(target, type, match = () => true) {
+          return new Promise(resolve => {
+            target.addEventListener(type, function receive(event) {
+              if (!match(event.detail)) return;
+              target.removeEventListener(type, receive);
+              resolve(event.detail);
+            });
+          });
+        },
+        until(read, root = document.body) {
+          return new Promise(resolve => {
+            const found = read();
+            if (found) return resolve(found);
+            const observer = new MutationObserver(() => {
+              const value = read();
+              if (!value) return;
+              observer.disconnect();
+              resolve(value);
+            });
+            observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
+          });
+        },
+        vaultPaths(present, absent = []) {
+          const vault = app.vault;
+          return new Promise(resolve => {
+            const refs = ["create", "delete", "rename"].map(type => vault.on(type, check));
+            function check() {
+              if (!present.every(name => vault.getFileByPath(name)) ||
+                  absent.some(name => vault.getFileByPath(name))) return;
+              for (const ref of refs) vault.offref(ref);
+              resolve();
+            }
+            check();
+          });
+        },
+      };
+      if (!manualClock) return;
+      let now = epoch;
+      Date.now = () => now;
+      // The test drives capture timestamps and the Sync quiet clock together.
+      // Renderer timers and the CDP watchdog still use platform scheduling.
+      const realPerformance = performance.now.bind(performance);
+      const realStart = realPerformance();
+      Object.defineProperty(performance, "now", { value: () => realStart + now - epoch });
+      fixture.advance = async ms => {
+        now += ms;
+        const plugin = app.plugins.plugins[id];
+        const receive = plugin.onWorkerMessage;
+        let done;
+        const acknowledged = new Promise(resolve => { done = resolve; });
+        plugin.onWorkerMessage = function (message) {
+          if (message.type === "fixture-clock") done(message.now);
+          else receive.call(this, message);
+        };
+        try {
+          plugin.send({ type: "fixture-clock", now });
+          if (await acknowledged !== now) throw new Error("Worker clock did not advance");
+        } finally { plugin.onWorkerMessage = receive; }
+      };
+    }, { id: pluginId, epoch, manualClock });
     await run({ identity, vault, local, evaluate, mark: value => { phase = value; }, send: (method, params) => cdp.send(method, params, sessionId) });
     if (install) {
       phase = "plugin shutdown";

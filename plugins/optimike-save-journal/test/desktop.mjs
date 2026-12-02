@@ -14,7 +14,7 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
 const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
 const options = {
   expectedVersion, appAsar, withoutNode: true,
-  ...(disappearanceOnly ? { initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
+  ...(disappearanceOnly ? { manualClock: true, initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
 };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
 const deletionOnly = process.env.SAVE_JOURNAL_DELETION_ONLY === "1";
@@ -51,7 +51,10 @@ async function startEditor(evaluate) {
     // Keep an old callback from writing a measured sample before its test save.
     view.requestSave = () => { view.dirty = true; };
     window.fixtureReceipts = [];
-    app.plugins.plugins[id]?.receipts.addEventListener("durable", event => window.fixtureReceipts.push(event.detail));
+    window.fixtureRelocations = [];
+    const receipts = app.plugins.plugins[id]?.receipts;
+    receipts?.addEventListener("durable", event => window.fixtureReceipts.push(event.detail));
+    receipts?.addEventListener("relocation", event => window.fixtureRelocations.push(event.detail));
   }, { note, id });
 }
 
@@ -83,10 +86,10 @@ async function typingBurst(session) {
   return p95(durations);
 }
 
-async function receipt(evaluate, sha256, event = "modify", origin, benchmark = false) {
-  return evaluate(async ({ id, sha256, event, origin, benchmark }) => {
+async function receipt(evaluate, sha256, event = "modify", origin, benchmark = false, path) {
+  return evaluate(async ({ id, sha256, event, origin, benchmark, path }) => {
     const matches = data => data.entry.sha256 === sha256 && data.entry.event === event &&
-      (origin === undefined || data.entry.origin === origin);
+      (origin === undefined || data.entry.origin === origin) && (path === undefined || data.entry.path === path);
     const existing = window.fixtureReceipts.find(matches);
     if (existing) return existing;
     const plugin = app.plugins.plugins[id];
@@ -118,7 +121,7 @@ async function receipt(evaluate, sha256, event = "modify", origin, benchmark = f
       observer.observe(plugin.indicator, { childList: true });
       plugin.receipts.addEventListener("durable", listener);
     });
-  }, { id, sha256, event, origin, benchmark });
+  }, { id, sha256, event, origin, benchmark, path });
 }
 
 async function save(evaluate, document, overwrite) {
@@ -178,7 +181,9 @@ async function setEnabled(evaluate, enabled) {
     const plugin = app.plugins.plugins[id];
     if (enabled && !plugin) {
       await app.plugins.enablePlugin(id);
-      app.plugins.plugins[id].receipts.addEventListener("durable", event => window.fixtureReceipts.push(event.detail));
+      const receipts = app.plugins.plugins[id].receipts;
+      receipts.addEventListener("durable", event => window.fixtureReceipts.push(event.detail));
+      receipts.addEventListener("relocation", event => window.fixtureRelocations.push(event.detail));
     } else if (!enabled && plugin) {
       await app.plugins.disablePlugin(id);
       await plugin.stopped;
@@ -463,6 +468,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
 
 async function remoteVaultWrites(session, reader) {
   const { evaluate, mark, vault } = session;
+  const advance = ms => evaluate(ms => window.journalFixture.advance(ms), ms);
   async function saveNote(path, text) {
     await evaluate(async ({ path, text }) => {
       const file = app.vault.getFileByPath(path) ?? await app.vault.create(path, "");
@@ -477,6 +483,7 @@ async function remoteVaultWrites(session, reader) {
 
   mark("Sync Vault API writes and remote deletion");
   for (const kind of ["binary", "merge", "delete"]) {
+    mark("Sync Vault API " + kind);
     const file = "Sync-" + kind + ".md";
     const kept = await saveNote(file, "Important " + kind + "\n");
     await evaluate(async ({ file, kind, id, seq }) => {
@@ -494,6 +501,10 @@ async function remoteVaultWrites(session, reader) {
       } else if (kind === "merge") await app.vault.modify(note, "Other merge\n");
       else await app.vault.delete(note);
     }, { file, kind, id, seq: kept.seq });
+    if (kind === "delete") {
+      await receipt(evaluate, kept.sha256, "delete", "external");
+      await advance(5_000);
+    }
     await evaluate(() => window.syncAlert);
     const findings = [...reader.disappearances({ path: file })];
     const trigger = [...reader.entries({ path: file })].at(-1);
@@ -560,16 +571,14 @@ async function remoteVaultWrites(session, reader) {
   mark("an exact file move while the plugin is stopped");
   const original = await saveNote("Before-offline.md", "Intact bytes after a move\n");
   await setEnabled(evaluate, false);
+  await evaluate(({ source, destination }) => {
+    window.fixtureMove = journalFixture.vaultPaths([destination], [source]);
+  }, { source: original.path, destination: "After-offline.md" });
   await rename(join(vault, original.path), join(vault, "After-offline.md"));
-  await evaluate(async () => {
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (!app.vault.getFileByPath("Before-offline.md") && app.vault.getFileByPath("After-offline.md")) return;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    throw new Error("Vault did not observe the offline rename");
-  });
+  await evaluate(() => window.fixtureMove);
   await setEnabled(evaluate, true);
   await ready(evaluate);
+  await advance(0);
   const moved = [...reader.entries({ path: "After-offline.md" })].find(e => e.event === "rename");
   assert.equal(moved?.fromPath, original.path);
   assert.equal(moved.sha256, original.sha256);
@@ -591,13 +600,18 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   };
   const waitForAlert = seq => evaluate(async ({ id, seq }) => {
     const plugin = app.plugins.plugins[id];
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if ([...plugin.lossNotices.values()].some(notice =>
-        [...notice.findings.values()].some(finding => finding.seq === seq))) return;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    throw new Error("Missing alert for sequence " + seq);
+    if ([...plugin.lossNotices.values()].some(notice =>
+      [...notice.findings.values()].some(finding => finding.seq === seq))) return;
+    await journalFixture.event(plugin.receipts, "disappearance-notified", detail => detail.sequences.includes(seq));
   }, { id, seq });
+  const advance = ms => evaluate(ms => journalFixture.advance(ms), ms);
+  async function rejectEarlyDeletion(saved, beforeQuiet, toDeadline) {
+    await receipt(evaluate, saved.sha256, "delete", "external");
+    await advance(beforeQuiet);
+    assert.deepEqual(findings(saved.path), [], "deletion is still held before the deadline");
+    await advance(toDeadline);
+    await waitForAlert(saved.seq);
+  }
 
   mark("local property rename, side panel, extraction and File Recovery");
   await saveNote("Property rename.md", "---\nreview_status: active\n---\nProperty text\n");
@@ -612,27 +626,26 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
 
   const panel = "Side properties.md";
   await saveNote(panel, "---\nreview_state: bold\n---\nSide panel text\n");
-  const sidebar = await evaluate(async name => {
+  const sidebar = await evaluate(async ({ id, name }) => {
     const core = app.internalPlugins.plugins.properties;
     if (!core.enabled) await core.enable(true);
     const file = app.vault.getFileByPath(name);
     const leaf = app.workspace.getRightLeaf(false);
     await leaf.setViewState({ type: "file-properties", state: { file: name } });
     await leaf.view.onLoadFile(file);
+    const written = journalFixture.event(app.plugins.plugins[id].receipts, "durable",
+      ({ entry }) => entry.path === name && entry.event === "modify");
     leaf.view.saveFrontmatter({ review_state: "brief" });
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const text = await app.vault.read(file);
-      if (text.includes("review_state: brief")) return text;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error("Side properties did not save");
-  }, panel);
+    await written;
+    return app.vault.read(file);
+  }, { id, name: panel });
+  assert.match(sidebar, /review_state: brief/);
   await localReceipt(panel, sidebar);
 
   const block = "Block target.md";
   await saveNote(block, "Unique paragraph targeted by a block link\n");
   await saveNote("Block link.md", "Link source\n");
-  const linked = await evaluate(async target => {
+  const linked = await evaluate(async ({ id, target }) => {
     const source = app.vault.getFileByPath("Block link.md");
     const file = app.vault.getFileByPath(target);
     await new Promise(resolve => app.metadataCache.onCleanCache(resolve));
@@ -646,14 +659,12 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     const results = await suggest.getSuggestions(suggest.context);
     const result = results?.find(item => item.type === "block" && item.file === file);
     if (!result) throw new Error("Block link suggestion unavailable");
+    const written = journalFixture.event(app.plugins.plugins[id].receipts, "durable",
+      ({ entry }) => entry.path === target && entry.event === "modify");
     suggest.selectSuggestion(result, new KeyboardEvent("keydown", { key: "Enter" }));
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const text = await app.vault.read(file);
-      if (text.includes("^")) return text;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error("Block ID was not written");
-  }, block);
+    await written;
+    return app.vault.read(file);
+  }, { id, target: block });
   assert.match(linked, /Unique paragraph targeted by a block link \^[\w-]+/);
   await localReceipt(block, linked);
 
@@ -677,40 +688,43 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   const prior = "Earlier version in File Recovery\n";
   await evaluate(async ({ recovery, prior }) => {
     const core = app.internalPlugins.plugins["file-recovery"];
-    if (!core.enabled) await core.enable(true);
-    for (let attempt = 0; attempt < 100 && !core.instance.db; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 20));
+    if (!core.instance.db) {
+      // Core's enable wrapper can return before its asynchronous IndexedDB open.
+      const instance = core.instance;
+      const onEnable = instance.onEnable;
+      let done;
+      const opened = new Promise(resolve => { done = resolve; });
+      instance.onEnable = function (...args) {
+        const result = onEnable.apply(this, args);
+        done(result);
+        return result;
+      };
+      try {
+        if (core.enabled) await core.disable();
+        await core.enable(true);
+        await opened;
+      } finally { instance.onEnable = onEnable; }
     }
     if (!core.instance.db) throw new Error("File Recovery DB unavailable");
     await core.instance.forceAdd(recovery, prior);
     core.instance.openModal(recovery);
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const modal = document.querySelector(".modal:has(.file-recovery-text)");
-      const version = modal?.querySelector(".file-recovery-list-item-header");
-      if (version) {
-        version.click();
-        const buttons = modal.querySelectorAll(".modal-setting-titlebar-actions button");
-        if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
-        buttons[1].click();
-        return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error("File Recovery version unavailable");
+    const version = await journalFixture.until(() =>
+      document.querySelector(".modal:has(.file-recovery-text) .file-recovery-list-item-header"));
+    version.click();
+    const buttons = version.closest(".modal").querySelectorAll(".modal-setting-titlebar-actions button");
+    if (buttons.length !== 2) throw new Error("Unexpected File Recovery buttons");
+    buttons[1].click();
   }, { recovery, prior });
   await localReceipt(recovery, prior);
 
   mark("actual syncFileDown relocations and an ambiguous destination");
-  const syncDown = async (path, text, delay = 0) => evaluate(async ({ path, text, delay }) => {
+  const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
     sync.localFiles ??= {};
-    const server = { pull: async () => {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      return new TextEncoder().encode(text).buffer;
-    } };
+    const server = { pull: async () => new TextEncoder().encode(text).buffer };
     await sync.syncFileDown(server, { path, uid: 1, folder: text === undefined, ctime: 0, mtime: Date.now() });
-  }, { path, text, delay });
+  }, { path, text });
   const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
   const confirmMove = async (saved, destination) => {
     await remove(saved.path);
@@ -738,16 +752,17 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   const busy = state => evaluate(state => { app.internalPlugins.plugins.sync.instance.syncing = state; }, state);
   mark("built-in Sync request loop with gaps between the phone's pushes");
   for (const count of [1, 3, 10, 20]) {
+    mark("built-in Sync request loop, " + count + " moves");
     const phoneChildren = Array.from({ length: count }, (_, i) => ({
       path: `Phone source/Deleted first ${count}-${i}.md`,
       destination: `Phone destination/Deleted first ${count}-${i}.md`,
       text: `Moved with the order used by Sync ${count}-${i}\n`,
     }));
     for (const child of phoneChildren) await saveNote(child.path, child.text);
-    const idleGaps = await evaluate(async ({ children, count }) => {
+    const idleGaps = await evaluate(async ({ children, id }) => {
       const core = app.internalPlugins.plugins.sync;
       const sync = core.instance;
-      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const plugin = app.plugins.plugins[id];
       const overrides = [];
       function replace(target, key, value) {
         const descriptor = Object.getOwnPropertyDescriptor(target, key);
@@ -780,40 +795,50 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
               if (error !== stop) errors.push(error.message);
             }
           } else {
-            await sync.syncFileDown({ pull: async () => {
-              await sleep(300);
-              return new TextEncoder().encode(versions.get(item.path)).buffer;
-            } }, item);
+            await sync.syncFileDown({
+              pull: async () => new TextEncoder().encode(versions.get(item.path)).buffer,
+            }, item);
           }
           return true;
         });
         let uid = 0;
-        let idle = Promise.resolve();
         const deliver = async (path, deleted) => {
-          await idle;
-          if (uid) gaps++;
-          idle = new Promise(resolve => {
+          const idle = new Promise(resolve => {
             const ref = sync.on("status-change", () => {
               if (sync.syncing || queue.length) return;
               sync.offref(ref);
               resolve();
             });
           });
+          const captured = journalFixture.event(plugin.receipts, "durable",
+            ({ entry }) => entry.path === path && entry.event === (deleted ? "delete" : "create"));
           sync.onPushedFile({ path, uid: ++uid, deleted, folder: false, ctime: 0, mtime: Date.now() });
+          await Promise.all([idle, captured]);
+          gaps++;
         };
-        for (const child of children) { await sleep(400); await deliver(child.path, true); await sleep(50); }
-        if (count === 1) await sleep(3_600);
-        for (const child of children) { await sleep(700); await deliver(child.destination, false); await sleep(50); }
-        await idle;
+        for (const child of children) {
+          await deliver(child.path, true);
+          await journalFixture.advance(500);
+        }
+        if (children.length === 1) await journalFixture.advance(3_600);
+        for (const child of children) {
+          await deliver(child.destination, false);
+          await journalFixture.advance(700);
+        }
         if (errors.length || sync.error) throw new Error(errors.join("; ") || "Sync fixture failed");
+        const moves = children.map(child => {
+          const matches = ({ entry }) => entry.path === child.destination && entry.fromPath === child.path;
+          return window.fixtureRelocations.find(matches) ??
+            journalFixture.event(plugin.receipts, "relocation", matches);
+        });
+        // Observe an idle state after the last push, then cross the quiet boundary.
+        await journalFixture.advance(500);
+        await journalFixture.advance(5_000);
+        await Promise.all(moves);
         return gaps;
       } finally { for (const restore of overrides) restore(); }
-    }, { children: phoneChildren, count });
+    }, { children: phoneChildren, id });
     assert.ok(idleGaps >= count, "Sync must return to idle between pushes");
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (phoneChildren.every(child => entries(child.destination).some(e => e.contentSource === "matched-relocation"))) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
     for (const child of phoneChildren) {
       const moved = entries(child.destination).find(e => e.contentSource === "matched-relocation");
       assert.equal(moved?.fromPath, child.path);
@@ -824,51 +849,48 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await syncDown("Ambiguous first.md", "Same text in two destinations\n");
   await syncDown("Ambiguous second.md", "Same text in two destinations\n");
   await remove(ambiguous.path);
-  await waitForAlert(ambiguous.seq);
+  await rejectEarlyDeletion(ambiguous, 4_500, 500);
   assert.equal(entries(ambiguous.path).at(-1).event, "delete");
 
   const untracked = await saveNote("Source with an untracked copy.md", "Same bytes in an untracked copy\n");
   assert.deepEqual(entries("Untracked copy.md"), []);
   await syncDown("Recent identical destination.md", "Same bytes in an untracked copy\n");
   await remove(untracked.path);
-  await waitForAlert(untracked.seq);
+  await rejectEarlyDeletion(untracked, 4_500, 500);
   assert.equal(entries(untracked.path).at(-1).event, "delete");
 
   mark("late exact creation resolves a notified deletion and preserves the evidence");
   const lateText = "Recovered by a late Sync creation\n";
   const late = await saveNote("Delayed source.md", lateText);
   const lateDestination = "Delayed destination.md";
-  const deletionStarted = Date.now();
   await remove(late.path);
-  await waitForAlert(late.seq);
-  assert.ok(Date.now() - deletionStarted >= 5_000, "a quiet or disabled Sync still grants the minimum wait");
+  await rejectEarlyDeletion(late, 4_500, 500);
+  await advance(119_999);
   const originalLanguage = await evaluate(() => {
     const language = localStorage.getItem("language");
     localStorage.setItem("language", "fr");
     return language;
   });
-  await syncDown(lateDestination, lateText);
+  const stagedCopy = join(vault, "..", "complete-copy.md");
+  await writeFile(stagedCopy, lateText);
+  await rename(stagedCopy, join(vault, lateDestination));
   const feedback = await evaluate(async ({ id, path, destination, originalLanguage }) => {
     const plugin = app.plugins.plugins[id];
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (!plugin.lossNotices.has(path)) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    const notice = [...document.querySelectorAll(".notice")].some(element =>
-      element.textContent === "Alerte close : contenu identique retrouvé dans " + destination);
+    await journalFixture.until(() => !plugin.lossNotices.has(path) &&
+      [...document.querySelectorAll(".notice")].find(element =>
+        element.textContent === "Alerte close : contenu identique retrouvé dans " + destination));
+    const notice = true;
     async function readHistory(language, expected) {
       localStorage.setItem("language", language);
       app.commands.executeCommandById(id + ":open-disappearances");
-      for (let attempt = 0; attempt < 150; attempt++) {
+      const label = await journalFixture.until(() => {
         const modal = plugin.lossReview?.contentEl;
-        if (modal?.textContent.includes(expected + destination)) {
-          const label = [...modal.querySelectorAll("h3")].find(element => element.textContent.includes(path));
-          const value = label?.textContent;
-          plugin.lossReview.close();
-          return value;
-        }
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+        if (!modal?.textContent.includes(expected + destination)) return;
+        return [...modal.querySelectorAll("h3")].find(element => element.textContent.includes(path));
+      });
+      const value = label.textContent;
+      plugin.lossReview.close();
+      return value;
     }
     try {
       return { notice, stillOpen: plugin.lossNotices.has(path),
@@ -891,6 +913,22 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await syncDown(lateDestination, "Different from the recovered content\n");
   await waitForAlert(lateMove.seq);
 
+  mark("deadline while Sync is busy, and a copy completed after its creation");
+  const streamedText = "Recovered by a later copy write\n";
+  const streamed = await saveNote("Streamed source.md", streamedText);
+  const streamedDestination = "Streamed destination.md";
+  await busy(true);
+  try {
+    await remove(streamed.path);
+    await rejectEarlyDeletion(streamed, 119_999, 1);
+  } finally { await busy(false); }
+  await writeFile(join(vault, streamedDestination), "");
+  await receipt(evaluate, hash(""), "create", "external", false, streamedDestination);
+  await writeFile(join(vault, streamedDestination), streamedText);
+  await receipt(evaluate, hash(streamedText), "modify", "external", false, streamedDestination);
+  assert.deepEqual(findings(streamed.path).map(f => [f.seq, f.resolution]), [[streamed.seq, undefined]]);
+  assert.equal(entries(streamedDestination).at(-1).event, "modify");
+
   mark("pending Sync deletion reattaches to a creation made while stopped");
   const stoppedText = "Unchanged through a restart during Sync\n";
   const stopped = await saveNote("Before stopping.md", stoppedText);
@@ -900,20 +938,13 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     await remove(stopped.path);
     await receipt(evaluate, stopped.sha256, "delete", "external");
     await setEnabled(evaluate, false);
+    await evaluate(destination => { window.fixtureCreation = journalFixture.vaultPaths([destination]); }, stoppedDestination);
     await writeFile(join(vault, stoppedDestination), stoppedText);
-    await evaluate(async destination => {
-      for (let attempt = 0; attempt < 150; attempt++) {
-        if (app.vault.getFileByPath(destination)) return;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      throw new Error("Obsidian did not see the creation while the journal was stopped");
-    }, stoppedDestination);
+    await evaluate(() => window.fixtureCreation);
   } finally { await busy(false); }
   await setEnabled(evaluate, true);
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (entries(stoppedDestination).some(entry => entry.contentSource === "matched-relocation")) break;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  await ready(evaluate);
+  await advance(0);
   const resumedMove = entries(stoppedDestination).find(entry => entry.contentSource === "matched-relocation");
   assert.equal(resumedMove?.fromPath, stopped.path);
   assert.deepEqual(findings(stopped.path), []);
@@ -935,6 +966,8 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
         let next;
         channel.port1.onmessage = () => next();
         this.register(() => { channel.port1.close(); channel.port2.close(); });
+        // Zero-delay timers exercise the real renderer callback boundary.
+        // Each write is awaited through its promise or its notified receipt.
         vault.modifyBinary = async function (...args) {
           if (args[0]?.path === "Message channel.md") {
             return new Promise((resolve, reject) => {
@@ -951,7 +984,12 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
             });
           }
           if (args[0]?.path === "Detached sync.md") {
-            setTimeout(() => modifyBinary.apply(vault, args), 80);
+            let release;
+            const gate = new Promise(resolve => { release = resolve; });
+            const written = new Promise((resolve, reject) => {
+              setTimeout(() => gate.then(() => modifyBinary.apply(vault, args)).then(resolve, reject), 0);
+            });
+            window.fixtureDetachedWrite = () => { release(); return written; };
             return;
           }
           await Promise.resolve();
@@ -994,8 +1032,12 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   assert.doesNotMatch(await evaluate(() => window.fixtureWrapperStack), /syncFileDown/);
   assert.equal(entries(wrapped.path).at(-1).localWrite, undefined);
   for (const path of ["Timer editor.md", "Detached sync.md", "Message channel.md", "Interval sync.md"]) {
+    mark("asynchronous community wrapper, " + path);
     const saved = await saveNote(path, "An editor save passing through a wrapper " + path + "\n");
     await syncDown(path, "Line removed through Sync " + path + "\n");
+    if (path === "Detached sync.md") {
+      await evaluate(() => window.fixtureDetachedWrite());
+    }
     await waitForAlert(saved.seq);
     assert.equal(entries(path).at(-1).localWrite, undefined);
   }
@@ -1162,22 +1204,25 @@ await desktop(exe, async session => {
       ["Outside-renamed.md", "Destination/Outside-renamed.md"],
       ["Destination/Outside-renamed.md", null],
     ]) {
+      await evaluate(({ id, source, destination, previous }) => {
+        const receipts = app.plugins.plugins[id].receipts;
+        let movement;
+        let appeared;
+        window.fixtureLifecycle = new Promise(resolve => {
+          receipts.addEventListener("durable", function record({ detail: { entry } }) {
+            if (entry.seq <= previous) return;
+            if ((entry.event === "rename" && entry.fromPath === source && entry.path === destination) ||
+                (entry.event === "delete" && entry.path === source)) movement = entry;
+            if (entry.event === "create" && entry.path === destination) appeared = entry;
+            if (!movement || (destination && movement.event !== "rename" && !appeared)) return;
+            receipts.removeEventListener("durable", record);
+            resolve({ movement, appeared });
+          });
+        });
+      }, { id, source, destination, previous });
       if (destination) await rename(join(vault, source), join(vault, destination));
       else await unlink(join(vault, source));
-      // The watcher may journal a matched move or a deletion and creation.
-      // Fence each disk action on both sides before running the next one.
-      let movement;
-      let appeared;
-      for (let attempt = 0; attempt < 150; attempt++) {
-        const sourceEvents = [...reader.entries({ path: source })].filter(entry => entry.seq > previous);
-        movement = sourceEvents.find(entry =>
-          (entry.event === "rename" && entry.fromPath === source && entry.path === destination) ||
-          (entry.event === "delete" && entry.path === source));
-        appeared = destination && [...reader.entries({ path: destination })].find(entry =>
-          entry.seq > previous && entry.path === destination && entry.event === "create");
-        if (movement && (!destination || movement.event === "rename" || appeared)) break;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+      const { movement, appeared } = await evaluate(() => window.fixtureLifecycle);
       assert.ok(movement, "Missing external disk action for " + source);
       if (destination && movement.event === "delete") assert.ok(appeared, "Missing external creation for " + destination);
       for (const entry of [movement, appeared].filter(Boolean)) {
