@@ -93,6 +93,20 @@ function ownStageEntry(entry: Observed | undefined, recorded: string | null | un
 
 type Cleared = { removed: true } | { removed: false; name: string; observed: Observed | undefined };
 
+/** Reason of a cleanup interrupted by an error (access, I/O, a reader that does
+ * not share deletion), not by another writer. */
+export const HEADLESS_TRANSIENT_FILESYSTEM_ERROR = "headless_transient_filesystem_error";
+
+/** An error, not a change: the file is still ours, under its name or in
+ * quarantine. Thrown so the publication stays unsettled; a later recovery
+ * judges the same names again. */
+function transientError(cause?: unknown) {
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "A filesystem error interrupted the cleanup. No other writer is involved; send recover again later.",
+    { reasonCode: HEADLESS_TRANSIENT_FILESYSTEM_ERROR, retryable: true, ...(typeof code === "string" ? { errorCode: code } : {}) });
+}
+
 /** Tranche 14 deletions go through the shared removeVerified of #311 below. A
  * kept entry, under its own name when that name was free, otherwise under the
  * quarantine name, is observed again so the caller can record it as a witness;
@@ -101,10 +115,17 @@ async function quarantineRemove(filename: string, relative: string, expected: (e
   point = "recovery_before_clear", known?: string): Promise<Cleared> {
   const checked = known ?? (await inspect(filename, relative).catch(() => undefined))?.identity;
   if (checked === undefined) return { removed: true };
-  const state = await removeVerified(filename, relative, checked, expected, point).catch(() => "kept" as const);
+  let state: Removal;
+  try { state = await removeVerified(filename, relative, checked, expected, point); } catch (error) { throw transientError(error); }
   await syncDirectory(path.dirname(filename));
   if (state !== "kept") return { removed: true };
   const parked = await inspect(quarantineName(filename), relative).catch(() => undefined);
+  if (!parked) {
+    // Still the same file of ours under its name: the move into quarantine
+    // failed on an error (a read-only folder, for one), not on a change.
+    const back = await inspect(filename, relative).catch(() => undefined);
+    if (back?.identity === checked && expected(back)) throw transientError();
+  }
   return parked ? { removed: false, name: path.basename(quarantineName(filename)), observed: await witnessed(quarantineName(filename), parked) }
     : { removed: false, name: path.basename(filename),
       observed: await witnessed(filename, await inspect(filename, relative).catch(() => undefined)) };
@@ -771,7 +792,8 @@ export async function resolvePublication(
     await pauseAt("recovery_quarantine_link_check");
     const linked = parked.identity;
     const removal = await removeIfSame(quarantine, linked,
-      async () => (await inspect(stage, image.relativePath).catch(() => undefined))?.identity === linked);
+      async () => (await inspect(stage, image.relativePath).catch(() => undefined))?.identity === linked)
+      .catch((error: unknown) => { throw transientError(error); });
     if (removal === "kept") {
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change", await keptNames());
     }
@@ -786,10 +808,11 @@ export async function resolvePublication(
     const expected = ours(parked);
     await pauseAt("recovery_quarantine_check");
     const parkedIdentity = parked.identity;
+    // An error leaves the file in quarantine and the publication unsettled.
     const removal = expected ? await removeIfSame(quarantine, parkedIdentity, async () => {
       const recheck = await inspect(quarantine, image.relativePath).catch(foreignOnly);
       return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));
-    }) : "kept";
+    }).catch((error: unknown) => { throw transientError(error); }) : "kept";
     if (removal === "kept") {
       if (!witness) await moveNoReplace(quarantine, stage).catch(() => {});
       await syncDirectory(directory);

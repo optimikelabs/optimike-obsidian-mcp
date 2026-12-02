@@ -482,7 +482,12 @@ note, sous le nom du temporaire ou sous le nom de quarantaine, et est inscrit
 comme témoin avec l'empreinte de ses octets, même quand un autre processus l'a
 lié ailleurs. La reprise et le retour arrière ne
 suppriment un fichier qu'à travers la quarantaine décrite plus haut, et un
-fichier gardé n'est jamais annoncé `committed`. Pour une publication non
+fichier gardé n'est jamais annoncé `committed`. Une erreur pendant la
+suppression d'un de leurs propres fichiers (dossier en lecture seule, ou
+lecteur qui ne partage pas la suppression) n'accuse aucun tiers : le fichier
+reste en place, l'opération reste `outcome_unknown` avec
+`headless_transient_filesystem_error`, et la reprise ou le statut suivant
+juge de nouveau les mêmes noms. Pour une publication non
 confirmée, la
 reprise n'écrit rien. Elle la confirme seulement si la note est de nouveau le
 fichier même préparé par le processus, avec exactement les octets scellés. Un

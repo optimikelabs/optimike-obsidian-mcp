@@ -87,6 +87,17 @@ const cases = [
     "return publicationFamilies().length > 0;", recovery, "inert"],
   ["dispatch-tracked-without-opt-in", planner, "...(headlessMarkdownRecoveryEnabled() ? { recovery: true } : {}),", "recovery: true,", recovery, "inert"],
   ["revert-image-without-opt-in", planner, "...(config.headlessMarkdownRevert && source &&", "...(source &&", recovery, "inert", true],
+  // Third review: the three survivors of the second review, and the transient-error rule.
+  ["resume-over-parked", publication, "    if (await inspect(quarantineName(stage), image.relativePath).catch(() => undefined))\n        return resolvePublication(context, journal, row, control);\n",
+    "", recovery, "review3", true],
+  ["revert-source-path-unchecked", revert, "source.path !== input.path", "false", recovery, "review3"],
+  ["revert-replay-identity-unchecked", revert, "if (replay.idempotencyIdentity !== identity)", "if (false)", recovery, "review3"],
+  ["parked-error-settles", publication, "}).catch((error) => { throw transientError(error); }) : \"kept\";", "}).catch(() => \"kept\") : \"kept\";", recovery, "review3"],
+  ["move-error-blames-writer", publication, "if (back?.identity === checked && expected(back))", "if (false)", recovery, "review3"],
+  ["transient-reason-dropped", planner, "reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : \"publication_unverified\"",
+    "reason: \"publication_unverified\"", recovery, "review3"],
+  ["transient-refusal-hidden", applyModule, "if (plan.headlessMarkdown && plan.status === \"outcome_unknown\" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {",
+    "if (false) {", recovery, "review3"],
 ];
 const only = process.argv.slice(2);
 const results = [];
