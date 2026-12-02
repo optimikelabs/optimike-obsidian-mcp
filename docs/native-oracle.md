@@ -31,6 +31,13 @@ OBSIDIAN_NATIVE_ORACLE_ENABLED=true node scripts/native-oracle/capture.mjs --xvf
 
 `--deb` accepts an existing copy of the same pinned package. The output must be a new file. The caller owns the portable Xvfb directory and requested output file.
 
+Add `--bases-view-selection` to capture stored view limits and file predicates.
+This corpus calls the Desktop `base:query` handler on the original views and
+keeps the ordered JSON rows and their cached frontmatter. After building the
+server, run `node --test scripts/test-headless-bases-selection.mjs` to replay
+the capture. Run `node scripts/mutate-headless-bases-selection.mjs --view-selection`
+from an isolated checkout to test the same cases against the focused mutations.
+
 ### What the plugin reads
 
 - File inventory via `Vault.getFiles()`. Each Markdown path records the SHA-256 of the content returned by `Vault.read()`. The capture also records the synthetic vault's filesystem.

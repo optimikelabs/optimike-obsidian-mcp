@@ -22,14 +22,22 @@ fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
-d’extension, `file.inFolder()`, les tests simples d’égalité et d’inégalité sur
-des propriétés, ainsi que les groupes `and`, `or` et `not` à un seul opérande.
-Les filtres de requête peuvent utiliser les tables de propriétés JSON du
-Bridge sur les champs de fichier et sur certaines valeurs YAML. Les
-comparaisons enregistrées impliquant des dates ou des liens exigent Desktop.
+d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
+`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
+d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
+casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
+pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
+seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
+en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
+de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
+impliquant des dates ou des liens exigent Desktop.
 
-Le tri numérique de la requête est prioritaire. Ses égalités sont départagées
-par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
+La limite de vue accepte un entier positif ou nul représentable exactement en
+JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
+premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
+pagination de la requête. Le tri numérique de la requête est alors prioritaire.
+Ses égalités sont départagées par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
 naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
@@ -42,8 +50,8 @@ Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
 sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
 options d’affichage des tables, cartes et listes et les colonnes de formules
 inutilisées sont prises en charge. Le tri actif sur une formule, les groupes
-qui filtrent les lignes, les limites de vue et les identités ambiguës exigent
-Desktop.
+qui filtrent les lignes, les valeurs de limite non prises en charge et les
+identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de

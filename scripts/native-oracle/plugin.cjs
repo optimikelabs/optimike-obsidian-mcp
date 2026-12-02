@@ -86,6 +86,11 @@ module.exports = class NativeOracle extends Plugin {
     this.probe = specification.probe ?? { source: "Probe.md", target: "Ready.md" };
     await this.waitForMetadata();
 
+    if (specification.nativeQueries) {
+      await this.captureNativeQueries(specification);
+      return;
+    }
+
     const bases = [];
     for (const specificationEntry of specification.bases) {
       const { path, view } = specificationEntry;
@@ -127,6 +132,40 @@ module.exports = class NativeOracle extends Plugin {
       files,
       notes,
       bases,
+    });
+  }
+
+  async captureNativeQueries({ corpus, nativeQueries }) {
+    const handler = this.app.cli?.handlers?.get("base:query")?.handler;
+    if (typeof handler !== "function") {
+      throw Object.assign(new Error("Native base:query unavailable"), { captureReason: "base-query-unavailable" });
+    }
+    const observations = [];
+    for (const { id, path, view } of nativeQueries) {
+      let output;
+      try {
+        output = await handler({ path, view, format: "json" });
+      } catch (error) {
+        observations.push({ id, error: String(error.message ?? error) });
+        continue;
+      }
+      const rows = JSON.parse(String(output));
+      if (!Array.isArray(rows) || rows.some(row => typeof row?.path !== "string")) {
+        throw new Error("Unexpected native base:query result: " + id);
+      }
+      observations.push({ id, rows });
+    }
+    const metadata = this.app.metadataCache;
+    const paths = new Set(observations.flatMap(observation => observation.rows?.map(row => row.path) ?? []));
+    const notes = Object.fromEntries(sort(paths).map(path => {
+      const file = this.app.vault.getFileByPath(path);
+      if (!file) throw new Error("Missing file returned by base:query: " + path);
+      return [path, { name: file.basename, frontmatter: metadata.getFileCache(file)?.frontmatter ?? {} }];
+    }));
+    await this.write({
+      schemaVersion: 2, status: "captured", obsidianVersion: apiVersion, corpus,
+      basesApi: "base:query", locale: Intl.Collator().resolvedOptions().locale,
+      notes, bases: [], nativeQueries: observations,
     });
   }
 

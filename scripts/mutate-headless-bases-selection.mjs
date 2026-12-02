@@ -8,13 +8,36 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const testFile = "scripts/test-headless-bases-selection.mjs";
 const utilityTest = "filesystem answers and refusals match the native Bases query utility corpus";
+const viewSelectionTest = "view limits and file predicates replay the Desktop base:query captures";
 const names = {
   order: "headlessBaseOrder",
   compiler: "headlessBaseSelectionCompiler",
   service: "headlessBaseSelectionService",
 };
 
+const viewSelectionMutations = [
+  ["compiler", "zero stored limit is unbounded", 'typeof limit === "number" && limit > 0', 'typeof limit === "number" && limit >= 0', ["limit-zero"]],
+  ["compiler", "reject unsafe stored limits", '!Number.isSafeInteger(limit)', '!Number.isFinite(limit)', ["limit-overflow"]],
+  ["service", "enforce the stored limit", 'viewRows.length = viewLimit;', 'void viewLimit;', ["limit-native-sort"]],
+  ["service", "stored limit cutoff is exact", 'viewRows.length = viewLimit;', 'viewRows.length = viewLimit + 1;', ["limit-native-sort"]],
+  ["service", "establish native order before cutoff", 'establishNativeTieOrder(viewRows, () => 0, selection.viewSort, nativeValues, unseenViewRows);', '', ["limit-native-sort"]],
+  ["service", "apply file-only request filtering after cutoff", 'viewLimit !== undefined || !fileOnlyFilter', '!fileOnlyFilter', ["limit-file-filter"]],
+  ["service", "sort the retained rows for the request", 'rows.sort(compare);', 'void compare;', ["limit-request-sort"]],
+  ["compiler", "prefix comparison is case-sensitive", 'return note => note.startsWith(argument);', 'return note => note.toLowerCase().startsWith(argument.toLowerCase());', ["prefix-case"]],
+  ["compiler", "prefix may end inside a path component", 'return note => note.startsWith(argument);', 'return note => note.startsWith(argument + "/");', ["prefix-partial"]],
+  ["compiler", "preserve the path prefix literal", 'return note => note.startsWith(argument);', 'return note => note.startsWith(normalizeVaultPathIdentity(argument));', ["prefix-literal-nbsp"]],
+  ["service", "property presence is case-sensitive", 'has: key => Object.hasOwn(frontmatter, key)', 'has: key => Object.keys(frontmatter).some(name => name.toLowerCase() === key.toLowerCase())', ["property-case"]],
+  ["service", "falsey property values are present", 'has: key => Object.hasOwn(frontmatter, key)', 'has: key => Boolean(frontmatter[key])', ["property-present"]],
+  ["service", "null property values are present", 'has: key => Object.hasOwn(frontmatter, key)', 'has: key => frontmatter[key] != null', ["property-present"]],
+  ["compiler", "presence-only predicates load frontmatter", 'keys.add(argument);', 'void argument;', ["property-only-scan"]],
+  ["compiler", "defer unresolved negation until metadata is read", 'if (result === undefined)\n                unresolved = true;',
+    'if (result === undefined) { if (operator === "not") return true; unresolved = true; }', ["property-only-scan"]],
+  ["compiler", "unary negation changes the predicate", 'return combine("not", [compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1)]);', 'return compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1);', ["negate-presence"]],
+  ["compiler", "bare comparison cannot be negated as a whole", 'if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand))', 'if (false)', ["negate-bare-comparison"]],
+].map(entry => [...entry, viewSelectionTest]);
+
 const mutations = [
+  ...viewSelectionMutations,
   ["order", "natural numbers", "numeric: true", "numeric: false", ["order-0-1"]],
   ["order", "default name order", "return compare(left.file.name, right.file.name);", "return compare(left.file.path, right.file.path);", ["order-2-0"]],
   ["order", "stored direction", 'column.direction === "DESC" ? -cmp : cmp', 'column.direction === "DESC" ? cmp : -cmp', ["order-0-5"]],
@@ -39,8 +62,9 @@ const mutations = [
 ];
 
 const requested = process.argv.slice(2);
-const selected = requested.length
-  ? requested.map(name => {
+const selected = requested.length === 1 && requested[0] === "--view-selection"
+  ? viewSelectionMutations
+  : requested.length ? requested.map(name => {
       const match = mutations.find(entry => entry[1] === name);
       if (!match) throw new Error("Unknown mutation: " + name);
       return match;
@@ -60,10 +84,13 @@ function run(testName, probes) {
   return { status: result.status, output };
 }
 
-const probes = [...new Set(selected.flatMap(entry => entry[4]))];
-const tests = new Set(selected.flatMap(entry => entry[5] ? [entry[5]] : [utilityTest]));
-for (const testName of tests) {
-  const baseline = run(testName, testName === utilityTest ? probes : []);
+const tests = new Map();
+for (const [, , , , targets, testName = utilityTest] of selected) {
+  if (!tests.has(testName)) tests.set(testName, new Set());
+  for (const id of targets) tests.get(testName).add(id);
+}
+for (const [testName, probes] of tests) {
+  const baseline = run(testName, [...probes]);
   if (baseline.status !== 0 || !/^# pass 1$/mu.test(baseline.output)) {
     throw new Error("Unmutated test failed:\n" + baseline.output);
   }

@@ -88,6 +88,7 @@ function requestFilterReferences(filter: unknown, references: Set<string>, depth
 }
 
 type InventoryEntry = { diskPath: string; identity: string; colliding: boolean; excluded: boolean };
+type ViewRow = OrderedRow & { read: (ref: string) => unknown };
 
 export class HeadlessBaseSelectionService {
   private readonly exclusions = createVaultExclusionMatcher(config.obsidianVaultExcludePatterns);
@@ -156,6 +157,7 @@ export class HeadlessBaseSelectionService {
     const reader = new HeadlessVaultReader(root);
     const before = await reader.readBase(definition.diskPath);
     const selection = compileHeadlessBaseSelection(before.content, request.view, Boolean(request.evaluate));
+    const { viewLimit } = selection;
 
     // Reuse the Bridge's property-table predicates over the same proven values.
     // Native function expressions and formula references need Desktop.
@@ -187,7 +189,21 @@ export class HeadlessBaseSelectionService {
     const observed = new Map<string, string>();
     let propertyBytes = 0;
     const rows: OrderedRow[] = [];
+    const viewRows: ViewRow[] = [];
     const nativeValues: unknown[][] = [];
+    const addRequestRow = ({ file, viewValues, read }: ViewRow) => {
+      if (!filter.matches({ read })) return;
+      const sortValues = sort.map(item => read(item.prop));
+      if (!sortValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
+        return requiresDesktop("request_sort_type");
+      }
+      rows.push({
+        file,
+        props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
+        sortValues,
+        viewValues,
+      });
+    };
     let unseenViewRows = false;
     for (const entry of matched) {
       const extension = path.posix.extname(entry.identity);
@@ -197,8 +213,9 @@ export class HeadlessBaseSelectionService {
         ["file.path", file.path], ["file.name", file.name],
         ["file.ext", extension.slice(1).toLowerCase()], ["file.folder", entry.identity.slice(0, Math.max(0, lastSlash))],
       ]);
-      // A file-only request can disqualify a note before checking the MCP path policy.
-      const passesFileFilter = !fileOnlyFilter || filter.matches({ read: ref => fileValues.get(ref) });
+      // Only an unlimited view can skip candidates using a file-only request filter.
+      const passesFileFilter = viewLimit !== undefined || !fileOnlyFilter ||
+        filter.matches({ read: ref => fileValues.get(ref) });
       if (!passesFileFilter && (!readsViewProperties || entry.excluded)) {
         unseenViewRows ||= readsViewProperties;
         continue;
@@ -220,7 +237,9 @@ export class HeadlessBaseSelectionService {
         const match = Object.keys(frontmatter).find(name => name.toLowerCase() === lower);
         return match === undefined ? undefined : frontmatter[match];
       };
-      if (!selection.matchesProperties(entry.identity, readNativeProperty)) continue;
+      if (!selection.matchesProperties(entry.identity, {
+        read: readNativeProperty, has: key => Object.hasOwn(frontmatter, key),
+      })) continue;
       const viewValues = selection.viewSort.map(({ property }, i) => {
         const key = viewKeys[i];
         return key === undefined ? fileValues.get(property) : readNativeProperty(key);
@@ -232,21 +251,22 @@ export class HeadlessBaseSelectionService {
         return key === undefined ? fileValues.get(ref) :
           Object.hasOwn(frontmatter, key) ? frontmatter[key] : undefined;
       };
-      if (!filter.matches({ read })) continue;
-      const sortValues = sort.map(item => read(item.prop));
-      if (!sortValues.every((value): value is number => typeof value === "number" && Number.isFinite(value))) {
-        return requiresDesktop("request_sort_type");
-      }
-      rows.push({
-        file,
-        props: Object.fromEntries(selection.properties.map(key => [key, read(key)])),
-        sortValues,
-        viewValues,
-      });
+      const row = { file, props: {}, viewValues, read, sortValues: [] };
+      if (viewLimit === undefined) addRequestRow(row);
+      else viewRows.push(row);
     }
 
-    // A finite request sort is stable in the Bridge, so resolve its ties with
-    // the native view order before applying pagination.
+    // The Bridge filters and sorts the request only after the native view has
+    // selected its rows. Prove that order before dropping any candidate.
+    const capped = viewLimit !== undefined && viewRows.length > viewLimit;
+    if (capped) {
+      establishNativeTieOrder(viewRows, () => 0, selection.viewSort, nativeValues, unseenViewRows);
+      viewRows.length = viewLimit;
+    }
+    for (const row of viewRows) addRequestRow(row);
+
+    // Request sorts in the Bridge are stable. A capped view already supplies
+    // the native tie order, otherwise prove it wherever the request needs it.
     const compare = (left: OrderedRow, right: OrderedRow) => {
       for (const [index, item] of sort.entries()) {
         const difference = left.sortValues[index]! - right.sortValues[index]!;
@@ -255,7 +275,7 @@ export class HeadlessBaseSelectionService {
       return 0;
     };
     rows.sort(compare);
-    establishNativeTieOrder(rows, compare, selection.viewSort, nativeValues, unseenViewRows);
+    if (!capped) establishNativeTieOrder(rows, compare, selection.viewSort, nativeValues, unseenViewRows);
 
     const after = await reader.readBase(definition.diskPath);
     for (const [diskPath, digest] of observed) {

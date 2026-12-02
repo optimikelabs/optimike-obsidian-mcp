@@ -45,7 +45,7 @@ function desktopProfile() {
   };
 }
 
-async function provision(work, { bases, corpusId, files, rename }) {
+async function provision(work, { bases, corpusId, files, rename, nativeQueries }) {
   const pluginDir = join(work, "vault", ".obsidian", "plugins", pluginId);
   await mkdir(pluginDir, { recursive: true });
   await copyFile(join(tools, "plugin.cjs"), join(pluginDir, "main.js"));
@@ -56,13 +56,13 @@ async function provision(work, { bases, corpusId, files, rename }) {
   await json(join(work, "vault", ".obsidian", "community-plugins.json"), [pluginId]);
   await json(join(work, "vault", ".obsidian", "core-plugins.json"), ["bases", "file-explorer"]);
   const probe = corpusId === snapshotCorpusId ? snapshotProbe : undefined;
-  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, probe, rename });
+  await json(join(work, "vault", ".obsidian", "native-oracle-input.json"), { bases, corpus: corpusId, probe, rename, nativeQueries });
   if (rename) await json(join(work, "vault", ".obsidian", "app.json"), { alwaysUpdateLinks: true });
   for (const [path, content] of Object.entries(files)) {
     const target = join(work, "vault", path);
     await mkdir(dirname(target), { recursive: true });
     let materialized = content;
-    if (path.endsWith(".base")) {
+    if (path.endsWith(".base") && !nativeQueries) {
       materialized = probe
         ? content.replace(/^(\s*- type: )table(?=\r?$)/mu, "$1" + viewType)
         : content.replace("  - type: table\n", "  - type: " + viewType + "\n");
@@ -90,12 +90,14 @@ async function main() {
   const { values } = parseArgs({ options: {
     out: { type: "string" }, input: { type: "string" }, "snapshot-input": { type: "string" }, "rename-probe": { type: "boolean" },
     "rename-property-probe": { type: "boolean" }, "path-spaces-probe": { type: "boolean" },
-    deb: { type: "string" }, "xvfb-root": { type: "string" },
+    "bases-view-selection": { type: "boolean" }, deb: { type: "string" }, "xvfb-root": { type: "string" },
   } });
   if (!values.out) throw new Error("Usage: node scripts/native-oracle/capture.mjs --out NEW_FILE.json");
-  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["snapshot-input"]];
+  const chosen = [values["rename-probe"], values["rename-property-probe"], values["path-spaces-probe"], values.input, values["snapshot-input"], values["bases-view-selection"]];
   if (chosen.filter(Boolean).length > 1) throw new Error("Choose one corpus");
-  const corpus = values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
+  const corpus = values["bases-view-selection"]
+    ? (await import("./bases-view-selection-corpus.mjs")).buildViewSelectionCorpus()
+    : values["path-spaces-probe"] ? pathSpacesProbe : values["rename-probe"] ? renameProbe
     : values["rename-property-probe"] ? renamePropertyProbe : values["snapshot-input"]
       ? await readSnapshotInput(values["snapshot-input"]) : await loadCorpus(values.input);
   const root = join(homedir(), "tmp");
@@ -170,7 +172,10 @@ export async function capture(work, displayRoot, values, corpus, {
     }).trim();
     capture.artifact = { platform: "linux-x64", package: basename(new URL(release).pathname), sha256: pinnedDigest };
     await writeFile(resolve(values.out), JSON.stringify(capture, null, 2) + "\n", { flag: "wx" });
-    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${capture.bases.filter((b) => b.status === "observed").length}/${corpus.bases.length} Bases views on Obsidian ${pinnedVersion}.`);
+    const count = capture.nativeQueries
+      ? capture.nativeQueries.length + " base:query calls"
+      : capture.bases.filter((base) => base.status === "observed").length + "/" + corpus.bases.length + " Bases views";
+    console.log(`Captured ${Object.keys(capture.notes).length} notes and ${count} on Obsidian ${pinnedVersion}.`);
   } finally {
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);

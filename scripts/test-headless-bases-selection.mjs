@@ -11,6 +11,8 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
 import { build as buildUtilityCorpus } from "./native-oracle/bases-utility-corpus.mjs";
+import { buildViewSelectionCorpus } from "./native-oracle/bases-view-selection-corpus.mjs";
+import { pinnedDigest } from "./native-oracle/corpus.mjs";
 import { basesSelectionInput } from "./native-oracle/bases-selection-corpus.mjs";
 import { defaultCorpus, materialize } from "./native-oracle/fuzz/corpus.mjs";
 import { pathSpacesProbe } from "./native-oracle/path-spaces-probe.mjs";
@@ -90,7 +92,6 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
     const root = await vault(t, corpus.files);
     const service = new HeadlessBaseSelectionService(root);
     for (const entry of observation.bases) {
-      count++;
       assert.equal(entry.status, "observed", entry.path);
       const name = observation.corpus + "/" + entry.path;
       const yaml = corpus.files[entry.path];
@@ -100,6 +101,10 @@ test("accepted disk selections agree with the Markdown rows in historical Bases 
       } catch (error) {
         assert.equal(error.details?.reasonCode, desktopRequired, name);
       }
+      // The view API and base:query can choose different rows under a limit.
+      // The direct base:query test replays these stored views in full.
+      if (compiled?.viewLimit !== undefined) continue;
+      count++;
       if (compiled && !compiled.filterKeys.size) {
         // Check native membership independently, even when the public query
         // must refuse because native order or path identity is ambiguous.
@@ -158,10 +163,7 @@ test("filesystem answers and refusals match the native Bases query utility corpu
   const input = buildUtilityCorpus();
   assert.equal(digest(input), capture.corpusSha256);
   const expected = new Map(capture.probes.map(probe => [probe.id, probe]));
-  const mutationProbes = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
-  const probes = mutationProbes ? input.probes.filter(probe => mutationProbes.includes(probe.id)) : input.probes;
-  if (mutationProbes) assert.equal(probes.length, mutationProbes.length, "unknown mutation probe");
-  for (const probe of probes) {
+  for (const probe of selectedProbes(input.probes)) {
     const evidence = expected.get(probe.id);
     assert.ok(evidence, probe.id);
     const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
@@ -180,6 +182,89 @@ test("filesystem answers and refusals match the native Bases query utility corpu
       assert.deepEqual({ evaluate, total, page, rows, warnings }, evidence.expected, probe.id);
     }
   }
+});
+
+function selectedProbes(probes) {
+  const ids = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
+  if (!ids) return probes;
+  const filtered = probes.filter(probe => ids.includes(probe.id));
+  assert.equal(filtered.length, ids.length, "unknown mutation probe");
+  return filtered;
+}
+
+test("view limits and file predicates replay the Desktop base:query captures", async t => {
+  const capture = await fixture("bases-view-selection-1.15.1");
+  const input = buildViewSelectionCorpus();
+  assert.equal(capture.obsidianVersion, "1.15.1");
+  assert.equal(capture.basesApi, "base:query");
+  assert.equal(capture.corpus, input.corpusId);
+  assert.equal(capture.corpusDigest, input.corpusDigest);
+  assert.equal(capture.artifact.sha256, pinnedDigest);
+  assert.deepEqual(capture.nativeQueries.map(({ id }) => id), input.nativeQueries.map(({ id }) => id));
+
+  // Explicit refusals keep the admitted syntax and inputs bounded, including
+  // cases where Desktop happens to return rows for an unsupported expression.
+  const refused = {
+    "limit-negative": "view_limit", "limit-fraction": "view_limit", "limit-quoted": "view_limit",
+    "limit-null": "view_limit", "limit-overflow": "view_limit",
+    "limit-path-tie": "native_row_order", "limit-accented-order": "native_order_locale",
+    "prefix-decomposed": "non_nfc_path_literal", "prefix-dynamic": "filter_expression",
+    "prefix-non-string": "filter_expression", "negate-bare-comparison": "filter_expression",
+    "negate-unknown-function": "tags", "negate-boolean-expression": "filter_expression",
+    "property-dynamic": "file_name_semantics", "property-non-string": "filter_expression",
+    "property-spaced-key": "note_frontmatter", "property-explicit-list-empty": "note_frontmatter",
+    "property-implicit-null": "note_frontmatter", "property-object": "note_frontmatter",
+  };
+  const observations = new Map(capture.nativeQueries.map(probe => [probe.id, probe]));
+  let accepted = 0;
+  let declined = 0;
+  for (const probe of selectedProbes(input.nativeQueries)) {
+    const { id, path: base, folder, request, property = "note.score" } = probe;
+    const evidence = observations.get(id);
+    const files = Object.fromEntries(Object.entries(input.files).filter(([file]) =>
+      file === base || file.startsWith(folder + "/")));
+    const root = await vault(t, files);
+    const query = () => new HeadlessBaseSelectionService(root).queryBase(base, request);
+    if (Object.hasOwn(refused, id)) {
+      await assert.rejects(query, error => requiresDesktop(error) &&
+        error.details.feature === refused[id], id);
+      declined++;
+      continue;
+    }
+
+    assert.ok(Array.isArray(evidence.rows), id + ": missing native rows");
+    const rows = evidence.rows.map(({ path }) => {
+      const { name, frontmatter } = capture.notes[path];
+      return { file: { path, name }, frontmatter };
+    });
+    const filtered = rows.filter(({ file, frontmatter }) =>
+      (request.filter?.["file.path"] === undefined || file.path === request.filter["file.path"]) &&
+      (request.filter?.["note.score"] === undefined || frontmatter.score > request.filter["note.score"].gt));
+    if (request.sort) filtered.sort((a, b) => {
+      for (const { prop, dir } of request.sort) {
+        const key = prop.slice("note.".length);
+        const difference = a.frontmatter[key] - b.frontmatter[key];
+        if (difference) return dir === "desc" ? -difference : difference;
+      }
+      return 0;
+    });
+    const page = request.page ?? 1;
+    const limit = request.limit ?? 20;
+    const start = (page - 1) * limit;
+    const expected = filtered.slice(start, start + limit).map(({ file, frontmatter }) => {
+      const key = property?.slice("note.".length);
+      const props = key && Object.hasOwn(frontmatter, key) ? { [property]: frontmatter[key] } : {};
+      return { file, props };
+    });
+    const result = await query().catch(error => assert.fail(id + ": unexpected refusal " + error.details?.feature));
+    const { evaluate, total, page: actualPage, rows: actualRows, warnings } = JSON.parse(JSON.stringify(result));
+    assert.deepEqual({ evaluate, total, page: actualPage, rows: actualRows, warnings }, {
+      evaluate: Boolean(request.evaluate), total: filtered.length, page, rows: expected, warnings: [],
+    }, id);
+    accepted++;
+  }
+  t.diagnostic("Native base:query: " + accepted + " identical, " + declined +
+    " refused, 0 accepted discrepancies");
 });
 
 test("stored sort visibility in order is case-sensitive", async t => {
