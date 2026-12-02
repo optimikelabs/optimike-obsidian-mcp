@@ -838,8 +838,11 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
         await journalFixture.advance(4_999);
         if (plugin.syncQuietCutoff() !== null) throw new Error("Sync was quiet before five seconds");
         await journalFixture.advance(1);
-        if (plugin.syncQuietCutoff() === null) throw new Error("Sync was not quiet after five seconds");
-        plugin.onWorkerMessage({ type: "sync-state-request" });
+        const cutoffMs = plugin.syncQuietCutoff();
+        if (cutoffMs === null) throw new Error("Sync was not quiet after five seconds");
+        // Every push is already captured. Drive the worker with that sampled
+        // cutoff rather than racing an unrelated render-side capture fence.
+        plugin.send({ type: "sync-quiet", cutoffMs });
         await Promise.all(moves);
         return gaps;
       } finally { for (const restore of overrides) restore(); }
