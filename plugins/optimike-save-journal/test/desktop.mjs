@@ -420,9 +420,35 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   await evaluate(text => window.fixtureView.editor.setValue(text), watched);
   await save(evaluate, watched);
   const third = (await receipt(evaluate, hash(watched), "modify", "editor-save")).entry;
+  const mtime = Date.UTC(2025, 0, 10, 12);
+  await evaluate(async ({ id, note, mtime }) => {
+    const fs = window.require("node:fs/promises");
+    const filename = app.vault.adapter.getFullPath(note);
+    await fs.utimes(filename, new Date(mtime), new Date(mtime));
+    const { ctimeMs } = await fs.stat(filename);
+    const plugin = app.plugins.plugins[id];
+    const checked = journalFixture.event(plugin.receipts, "disk-check");
+    plugin.send({ type: "disk-check", asOfMs: ctimeMs + 2_000 });
+    await checked;
+  }, { id, note, mtime });
   await setEnabled(evaluate, false);
-  const outside = external + "Remote while journal was off\n";
-  await writeFile(join(vault, note), outside);
+  const before = await stat(join(vault, note), { bigint: true });
+  const outside = external + "Remote update\n";
+  await evaluate(async ({ note, outside, mtime }) => {
+    const sync = app.internalPlugins.plugins.sync.instance;
+    sync.vault ??= app.vault;
+    sync.localFiles ??= {};
+    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(outside).buffer },
+      { path: note, uid: 1, folder: false, ctime: 0, mtime });
+  }, { note, outside, mtime });
+  const after = await stat(join(vault, note), { bigint: true });
+  assert.equal(after.size, before.size);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.equal(after.mtimeMs, BigInt(mtime));
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.birthtimeNs, before.birthtimeNs);
+  assert.notEqual(after.ctimeNs, before.ctimeNs);
+  assert.deepEqual(await readFile(join(vault, note)), Buffer.from(outside));
   await setEnabled(evaluate, true);
   const localAfterBoot = outside + "Another local edit\n";
   await evaluate(text => window.fixtureView.editor.setValue(text), localAfterBoot);
@@ -1158,6 +1184,21 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
       throw new Error("Hook repair did not restore the Vault hook and surface the incident");
     }
   }, id);
+  mark("retention keeps a protected save through a silent forward clock correction");
+  const warning = await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    const prune = async () => {
+      const completed = journalFixture.event(plugin.receipts, "retention-status", detail => detail.purged !== undefined);
+      plugin.send({ type: "prune" });
+      return completed;
+    };
+    await journalFixture.advance(45 * 86_400_000);
+    const forward = await prune();
+    if (forward.reason || plugin.retentionNotice) throw new Error("A forward correction raised a notice");
+    return plugin.retentionNotice?.noticeEl.isConnected ?? false;
+  }, id);
+  assert.equal(warning, false);
+  assert.deepEqual(reader.restore(saved.sha256), Buffer.from("A recognized save outside the observer\n"));
 }
 
 const rounds = [];
@@ -1451,7 +1492,8 @@ if (disappearanceOnly) {
     try { await verifyDiskCheck(session, reader); }
     finally { reader.close(); }
     console.log("Disk checks: freshness, pending captures, missed observer event and hook repair");
-  }, { expectedVersion, appAsar, withoutNode: true, settings: { actorId: "fixture-author" } });
+  }, { expectedVersion, appAsar, withoutNode: true, manualClock: true,
+    settings: { actorId: "fixture-author" } });
   process.exit(0);
 }
 
@@ -1466,24 +1508,36 @@ if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => 
 if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
   assert.match(state.status, /: active$/, state.detail);
-  const gap = await evaluate(async id => {
+  const text = "Editor save over the capacity limit\n" + "x".repeat(250_000);
+  const gap = await evaluate(async ({ id, text }) => {
     const plugin = app.plugins.plugins[id];
+    plugin.french = () => true;
     const visible = new Promise(resolve => {
       const observer = new MutationObserver(() => {
-        if (!plugin.indicator.textContent.endsWith("capture gap")) return;
+        if (!plugin.capacityNotice?.noticeEl.isConnected) return;
         observer.disconnect();
-        resolve({ detail: plugin.indicator.title, notice: !!plugin.notice });
+        const notice = plugin.capacityNotice.noticeEl;
+        notice.click();
+        resolve({ text: notice.textContent, attached: notice.isConnected });
       });
       observer.observe(plugin.indicator, { childList: true });
     });
-    await app.vault.createBinary("Too big.md", new Uint8Array(250_000).buffer);
-    return visible;
-  }, id);
-  assert.match(gap.detail, /Journal is full/);
-  assert.ok(gap.notice);
+    const file = app.vault.getFileByPath("Example.md");
+    const leaf = app.workspace.getLeaf(false);
+    await leaf.openFile(file, { active: true });
+    leaf.view.requestSave = () => { leaf.view.dirty = true; };
+    leaf.view.editor.setValue(text);
+    await leaf.view.save();
+    return { notice: await visible, savedOnDisk: await app.vault.read(file) === text };
+  }, { id, text });
+  assert.match(gap.notice.text, /Obsidian a enregistré cette sauvegarde, mais elle n’a pas de copie dans le journal/);
+  assert.match(gap.notice.text, /maxBytes.*settings\.json.*libérez de la place.*Rechargez l’extension/);
+  assert.equal(gap.notice.attached, true);
+  assert.equal(gap.savedOnDisk, true);
   const reader = openReader(state.directory);
   try {
-    assert.equal([...reader.entries({ path: "Too big.md" })].length, 0);
+    assert.equal(reader.restore(hash(text)), null);
+    assert.ok(![...reader.entries({ path: "Example.md" })].some(entry => entry.origin === "editor-save"));
   } finally { reader.close(); }
-  console.log("Capacity refusal: visible notice and no false durable receipt");
+  console.log("Capacity refusal: editor save on disk, persistent localized notice, no journal copy");
 }, { ...options, settings: { maxBytes: 128 * 1024 } });

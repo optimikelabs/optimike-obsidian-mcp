@@ -12,15 +12,14 @@ const count = Number(size);
 assert.ok(Number.isSafeInteger(count) && count > 0);
 const folders = Array.from({ length: 1292 }, (_, index) => "Folder " + index);
 const paths = Array.from({ length: count }, (_, index) => folders[index % folders.length] + "/Note " + index + ".md");
-const body = "Fixture Markdown\n";
-const digest = createHash("sha256").update(body).digest("hex");
+const body = index => "Fixture Markdown " + index + "\n";
 
 async function prepareVault(vault) {
   for (let index = 0; index < folders.length; index += 16) {
     await Promise.all(folders.slice(index, index + 16).map(name => mkdir(join(vault, name))));
   }
   for (let index = 0; index < paths.length; index += 16) {
-    await Promise.all(paths.slice(index, index + 16).map(name => writeFile(join(vault, name), body)));
+    await Promise.all(paths.slice(index, index + 16).map((name, offset) => writeFile(join(vault, name), body(index + offset))));
   }
 }
 
@@ -40,13 +39,18 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
       (seq, deviceId, vaultId, path, savedAt, capturedMs, sha256, size, origin, event, actorId)
       VALUES (?, ?, 'fixture', ?, ?, ?, ?, ?, 'editor-save', 'modify', ?)`);
     const head = db.prepare("INSERT INTO heads VALUES (?, ?)");
+    const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
     const now = Date.now();
     const savedAt = new Date(now).toISOString();
     db.exec("BEGIN IMMEDIATE");
-    db.prepare("INSERT INTO blobs VALUES (?, ?)").run(digest, Buffer.from(body));
+    const blob = db.prepare("INSERT INTO blobs VALUES (?, ?)");
     for (const [index, path] of paths.entries()) {
-      add.run(index + 1, deviceId, path, savedAt, now, digest, body.length, actorId);
+      const bytes = Buffer.from(body(index));
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      blob.run(digest, bytes);
+      add.run(index + 1, deviceId, path, savedAt, now, digest, bytes.length, actorId);
       head.run(path, digest);
+      pin.run(path, index + 1);
     }
     db.exec("COMMIT");
     device.prepare("UPDATE device SET seq = ?").run(count);
@@ -54,6 +58,8 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     device.close();
     db.close();
   }
+
+  const journalBytes = (await stat(join(state.directory, "journal.sqlite"))).size;
 
   const measure = async asOfMs => {
     const samples = [];
@@ -97,7 +103,24 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   const unchanged = await measure(asOfMs);
   assert.equal(cold.result.paths, count);
   assert.equal(unchanged.result.read, 0);
+  // Let Obsidian observe the write, but reserve recording it for the disk
+  // check. Otherwise its immediate capture can legitimately fence this path.
+  await evaluate(name => {
+    const vault = app.vault;
+    const trigger = vault.trigger;
+    window.fixtureDiskWrite = new Promise(resolve => {
+      vault.trigger = function (event, file, ...args) {
+        if (event === "modify" && file?.path === name) {
+          vault.trigger = trigger;
+          resolve();
+          return;
+        }
+        return trigger.call(this, event, file, ...args);
+      };
+    });
+  }, paths[0]);
   await writeFile(join(vault, paths[0]), "A changed file\n");
+  await evaluate(() => window.fixtureDiskWrite);
   mark("measure changed disk verification");
   const changed = await measure(await matureClock(paths[0]));
   assert.equal(changed.result.read, 1);
@@ -132,13 +155,32 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     await created;
     const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
     await journalFixture.advance(5_000);
+    // Both Vault events are durable. Submit the real quiet cutoff directly
+    // so the benchmark does not depend on the worker poll phase.
+    const cutoffMs = plugin.syncQuietCutoff();
+    if (cutoffMs === null) throw new Error("Sync was not quiet");
+    plugin.send({ type: "sync-quiet", cutoffMs });
     return (await relocated).entry;
   }, { source, destination, id });
+  const moveMs = Math.round(performance.now() - moveStart);
+  mark("verify the protected notes after a 45-day clock advance");
+  await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    await journalFixture.advance(45 * 86_400_000);
+    const pruned = journalFixture.event(plugin.receipts, "retention-status", detail => detail.purged !== undefined);
+    plugin.send({ type: "prune" });
+    await pruned;
+  }, id);
+  const retainedJournalBytes = (await stat(join(state.directory, "journal.sqlite"))).size;
   const reader = readerModule.openReader(state.directory);
   try {
+    for (const index of [0, count - 1]) {
+      const digest = createHash("sha256").update(body(index)).digest("hex");
+      assert.deepEqual(reader.restore(digest), Buffer.from(body(index)));
+    }
     assert.equal(moved.contentSource, "matched-relocation");
     assert.ok([...reader.entries({ path: destination })].some(entry => entry.seq === moved.seq && entry.fromPath === source));
     assert.deepEqual([...reader.disappearances({ path: source })], []);
   } finally { reader.close(); }
-  console.log(JSON.stringify({ baseline, cold, unchanged, changed, moveMs: Math.round(performance.now() - moveStart) }));
+  console.log(JSON.stringify({ count, journalBytes, retainedJournalBytes, baseline, cold, unchanged, changed, moveMs }));
 }, { expectedVersion, appAsar, withoutNode: true, offscreen: true, prepareVault, manualClock: true });

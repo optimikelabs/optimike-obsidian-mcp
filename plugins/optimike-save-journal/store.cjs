@@ -7,6 +7,9 @@ const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settin
 const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
 
 const DAY_MS = 86_400_000;
+const MAX_CLOSED_GAP_MS = 7 * DAY_MS;
+const MAX_ACTIVE_DRIFT_MS = 5 * 60_000;
+
 const RELOCATION_WINDOW_MS = 120_000;
 const LIVE_DELETION_WAIT_MS = 120_000;
 const DB_NAME = "journal.sqlite";
@@ -38,7 +41,45 @@ function transaction(db, run) {
   }
 }
 
-function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
+// Wall time expires ordinary history. This separate clock ages replaced saves and resolved
+// alerts, and never credits a gap for which the journal lacks a credible sample.
+function retentionClock(db, now, monotonicNow) {
+  const read = db.prepare("SELECT highWallMs AS lastWallMs, ageMs, uncertain FROM retention_clock");
+  const save = db.prepare(`INSERT INTO retention_clock VALUES (1, ?, ?, 0, ?)
+    ON CONFLICT(slot) DO UPDATE SET highWallMs = excluded.highWallMs,
+      ageMs = excluded.ageMs, uncertain = excluded.uncertain`);
+  let priorMono;
+  function observe() {
+    const wall = now();
+    const mono = monotonicNow();
+    const previous = read.get() ?? { lastWallMs: wall, ageMs: wall, uncertain: null };
+    const delta = wall - previous.lastWallMs;
+    const elapsed = priorMono === undefined ? null : Math.max(0, Math.floor(mono - priorMono));
+    priorMono = mono;
+    let { ageMs, uncertain } = previous;
+    if (delta < -MAX_ACTIVE_DRIFT_MS) {
+      uncertain ??= "clock-backward";
+    } else if (delta >= 0 && delta <= (elapsed === null ? MAX_CLOSED_GAP_MS : elapsed + MAX_ACTIVE_DRIFT_MS)) {
+      ageMs += elapsed === null ? delta : Math.min(delta, elapsed);
+      if (delta && uncertain === "backward-reported") uncertain = null;
+    }
+    if (wall !== previous.lastWallMs || ageMs !== previous.ageMs || uncertain !== previous.uncertain || elapsed === null) {
+      save.run(wall, ageMs, uncertain);
+    }
+    return { ageMs, uncertain };
+  }
+  function takeWarning() {
+    return !!db.prepare("UPDATE retention_clock SET uncertain = 'backward-reported' WHERE uncertain = 'clock-backward'")
+      .run().changes;
+  }
+  return { observe, takeWarning, state: () => read.get() };
+}
+
+function capacityError(message, cause) {
+  return Object.assign(new Error(message, { cause }), { code: "JOURNAL_CAPACITY" });
+}
+
+function openJournal({ root, vault, syncRoots, settings, now = Date.now, monotonicNow = () => performance.now() }) {
   root = validateLocation(root, vault, syncRoots);
   const vaultId = vaultIdFor(vault);
   let directory = validateLocation(path.join(root, vaultId), vault, syncRoots);
@@ -69,6 +110,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const maxPages = Math.floor(maxBytes / pageSize);
     const limit = db.prepare("PRAGMA max_page_count = " + maxPages).get().max_page_count;
     db.exec(`
+      CREATE TABLE IF NOT EXISTS retention_clock (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1), highWallMs INTEGER NOT NULL,
+        ageMs INTEGER NOT NULL, prunedBefore INTEGER NOT NULL, uncertain TEXT
+      );
+      CREATE TABLE IF NOT EXISTS retention_active (
+        path TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES entries(seq) ON DELETE CASCADE,
+        PRIMARY KEY (path, seq)
+      );
+      CREATE INDEX IF NOT EXISTS retention_active_seq ON retention_active(seq);
+      CREATE TABLE IF NOT EXISTS retention_policy (slot INTEGER PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS retention_unreadable (path TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS heads (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (
@@ -106,6 +158,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       }
       if (!columns.includes("captureId")) db.exec("ALTER TABLE entries ADD COLUMN captureId TEXT");
       if (!columns.includes("contentSource")) db.exec("ALTER TABLE entries ADD COLUMN contentSource TEXT");
+      if (!columns.includes("replacedMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedMs INTEGER");
+      if (!columns.includes("replacedRetentionMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedRetentionMs INTEGER");
       if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
       if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "triggerSeq")) {
         db.exec(`
@@ -120,9 +174,58 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           DROP TABLE prior_disappearances;
         `);
       }
+      if (!db.prepare("PRAGMA table_info(disappearances)").all().some(column => column.name === "resolvedRetentionMs")) {
+        db.exec("ALTER TABLE disappearances ADD COLUMN resolvedRetentionMs INTEGER");
+      }
+
+      db.exec("DROP INDEX IF EXISTS entries_expiration");
+      db.exec("CREATE INDEX IF NOT EXISTS entries_replacement_age ON entries(replacedRetentionMs) WHERE replacedMs IS NOT NULL");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
       db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
     });
+    const clock = retentionClock(db, now, monotonicNow);
+    const active = db.prepare("SELECT seq FROM retention_active WHERE path = ? LIMIT 1");
+    const pin = db.prepare("INSERT INTO retention_active(path, seq) VALUES (?, ?)");
+    const movePins = db.prepare("UPDATE retention_active SET path = ? WHERE path = ?");
+    const markReplaced = db.prepare(`UPDATE entries SET replacedMs = ?, replacedRetentionMs = ?
+      WHERE seq IN (SELECT seq FROM retention_active WHERE path = ?)`);
+    const markDeletion = db.prepare("UPDATE entries SET replacedMs = ?, replacedRetentionMs = ? WHERE seq = ?");
+    const unpin = db.prepare("DELETE FROM retention_active WHERE path = ?");
+    function replaceSave(name, at, ageMs) {
+      markReplaced.run(at, ageMs, name);
+      unpin.run(name);
+    }
+    function trackSave(entry, ageMs) {
+      const { seq, path: name, fromPath, origin, event, sha256, capturedMs, contentSource } = entry;
+      if (fromPath && (origin === "editor-save" || isAttributedMove(entry) || contentSource === "matched-relocation")) {
+        const source = active.get(fromPath);
+        if (source && fromPath !== name) movePins.run(name, fromPath);
+        if (source || (sha256 && (origin === "editor-save" || contentSource === "matched-relocation"))) pin.run(name, seq);
+      } else if (origin === "editor-save" && (sha256 || event === "delete")) {
+        replaceSave(name, capturedMs, ageMs);
+        if (event === "delete") markDeletion.run(capturedMs, ageMs, seq);
+        else pin.run(name, seq);
+      }
+    }
+    transaction(db, () => {
+      const initialize = db.prepare("INSERT OR IGNORE INTO retention_policy VALUES (1)").run().changes;
+      if (initialize) db.exec("UPDATE retention_clock SET uncertain = NULL");
+      const { ageMs } = clock.observe();
+      if (initialize) {
+        for (const entry of db.prepare(`SELECT seq, path, fromPath, origin, event, sha256, capturedMs, contentSource,
+          localWrite, previousSha256 FROM entries WHERE origin = 'editor-save' OR
+          contentSource = 'matched-relocation' OR (localWrite = 1 AND event = 'rename') ORDER BY seq`).all()) trackSave(entry, ageMs);
+      }
+      // Existing replacement dates were wall timestamps. Give them a fresh
+      // verified window because their elapsed age cannot be reconstructed.
+      db.prepare(`UPDATE entries SET replacedRetentionMs = ?
+        WHERE replacedMs IS NOT NULL AND replacedRetentionMs IS NULL`).run(ageMs);
+      db.prepare(`UPDATE disappearances SET resolvedRetentionMs = ?
+        WHERE resolvedMs IS NOT NULL AND resolvedRetentionMs IS NULL`).run(ageMs);
+    });
+    const unreadable = db.prepare("SELECT path FROM retention_unreadable");
+    const rememberUnreadable = db.prepare("INSERT OR IGNORE INTO retention_unreadable VALUES (?)");
+    const forgetUnreadable = db.prepare("DELETE FROM retention_unreadable WHERE path = ?");
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
     const clearHead = db.prepare("DELETE FROM heads WHERE path = ?");
@@ -154,10 +257,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const localHistory = db.prepare(`SELECT seq, deviceId, actorId, vaultId, path, fromPath, savedAt, event,
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
       sha256, previousSha256, localWrite FROM entries
-      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation') AND capturedMs > ?
+      WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')
         AND seq < ? AND (path = ? OR fromPath = ?)`);
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
-      WHERE capturedMs > ? AND (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+      WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
@@ -166,10 +269,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     const unannounced = db.prepare("SELECT report FROM disappearances WHERE notifiedAt IS NULL AND resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const opened = db.prepare("SELECT report, notifiedAt FROM disappearances WHERE resolvedMs IS NULL ORDER BY seq, triggerSeq");
     const closed = db.prepare(`SELECT report, notifiedAt, resolvedMs, resolution FROM disappearances
-      WHERE resolvedMs > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
+      WHERE COALESCE(resolvedRetentionMs, resolvedMs) > ? ORDER BY resolvedMs DESC, seq, triggerSeq`);
     const acknowledge = db.prepare(`UPDATE disappearances SET notifiedAt = ?
       WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
-    const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
+    const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
       WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
     const recentOpenLoss = `resolvedMs IS NULL AND (json_extract(report, '$.kind') IS NULL OR
       json_extract(report, '$.kind') <> 'verification-impossible')
@@ -180,22 +283,45 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.path = e.path AND later.seq > e.seq)
       AND EXISTS (SELECT 1 FROM disappearances d WHERE d.triggerSeq = e.seq AND ${recentOpenLoss})
       LIMIT 2`);
-    const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
+    const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolvedRetentionMs = ?, resolution = ?
       WHERE triggerSeq = ? AND ${recentOpenLoss}`);
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?) LIMIT 1`);
-    const expireReports = db.prepare("DELETE FROM disappearances WHERE resolvedMs <= ?");
-    const expire = db.prepare(`DELETE FROM entries AS e WHERE capturedMs <= ?
-      AND NOT EXISTS (SELECT 1 FROM disappearance_checks)
-      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)`);
+    const expireReports = db.prepare("DELETE FROM disappearances WHERE COALESCE(resolvedRetentionMs, resolvedMs) <= ?");
+    db.exec("CREATE TEMP TABLE prune_blocked(path TEXT PRIMARY KEY)");
+    const blockPath = db.prepare("INSERT OR IGNORE INTO prune_blocked VALUES (?)");
+    const outstanding = db.prepare(`SELECT e.path, e.fromPath FROM disappearance_checks c JOIN entries e ON e.seq = c.seq`);
+    const adjacent = db.prepare(`SELECT path, fromPath FROM entries WHERE event = 'rename'
+      AND (path = ? OR fromPath = ?) AND (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')`);
+    const expire = db.prepare(`DELETE FROM entries AS e WHERE
+      ((replacedMs IS NULL AND capturedMs <= ?) OR (replacedMs IS NOT NULL AND replacedRetentionMs <= ?))
+      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.seq = e.seq)
+      AND NOT EXISTS (SELECT 1 FROM prune_blocked b WHERE b.path IN (e.path, e.fromPath))
+      AND NOT EXISTS (SELECT 1 FROM disappearances d WHERE d.seq = e.seq OR d.triggerSeq = e.seq)
+      AND NOT EXISTS (SELECT 1 FROM retention_active a WHERE a.path = e.path
+        AND e.seq = (SELECT MAX(last.seq) FROM entries last WHERE last.path = e.path))`);
     const collect = db.prepare(`DELETE FROM blobs WHERE
       NOT EXISTS (SELECT 1 FROM entries WHERE entries.sha256 = blobs.sha256)
       AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.previousSha256 = blobs.sha256)`);
 
-    function prune() {
+    function prune(unverified = []) {
       const purged = transaction(db, () => {
-        expireReports.run(now() - retentionDays * DAY_MS);
-        const { changes } = expire.run(now() - retentionDays * DAY_MS);
+        const { ageMs } = clock.observe();
+        const blocked = new Set([...unverified, ...unreadable.all().map(row => row.path)]);
+        for (const { path, fromPath } of outstanding.all()) {
+          blocked.add(path);
+          if (fromPath) blocked.add(fromPath);
+        }
+        db.exec("DELETE FROM prune_blocked");
+        for (const name of blocked) {
+          blockPath.run(name);
+          for (const { path, fromPath } of adjacent.iterate(name, name)) {
+            blocked.add(path);
+            if (fromPath) blocked.add(fromPath);
+          }
+        }
+        expireReports.run(ageMs - retentionDays * DAY_MS);
+        const { changes } = expire.run(now() - retentionDays * DAY_MS, ageMs - retentionDays * DAY_MS);
         if (changes) collect.run();
         return changes;
       });
@@ -203,6 +329,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         db.exec("PRAGMA incremental_vacuum");
         db.prepare("PRAGMA max_page_count = " + maxPages).get();
       }
+      return { purged };
     }
 
     function restore(hash) {
@@ -216,13 +343,12 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         let entries = [];
         let failure;
         try {
-          const cutoff = trigger.capturedMs - retentionDays * DAY_MS;
           const touched = new Set([trigger.path]);
           if (trigger.fromPath) touched.add(trigger.fromPath);
           const histories = new Map();
           const names = new Set(touched);
           for (const name of names) {
-            for (const entry of localHistory.iterate(cutoff, trigger.seq, name, name)) {
+            for (const entry of localHistory.iterate(trigger.seq, name, name)) {
               histories.set(entry.seq, entry);
               names.add(entry.path);
               if (isAttributedMove(entry)) names.add(entry.fromPath);
@@ -266,6 +392,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         try {
           const checkedAt = new Date(now()).toISOString();
           transaction(db, () => {
+            clock.observe();
             for (const finding of findings) {
               record.run(finding.seq, trigger.seq, JSON.stringify({ ...finding, checkedAt, triggerSeq: trigger.seq }));
             }
@@ -290,7 +417,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     }
 
     function closedDisappearances() {
-      return closed.all(now() - retentionDays * DAY_MS).map(row => ({
+      const { ageMs } = transaction(db, clock.observe);
+      return closed.all(ageMs - retentionDays * DAY_MS).map(row => ({
         ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
         resolvedAt: new Date(row.resolvedMs).toISOString(), resolution: row.resolution,
       }));
@@ -299,6 +427,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     function markNotified(items) {
       const notifiedAt = new Date(now()).toISOString();
       transaction(db, () => {
+        clock.observe();
         for (const item of items) {
           const seq = item.seq ?? item;
           const triggerSeq = item.triggerSeq ?? null;
@@ -307,9 +436,31 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       });
     }
 
+    const unresolvedFinding = db.prepare(`SELECT report, triggerSeq FROM disappearances
+      WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
+    const activePath = db.prepare(`SELECT a.path FROM retention_active a WHERE a.seq = ?
+      AND NOT EXISTS (SELECT 1 FROM retention_active other JOIN entries e ON other.seq = e.seq
+        WHERE other.path = a.path AND other.seq <> a.seq AND e.event <> 'rename')`);
+    function releaseIgnoredSave(seq, triggerSeq, at, ageMs) {
+      const row = unresolvedFinding.get(seq, triggerSeq);
+      const owner = row && activePath.get(seq);
+      if (!owner) return;
+      const finding = JSON.parse(row.report);
+      if (finding.kind === "verification-impossible" || finding.path !== owner.path) return;
+      // The note must still be absent at its tracked path. A newer save,
+      // restoration or recognized move can make an old deletion alert stale.
+      if (head.get(owner.path)) return;
+      replaceSave(owner.path, at, ageMs);
+    }
+
     function resolveDisappearance(seq, triggerSeq, reason) {
       if (reason !== "ignored" && reason !== "restored") throw new Error("Unknown alert resolution");
-      resolve.run(now(), reason, seq, triggerSeq);
+      transaction(db, () => {
+        const { ageMs } = clock.observe();
+        const at = now();
+        if (reason === "ignored") releaseIgnoredSave(seq, triggerSeq, at, ageMs);
+        resolve.run(at, ageMs, reason, seq, triggerSeq);
+      });
     }
 
     function restoreDisappearance(seq, triggerSeq = null) {
@@ -318,7 +469,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
 
     function watchedPaths() {
       const paths = new Set();
-      for (const row of watched.iterate(now() - retentionDays * DAY_MS)) {
+      for (const row of watched.iterate()) {
         if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
@@ -411,6 +562,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       const digest = bytes == null ? null : sha256(bytes);
       try {
         return transaction(db, () => {
+          const { ageMs } = clock.observe();
           // A worker can die after COMMIT but before sending its receipt.
           const prior = captureId && captured.get(captureId);
           if (prior) {
@@ -428,7 +580,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
             if (latest?.sha256 === digest && (event !== "create" || latest.event === "create")) return null;
           }
           if (db.prepare("PRAGMA page_count").get().page_count > maxPages) {
-            throw new Error("Journal capacity is below the retained data size");
+            throw capacityError("Journal capacity is below the retained data size");
           }
           let hash = digest;
           let size = bytes?.byteLength ?? null;
@@ -457,6 +609,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const latest = origin === "editor-save" && latestAtPath.get(name);
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
             hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
+          trackSave({ seq, path: name, fromPath, origin, event, sha256: hash, capturedMs: observedMs,
+            contentSource, localWrite, previousSha256 }, ageMs);
           if (event === "delete") clearHead.run(name);
           else {
             if (fromPath !== null) clearHead.run(fromPath);
@@ -465,10 +619,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const scan = (origin === "external" && !localWrite) ||
             (latest?.origin === "editor-save" && latest.actorId !== actorId);
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
-          if (lateArrival) resolveRelocated.run(now(), "identical content found in " + name,
+          if (lateArrival) resolveRelocated.run(now(), ageMs, "identical content found in " + name,
             matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
           if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
-              localHistory.get(observedMs - retentionDays * DAY_MS, seq, target, target))) {
+              localHistory.get(seq, target, target))) {
             queueCheck.run(seq);
             if (waitForRelocation && event === "delete" && !gapOnly && !snapshotFailed &&
                 previousSha256 && hash === previousSha256) holdDeletion.run(seq, observedMs + LIVE_DELETION_WAIT_MS);
@@ -478,15 +632,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
             ...(contentSource !== null ? { contentSource } : {}) };
         });
       } catch (error) {
-        if (error.errcode === 13) throw new Error("Journal is full; retained versions were preserved", { cause: error });
+        if (error.errcode === 13) throw capacityError("Journal is full; retained versions were preserved", error);
         throw error;
       }
     }
 
-    prune();
-    return { append, prune, checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
+    return { append, prune, retentionStatus: () => clock.state().uncertain, takeClockWarning: () => transaction(db, clock.takeWarning), checkDisappearances, checkSteps, openDisappearances, closedDisappearances, markNotified,
       resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
       liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
+      unreadablePaths: () => unreadable.all().map(row => row.path),
+      rememberUnreadable: name => rememberUnreadable.run(name).changes > 0,
+      forgetUnreadable: name => forgetUnreadable.run(name),
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       deletionForHash: hash => {
@@ -495,7 +651,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       },
       nextDeletion: () => nextDeletion.get().readyMs,
       releaseDeletion: seq => releaseDeletion.run(seq),
-      directory, close() { try { db.close(); } finally { device.close(); } } };
+      directory, close() {
+        try { transaction(db, clock.observe); }
+        finally { try { db.close(); } finally { device.close(); } }
+      } };
   } catch (error) {
     db?.close();
     device.close();

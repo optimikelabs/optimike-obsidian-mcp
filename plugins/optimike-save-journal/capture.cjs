@@ -45,14 +45,14 @@ async function readSnapshot(filename, reserve, includeMetadata = false) {
   }
 }
 
-async function readReconciliationSnapshot(vault, name, mode) {
+async function readReconciliationSnapshot(vault, name, mode, { root, reserve = () => {} } = {}) {
   const filename = path.join(vault, notePath(name));
   try {
     if (mode === "metadata") return diskVersion(await stat(filename, { bigint: true }));
-    const resolvedVault = await realpath(vault);
+    const resolvedVault = await (root ?? realpath(vault));
     const resolvedFile = await realpath(filename);
     if (!inside(resolvedVault, resolvedFile)) throw new Error("Markdown path leaves the vault");
-    return await readSnapshot(resolvedFile, () => {}, mode === "snapshot");
+    return await readSnapshot(resolvedFile, reserve, mode === "snapshot");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
