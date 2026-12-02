@@ -155,6 +155,13 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     } finally { await handle.close(); }
   }
 
+  /** Frontmatter keys the engine itself fills from the date policy. A seal
+   * refuses any of them in the caller's content, so in a sealed creation they
+   * were written by the engine, not supplied by the caller. */
+  async engineDateKeys(): Promise<string[]> {
+    return (await this.datePolicy()).keys;
+  }
+
   private datePolicy() {
     return readFilesystemDatePolicy(async (relative, optional) => {
       try { return (await this.snapshot(relative, 1024 * 1024)).content; }

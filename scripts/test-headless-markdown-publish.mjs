@@ -406,6 +406,35 @@ try {
           assert.deepEqual(await stages(), []);
         } finally { await blind.close(); }
       }
+      // With the default protected keys as the date fields, a creation publishes
+      // the dates the engine prepared, while a caller-supplied date stays refused.
+      {
+        const dates = path.join(vault, ".obsidian/plugins/frontmatter-date-manager/data.json");
+        const saved = await readFile(dates, "utf8");
+        await writeFile(dates, JSON.stringify({ ...JSON.parse(saved), headerCreated: "création", headerUpdated: "modification" }));
+        const defaults = await server({ MCP_PROTECTED_FRONTMATTER_KEYS: "création,modification" });
+        try {
+          await freshReceipt();
+          const relative = `Allowed/EngineDates-${++sequence}.md`;
+          const idempotencyKey = key("engine-dates");
+          const planned = await plan(defaults, "create", relative, idempotencyKey, { content: "New note.\n" });
+          assert.ok(!planned.error, JSON.stringify(planned.body));
+          const result = await apply(defaults, "create", planned.body, idempotencyKey);
+          assert.equal(result.body.outcome, "committed", "engine dates must not count as caller keys: " + JSON.stringify(result.body));
+          const published = (await bytes(relative)).toString("utf8");
+          assert.match(published, /^---\r?\n(?:.*\r?\n)*?création: \S+/u, published);
+          assert.match(published, /modification: \S+/u, published);
+          assert.equal(sha(await bytes(relative)), sealed(planned.body).afterSha256);
+          for (const field of ["création", "modification"]) {
+            const refused = await plan(defaults, "create", `Allowed/CallerDate-${++sequence}.md`, key("caller-date"),
+              { content: `---\n${field}: 2020-01-01T00:00:00\n---\n\nNew note.\n` });
+            assert.ok(refused.error && refused.body.error?.code === "FORBIDDEN", field + " " + JSON.stringify(refused.body));
+          }
+        } finally {
+          await defaults.close();
+          await writeFile(dates, saved);
+        }
+      }
       record("functional", true, replaceable ? "create, replace, text and frontmatter published exactly" : "create published exactly");
     }
 

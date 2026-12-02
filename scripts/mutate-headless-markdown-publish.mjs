@@ -150,6 +150,8 @@ const cases = [
     "        await rename(quarantine, stage);\n", "quarantine"],
   ["quarantine-kept-still-committed", "review-3", publication,
     'if (removal === "kept")\n        return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");', "", "quarantine", { posix: true }],
+  ["engine-dates-checked-as-caller-keys", "fdm", "dist/services/operations/noteCreateOperationAdapter.js",
+    ".filter(name => !engine.has(normalizeDateKey(name)))", "", "functional"],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
 ];
 
