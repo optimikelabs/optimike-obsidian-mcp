@@ -177,8 +177,12 @@ async function train() {
     await observer.checkAll();
     const nativeUpload = observer.operation(op) ?? observer.operation(publicationId);
     const beforeLoss = await call("obsidian_note_replace_status", { planRef: plan.planRef });
-    result(boundaries, "F3", Boolean(nativeUpload && beforeLoss.upstreamReconciliation?.state === "uploaded"),
-      "remote uid 102 offered; native receipt state " + (beforeLoss.upstreamReconciliation?.state ?? "absent") + ", reads " + historyReads);
+    const upstream = beforeLoss.upstreamReconciliation;
+    const values = item => item && typeof item === "object" ? Object.values(item).flatMap(values) : [item];
+    const evidence = values(upstream);
+    const remoteEvidence = evidence.includes(lostUid) && evidence.includes(sha(published));
+    result(boundaries, "F3", Boolean(nativeUpload && upstream?.state === "uploaded" && remoteEvidence),
+      "remote uid 102 offered; native receipt state " + (upstream?.state ?? "absent") + ", reads " + historyReads);
     versions.push(version(overwriterUid, t + 600, "phone", remote));
     writeFileSync(file, remote);
     assert.deepEqual(readFileSync(file), Buffer.from(versions.at(-1).text));
@@ -329,7 +333,7 @@ async function corpus() {
     elapsed += 31 * DAY; wall += 31 * DAY;
     journal.prune();
     const retained = reader.restore(sha(earlier))?.equals(Buffer.from(earlier)) === true;
-    const recovery = child(["scripts/test-headless-markdown-recovery.mjs", "--only=review2"]);
+    const recovery = child(["scripts/test-headless-markdown-recovery.mjs", "--only=reservation"]);
     assert.match(recovery, /PASS review2 N3b .*next write committed/);
     result(boundaries, "F6", retained, "governed restore, quota refusal and new write after a real stop pass; superseded acknowledged bytes retained after 31 days: " + retained);
   } finally { reader?.close(); journal.close(); }

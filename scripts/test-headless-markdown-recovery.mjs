@@ -982,12 +982,11 @@ try {
     record("policy damaged before image never restored", true, "revert plan refused");
   }
 
-  if (section("review2")) {
-    // Cases of the second independent review of the tranche 14 recovery.
-    const names = relative => {
-      const stage = path.posix.join(path.posix.dirname(relative), stageName(relative));
-      return { stage, quarantine: stage.replace(/\.tmp$/u, ".quarantine") };
-    };
+  const reviewStagePaths = relative => {
+    const stage = path.posix.join(path.posix.dirname(relative), stageName(relative));
+    return { stage, quarantine: stage.replace(/\.tmp$/u, ".quarantine") };
+  };
+  if (section("review2") || section("reservation")) {
     const probe = async label => {
       const instance = await server();
       try { await published(instance, "create", label); } finally { await instance.close(); }
@@ -999,7 +998,7 @@ try {
     // forever and every later publication refused).
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "N3b", "publish_before_clear_quarantined");
-      const { stage, quarantine } = names(relative);
+      const { stage, quarantine } = reviewStagePaths(relative);
       await writeFile(path.join(vault, quarantine), "Changed in quarantine.\n", { flag: "a" });
       await writeFile(path.join(vault, stage), "Another writer.\n");
       const resumed = await server();
@@ -1016,11 +1015,13 @@ try {
       await probe("N3b-probe");
       record("review2 N3b changed quarantine and taken stage name", true, "failed, both kept and recorded, next write committed");
     }
+  }
 
+  if (section("review2")) {
     // The file changes while recover checks it again in quarantine: it is kept.
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "Recheck", "publish_before_clear_quarantined");
-      const { stage, quarantine } = names(relative);
+      const { stage, quarantine } = reviewStagePaths(relative);
       const holder = await pausing("recovery_quarantine_check");
       try {
         const result = await paused(holder, "revert", planned, idempotencyKey,
@@ -1037,7 +1038,7 @@ try {
     // before recovery: same bytes, another file. It is never removed.
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "Same-bytes", "after_exchange");
-      const { stage } = names(relative);
+      const { stage } = reviewStagePaths(relative);
       const moved = await bytes(stage);
       assert.ok(moved, "the moved note is under its stage name");
       await writeFile(path.join(vault, stage + ".copy"), moved);
@@ -1058,7 +1059,7 @@ try {
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "Link", "move_after_link",
         { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1" });
-      const { stage, quarantine } = names(relative);
+      const { stage, quarantine } = reviewStagePaths(relative);
       assert.ok(await bytes(stage) && await bytes(quarantine), "both names hold the moved note");
       const holder = await pausing("recovery_quarantine_link_check");
       try {
@@ -1077,7 +1078,7 @@ try {
     // file left under the stage name is kept and recorded as a witness.
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "N3a", "publish_before_clear_quarantined");
-      const { stage } = names(relative);
+      const { stage } = reviewStagePaths(relative);
       await writeFile(path.join(vault, stage), "Foreign stage.\n");
       const resumed = await server();
       try {
@@ -1093,7 +1094,7 @@ try {
     // remaining hidden name is recorded with its bytes.
     {
       const { relative, planned, idempotencyKey } = await interrupted("revert", "N2d", "publish_before_clear_quarantined");
-      const { quarantine } = names(relative);
+      const { quarantine } = reviewStagePaths(relative);
       const outside = path.join(scratch, "n2d-hard-link");
       await link(path.join(vault, quarantine), outside);
       const resumed = await server();
