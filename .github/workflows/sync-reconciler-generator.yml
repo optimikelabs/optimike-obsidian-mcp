@@ -1,0 +1,44 @@
+name: Generated Sync reconciliation cases
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sync-reconciler-generator.yml'
+      - 'scripts/sync-reconciler-generator/**'
+      - 'scripts/test-sync-reconciler-cases.mjs'
+      - 'scripts/test-support/sync-reconciler-*.mjs'
+      - 'src/services/syncReconciler/**'
+      - 'src/services/operations/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Replay the fixed regression corpus
+        run: node scripts/test-sync-reconciler-cases.mjs
+      # 2048 seeds: the rarest calibration family (OR2, about one scenario in
+      # 1 600 on 8711013) is met with probability about 0.7, DF and IF almost surely.
+      - name: Generate occurrence, confirmation and clock scenarios
+        env:
+          TMPDIR: /dev/shm
+        run: node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 2048 --output "${{ runner.temp }}/sync-scenarios"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-scenario-results
+          path: ${{ runner.temp }}/sync-scenarios
+          if-no-files-found: ignore

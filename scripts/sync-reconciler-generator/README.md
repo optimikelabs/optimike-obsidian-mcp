@@ -1,0 +1,89 @@
+# Generated Sync reconciliation tests
+
+Build with `npm ci` and `npm run build`. Run the fixed regressions first with
+`node scripts/test-sync-reconciler-cases.mjs`. They include the v11–v15 cases
+preserved on this branch, including the version-order and wall-clock regressions.
+
+```sh
+node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 2048 --output ./results
+node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 10000 --reduce-limit 5 --output ./long-results
+node scripts/sync-reconciler-generator/run.mjs --replay ./results/<case>.json [--tail 240 --verbose]
+```
+
+Each scenario uses a private note, two SQLite files, a simulated Sync history
+and three clocks. Its server writer drives the governed journal at the
+publication boundary. A restart closes and reopens both databases, discards
+unfinished calls and retains the note and history. The lock event uses a second
+process and verifies that the journal reports contention before the lock is
+released. No Sync service or vault is required. Point `TMPDIR` at a memory file
+system to go several times faster (SQLite syncs dominate the run time).
+
+## Events
+
+One to three governed writes, one to three identical occurrences per write. A
+write may **revert** the previous one (it puts back the bytes that write
+found). Its intent may fail cleanly before the exchange, **die** with its
+process before the exchange (the intent stays in the journal), or, for the
+last write, stay **stuck** after the exchange with its process alive. A tool
+outside MCP on the server's machine may **restore an earlier version** exactly
+(most often the one just before the current text); the server's Sync client
+uploads it. Then device edits, overwrites, note deletion, delivery delay,
+history order and retention, outage and SQLite contention.
+
+**Time.** `real` is the time that passes; Sync stamps versions with it. The
+server's wall clock is `real` plus an offset, and its monotonic clock counts
+from the start of its process. A **jump** moves the wall clock by one hour to
+six weeks (log scale, forward or back), sometimes while the server is stopped
+(as Secure Time Seeding does on Windows), and usually comes back later. No
+fault is coded for a known defect: all come from these draws.
+
+Weights draw faults far more often than production sees them, so a short
+budget reaches them; their shapes follow production.
+
+## Oracle
+
+- **I1** Every occurrence the server's last governed text holds and the final
+  note lacks is cited by an open finding of its operation (or of a later
+  governed write that put it back).
+- **I2** What the person's episode removed is notified within 30 minutes of the
+  loss or of the history's return. A write whose producer stayed alive and
+  never returned is judged by the documented bound, 30 minutes after it was
+  first seen. The fixed IF6 rule groups an earlier notification for the same
+  kind, operation and occurrences in an episode that is still open; an intact
+  read of both disk and Sync ends this exception.
+- **I3** An operation that never reached the disk is never confirmed in the
+  ledger, whatever bytes a tool or another write later leaves.
+- **I4** A deletion whose last governed text was uploaded after it was written
+  cites the removed lines in the digest (an alert also counts when the disk
+  had already lost them).
+- **I5** Once a published write is watched, the note stays watched for a week
+  of real time. The state is read at every pass, during a jump and after the
+  clock comes back.
+
+Every deadline is measured on `real`. A proposal belongs to the episode when it
+judged the person's version or came after it.
+
+## Results
+
+Each seed identifies one scenario. The summary records checks **exercised**,
+event counts by one-based position, and watch reads during and after jumps.
+Events discarded with the old call stack do not count. A failing run exits 1.
+Its replay file holds the original trace, the failed predicate and a 1-minimal
+witness: removing any write or any event, or lowering a jump, a lag or a copy
+count, no longer fails the same predicate for the same operation. Order and
+parameters are kept. `--reduce-limit` bounds the reductions per family and
+invariant; later failures are saved unreduced.
+
+## Calibration
+
+`--fixed-dist <dist of a corrected head>` runs the same scenario on both
+builds. A failure the corrected build shares is labelled `-persists` and kept
+unreduced; otherwise the reduction keeps both conditions (fails here, passes
+there), so it cannot drift to a neighbouring defect. `--until OR,DF` stops when
+both families were found. Build earlier heads in their own worktree and pass
+`SYNC_RECONCILER_DIST=<their dist>`.
+
+```sh
+SYNC_RECONCILER_DIST=../wt-8711013b/dist node scripts/sync-reconciler-generator/run.mjs \
+  --seed 285 --count 20000 --until OR,DF --reduce-limit 1000 --fixed-dist ./dist --output ./cal
+```
