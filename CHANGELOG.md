@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
+
 ## [3.23.4] - 2026-11-30
 
 Updating from 3.23.3 only requires updating the MCP server. The Windows bundle ships the same Atomic Write Bridge 0.10.1, Bases Bridge 1.3.2 and Operon Bridge 0.9.9 files byte for byte. No Bridge reinstall is needed. See the [English](docs/releases/3.23.4.md) and [French](docs/releases/3.23.4.fr.md) release notes.
