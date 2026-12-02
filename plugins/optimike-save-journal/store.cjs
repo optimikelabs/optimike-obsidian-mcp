@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { notePath, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
-const { disappearanceSteps, verifiedBytes } = require("./disappearance.cjs");
+const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
 
 const DAY_MS = 86_400_000;
 const RELOCATION_WINDOW_MS = 120_000;
@@ -156,8 +156,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation') AND capturedMs > ?
         AND seq < ? AND (path = ? OR fromPath = ?)`);
-    const watched = db.prepare(`SELECT path, fromPath FROM entries WHERE capturedMs > ? AND
-      (origin = 'editor-save' OR contentSource = 'matched-relocation')`);
+    const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
+      WHERE capturedMs > ? AND (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
+        (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
     const headSize = db.prepare("SELECT length(bytes) AS size FROM blobs WHERE sha256 = ?");
     const headAt = db.prepare(`SELECT path, event, sha256 FROM entries
       WHERE seq <= ? AND (path = ? OR fromPath = ?) ORDER BY seq DESC LIMIT 1`);
@@ -219,12 +220,13 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const touched = new Set([trigger.path]);
           if (trigger.fromPath) touched.add(trigger.fromPath);
           const histories = new Map();
-          function loadHistory(name) {
-            for (const entry of localHistory.iterate(cutoff, trigger.seq, name, name)) histories.set(entry.seq, entry);
-          }
-          for (const name of touched) loadHistory(name);
-          for (const name of new Set([...histories.values()].map(entry => entry.path))) {
-            if (!touched.has(name)) loadHistory(name);
+          const names = new Set(touched);
+          for (const name of names) {
+            for (const entry of localHistory.iterate(cutoff, trigger.seq, name, name)) {
+              histories.set(entry.seq, entry);
+              names.add(entry.path);
+              if (isAttributedMove(entry)) names.add(entry.fromPath);
+            }
           }
           entries = [...histories.values()].sort((a, b) => a.seq - b.seq);
           const heads = new Map();
@@ -233,12 +235,14 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
             const row = headAt.get(seq, name, name);
             return row?.path === name && row.event !== "delete" ? row.sha256 : null;
           }
+          for (const name of names) {
+            heads.set(name, hashAt(name, trigger.seq));
+            beforeHeads.set(name, hashAt(name, trigger.seq - 1));
+          }
           for (const entry of entries) {
-            for (const name of [entry.path, entry.fromPath]) {
-              if (!name || heads.has(name)) continue;
-              heads.set(name, hashAt(name, trigger.seq));
-              beforeHeads.set(name, hashAt(name, trigger.seq - 1));
-            }
+            if (!entry.fromPath || heads.has(entry.fromPath)) continue;
+            heads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq));
+            beforeHeads.set(entry.fromPath, hashAt(entry.fromPath, trigger.seq - 1));
           }
           for (const finding of disappearanceSteps(entries, heads, restore, {
             beforeHeads, watch: entry => touched.has(entry.path) || touched.has(entry.fromPath),
@@ -315,6 +319,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     function watchedPaths() {
       const paths = new Set();
       for (const row of watched.iterate(now() - retentionDays * DAY_MS)) {
+        if (isAttributedMove(row) && !paths.has(row.fromPath)) continue;
         if (isNote(row.path)) paths.add(row.path);
         if (isNote(row.fromPath)) paths.add(row.fromPath);
       }

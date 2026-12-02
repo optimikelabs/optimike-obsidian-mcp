@@ -618,6 +618,39 @@ test("an external deletion is reported, and a later save cannot pardon an earlie
   assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq]), [[second.seq, replacement.seq]]);
 });
 
+test("a later intentional edit leaves the other effects of the same save eligible for an alert", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "Heading\n");
+  const first = save(journal, "Heading\nA\nB\n");
+  save(journal, "Heading\nA\nC\n");
+  put(journal, "Heading\nC\n");
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.missing, f.details.revived]),
+    [[first.seq, ["A"], []]]);
+  const replacement = save(journal, "Heading\nD\n");
+  put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances().filter(f => f.headSha256 === null)
+    .map(f => [f.seq, f.details.missing]), [[replacement.seq, ["D"]]]);
+});
+
+test("attributed moves carry a recognized save through multiple names", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  const saved = save(journal, "Heading\nKept line\n", { path: "Old.md" });
+  put(journal, "Heading\nKept line\n", { path: "Middle.md", fromPath: "Old.md", event: "rename", origin: "local" });
+  put(journal, "Heading\nKept line\n", { path: "New.md", fromPath: "Middle.md", event: "rename", origin: "local" });
+  put(journal, "Unrecognized note\n", { path: "Unsaved.md" });
+  put(journal, "Unrecognized note\n", { path: "Other.md", fromPath: "Unsaved.md", event: "rename", origin: "local" });
+  journal.close();
+  journal = open();
+  assert.ok(journal.watchedPaths().has("New.md"));
+  assert.ok(!journal.watchedPaths().has("Other.md"));
+  assert.deepEqual(journal.checkDisappearances(), []);
+  put(journal, "Heading\n", { path: "New.md" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.path, f.details.missing]),
+    [[saved.seq, "New.md", ["Kept line"]]]);
+});
+
 test("a different author on the same device cannot excuse an intentional-looking removal", t => {
   let journal;
   t.after(() => journal?.close());
@@ -940,6 +973,28 @@ test("a late exact external creation resolves only recent deletion alerts and ke
   assert.deepEqual(journal.closedDisappearances(), []);
   journal.prune();
   assert.ok(![...reader.disappearances()].some(finding => finding.seq === source.seq));
+});
+
+test("the disk check uses the supplied freshness clock for the same unchanged snapshot", async t => {
+  const config = fixture(t);
+  const note = path.join(config.vault, "Note.md");
+  fs.writeFileSync(note, "Silent external overwrite\n");
+  const clock = fs.statSync(note).ctimeMs;
+  const journal = openJournal(config);
+  append(journal, "Retained bytes\n", { origin: "editor-save", observedMs: Math.floor(clock) - 1 });
+  journal.close();
+  const worker = new Worker(path.join(__dirname, "../worker.cjs"), { workerData: config });
+  try {
+    let checks = 0;
+    for await (const [message] of on(worker, "message", { signal: AbortSignal.timeout(10_000) })) {
+      if (message.type === "ready") worker.postMessage({ type: "disk-check", asOfMs: clock });
+      if (message.type !== "disk-check") continue;
+      assert.equal(message.paths, 1);
+      assert.equal(message.read, checks);
+      if (++checks === 2) return;
+      worker.postMessage({ type: "disk-check", asOfMs: clock + 60_000 });
+    }
+  } finally { await worker.terminate(); }
 });
 
 test("a missing quiet-state reply still releases a deletion at the durable two-minute deadline", async t => {

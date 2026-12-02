@@ -81,9 +81,15 @@ function excerpt(bytes = EMPTY) {
   return bytes.toString("utf8", 0, length).trimEnd() + (length < bytes.length ? "…" : "");
 }
 
+function isAttributedMove(entry) {
+  return entry.localWrite && entry.event === "rename" && entry.fromPath &&
+    entry.sha256 && entry.sha256 === entry.previousSha256;
+}
+
 function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, beforeHeads } = {}) {
   const contexts = new Map();
   const structural = new Map();
+  const destinations = new Map();
   let priorSaveHash;
   let priorSaveBytes;
   function bytes(hash) {
@@ -111,8 +117,16 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     return result;
   }
 
-  for (const entry of [...entries].reverse()) {
+  for (const observed of [...entries].reverse()) {
     yield;
+    const path = destinations.get(observed.path) ?? observed.path;
+    if (isAttributedMove(observed)) {
+      // Earlier saves follow the bytes through this move. Later uses of the
+      // old path have already been visited in reverse chronological order.
+      destinations.set(observed.fromPath, path);
+      continue;
+    }
+    const entry = path === observed.path ? observed : { ...observed, path };
     const actor = entry.deviceId + "\0" + entry.actorId + "\0";
     if (entry.localWrite || entry.origin === "editor-save") {
       const newer = structural.has(actor + entry.path);
@@ -169,23 +183,23 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           return shortlist.size && shortlist.has(fingerprint(line)) &&
             ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
         });
-        if (!relevant.length && hash) continue;
+        if (!relevant.length) continue;
         const full = delta.length > 12 ? lineCounts(saved) : null;
         const thresholds = full ?? new Map();
         const expected = line => {
           if (!full && !thresholds.has(line)) thresholds.set(line, countLine(saved, line));
           return thresholds.get(line) ?? 0;
         };
-        if (beforeHeads && prior !== entry.sha256 && !delta.every(([line, direction]) =>
-          ((before.get(line) ?? 0) - expected(line)) * direction >= 0)) continue;
         for (const [line, direction] of relevant) {
+          if (beforeHeads && prior !== entry.sha256 &&
+              ((before.get(line) ?? 0) - expected(line)) * direction < 0) continue;
           if (((after.get(line) ?? 0) - expected(line)) * direction >= 0) continue;
           const excerpts = direction > 0 ? missing : revived;
           if (excerpts.length < EXCERPT_LINES) {
             excerpts.push(excerpt(Buffer.from(line.slice(0, EXCERPT_BYTES + 1), "latin1")));
           }
         }
-        if (hash && !missing.length && !revived.length) continue;
+        if (!missing.length && !revived.length) continue;
       }
     }
     yield {
@@ -203,4 +217,4 @@ function verifiedBytes(bytes, hash) {
   return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-module.exports = { disappearanceSteps, verifiedBytes };
+module.exports = { disappearanceSteps, isAttributedMove, verifiedBytes };

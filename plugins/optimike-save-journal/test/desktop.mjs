@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -788,14 +788,23 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
           return true;
         });
         let uid = 0;
-        const deliver = (path, deleted) => {
-          if (uid && !sync.syncing && !queue.length) gaps++;
+        let idle = Promise.resolve();
+        const deliver = async (path, deleted) => {
+          await idle;
+          if (uid) gaps++;
+          idle = new Promise(resolve => {
+            const ref = sync.on("status-change", () => {
+              if (sync.syncing || queue.length) return;
+              sync.offref(ref);
+              resolve();
+            });
+          });
           sync.onPushedFile({ path, uid: ++uid, deleted, folder: false, ctime: 0, mtime: Date.now() });
         };
-        for (const child of children) { await sleep(400); deliver(child.path, true); await sleep(50); }
+        for (const child of children) { await sleep(400); await deliver(child.path, true); await sleep(50); }
         if (count === 1) await sleep(3_600);
-        for (const child of children) { await sleep(700); deliver(child.destination, false); await sleep(50); }
-        while (sync.syncing || queue.length) await sleep(50);
+        for (const child of children) { await sleep(700); await deliver(child.destination, false); await sleep(50); }
+        await idle;
         if (errors.length || sync.error) throw new Error(errors.join("; ") || "Sync fixture failed");
         return gaps;
       } finally { for (const restore of overrides) restore(); }
@@ -969,12 +978,11 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     await app.plugins.loadManifests();
     await app.plugins.enablePlugin("save-journal-test-wrapper");
   });
-  const hookStatus = await evaluate(async id => {
+  const hookStatus = await evaluate(id => {
     const plugin = app.plugins.plugins[id];
     const wrapped = app.vault.modify;
     const notice = plugin.hookNotice;
-    await new Promise(resolve => setTimeout(resolve, 5_200));
-    return app.vault.modify === wrapped && plugin.hookNotice === notice;
+    return !plugin.checkCaptureHooks() && app.vault.modify === wrapped && plugin.hookNotice === notice;
   }, id);
   assert.equal(hookStatus, true, "an intact inner hook stays in its chain without a notice");
   await saveNote("Script.md", "An unchecked task\n- [ ] Task\n");
@@ -1020,16 +1028,26 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
 async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
   mark("disk check after a missed observer event");
   const saved = await saveNote("Missed event.md", "A recognized save outside the observer\n");
-  const diskCheck = () => evaluate(id => {
+  const diskCheck = (asOfMs, seq) => evaluate(async ({ id, asOfMs, seq }) => {
     const plugin = app.plugins.plugins[id];
-    return new Promise(resolve => {
-      plugin.receipts.addEventListener("disk-check", event => resolve(event.detail), { once: true });
-      plugin.send({ type: "disk-check" });
+    const alert = seq && new Promise(resolve => {
+      plugin.receipts.addEventListener("disappearance-notified", function notified(event) {
+        if (!event.detail.sequences.includes(seq)) return;
+        plugin.receipts.removeEventListener("disappearance-notified", notified);
+        resolve();
+      });
     });
-  }, id);
-  await new Promise(resolve => setTimeout(resolve, 2_100));
-  await diskCheck();
-  assert.equal((await diskCheck()).read, 0, "an unchanged pass reads no Markdown bytes");
+    const checked = new Promise(resolve => {
+      plugin.receipts.addEventListener("disk-check", event => resolve(event.detail), { once: true });
+    });
+    plugin.send({ type: "disk-check", asOfMs });
+    const [result] = await Promise.all([checked, alert]);
+    return result;
+  }, { id, asOfMs, seq });
+  const oldEnough = async name => (await stat(join(vault, name))).ctimeMs + 60_000;
+  const baselineTime = await oldEnough(saved.path);
+  await diskCheck(baselineTime);
+  assert.equal((await diskCheck(baselineTime)).read, 0, "an unchanged pass reads no Markdown bytes");
 
   const pending = await saveNote("Pending write.md", "Kept line\nIntentional local removal\n");
   const localVersion = "Kept line\n";
@@ -1041,15 +1059,17 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
     const view = app.workspace.activeLeaf.view;
     view.editor.setValue(localVersion);
     await view.save();
+    await plugin.serial;
+    if (!plugin.pending.size) throw new Error("The save did not reach the pending queue");
   }, { id, localVersion });
   try {
-    await diskCheck();
-    await new Promise(resolve => setTimeout(resolve, 2_100));
-    await diskCheck();
+    await diskCheck(await oldEnough(pending.path));
     assert.equal([...reader.entries({ path: pending.path })].at(-1).seq, pending.seq);
     assert.deepEqual([...reader.disappearances({ path: pending.path })], []);
   } finally { await evaluate(() => window.fixtureResumeCapture()); }
   assert.equal((await receipt(evaluate, hash(localVersion), "modify", "editor-save")).entry.path, pending.path);
+  // Finish the deferred metadata check before isolating the external edit.
+  await diskCheck(await oldEnough(pending.path));
   await evaluate(name => {
     const vault = app.vault;
     const original = vault.trigger;
@@ -1067,24 +1087,25 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
   await writeFile(join(vault, saved.path), "Unobserved external version\n");
   await evaluate(() => window.fixtureMissedEvent);
   assert.equal([...reader.entries({ path: saved.path })].at(-1).seq, saved.seq);
-  await diskCheck();
+  await diskCheck((await stat(join(vault, saved.path))).ctimeMs);
   assert.equal([...reader.entries({ path: saved.path })].at(-1).seq, saved.seq, "a recent edit waits");
-  await new Promise(resolve => setTimeout(resolve, 2_100));
-  assert.equal((await diskCheck()).read, 1, "read only the changed note");
+  assert.equal((await diskCheck(await oldEnough(saved.path), saved.seq)).read, 1, "read only the changed note");
+  assert.ok([...reader.disappearances({ path: saved.path })].some(f => f.seq === saved.seq));
   await evaluate(async id => {
     const plugin = app.plugins.plugins[id];
+    const repaired = new Promise(resolve => {
+      plugin.receipts.addEventListener("capture-hooks-repaired", resolve, { once: true });
+    });
+    const checked = new Promise(resolve => {
+      plugin.receipts.addEventListener("disk-check", resolve, { once: true });
+    });
     app.vault.modify = Object.getPrototypeOf(app.vault).modify;
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (plugin.nativeCapture.healthy() && plugin.hookNotice?.noticeEl.isConnected) return;
-      await new Promise(resolve => setTimeout(resolve, 50));
+    if (!plugin.checkCaptureHooks()) throw new Error("Hook check did not repair the missing Vault hook");
+    await Promise.all([repaired, checked]);
+    if (!plugin.nativeCapture.healthy() || !plugin.hookNotice?.noticeEl.isConnected) {
+      throw new Error("Hook repair did not restore the Vault hook and surface the incident");
     }
-    throw new Error("Periodic checking did not restore the Vault hook and surface the incident");
   }, id);
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if ([...reader.disappearances({ path: saved.path })].some(f => f.seq === saved.seq)) return;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  throw new Error("The disk check did not report the missed overwrite");
 }
 
 const rounds = [];

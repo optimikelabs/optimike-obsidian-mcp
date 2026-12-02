@@ -149,19 +149,20 @@ function start() {
     const { lateArrival } = candidate;
     const moved = journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
       bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion, lateArrival });
+    if (moved) parentPort.postMessage({ type: "relocation", entry: moved });
     if (lateArrival && moved) {
       parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), matchedContent: candidate.destination });
     }
   }
 
-  async function diskCheck() {
+  async function diskCheck(asOfMs) {
     if (checkingDisk || closing) return;
     checkingDisk = true;
     const started = performance.now();
     try {
       const activeWrites = await fenceDiskCheck();
       if (closing) return;
-      const counts = await reconcileChanged(journal, workerData.vault, diskState,
+      const counts = await reconcileChanged(journal, workerData.vault, diskState, asOfMs,
         new Set(activeWrites || []), fenceDiskCheck, () => appends, () => closing, error);
       if (closing) return;
       enqueueScan();
@@ -209,7 +210,7 @@ function start() {
         return;
       }
       if (request.type === "disk-check") {
-        void diskCheck();
+        void diskCheck(request.asOfMs);
         return;
       }
       if (request.type === "prune") {
@@ -315,7 +316,7 @@ async function verifyMove(journal, vault, inventory, source, candidate) {
   }
 }
 
-async function reconcileChanged(journal, vault, previous, activeWrites, fence, drain, closing, onError) {
+async function reconcileChanged(journal, vault, previous, asOfMs, activeWrites, fence, drain, closing, onError) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
   const paths = [...journal.watchedPaths()];
@@ -327,7 +328,7 @@ async function reconcileChanged(journal, vault, previous, activeWrites, fence, d
       if (closing() || (previous.has(name) && previous.get(name) === state)) return;
       if (state !== null) {
         const [, mtime, ctime] = state.split(":", 3);
-        const now = Date.now();
+        const now = asOfMs ?? Date.now();
         if ([mtime, ctime].some(ns => Math.abs(now - Number(ns) / 1e6) < RECENT_WRITE_MS)) return;
       }
       const before = journal.reconciliationHead(name)?.sha256;

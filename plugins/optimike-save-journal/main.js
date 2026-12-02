@@ -162,6 +162,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.modeNotice = null;
     this.hookNotice?.hide();
     this.hookNotice = new Notice("Save journal reinstalled its capture hooks after they changed. Checking disk for missed writes.", 0);
+    this.receipts.dispatchEvent(new CustomEvent("capture-hooks-repaired"));
     this.send({ type: "disk-check" });
     if (!this.gapActive) this.recovered();
     return true;
@@ -615,8 +616,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.receipts.dispatchEvent(new CustomEvent("disappearance-notified", { detail: message }));
       return;
     }
-    if (message.type === "disk-check") {
-      this.receipts.dispatchEvent(new CustomEvent("disk-check", { detail: message }));
+    if (message.type === "disk-check" || message.type === "relocation") {
+      this.receipts.dispatchEvent(new CustomEvent(message.type, { detail: message }));
       return;
     }
     if (message.type === "disappearance-error") {

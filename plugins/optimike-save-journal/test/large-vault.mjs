@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
 import { desktop } from "./desktop-harness.mjs";
 import readerModule from "../reader.cjs";
 
@@ -29,9 +28,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   mark("seed observed heads for the synthetic vault");
   const state = await evaluate(async id => {
     const plugin = app.plugins.plugins[id];
-    for (let attempt = 0; attempt < 300 && !plugin.directory; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await plugin.initialDiskCheck;
     return { directory: plugin.directory, markdown: app.vault.getMarkdownFiles().length };
   }, id);
   assert.equal(state.markdown, count + 1);
@@ -58,34 +55,50 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     db.close();
   }
 
-  const measure = check => evaluate(async ({ check, id }) => {
+  const measure = async asOfMs => {
     const samples = [];
-    let last = performance.now();
-    const timer = setInterval(() => {
-      const current = performance.now();
-      samples.push(current - last);
-      last = current;
-    }, 16);
+    let last;
+    let probing = false;
+    let timer;
+    // CDP probes measure renderer responsiveness even when the off-screen
+    // window is hidden. Journal operations are ordered by their own receipts.
+    const sampled = new Promise((resolve, reject) => {
+      timer = setInterval(async () => {
+        if (probing) return;
+        probing = true;
+        try {
+          const current = await evaluate(() => performance.now());
+          if (last !== undefined) samples.push(current - last);
+          last = current;
+          if (samples.length === 45) resolve();
+        } catch (failure) { reject(failure); }
+        finally { probing = false; }
+      }, 16);
+    });
     try {
-      const result = check ? await new Promise(resolve => {
+      const completed = asOfMs === null ? null : evaluate(({ asOfMs, id }) => new Promise(resolve => {
         const plugin = app.plugins.plugins[id];
         plugin.receipts.addEventListener("disk-check", event => resolve(event.detail), { once: true });
-        plugin.send({ type: "disk-check" });
-      }) : null;
-      await new Promise(resolve => setTimeout(resolve, 750));
+        plugin.send({ type: "disk-check", asOfMs });
+      }), { asOfMs, id });
+      const [result] = await Promise.all([completed, sampled]);
       samples.sort((a, b) => a - b);
       return { result, samples: samples.length, p95Ms: samples[Math.floor(samples.length * 0.95)] };
     } finally { clearInterval(timer); }
-  }, { check, id });
-  mark("measure disk verification and renderer scheduling");
-  const baseline = await measure(false);
-  const cold = await measure(true);
-  const unchanged = await measure(true);
+  };
+  const matureClock = async name => (await stat(join(vault, name))).ctimeMs + 60_000;
+  mark("measure renderer baseline");
+  const baseline = await measure(null);
+  const asOfMs = await matureClock(paths.at(-1));
+  mark("measure initial disk verification");
+  const cold = await measure(asOfMs);
+  mark("measure unchanged disk verification");
+  const unchanged = await measure(asOfMs);
   assert.equal(cold.result.paths, count);
   assert.equal(unchanged.result.read, 0);
   await writeFile(join(vault, paths[0]), "A changed file\n");
-  await delay(2_100);
-  const changed = await measure(true);
+  mark("measure changed disk verification");
+  const changed = await measure(await matureClock(paths[0]));
   assert.equal(changed.result.read, 1);
   assert.ok(changed.p95Ms < baseline.p95Ms + 50, "renderer stays responsive during metadata checks");
 
@@ -93,7 +106,7 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
   const source = "Large move old.md";
   const destination = "Large move new.md";
   const moveStart = performance.now();
-  await evaluate(async ({ source, destination, id }) => {
+  const moved = await evaluate(async ({ source, destination, id }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
     sync.localFiles ??= {};
@@ -104,25 +117,36 @@ await desktop(exe, async ({ evaluate, vault, local, mark }) => {
     leaf.view.requestSave = () => { leaf.view.dirty = true; };
     leaf.view.editor.setValue(text);
     const plugin = app.plugins.plugins[id];
-    const saved = new Promise(resolve => plugin.receipts.addEventListener("durable", function receive(event) {
-      if (event.detail.entry?.origin !== "editor-save" || event.detail.entry.path !== source) return;
-      plugin.receipts.removeEventListener("durable", receive);
-      resolve();
-    }));
-    await leaf.view.save();
-    await saved;
-    await app.vault.delete(file, true);
-    await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
-      { path: destination, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+    const receipt = (type, matches) => new Promise(resolve => {
+      plugin.receipts.addEventListener(type, function receive(event) {
+        const entry = event.detail.entry;
+        if (!entry || !matches(entry)) return;
+        plugin.receipts.removeEventListener(type, receive);
+        resolve(entry);
+      });
+    });
+    const saved = receipt("durable", entry => entry.origin === "editor-save" && entry.path === source);
+    const quiet = plugin.syncQuietCutoff;
+    plugin.syncQuietCutoff = () => null;
+    try {
+      await leaf.view.save();
+      await saved;
+      const deleted = receipt("durable", entry => entry.event === "delete" && entry.path === source);
+      await app.vault.delete(file, true);
+      await deleted;
+      const created = receipt("durable", entry => entry.event === "create" && entry.path === destination);
+      await sync.syncFileDown({ pull: async () => new TextEncoder().encode(text).buffer },
+        { path: destination, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+      await created;
+      const relocated = receipt("relocation", entry => entry.path === destination && entry.fromPath === source);
+      plugin.send({ type: "sync-quiet", cutoffMs: Number.MAX_SAFE_INTEGER });
+      return await relocated;
+    } finally { plugin.syncQuietCutoff = quiet; }
   }, { source, destination, id });
   const reader = readerModule.openReader(state.directory);
   try {
-    let moved;
-    for (let attempt = 0; attempt < 150 && !moved; attempt++) {
-      moved = [...reader.entries({ path: destination })].find(e => e.contentSource === "matched-relocation");
-      if (!moved) await delay(50);
-    }
-    assert.equal(moved?.fromPath, source);
+    assert.equal(moved.contentSource, "matched-relocation");
+    assert.ok([...reader.entries({ path: destination })].some(entry => entry.seq === moved.seq && entry.fromPath === source));
     assert.deepEqual([...reader.disappearances({ path: source })], []);
   } finally { reader.close(); }
   console.log(JSON.stringify({ baseline, cold, unchanged, changed, moveMs: Math.round(performance.now() - moveStart) }));
