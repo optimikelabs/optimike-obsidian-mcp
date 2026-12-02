@@ -42,7 +42,8 @@ export type SyncReconcilerOptions = {
 /** Publications recorded by the governed journal and not yet in the reconciler's ledger. */
 export type PendingPublications = {
   /** `settled`: an unconfirmed intent whose plan is settled, so no confirmation will follow. */
-  list(): (LedgerWrite & { settled?: boolean })[];
+  /** `young` (not enumerable, optional): intents whose producer just started, not delivered yet. */
+  list(): (LedgerWrite & { settled?: boolean })[] & { young?: LedgerWrite[] };
   done(operationId: string): void;
 };
 
@@ -126,6 +127,7 @@ export class SyncReconciler {
   private skewMs = 0;
   /** Intents whose producer is still running, as the governed journal said at the last import. */
   private producing = new Set<string>();
+  private young: LedgerWrite[] = [];
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
   private pending?: PendingPublications;
@@ -160,11 +162,12 @@ export class SyncReconciler {
   /** Import the publications the governed journal kept because their inscription here failed. */
   private importPending(): void {
     if (!this.pending) return;
-    let writes: (LedgerWrite & { settled?: boolean })[];
+    let writes: ReturnType<PendingPublications["list"]>;
     try { writes = this.pending.list(); } catch (error) {
       this.lastError = `pending_list_failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`;
       return;
     }
+    this.young = (writes.young ?? []).filter(w => w.beforeSha256 !== w.afterSha256 && !this.options.ledger.known(w.operationId));
     this.producing = new Set(writes.filter(w => w.unconfirmed && w.ownerAlive).map(w => w.operationId));
     for (const write of writes) {
       try {
@@ -185,6 +188,27 @@ export class SyncReconciler {
         this.lastError = message;
       }
     }
+  }
+
+  /**
+   * An intent whose producer just started is not inscribed yet, but Sync may already show its bytes elsewhere (another
+   * device, or a server before it): that is seen now and remembered, since a history purged before the inscription
+   * would hide it, and those bytes could then pass for the write's own. Best effort: a history that does not answer is
+   * read again on the next pass, while the intent is young; after that, its checks read the history.
+   */
+  private async probeYoung(): Promise<void> {
+    const at = this.now() - this.skewMs;
+    for (const write of this.young) {
+      try {
+        const { versions } = await this.options.history.list(write.path, 0);
+        const proofAt = Math.min(write.committedAtMs, at);
+        if (versions.some(v => !v.deleted && (v.sha256 === write.afterSha256 || (v.text !== null && sha256(v.text) === write.afterSha256)) &&
+          (!this.servers.has(v.device) || v.ts < proofAt - UNCONFIRMED_UPLOAD_LEAD_MS))) {
+          this.options.ledger.markIntentAmbiguous(write.operationId, this.now());
+        }
+      } catch { /* read again on the next pass */ }
+    }
+    this.young = [];
   }
 
   start(): void {
@@ -254,6 +278,7 @@ export class SyncReconciler {
     return this.exclusive(async () => {
       this.observe();
       this.importPending();
+      await this.probeYoung();
       const results: CheckOutcome[] = [];
       for (const row of this.options.ledger.watched()) results.push(await this.check(row));
       return results;
@@ -265,6 +290,7 @@ export class SyncReconciler {
     await this.exclusive(async () => {
       const observed = this.observe();
       this.importPending();
+      await this.probeYoung();
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
         const failing = row.lastError !== null && row.lastError !== "history_truncated";

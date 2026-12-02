@@ -676,7 +676,8 @@ export class ObsidianNoteReplaceJournal {
     const settled = new Set<string>();
     const inFlight = new Set<string>();
     const alive = new Set<string>();
-    const rows = this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
+    const young: Record<string, unknown>[] = [];
+    const rows =this.db.prepare("SELECT * FROM sync_reconciler_publications ORDER BY rank").all().filter(row => {
       const operationId = String(row.operation_id);
       present.add(operationId);
       if (row.state === "published") return true;
@@ -703,7 +704,7 @@ export class ObsidianNoteReplaceJournal {
           catch { /* kept in memory only */ }
         }
         const judged = now - since >= this.publicationJudgeMs || wall - firstSeen >= this.publicationJudgeMs;
-        if (now - since < this.publicationInFlightMs && !judged) return false;
+        if (now - since < this.publicationInFlightMs && !judged) { young.push(row); return false; }
         // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
         if (!judged) inFlight.add(operationId);
         alive.add(operationId);
@@ -713,7 +714,7 @@ export class ObsidianNoteReplaceJournal {
     });
     for (const operationId of this.inFlightSince.keys()) if (!present.has(operationId)) this.inFlightSince.delete(operationId);
     for (const operationId of this.releasedIntents.keys()) if (!present.has(operationId)) this.releasedIntents.delete(operationId);
-    return rows.map(row => ({
+    const toPublication = (row: Record<string, unknown>): PendingPublication => ({
       operationId: String(row.operation_id), path: String(row.path), beforeSha256: String(row.before_sha256),
       afterSha256: String(row.after_sha256), beforeText: row.before_text as string | null, afterText: row.after_text as string | null,
       committedAtMs: Number(row.committed_at_ms), sequence: Number(row.rank),
@@ -721,7 +722,13 @@ export class ObsidianNoteReplaceJournal {
       ...(row.state === "intent" && inFlight.has(String(row.operation_id)) ? { inFlight: true } : {}),
       ...(row.state === "intent" && alive.has(String(row.operation_id)) ? { ownerAlive: true } : {}),
       ...(settled.has(String(row.operation_id)) ? { settled: true } : {}),
-    }));
+    });
+    const delivered: PendingPublication[] & { young?: PendingPublication[] } = rows.map(toPublication);
+    // The intents still young (their owner runs, within the in-flight delay) are not delivered, but are shown apart (not
+    // enumerable: the list itself is unchanged): the reconciler looks at once whether Sync already shows their bytes
+    // elsewhere, before a purge of the history could hide it.
+    Object.defineProperty(delivered, "young", { value: young.map(row => ({ ...toPublication(row), unconfirmed: true, ownerAlive: true })), enumerable: false });
+    return delivered;
   }
 
   clearPendingPublication(operationId: string): void {

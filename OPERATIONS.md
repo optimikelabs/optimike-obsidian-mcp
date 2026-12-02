@@ -701,7 +701,8 @@ detects both cases after the fact. It never applies a repair.
   earlier write found them (a revert puts them back), or Sync shows them before
   this write (from any device other than a server, or from a server earlier;
   the whole history is read for an unconfirmed write, and once seen, always:
-  a purged history proves nothing), those bytes may come from elsewhere (a tool
+  a purged history proves nothing; an intent is looked up in the history from
+  the first pass that sees it, before its inscription), those bytes may come from elsewhere (a tool
   of the server's device restoring them). An upload more than 30 s older than
   an unconfirmed write's own time (before any dating by an upload) proves
   nothing, and bytes found anywhere never confirm a write whose producer is

@@ -790,7 +790,7 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
   assert.equal(child.status, 0, `v18 generated cases: ${child.stderr?.slice(-2000)}`);
   const r18 = child.stdout.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
-  assert.equal(r18.length, 13, `v18: every case ran ${child.stdout.slice(-500)}`);
+  assert.equal(r18.length, 14, `v18: every case ran ${child.stdout.slice(-500)}`);
   for (const x of r18) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
 }
 

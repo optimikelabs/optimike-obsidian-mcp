@@ -696,7 +696,8 @@ après coup. Il n'applique jamais de réparation.
   Sync les montre avant cette écriture (envoyés par un appareil qui n'est pas un
   serveur, ou par un serveur plus tôt ; l'historique entier est lu pour une
   écriture non confirmée, et une fois vus, toujours : un historique purgé ne
-  prouve rien), ces octets peuvent venir d'ailleurs (un outil de l'appareil du
+  prouve rien ; une intention est cherchée dans l'historique dès le premier
+  passage qui la voit, avant son inscription), ces octets peuvent venir d'ailleurs (un outil de l'appareil du
   serveur qui les restaure). Un envoi antérieur de plus de 30 s à l'heure propre
   d'une écriture non confirmée (avant tout recalage sur un envoi) ne prouve
   rien, et des octets trouvés où que ce soit ne confirment jamais une écriture
