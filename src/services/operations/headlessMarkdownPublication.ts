@@ -8,7 +8,7 @@ import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
-import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange } from "./filesystemAtomicExchange.js";
+import { ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRenameNoReplace } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
@@ -204,9 +204,36 @@ export function quarantineName(stage: string) {
   return stage.replace(/\.tmp$/u, ".quarantine");
 }
 
-/** Move without ever overwriting: a link to the new name, then the old name removed. */
+/**
+ * Move a file without ever overwriting, in one native rename that refuses an
+ * existing target. Without that call (no FFI runtime, or a filesystem that
+ * lacks it), link the new name, then remove the old name only if it still
+ * designates the linked file; otherwise undo the link and refuse. That
+ * fallback keeps a window between its last check and the unlink.
+ */
 async function moveNoReplace(from: string, to: string) {
+  const native = process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME === "1"
+    ? undefined : nativeRenameNoReplace();
+  if (native) {
+    try { native(from, to); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EMOVEFAILED") {
+        // Windows reports failure only: classify it from the two names.
+        if (await lstat(to).catch(() => undefined)) throw Object.assign(new Error("The target name exists."), { code: "EEXIST" });
+        if (!await lstat(from).catch(() => undefined)) throw Object.assign(new Error("The source name is gone."), { code: "ENOENT" });
+        throw Object.assign(new Error("The rename was refused."), { code: "EPERM" });
+      }
+      if (code !== "ENOTSUP") throw error;
+    }
+  }
   await link(from, to);
+  await pauseAt("move_after_link");
+  const [source, linked] = await Promise.all([lstat(from, { bigint: true }), lstat(to, { bigint: true })]).catch(() => [undefined, undefined]);
+  if (!source || !linked || filesystemIdentity(source) !== filesystemIdentity(linked)) {
+    // Another file took the old name after the link: leave it, undo our link.
+    await rm(to).catch(() => {});
+    throw Object.assign(new Error("The source name changed during the move."), { code: "ECHANGED" });
+  }
   try { await rm(from); } catch (error) {
     // Leave the file as it was found: a single name, no extra link.
     await rm(to).catch(() => {});
