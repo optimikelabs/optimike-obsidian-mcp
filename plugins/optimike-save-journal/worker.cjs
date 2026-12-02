@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { isMainThread, parentPort, Worker, workerData } = require("node:worker_threads");
+const DISK_CHECK_MS = 5 * 60_000;
 
 if (isMainThread) {
   // Called in Electron's main process. Workers are threads in that process,
@@ -58,6 +59,17 @@ function start() {
   let scanAgain = false;
   let closing = false;
   let appends = Promise.resolve();
+  let moveTimer;
+  let diskTimer;
+  let checkingDisk = false;
+  const diskState = new Map();
+  const inventory = new Map();
+  const knownHeads = journal.knownHeadPaths();
+  for (const [name, size] of workerData.inventory ?? []) {
+    if (knownHeads.has(name)) continue;
+    if (!inventory.has(size)) inventory.set(size, []);
+    inventory.get(size).push(name);
+  }
   const enqueueScan = () => {
     scanAgain = true;
     if (queued || closing) return;
@@ -90,11 +102,70 @@ function start() {
     }
   }
 
+  function scheduleMoves() {
+    clearTimeout(moveTimer);
+    const deadline = journal.nextDeletion();
+    if (deadline === null || closing) return;
+    moveTimer = setTimeout(() => serialize(async () => {
+      const due = journal.pendingDeletions(Date.now()).map(deletion =>
+        [deletion, journal.pendingRelocation(deletion)]);
+      for (const [deletion, candidate] of due) {
+        try {
+          await settleMove(deletion, candidate);
+        } catch (failure) {
+          if (!closing) error({ path: deletion.path, message: failure.message });
+        }
+        if (closing) return;
+        journal.releaseDeletion(deletion.seq);
+      }
+      enqueueScan();
+      scheduleMoves();
+    }), Math.max(0, deadline - Date.now()));
+  }
+
+  function serialize(operation, id) {
+    appends = appends.then(async () => {
+      if (!closing) await operation();
+    }).catch(error => {
+      if (!closing) parentPort.postMessage({ type: "error", id, message: error.message });
+    });
+  }
+
+  async function settleMove(deletion, candidate) {
+    if (!candidate) return;
+    const bytes = await verifyMove(journal, workerData.vault, inventory, deletion.path, candidate);
+    if (!bytes || closing) return;
+    journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
+      bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion });
+  }
+
+  async function diskCheck() {
+    if (checkingDisk || closing) return;
+    checkingDisk = true;
+    const started = performance.now();
+    try {
+      const counts = await reconcileChanged(journal, workerData.vault, diskState, () => appends, () => closing, error);
+      if (closing) return;
+      enqueueScan();
+      parentPort.postMessage({ type: "disk-check", ...counts, elapsedMs: performance.now() - started });
+    } catch (failure) {
+      if (!closing) error({ path: "periodic disk check", message: failure.message });
+    } finally {
+      checkingDisk = false;
+    }
+  }
+
   parentPort.on("message", request => {
     try {
       if (request.type === "close") {
         closing = true;
+        clearTimeout(moveTimer);
+        clearInterval(diskTimer);
         try { journal.close(); } finally { parentPort.close(); }
+        return;
+      }
+      if (request.type === "disk-check") {
+        void diskCheck();
         return;
       }
       if (request.type === "prune") {
@@ -126,18 +197,27 @@ function start() {
         }
         return;
       }
-      appends = appends.then(async () => {
-        if (closing) return;
+      serialize(async () => {
         const { input } = request;
         if (typeof input.bytes === "string") input.bytes = Buffer.from(input.bytes, "utf8");
-        const move = await matchLiveRelocation(journal, workerData, input);
+        // If a matched destination is about to change, preserve its lineage
+        // first so the next comparison can still see the deletion's bytes.
+        const head = journal.reconciliationHead(input.path);
+        const deletion = head && input.event !== "create" && journal.deletionForHash(head.sha256);
+        if (deletion) {
+          const candidate = journal.pendingRelocation(deletion);
+          if (candidate?.destination === input.path) await settleMove(deletion, candidate);
+        }
         if (closing) return;
-        const entry = journal.append(move ?? input);
+        const candidate = journal.liveRelocation(input);
+        const bytes = candidate && await verifyMove(journal, workerData.vault, inventory, input.path, candidate);
+        if (closing) return;
+        const entry = journal.append(bytes ? { ...input, path: candidate.destination, fromPath: input.path,
+          event: "rename", matchedRelocation: true, bytes } : { ...input, waitForRelocation: true });
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
         if (entry && !entry.localWrite) enqueueScan();
-      }).catch(error => {
-        parentPort.postMessage({ type: "error", id: request.id, message: error.message });
-      });
+        if (input.event === "delete" || deletion) scheduleMoves();
+      }, request.id);
     } catch (error) {
       parentPort.postMessage({ type: "error", id: request.id, message: error.message });
     }
@@ -146,11 +226,13 @@ function start() {
     // Capture disk differences durably first. The expensive comparison can
     // then run after ready, fenced by the trigger sequence.
     if (workerData.reconcile) {
-      await reconcileVault(journal, workerData, error,
+      await reconcileVault(journal, workerData, diskState, error,
         () => parentPort.postMessage({ type: "startup-progress" }));
     }
     parentPort.postMessage({ type: "ready", directory: journal.directory });
     parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances() });
+    scheduleMoves();
+    if (workerData.maintenance) diskTimer = setInterval(() => void diskCheck(), DISK_CHECK_MS);
     enqueueScan();
   }
   startup().catch(failure => {
@@ -159,39 +241,73 @@ function start() {
   });
 }
 
-async function matchLiveRelocation(journal, { vault, configDir }, input) {
-  const candidate = journal.liveRelocation(input);
-  if (!candidate) return null;
+async function verifyMove(journal, vault, inventory, source, candidate) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const { sha256 } = require("./paths.cjs");
-  const progress = () => {
-    if (performance.now() > deadline) throw new Error("Live relocation search exceeded its time budget");
-  };
-  const deadline = performance.now() + 1_500;
   try {
-    const matches = await relocationCandidates(journal, vault, configDir, new Map([[input.path, candidate]]),
-      progress, true);
-    if (matches[0]?.[1] !== candidate.destination) return null;
+    // Recent writes are already indexed by digest. Only pre-existing,
+    // unjournaled files in this size bucket need an exact-byte check.
+    let checked = 0;
+    for (const name of inventory.get(candidate.size) ?? []) {
+      if (name === source || name === candidate.destination || journal.reconciliationHead(name)) continue;
+      if (++checked > 32 || checked * candidate.size > 64 * 1024 * 1024) return null;
+      const copy = await readReconciliationSnapshot(vault, name);
+      if (copy && sha256(copy) === candidate.sha256) return null;
+    }
     const bytes = await readReconciliationSnapshot(vault, candidate.destination);
     if (!bytes || sha256(bytes) !== candidate.sha256 ||
-        await readReconciliationSnapshot(vault, input.path) !== null) return null;
-    return { ...input, path: candidate.destination, fromPath: input.path, event: "rename", matchedRelocation: true, bytes };
+        await readReconciliationSnapshot(vault, source, "metadata") !== null) return null;
+    return bytes;
   } catch {
     // When the move cannot be verified, keep the deletion available for detection.
     return null;
   }
 }
 
+async function reconcileChanged(journal, vault, previous, drain, closing, onError) {
+  const { readReconciliationSnapshot } = require("./capture.cjs");
+  const paths = [...journal.watchedPaths()];
+  let read = 0;
+  const check = async name => {
+    try {
+      const state = await readReconciliationSnapshot(vault, name, "metadata");
+      if (closing() || (previous.has(name) && previous.get(name) === state)) return;
+      const before = journal.reconciliationHead(name)?.sha256;
+      read += Number(state !== null);
+      const snapshot = state === null ? null : await readReconciliationSnapshot(vault, name, "snapshot");
+      const verified = await readReconciliationSnapshot(vault, name, "metadata");
+      await drain();
+      if (closing() || state !== verified || state !== (snapshot?.version ?? null) ||
+          before !== journal.reconciliationHead(name)?.sha256) return;
+      journal.reconcile(name, snapshot?.bytes ?? null);
+      previous.set(name, state);
+    } catch (failure) {
+      if (!closing()) onError({ path: name, message: failure.message });
+    }
+  };
+  for (let index = 0; index < paths.length && !closing(); index += 8) {
+    await Promise.all(paths.slice(index, index + 8).map(check));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const watched = new Set(paths);
+  for (const name of previous.keys()) if (!watched.has(name)) previous.delete(name);
+  return { paths: paths.length, read };
+}
 
-async function reconcileVault(journal, { vault, configDir }, onError, progress) {
+
+async function reconcileVault(journal, { vault, configDir }, diskState, onError, progress) {
   const { readReconciliationSnapshot } = require("./capture.cjs");
   const missing = new Map();
   for (const name of journal.watchedPaths()) {
     try {
-      const bytes = await readReconciliationSnapshot(vault, name);
+      const snapshot = await readReconciliationSnapshot(vault, name, "snapshot");
+      const bytes = snapshot?.bytes ?? null;
       const expected = bytes === null && journal.reconciliationHead(name);
       if (expected) missing.set(name, expected);
-      else journal.reconcile(name, bytes);
+      else {
+        journal.reconcile(name, bytes);
+        diskState.set(name, snapshot?.version ?? null);
+      }
     } catch (failure) {
       onError({ path: name, message: failure.message });
     }
@@ -225,7 +341,7 @@ async function reconcileVault(journal, { vault, configDir }, onError, progress) 
   }
 }
 
-async function relocationCandidates(journal, vault, configDir, missing, progress, includeKnown = false) {
+async function relocationCandidates(journal, vault, configDir, missing, progress) {
   const { readdir, stat } = require("node:fs/promises");
   const { isNote, sha256 } = require("./paths.cjs");
   const { MAX_CAPTURE_BYTES, readReconciliationSnapshot } = require("./capture.cjs");
@@ -245,14 +361,13 @@ async function relocationCandidates(journal, vault, configDir, missing, progress
     const directory = pending.pop();
     for (const entry of await readdir(path.join(vault, directory), { withFileTypes: true })) {
       if (++visited > 50_000) throw new Error("Too many paths to identify a unique relocation");
-      if (includeKnown) progress();
       const name = directory ? directory + "/" + entry.name : entry.name;
       if (entry.name.startsWith(".") || name === configDir) continue;
       if (entry.isDirectory()) {
         pending.push(name);
         continue;
       }
-      if (!entry.isFile() || !isNote(name) || (!includeKnown && journal.reconciliationHead(name))) continue;
+      if (!entry.isFile() || !isNote(name) || journal.reconciliationHead(name)) continue;
       try {
         const { size } = await stat(path.join(vault, name));
         if (!sizes.has(size)) continue;

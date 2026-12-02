@@ -562,6 +562,13 @@ async function remoteVaultWrites(session, reader) {
   const original = await saveNote("Before-offline.md", "Intact bytes after a move\n");
   await setEnabled(evaluate, false);
   await rename(join(vault, original.path), join(vault, "After-offline.md"));
+  await evaluate(async () => {
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if (!app.vault.getFileByPath("Before-offline.md") && app.vault.getFileByPath("After-offline.md")) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Vault did not observe the offline rename");
+  });
   await setEnabled(evaluate, true);
   await ready(evaluate);
   const moved = [...reader.entries({ path: "After-offline.md" })].find(e => e.event === "rename");
@@ -570,6 +577,7 @@ async function remoteVaultWrites(session, reader) {
   assert.equal(moved.contentSource, "matched-relocation");
   assert.deepEqual([...reader.disappearances({ path: original.path })], []);
   await reviewSyncAndLocalGestures(session, reader, saveNote);
+  await verifyDiskCheck(session, reader, saveNote);
   console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
 }
 
@@ -725,6 +733,22 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   for (const child of children) child.saved = await saveNote(child.path, child.text);
   for (const child of children) await syncDown(child.destination, child.text);
   for (const child of children) await confirmMove(child.saved, child.destination);
+  const phoneChildren = Array.from({ length: 5 }, (_, i) => ({
+    path: `Phone source/Deleted first ${i}.md`, destination: `Phone destination/Deleted first ${i}.md`,
+    text: `Moved with the order used by Sync ${i}\n`,
+  }));
+  for (const child of phoneChildren) child.saved = await saveNote(child.path, child.text);
+  for (const child of phoneChildren) await remove(child.path);
+  for (const child of phoneChildren) await syncDown(child.destination, child.text);
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (phoneChildren.every(child => entries(child.destination).some(e => e.contentSource === "matched-relocation"))) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  for (const child of phoneChildren) {
+    const moved = entries(child.destination).find(e => e.contentSource === "matched-relocation");
+    assert.equal(moved?.fromPath, child.path);
+    assert.deepEqual(findings(child.path), []);
+  }
   const ambiguous = await saveNote("Ambiguous source.md", "Same text in two destinations\n");
   await syncDown("Ambiguous first.md", "Same text in two destinations\n");
   await syncDown("Ambiguous second.md", "Same text in two destinations\n");
@@ -751,7 +775,12 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
       onload() {
         const vault = this.app.vault;
         const modifyBinary = vault.modifyBinary;
+        const modify = vault.modify;
         vault.modifyBinary = async function (...args) {
+          if (args[0]?.path === "Detached sync.md") {
+            setTimeout(() => modifyBinary.apply(vault, args), 80);
+            return;
+          }
           await Promise.resolve();
           return new Promise((resolve, reject) => {
             setTimeout(() => {
@@ -760,7 +789,13 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
             }, 0);
           });
         };
-        this.register(() => { vault.modifyBinary = modifyBinary; });
+        vault.modify = function (...args) {
+          if (args[0]?.path !== "Timer editor.md") return modify.apply(vault, args);
+          return new Promise((resolve, reject) => {
+            setTimeout(() => modify.apply(vault, args).then(resolve, reject), 0);
+          });
+        };
+        this.register(() => { vault.modifyBinary = modifyBinary; vault.modify = modify; });
         window.fixtureScript = (file, text) => new Function("vault", "file", "text",
           "return vault.modify(file, text)")(vault, file, text);
       }
@@ -778,8 +813,82 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await waitForAlert(wrapped.seq);
   assert.doesNotMatch(await evaluate(() => window.fixtureWrapperStack), /syncFileDown/);
   assert.equal(entries(wrapped.path).at(-1).localWrite, undefined);
+  for (const path of ["Timer editor.md", "Detached sync.md"]) {
+    const saved = await saveNote(path, "An editor save passing through a wrapper " + path + "\n");
+    await syncDown(path, "Line removed through Sync " + path + "\n");
+    await waitForAlert(saved.seq);
+    assert.equal(entries(path).at(-1).localWrite, undefined);
+  }
+
+  const overlap = "Same path during Sync.md";
+  await saveNote(overlap, "A kept line\nLocal draft to remove\n");
+  await evaluate(async path => {
+    const sync = app.internalPlugins.plugins.sync.instance;
+    let started;
+    let resume;
+    const entered = new Promise(resolve => { started = resolve; });
+    const paused = new Promise(resolve => { resume = resolve; });
+    const fetching = sync.syncFileDown({ pull: async () => {
+      started();
+      await paused;
+      return new TextEncoder().encode("A kept line\nFrom Sync afterwards\n").buffer;
+    } }, { path, uid: 1, folder: false, ctime: 0, mtime: Date.now() });
+    await entered;
+    try { await window.fixtureScript(app.vault.getFileByPath(path), "A kept line\n"); }
+    finally { resume(); }
+    await fetching.catch(error => {
+      if (!/Download cancelled because file was changed locally/.test(error.message)) throw error;
+    });
+  }, overlap);
+  await localReceipt(overlap, "A kept line\n");
   await evaluate(() => app.plugins.disablePlugin("save-journal-test-wrapper"));
   console.log("Real syncFileDown: ten moved children, ambiguous copies, async wrapper and durable alert");
+}
+
+async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
+  mark("disk check after a missed observer event");
+  const saved = await saveNote("Missed event.md", "A recognized save outside the observer\n");
+  const diskCheck = () => evaluate(id => {
+    const plugin = app.plugins.plugins[id];
+    return new Promise(resolve => {
+      plugin.receipts.addEventListener("disk-check", event => resolve(event.detail), { once: true });
+      plugin.send({ type: "disk-check" });
+    });
+  }, id);
+  await diskCheck();
+  assert.equal((await diskCheck()).read, 0, "an unchanged pass reads no Markdown bytes");
+  await evaluate(name => {
+    const vault = app.vault;
+    const original = vault.trigger;
+    window.fixtureMissedEvent = new Promise(resolve => {
+      vault.trigger = function (event, file, ...args) {
+        if (event === "modify" && file?.path === name) {
+          vault.trigger = original;
+          resolve();
+          return;
+        }
+        return original.call(this, event, file, ...args);
+      };
+    });
+  }, saved.path);
+  await writeFile(join(vault, saved.path), "Unobserved external version\n");
+  await evaluate(() => window.fixtureMissedEvent);
+  assert.equal([...reader.entries({ path: saved.path })].at(-1).seq, saved.seq);
+  assert.equal((await diskCheck()).read, 1, "read only the changed note");
+  await evaluate(async id => {
+    const plugin = app.plugins.plugins[id];
+    app.vault.modify = Object.getPrototypeOf(app.vault).modify;
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if (plugin.nativeCapture.healthy() && plugin.hookNotice?.noticeEl.isConnected) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Periodic checking did not restore the Vault hook and surface the incident");
+  }, id);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if ([...reader.disappearances({ path: saved.path })].some(f => f.seq === saved.seq)) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error("The disk check did not report the missed overwrite");
 }
 
 const rounds = [];

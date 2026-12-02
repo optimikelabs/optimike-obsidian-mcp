@@ -864,7 +864,7 @@ test("an exact reconciled move records both names and keeps watching the new pat
   assert.deepEqual(journal.checkDisappearances().map(f => f.path), ["Destination.md"]);
 });
 
-test("live relocation requires an exact external creation within one minute and one candidate", t => {
+test("live relocation requires an exact recent external creation and one candidate", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   const text = "Saved Markdown\n";
@@ -875,7 +875,29 @@ test("live relocation requires an exact external creation within one minute and 
     destination: creation.path, sha256: source.sha256, size: Buffer.byteLength(text),
   });
   assert.equal(journal.liveRelocation({ ...deletion, bytes: Buffer.from("Different\n") }), null);
-  assert.equal(journal.liveRelocation({ ...deletion, observedMs: start + 60_301 }), null);
+  assert.equal(journal.liveRelocation({ ...deletion, observedMs: start + 120_301 }), null);
   put(journal, text, { path: "Also new.md", event: "create", observedMs: start + 320 });
   assert.equal(journal.liveRelocation(deletion), null);
+});
+
+test("a pending external deletion survives restart and only one later destination can settle it", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  const text = "An original note with a new paragraph\n";
+  const original = save(journal, text);
+  const deleted = put(journal, null, { event: "delete", waitForRelocation: true, observedMs: start + 100 });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  journal.close();
+  journal = open();
+  assert.equal(journal.nextDeletion(), start + 3100);
+  assert.deepEqual(journal.pendingDeletions(start + 3000), []);
+  const [pending] = journal.pendingDeletions(start + 3100);
+  assert.equal(pending.seq, deleted.seq);
+  assert.equal(pending.sha256, original.sha256);
+  put(journal, text, { path: "New.md", event: "create", observedMs: start + 200 });
+  assert.equal(journal.pendingRelocation(pending).destination, "New.md");
+  put(journal, text, { path: "Also new.md", event: "create", observedMs: start + 300 });
+  assert.equal(journal.pendingRelocation(pending), null);
+  journal.releaseDeletion(pending.seq);
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq]);
 });

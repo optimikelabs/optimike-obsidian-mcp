@@ -1,9 +1,10 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
-const { open, realpath } = require("node:fs/promises");
+const { open, realpath, stat } = require("node:fs/promises");
 const path = require("node:path");
 const { inside, isNote, notePath } = require("./paths.cjs");
 
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
+const JOURNAL_HOOKS = new WeakSet();
 const SYNC_PLUGINS = new Set(["obsidian-livesync", "remotely-save", "remotely-save-pro"]);
 const SYNC_METHODS = ["_sync", "syncFileDown", "restoreVersion"];
 const PLUGIN_FRAME = /\bplugin:([\w-]+):\d+:\d+|app:\/\/obsidian\.md\/_plugin\/[^\s()]+\?id=([\w-]+):\d+:\d+/g;
@@ -13,7 +14,11 @@ const CORE_WRITES = {
   modify: /\bselectSuggestion\b/,
 };
 
-async function readSnapshot(filename, reserve) {
+function diskVersion({ size, mtimeNs, ctimeNs, ino }) {
+  return [size, mtimeNs, ctimeNs, ino].join(":");
+}
+
+async function readSnapshot(filename, reserve, includeMetadata = false) {
   const file = await open(filename, "r");
   try {
     const before = await file.stat({ bigint: true });
@@ -30,21 +35,23 @@ async function readSnapshot(filename, reserve) {
     }
     const after = await file.stat({ bigint: true });
     if (offset !== bytes.length || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
-        before.ctimeNs !== after.ctimeNs) {
+        before.ctimeNs !== after.ctimeNs || before.ino !== after.ino) {
       throw new Error("Markdown changed during snapshot");
     }
-    return bytes;
+    return includeMetadata ? { bytes, version: diskVersion(after) } : bytes;
   } finally {
     await file.close();
   }
 }
 
-async function readReconciliationSnapshot(vault, name) {
-  const resolvedVault = await realpath(vault);
+async function readReconciliationSnapshot(vault, name, mode) {
+  const filename = path.join(vault, notePath(name));
   try {
-    const filename = await realpath(path.join(resolvedVault, notePath(name)));
-    if (!inside(resolvedVault, filename)) throw new Error("Markdown path leaves the vault");
-    return await readSnapshot(filename, () => {});
+    if (mode === "metadata") return diskVersion(await stat(filename, { bigint: true }));
+    const resolvedVault = await realpath(vault);
+    const resolvedFile = await realpath(filename);
+    if (!inside(resolvedVault, resolvedFile)) throw new Error("Markdown path leaves the vault");
+    return await readSnapshot(resolvedFile, () => {}, mode === "snapshot");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -53,7 +60,7 @@ async function readReconciliationSnapshot(vault, name) {
 
 function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   normalizePath = name => name, { knownPlugin = () => false, sync, recovery, composer,
-    modalPrototype, buttonPrototype } = {}) {
+    modalPrototype, buttonPrototype, renderer, scriptSettings = () => ({}) } = {}) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
@@ -69,8 +76,10 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   const remoteWrite = new AsyncLocalStorage();
   const recoveryWrite = new AsyncLocalStorage();
   const extraction = new AsyncLocalStorage();
-  const activeSyncPaths = new Map();
   const restore = [];
+  const installed = [];
+  const hookFor = new WeakMap();
+  let enabled = true;
   let dispatchedScope;
   const hasTrigger = typeof vault.trigger === "function";
   const watchedEvents = new Set(["create", "modify", "delete", "rename"]);
@@ -81,7 +90,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const trace = {};
     try {
       Error.stackTraceLimit = limit;
-      Error.captureStackTrace(trace, wrapper);
+      Error.captureStackTrace(trace, hookFor.get(wrapper) ?? wrapper);
       const frames = typeof trace.stack === "string" ? trace.stack.split("\n").slice(1) : [];
       return frames.length === limit ? [] : frames;
     } finally {
@@ -89,19 +98,28 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     }
   }
 
-  function isRemote(name, frames = []) {
-    return remoteWrite.getStore() === true || activeSyncPaths.has(name) ||
-      (name !== undefined && sync?.syncingPath === name) ||
+  function isRemote(frames = []) {
+    return remoteWrite.getStore() === true ||
       frames.some(frame => /\b(?:syncFileDown|_sync|syncFile|runSync|syncLoop|restoreVersion)\b.*\bapp\.js:\d+:\d+/.test(frame) ||
         [...frame.matchAll(PLUGIN_FRAME)].some(match => SYNC_PLUGINS.has(match[1] ?? match[2])));
   }
 
   function knownLocalCaller(wrapper, method, name) {
     const frames = stackFrames(wrapper);
-    if (!frames.length || isRemote(name, frames)) return false;
+    if (!frames.length || isRemote(frames)) return false;
     const frame = frames[0];
     const plugins = [...frame.matchAll(PLUGIN_FRAME)];
     if (plugins.length) return plugins.every(match => knownPlugin(match[1] ?? match[2]));
+    const { templaterFolder, customFolder, customFiles = [] } = scriptSettings();
+    // Templater gives files from its configured scripts folder blob URLs. Its
+    // loader marks exported functions and the evaluation frame identifies it.
+    if (templaterFolder && /__templater_user_script_\d+.*\(blob:app:\/\/obsidian\.md\//.test(frame) &&
+        frames.slice(1).some(frame => [...frame.matchAll(PLUGIN_FRAME)]
+          .some(match => (match[1] ?? match[2]) === "templater-obsidian"))) return true;
+    const script = /(?:\(|^\s*at )([^():]+\.js):\d+:\d+\)?$/.exec(frame)?.[1];
+    if (script && !script.includes("\\") && !script.startsWith("/") && !script.split("/").includes("..") &&
+        ((customFolder && script.startsWith(customFolder + "/")) || customFiles.includes(script)) &&
+        vault.getFileByPath?.(script)) return true;
     const section = extraction.getStore();
     if (method === "process" && section?.path === name && !section.used &&
         /\bapp\.js:\d+:\d+\)?$/.test(frame)) {
@@ -113,43 +131,55 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
 
   function consumeCall(method, name, data) {
     const call = localCall.getStore();
-    if (!call || call.used || call.method !== method || call.path !== name || isRemote(name)) return false;
+    if (!call || call.used || call.method !== method || call.path !== name || isRemote()) return false;
     if (method !== "delete" && call.data !== data) return false;
     call.used = true;
     return true;
   }
   function replace(target, key, replacement) {
     const own = Object.getOwnPropertyDescriptor(target, key);
-    target[key] = replacement;
+    const original = target[key];
+    const hook = typeof replacement === "function" ? function guardedHook(...args) {
+      return (enabled ? replacement : original).apply(this, args);
+    } : replacement;
+    if (typeof hook === "function") hookFor.set(replacement, hook);
+    JOURNAL_HOOKS.add(hook);
+    target[key] = hook;
+    installed.push([target, key, hook, original]);
     restore.unshift(() => {
-      if (target[key] !== replacement) return;
+      if (target[key] !== hook) return;
       if (own) Object.defineProperty(target, key, own);
       else delete target[key];
     });
   }
 
   function uninstall() {
+    enabled = false;
     for (const restoreOne of restore) restoreOne();
   }
 
   try {
-    // Keep provenance through awaited work. Renderer timers can lose both the
-    // stack and Node's async context, so also track the exact in-flight path.
+    // Browser timers drop Node async context. Bind only the context of the
+    // originating operation to its callback, even when the caller returned.
+    if (typeof renderer?.setTimeout === "function") {
+      const setTimeout = renderer.setTimeout;
+      replace(renderer, "setTimeout", function (callback, delay, ...args) {
+        const remote = remoteWrite.getStore();
+        const token = editor.getStore();
+        if (typeof callback !== "function" || (!remote && !token)) {
+          return setTimeout.call(this, callback, delay, ...args);
+        }
+        return setTimeout.call(this, function (...values) {
+          return remoteWrite.run(remote, () => editor.run(token, () => callback.apply(this, values)));
+        }, delay, ...args);
+      });
+    }
+
     for (const method of SYNC_METHODS) {
       const original = sync?.[method];
       if (typeof original !== "function") continue;
-      replace(sync, method, async function (...args) {
-        const name = method === "syncFileDown" ? args[1]?.path : method === "restoreVersion" ? args[1] : undefined;
-        if (typeof name !== "string") return remoteWrite.run(true, () => original.apply(this, args));
-        const key = normalizePath(name);
-        activeSyncPaths.set(key, (activeSyncPaths.get(key) ?? 0) + 1);
-        try {
-          return await remoteWrite.run(true, () => original.apply(this, args));
-        } finally {
-          const remaining = activeSyncPaths.get(key) - 1;
-          if (remaining) activeSyncPaths.set(key, remaining);
-          else activeSyncPaths.delete(key);
-        }
+      replace(sync, method, function (...args) {
+        return remoteWrite.run(true, () => original.apply(this, args));
       });
     }
 
@@ -207,8 +237,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         try {
           // Listeners may start their own I/O. Only the synchronous journal
           // observer can read this event's attribution, never that later I/O.
-          return operation.exit(() => localCall.exit(() => editor.exit(() =>
-            fileAction.exit(() => trigger.call(this, event, ...args)))));
+          return remoteWrite.exit(() => operation.exit(() => localCall.exit(() => editor.exit(() =>
+            fileAction.exit(() => trigger.call(this, event, ...args))))));
         } finally {
           dispatchedScope = prior;
         }
@@ -219,6 +249,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const modify = vault.modify;
     replace(markdownPrototype, "save", function (...args) {
       if (this.app.vault !== vault || !this.file) return save.apply(this, args);
+      if (capture.repairHooks?.()) return markdownPrototype.save.apply(this, args);
       return editor.run({ view: this, file: this.file }, () => save.apply(this, args));
     });
     replace(markdownPrototype, "getViewData", function (...args) {
@@ -229,7 +260,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     });
     replace(vault, "modify", function modifyWithProvenance(file, data, ...args) {
       const token = editor.getStore();
-      if (!token || token.file !== file || token.data !== data || token.used || isRemote(file?.path)) {
+      if (!token || token.file !== file || token.data !== data || token.used || isRemote()) {
         const claim = knownLocalCaller(modifyWithProvenance, "modify", file?.path)
           ? { method: "write", path: file?.path, data } : null;
         return localCall.run(claim, () => modify.call(this, file, data, ...args));
@@ -315,11 +346,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       replace(adapter, method, function (name, ...args) {
         if (!isNote(name)) return original.call(this, name, ...args);
         const context = operation.getStore();
-        const remote = isRemote(name);
-        const editorData = !remote && context?.editorPath === name && method === "write" && context.editorData === args[0]
-          ? context.editorData : undefined;
+        const remote = isRemote();
+        const token = editor.getStore();
+        const traced = context?.editorPath === name && context.editorData === args[0];
+        const direct = token && !token.used && token.file?.path === name && token.data === args[0];
+        const editorData = !remote && method === "write" && (traced || direct) ? args[0] : undefined;
+        if (editorData !== undefined && direct) token.used = true;
         const event = method === "append" || Object.hasOwn(adapter.files, name) || editorData !== undefined ? "modify" : "create";
-        const trace = editorData === undefined ? undefined : context;
+        const trace = editorData !== undefined && traced ? context : undefined;
         const recovery = recoveryWrite.getStore();
         const recovered = !remote && method === "write" && recovery?.path === name &&
           recovery.data === args[0] && !recovery.used;
@@ -338,7 +372,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       replace(fileManager, method, function managerWithProvenance(file, ...args) {
         if (this !== fileManager || !file || typeof file.path !== "string" ||
             (event === "rename" && typeof args[0] !== "string") ||
-            isRemote(file.path, stackFrames(managerWithProvenance))) {
+            isRemote(stackFrames(managerWithProvenance))) {
           return original.call(this, file, ...args);
         }
         const action = {
@@ -365,7 +399,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
 
     function matchingAction(event, source, destination) {
       const action = fileAction.getStore();
-      if (!isRemote(source) && action?.event === event && !action.finished &&
+      if (!isRemote() && action?.event === event && !action.finished &&
           action.source === source && action.destination === destination) {
         action.adapterMatched = true;
         return action;
@@ -444,7 +478,11 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     throw error;
   }
 
-  return { uninstall, duringEvent: (name, event, file, oldName) => {
+  return { uninstall, healthy: (knownOnly = false) => installed.every(([target, key, hook, original]) => {
+    const current = target[key];
+    return current === hook || (knownOnly && current !== original && !JOURNAL_HOOKS.has(current));
+  }),
+    duringEvent: (name, event, file, oldName) => {
     const scope = hasTrigger ? dispatchedScope?.scope : operation.getStore();
     const action = scope?.action ?? dispatchedScope?.action;
     if (event === "rename" && action?.event === "rename" && action.adapterMatched && !action.finished &&

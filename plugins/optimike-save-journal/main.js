@@ -5,6 +5,7 @@ const { randomUUID } = require("node:crypto");
 const RESTART_LIMIT = 5;
 const HEALTHY_MS = 60_000;
 const WORKER_DEADLINE_MS = 15_000;
+const HOOK_CHECK_MS = 5_000;
 
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
@@ -52,30 +53,48 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         snapshot: read => this.stageSnapshot(read),
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
+        repairHooks: () => this.checkCaptureHooks(true),
       };
-      try {
-        const corePlugin = id => this.app.internalPlugins?.plugins?.[id]?.instance;
-        this.nativeCapture = installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
+      const corePlugin = id => this.app.internalPlugins?.plugins?.[id]?.instance;
+      this.installCapture = () => installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
           knownPlugin: id => Object.hasOwn(this.app.plugins.plugins, id),
           sync: corePlugin("sync"),
           recovery: corePlugin("file-recovery"),
           composer: corePlugin("note-composer"),
           modalPrototype: Modal.prototype,
           buttonPrototype: ButtonComponent.prototype,
+          renderer: window,
+          scriptSettings: () => {
+            const plugins = this.app.plugins.plugins;
+            const folder = name => typeof name === "string" && name.trim() && normalizePath(name);
+            const custom = plugins.customjs?.settings;
+            return {
+              templaterFolder: folder(plugins["templater-obsidian"]?.settings?.user_scripts_folder),
+              customFolder: folder(custom?.jsFolder),
+              customFiles: typeof custom?.jsFiles === "string" ? custom.jsFiles.split(/[,\n]/).map(folder).filter(Boolean) : [],
+            };
+          },
         });
+      try {
+        this.nativeCapture = this.installCapture();
       } catch {
         // A non-writable or incompatible adapter still supports Vault events.
       }
       if (!this.nativeCapture) this.useEventsOnly();
-      for (const event of observeVault(vault, TFile, capture, this.nativeCapture)) this.registerEvent(event);
+      for (const event of observeVault(vault, TFile, capture, {
+        duringEvent: (...args) => this.nativeCapture?.duringEvent(...args),
+      })) this.registerEvent(event);
 
       const remote = window.require("electron").remote;
       const start = remote.require(path.join(pluginDir, "worker.cjs"));
       const owner = remote.getCurrentWebContents();
       const config = { root: localRoot(), vault: adapter.getBasePath(), configDir: vault.configDir };
       this.launch = (onMessage, onExit) =>
-        start(owner, { ...config, reconcile: !this.startedOnce }, onMessage, onExit);
+        start(owner, { ...config, reconcile: !this.startedOnce, maintenance: true,
+          inventory: vault.getMarkdownFiles?.().map(file => [file.path, file.stat.size]) ?? [],
+        }, onMessage, onExit);
       this.startWorker();
+      this.registerInterval(window.setInterval(() => this.checkCaptureHooks(), HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
         if (this.directory) this.send({ type: "prune" });
       }, 60 * 60 * 1000));
@@ -87,12 +106,30 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 
   useEventsOnly() {
-    if (this.modeNotice) return;
     this.nativeCapture?.uninstall();
     this.nativeCapture = null;
+    if (this.modeNotice) return;
     const message = "Save journal is using after-the-fact events. Fast overwrites can escape capture.";
     this.modeNotice = new Notice(message, 0);
     if (this.directory && !this.gapActive) this.status("events only", message);
+  }
+
+  checkCaptureHooks(knownOnly = false) {
+    if (this.closing || !this.directory || this.nativeCapture?.healthy(knownOnly)) return false;
+    this.nativeCapture?.uninstall();
+    this.nativeCapture = null;
+    try { this.nativeCapture = this.installCapture(); } catch { /* retry on the next health check */ }
+    if (!this.nativeCapture) {
+      this.useEventsOnly();
+      return;
+    }
+    this.modeNotice?.hide();
+    this.modeNotice = null;
+    this.hookNotice?.hide();
+    this.hookNotice = new Notice("Save journal reinstalled its capture hooks after they changed. Checking disk for missed writes.", 0);
+    this.send({ type: "disk-check" });
+    if (!this.gapActive) this.recovered();
+    return true;
   }
 
   startWorker() {
@@ -490,6 +527,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.receipts.dispatchEvent(new CustomEvent("disappearance-notified", { detail: message }));
       return;
     }
+    if (message.type === "disk-check") {
+      this.receipts.dispatchEvent(new CustomEvent("disk-check", { detail: message }));
+      return;
+    }
     if (message.type === "disappearance-error") {
       if (!this.closing) {
         const name = message.path ?? "journal";
@@ -529,6 +570,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeCapture?.uninstall();
     this.notice?.hide();
     this.modeNotice?.hide();
+    this.hookNotice?.hide();
     for (const { notice } of this.lossNotices.values()) notice.hide();
     this.lossNotices.clear();
     for (const notice of this.checkNotices.values()) notice.hide();
