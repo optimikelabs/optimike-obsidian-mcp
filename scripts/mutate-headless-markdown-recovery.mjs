@@ -41,6 +41,8 @@ const cases = [
   ["status-settles-under-hold", publication, "        if (hold)\n            return { operationId, phase: \"idle\" };\n", "", recovery,
     "crashes --points=after_stage"],
   ["displaced-not-restored", publication, "                    nativeExclusiveFilesystemMove()?.(stage, target);", "                    void 0;", recovery, "displaced"],
+  // Equivalent since the shared quarantine: the recheck refuses the same foreign
+  // file and links it back under its name, so the observable outcome is unchanged.
   ["resume-clears-foreign-stage", publication, "if (leftover && (command.bytes === null || !ownStageBytes(leftover, publication.stageIdentity, command.bytes))) {",
     "if (leftover && command.bytes === null) {", recovery, "foreign"],
   ["any-unrecorded-stage-is-ours", publication, ": entry.bytes?.byteLength === 0;", ": true;", recovery, "foreign,window"],
