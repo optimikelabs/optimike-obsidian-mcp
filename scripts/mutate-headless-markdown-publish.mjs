@@ -125,7 +125,7 @@ const cases = [
   ["empty-rule-despite-recorded-identity", "review-2", publication,
     "else if (witness.nlink === 1n && publication.stageIdentity === null && witness.bytes?.byteLength === 0) {",
     "else if (witness.nlink === 1n && witness.bytes?.byteLength === 0) {", "attribution"],
-  ["base-copy-without-base-identity", "review-2", publication, "\n                && witness.identity === publication.baseIdentity && witness.digest", "\n                && witness.digest",
+  ["base-copy-without-base-identity", "review-2", publication, "\n            && witness.identity === publication.baseIdentity && witness.digest", "\n            && witness.digest",
     "attribution", { posix: true }],
   ["identity-recorded-after-bytes", "review-2", publication,
     ["            journal.transaction(tx => tx.recordPublicationStage(row.id, identity));\n", '            await pauseAt("stage_written");\n'],
