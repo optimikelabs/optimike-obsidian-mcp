@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
 import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
+import { CampaignCounts, sampleBucket } from "./campaign.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
 type Settings = {
@@ -41,50 +42,81 @@ export class ShadowRunner {
   private stopped = false;
   private nextStart = 0;
   private idle?: NodeJS.Timeout;
+  private readonly campaign = new CampaignCounts();
+  private misses = new Map<string, number>();
   private readonly queue: ShadowJob[] = [];
   resources?: WorkerReply["resources"];
 
   constructor(private readonly settings: Settings) {}
 
-  reserve() {
+  reserve(tool: string) {
+    if (this.stopped) return false;
     const capacity = this.settings.intervalMs > 0 ? 1 : this.settings.queue;
-    if (this.stopped || Date.now() < this.nextStart || this.outstanding >= capacity ||
-        Math.random() >= this.settings.sample) return false;
+    if (Date.now() < this.nextStart || this.outstanding >= capacity ||
+        Math.random() >= this.settings.sample) {
+      this.miss(tool);
+      return false;
+    }
     this.outstanding++;
     return true;
   }
 
-  release() { this.outstanding--; }
+  private miss(tool: string) {
+    this.misses.set(tool, (this.misses.get(tool) ?? 0) + 1);
+    this.schedule();
+  }
+
+  cancel(tool: string) {
+    this.release();
+    if (!this.stopped) this.miss(tool);
+  }
+
+  private release() { this.outstanding--; }
 
   delivered(job: ShadowJob) {
     if (this.stopped) { this.release(); return; }
-    this.queue.push(job);
+    this.queue.push({ ...job, deliveredAt: Date.now() });
+    this.schedule();
+  }
+
+  private schedule() {
     if (this.scheduled || this.draining) return;
     this.scheduled = true;
     setImmediate(() => {
       this.scheduled = false;
-      this.draining = this.drain().finally(() => { this.draining = undefined; });
+      this.draining = this.drain().finally(() => {
+        this.draining = undefined;
+        if (this.queue.length || this.misses.size) this.schedule();
+      });
     }).unref();
   }
 
   private async drain() {
-    while (this.queue.length) {
-      const job = this.queue.shift()!;
+    while (this.queue.length || this.misses.size) {
+      const job = this.queue.shift();
+      const misses = this.misses;
+      this.misses = new Map();
       try {
         if (this.stopped) continue;
-        await this.record(job);
+        await this.record(job, misses);
       } catch {
         // The live response is already sent. No private diagnostic text escapes.
-      } finally { this.release(); }
+      } finally { if (job) this.release(); }
     }
   }
 
-  private async record(job: ShadowJob) {
+  private async record(job: ShadowJob | undefined, misses: Map<string, number>) {
     const root = await realpath(config.obsidianVaultPath!);
     const requested = process.env.MCP_SHADOW_REPLICA;
     const replica = requested === undefined ? root : await optionalReadPath(requested);
     const directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
     if (await shadowPaused(directory)) { await this.stopWorker(); return; }
+    for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
+    // Persist admission before replay. A crash or interrupted replay leaves
+    // a sampled, inconclusive observation, even without a terminal JSONL row.
+    if (job) this.campaign.add(job.tool, "otherInconclusive");
+    await this.campaign.save(directory);
+    if (!job) return;
     const authenticate = await shadowAuthenticator(directory);
     const args = boundedJson(job.args);
     const argumentsHash = args === undefined ? null : authenticate("arguments", args);
@@ -102,7 +134,15 @@ export class ShadowRunner {
     }
     if (this.stopped) return;
     const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
-    await appendShadowRecord(directory, { ...measurement, ...base, paths });
+    if (await shadowPaused(directory)) return;
+    const record = { ...measurement, ...base, paths };
+    const bucket = sampleBucket(record);
+    if (bucket !== "otherInconclusive") {
+      this.campaign.add(job.tool, "otherInconclusive", -1);
+      this.campaign.add(job.tool, bucket);
+      await this.campaign.save(directory);
+    }
+    await appendShadowRecord(directory, record);
   }
 
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
@@ -113,7 +153,7 @@ export class ShadowRunner {
     if (before?.running || (separate && before?.().upstreamSync !== "current")) return refused;
     if (this.stopped) return inconclusive("worker");
 
-    const reply = await this.replay(job, replica);
+    const reply = await this.replay({ ...job, sameVault: !separate }, replica);
     if (typeof reply === "string") return inconclusive(reply);
     this.resources = reply.resources;
     const after = await captureBoundedUpstreamSync(replica, heartbeat, true);

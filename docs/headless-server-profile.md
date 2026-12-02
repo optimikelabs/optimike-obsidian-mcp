@@ -653,10 +653,42 @@ sample spacing, tool mix and vault size.
 
 Run `node dist/shadow-parity.js report` after a build. The private state lives
 under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
-vault, replica and repository. Use a user-private directory. The report counts
-agreements, differences and inconclusive reads. The journal contains bounded
-shapes, outcome codes and keyed request and path fingerprints. Share only the
-`shadow.jsonl` journal when needed. The containing folder also has
+vault, replica and repository. For a seven-day campaign, start with a fresh
+private state directory and keep it across
+server restarts. Read `campaign.totals` for the whole run and `campaign.tools` for each
+allowlisted tool. Each coordinator atomically replaces its own small count file.
+The counters survive rotation of the detailed journal. A legacy-only or empty
+directory returns `campaign: null` because its eligible traffic is unknown.
+
+| Campaign count | What it measures |
+| --- | --- |
+| `eligible` | Allowlisted calls observed by the active diagnostic, including rate, capacity and minimum-gap misses and reservations cancelled before delivery. |
+| `sampled` | Delivered live results admitted to measurement, including replays that fail or refuse. |
+| `comparable` | Exact projected results plus differences established on the same content revision. |
+| `exact` | Complete public projections that agree on all compared fields. |
+| `headlessRefused` | A recognized explicit refusal returned by the headless tool. Coordinator skips, live errors and incomplete results are excluded. |
+| `inconclusive` | Other sampled results, including unfinished measurements, temporal differences and differences with unknown revisions. |
+
+`sampled = comparable + headlessRefused + inconclusive`.
+`agreementRateAmongComparable = exact / comparable` (null at zero); it measures
+conditional agreement. An autonomy rate would require evidence about the calls
+outside that denominator. Admission is recorded asynchronously; abrupt termination
+can lose work that has not reached its first checkpoint. Paused measurements are excluded.
+
+For JSON note reads the worker checks the resolved path and raw Markdown. Different
+projections of identical bytes count as `engine`. Different bytes on the same mount
+count as `temporal` when the older live mtime precedes or equals delivery and the
+new disk mtime falls between delivery and the direct disk observation. Other
+mismatches (including plain Markdown, multi-file reads and uncertain replica timing)
+enter `unknownRevision`. Both `temporal` and `unknownRevision` are inconclusive.
+A Sync heartbeat alone cannot identify the content revision.
+
+Top-level `tools`, `differences`, `inconclusive` and `replicaLagMs` are diagnostics
+over the retained JSONL rows, including legacy rows. Their inconclusive counts include
+refusals. The former `agreementRate` field is now `agreementRateAmongComparable`.
+Share `campaign.totals` or `campaign.tools` for campaign results. For a detailed
+diagnostic, `shadow.jsonl` contains bounded shapes, outcome codes and keyed
+request and path fingerprints. The containing folder also has
 `fingerprint.key`, which must stay private. The `pause` and `resume` commands
 use the same state directory and require `OBSIDIAN_VAULT` in their environment.
 The separate [scheduled native judge](../scripts/native-oracle/host-judge/README.md)

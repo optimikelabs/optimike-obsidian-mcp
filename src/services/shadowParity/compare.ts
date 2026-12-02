@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ShadowCategory } from "./contract.js";
+import type { ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
 export type Data = Record<string, unknown>;
 export const object = (value: unknown): Data =>
@@ -163,16 +163,51 @@ export function compareShadow(
   };
 }
 
+// A content digest alone cannot date a change. JSON note reads additionally
+// identify the resolved file on both sides and expose the observed disk mtime.
+export function attributeDifference(job: ShadowJob, live: Data, disk: Data): Pick<ShadowRecord, "sameRevision" | "comparable" | "reason"> {
+  const unknown = { comparable: false, reason: "unknown-revision" } as const;
+  if (job.tool !== "obsidian_read_note") return unknown;
+  const a = object(live.content);
+  const b = object(disk.content);
+  // Drop only the API's optional leading slash. Distinct Unicode spellings
+  // can identify distinct files on a case-sensitive filesystem.
+  if (typeof a.path !== "string" || typeof b.path !== "string" ||
+      !relativePath(a.path) || a.path.replace(/^\//u, "") !== b.path.replace(/^\//u, "") ||
+      typeof a.content !== "string" || typeof b.content !== "string") return unknown;
+  if (a.content === b.content) return { sameRevision: true };
+  const oldTime = object(a.stat).mtime;
+  const newTime = object(b.stat).mtime;
+  const observed = object(disk.provenance).observedAt;
+  if (job.sameVault && typeof job.deliveredAt === "number" && typeof oldTime === "number" &&
+      typeof newTime === "number" && typeof observed === "number" &&
+      oldTime <= job.deliveredAt && job.deliveredAt < newTime && newTime <= observed)
+    return { comparable: false, reason: "temporal" };
+  return unknown;
+}
+
 export function shadowArgumentPaths(args: Data) {
   return [relativePath(args.filePath ?? args.base_id ?? args.dirPath ?? args.scopePath)]
     .filter((file): file is string => file !== undefined);
 }
 
+// A capability, scope or safety refusal must come from the tool. A timeout,
+// unavailable cache or failed index build is an inconclusive replay.
+const headlessRefusals = new Set([
+  "base_row_selection_requires_desktop", "base_order_locale_unavailable",
+  "base_query_requires_obsidian", "base_query_unsupported_local_input",
+  "link_index_version_newer", "link_snapshot_capacity", "path_normalization_collision",
+  "operon_filesystem_filter_unsupported", "operon_filesystem_configuration_missing",
+  "operon_filesystem_stored_schedule_unsupported", "operon_filesystem_task_link_unsupported",
+  "headless_note_hard_link", "headless_note_too_large", "headless_note_unsupported_encoding",
+  "headless_note_case_ambiguous", "headless_note_path_spelling",
+  "headless_search_unsupported_query", "headless_search_no_indexable_terms", "headless_search_budget",
+  "headless_search_scope_ambiguous", "headless_search_scope_unreadable_note",
+]);
+
 export function isExplicitRefusal(data: Data) {
-  const error = object(data.error);
-  const reason = object(error.details).reasonCode;
-  return typeof reason === "string" &&
-    (/^(headless_link_|link_(?:index|snapshot)_|base_row_selection_requires_desktop|operon_filesystem_(?:filter_unsupported|configuration_missing)|headless_bases_|base_query_(?:requires_obsidian|unsupported_local_input))/u.test(reason));
+  const reason = object(object(data.error).details).reasonCode;
+  return typeof reason === "string" && headlessRefusals.has(reason);
 }
 
 // A valid empty page must have the same public fields as a populated page.

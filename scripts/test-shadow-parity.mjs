@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -264,7 +264,7 @@ test("list inventories with unproven scope are inconclusive even when visible fi
   await assert.rejects(stat(on.observed), { code: "ENOENT" });
   const { tools, inconclusive } = await shadowReport(on.state);
   assert.deepEqual(tools[list.name], { samples: 2, comparable: 0, agreements: 0,
-    inconclusive: 2, status: "never-comparable", agreementRate: null });
+    inconclusive: 2, status: "never-comparable", agreementRateAmongComparable: null });
   assert.equal(inconclusive.scope, 2);
 });
 
@@ -317,8 +317,8 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
   assert.equal(records[1].comparable, false);
   assert.deepEqual(records[1].categories, ["missing"]);
   const report = await shadowReport(on.state);
-  assert.deepEqual(report.tools[read.name], { samples: 2, comparable: 1, agreements: 0,
-    inconclusive: 1, status: "compared", agreementRate: 0 });
+  assert.deepEqual(report.tools[read.name], { samples: 2, comparable: 0, agreements: 0,
+    inconclusive: 2, status: "never-comparable", agreementRateAmongComparable: null });
   for (const marker of [note, markdown.trim(), "Missing On Disk.md", rest.root, "Private Markdown", "private-property-value", "Different Desktop bytes"]) {
     assert.ok(!text.includes(marker) && !JSON.stringify(report).includes(marker), "redaction retained a fixture marker");
   }
@@ -369,6 +369,9 @@ for (const [fault, reason] of [["block", "budget"], ["crash", "worker"]]) {
       const [outcome] = await Promise.race([on.blocked, once(AbortSignal.timeout(30_000), "abort").then(() => [])]);
       assert.equal(outcome, "worker blocked");
       await assert.rejects(stat(path.join(on.state, "shadow.jsonl")), { code: "ENOENT" });
+      const pending = (await shadowReport(on.state)).campaign.totals;
+      assert.equal(pending.sampled, 1);
+      assert.equal(pending.inconclusive, 1);
       on.expireReplay();
     }
     const { records } = await journal(on.state);
@@ -472,15 +475,16 @@ test("the journal report never counts an incomplete sample as agreement", async 
   ]) await appendShadowRecord(state, { ...base, ...record });
   const report = await shadowReport(state);
   assert.deepEqual(report.tools[read.name], { samples: 4, comparable: 2, agreements: 1,
-    inconclusive: 2, status: "compared", agreementRate: 0.5 });
+    inconclusive: 2, status: "compared", agreementRateAmongComparable: 0.5 });
   assert.deepEqual(report.inconclusive, { budget: 1, "headless-error": 1 });
   assert.deepEqual(report.differences, { value: 1 });
 
   // Old journals may already have counted a mixed inventory as an agreement.
   await appendShadowRecord(state, { ...base, tool: list.name, categories: ["agreement"] });
   const oldInventory = await shadowReport(state);
-  assert.equal(oldInventory.tools[list.name].agreementRate, null);
+  assert.equal(oldInventory.tools[list.name].agreementRateAmongComparable, null);
   assert.equal(oldInventory.inconclusive.scope, 1);
+  assert.equal(oldInventory.campaign, null);
 });
 
 test("shadow state is refused inside the vault before writing anything", async t => {
@@ -517,6 +521,71 @@ async function runnerFixture(t) {
   return { ShadowRunner, config, vault, state, job };
 }
 
+test("the campaign counts admissions, refusals and revision evidence across restarts", { skip: !native }, async t => {
+  const { ShadowRunner, vault, state, job } = await runnerFixture(t);
+  const settings = { sample: 1, queue: 1, intervalMs: 0, budgetMs: 10_000, coldBudgetMs: 30_000 };
+  const runner = new ShadowRunner(settings);
+  t.after(() => runner.close());
+  const file = path.join(vault, note);
+  await writeFile(file, markdown);
+  await writeFile(path.join(vault, base), "views:\n  - type: table\n    name: Select\n");
+  const delivered = Date.now() - 10_000;
+  const changed = new Date(delivered + 3_000);
+  await utimes(file, changed, changed);
+  t.mock.method(Date, "now", () => delivered);
+  const rest = await bench(t);
+  const desktop = await stdio(t, rest);
+  const jsonRead = { ...read, arguments: { ...read.arguments, format: "json" } };
+  const jsonJob = async () => ({ ...job, args: jsonRead.arguments,
+    live: (await desktop.call(jsonRead)).message.result });
+  async function sample(item) {
+    assert.equal(runner.reserve(item.tool), true);
+    runner.delivered(item);
+    await runner.waitForIdle();
+  }
+  assert.equal(runner.reserve(job.tool), true);
+  assert.equal(runner.reserve(job.tool), false); // capacity miss
+  runner.delivered(job); // exact
+  await runner.waitForIdle();
+  await writeFile(file, different);
+  rest.setContent(different);
+  const older = await jsonJob();
+  await writeFile(file, markdown);
+  await utimes(file, changed, changed);
+  await sample(older);
+  assert.equal((await shadowReport(state)).campaign?.totals.temporal, 1);
+
+  // Local REST strips its reserved position property. The filesystem JSON
+  // reader preserves the user property from the very same Markdown bytes.
+  const sameBytes = "---\nposition: fixture\n---\n";
+  await writeFile(file, sameBytes);
+  rest.setContent(sameBytes);
+  await sample(await jsonJob());
+  const engine = (await journal(state, 3)).records[2];
+  assert.deepEqual(engine.categories, ["value"]);
+  assert.equal(engine.sameRevision, true);
+  await sample({ ...job, live: { content: [{ text: JSON.stringify({ content: different }) }] } }); // no revision evidence
+  await sample({ ...job, tool: query.name, args: { ...query.arguments, sort: [{ prop: "file.name" }] } });
+  await sample({ ...job, live: { isError: true } });
+  await runner.close();
+  // A second process can receive only misses. No later sample is required to flush them.
+  await rm(path.join(state, "shadow.jsonl")); // retained diagnostics can rotate away
+  const second = new ShadowRunner({ ...settings, sample: 0 });
+  t.after(() => second.close());
+  assert.equal(second.reserve(job.tool), false);
+  await second.waitForIdle();
+  const cli = fileURLToPath(new URL("../dist/shadow-parity.js", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, "report"]);
+  const report = JSON.parse(stdout);
+  t.diagnostic(JSON.stringify(report.campaign?.totals));
+  assert.deepEqual(report.campaign?.totals, {
+    eligible: 8, sampled: 6, comparable: 2, exact: 1, headlessRefused: 1, inconclusive: 3,
+    temporal: 1, engine: 1, unknownRevision: 1, agreementRateAmongComparable: 0.5,
+  });
+  assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
+  assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
+});
+
 test("sampling, minimum gap and pause are enforced before a replay", async t => {
   const { ShadowRunner, state, job } = await runnerFixture(t);
   const runner = new ShadowRunner({ sample: 0.1, queue: 4, intervalMs: 15_000, budgetMs: 100, coldBudgetMs: 200 });
@@ -525,23 +594,24 @@ test("sampling, minimum gap and pause are enforced before a replay", async t => 
   let now = Date.now();
   t.mock.method(Math, "random", () => random);
   t.mock.method(Date, "now", () => now);
-  assert.equal(runner.reserve(), false);
+  assert.equal(runner.reserve(list.name), false);
   random = 0.09;
   await setShadowPaused(state, true);
-  assert.equal(runner.reserve(), true);
+  assert.equal(runner.reserve(list.name), true);
   runner.delivered({ ...job, tool: list.name });
   await runner.waitForIdle();
   assert.deepEqual(await readdir(state), ["paused"]);
   await setShadowPaused(state, false);
-  assert.equal(runner.reserve(), true);
+  assert.equal(runner.reserve(list.name), true);
   runner.delivered({ ...job, tool: list.name });
   await runner.waitForIdle();
   assert.equal((await journal(state)).records[0].reason, "scope");
   now += 14_999;
-  assert.equal(runner.reserve(), false);
+  assert.equal(runner.reserve(list.name), false);
   now++;
-  assert.equal(runner.reserve(), true);
-  runner.release();
+  assert.equal(runner.reserve(list.name), true);
+  runner.cancel(list.name);
+  await runner.waitForIdle();
 });
 
 function controlledWorkers(t) {
@@ -569,7 +639,7 @@ function controlledWorkers(t) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   return async (runner, job) => {
     const request = once(dispatched, "request");
-    assert.equal(runner.reserve(), true);
+    assert.equal(runner.reserve(job.tool), true);
     runner.delivered(job);
     const settled = runner.waitForIdle();
     const [worker, id] = await request;
@@ -658,6 +728,9 @@ test("modern HTTP samples a completed body and releases a cancelled one", { skip
   });
   assert.equal(await reply.text(), "completed");
   assert.deepEqual((await journal(state)).records.map(record => record.tool), [read.name]);
+  const { totals } = (await shadowReport(state)).campaign;
+  assert.equal(totals.eligible, 2);
+  assert.equal(totals.sampled, 1);
 });
 
 test("SQLite guard isolates native storage and does not expose database methods", async t => {

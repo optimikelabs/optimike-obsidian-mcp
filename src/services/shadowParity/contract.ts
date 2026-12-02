@@ -8,6 +8,8 @@ export type ShadowJob = {
   tool: string;
   args: Record<string, unknown>;
   live: unknown;
+  deliveredAt?: number;
+  sameVault?: boolean;
 };
 
 export type ShadowCategory =
@@ -21,7 +23,8 @@ export type ShadowRecord = {
   paths: string[];
   categories: ShadowCategory[];
   comparable?: false;
-  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope";
+  sameRevision?: true;
+  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal";
   replica: {
     lastRefreshAt: number | null;
     upstreamSync: "current" | "lagging" | "stalled" | "error" | "unknown";

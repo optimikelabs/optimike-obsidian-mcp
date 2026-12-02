@@ -45,7 +45,7 @@ const singleMutations = [
     'if (!liveShape || !diskShape) return { categories: ["agreement"], paths, replica };', "an incomplete public read"],
   ["a running sync does not prevent worker startup", runner, 'if (before?.running || (separate && before?.().upstreamSync !== "current"))',
     "if (false)", "a replica requires"],
-  ["pause ignored", runner, "if (await shadowPaused(directory))", "if (false)", admission],
+  ["pause ignored", runner, "if (await shadowPaused(directory)) {", "if (false) {", admission],
   ["REST settings passed to worker", runner, 'MCP_WRITE_MODE: "readonly",',
     'MCP_WRITE_MODE: "readonly", OBSIDIAN_API_KEY: process.env.OBSIDIAN_API_KEY, OBSIDIAN_BASE_URL: process.env.OBSIDIAN_BASE_URL,', permissions],
   ["worker granted vault writes", runner, '"--permission", "--allow-worker",',

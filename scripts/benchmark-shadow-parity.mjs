@@ -28,7 +28,7 @@ async function measure(sample, vault, state) {
       const random = Math.random;
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       Math.random = () => seed / 2 ** 32;
-      const admitted = runner.reserve();
+      const admitted = runner.reserve(job.tool);
       Math.random = random;
       if (!admitted) continue;
       samples++;

@@ -710,9 +710,45 @@ l’espacement des échantillons, des outils sollicités et de la taille du coff
 Après compilation, `node dist/shadow-parity.js report` affiche les accords,
 les écarts et les cas non concluants. L’état reste dans le répertoire local
 de l’application ou dans `MCP_SHADOW_STATE_DIR`, hors coffre, copie et dépôt.
-Utiliser un dossier privé. Le journal contient des formes bornées, des codes
-et des empreintes à clé pour les requêtes et les chemins. Si un partage est
-nécessaire, transmettre seulement `shadow.jsonl`. Le dossier contient aussi
+Pour une campagne de sept jours, partir d’un dossier privé neuf et le conserver
+entre les redémarrages. Lire `campaign.totals` pour toute la période et
+`campaign.tools` pour le détail par outil. Chaque coordinateur remplace
+atomiquement son propre fichier de compteurs. Les totaux survivent à la rotation
+du journal détaillé. Un dossier vide ou exclusivement ancien renvoie
+`campaign: null`, car le trafic éligible y est inconnu.
+
+| Compteur de campagne | Ce qu’il mesure |
+| --- | --- |
+| `eligible` | Appels aux outils suivis observés par le diagnostic actif, y compris les appels écartés au tirage, par saturation ou par l’intervalle minimal, et les réservations annulées avant livraison. |
+| `sampled` | Résultats live livrés et admis à la mesure, y compris les rejeux en erreur ou refusés. |
+| `comparable` | Projections exactes et divergences établies sur la même révision du contenu. |
+| `exact` | Projections publiques complètes, identiques sur tous les champs comparés. |
+| `headlessRefused` | Refus explicites reconnus dans la réponse de l’outil headless. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
+| `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les écarts temporels et les écarts de révision inconnue. |
+
+`sampled = comparable + headlessRefused + inconclusive`.
+`agreementRateAmongComparable = exact / comparable` (null si le dénominateur est
+nul) mesure l’accord conditionnel. Un taux d’autonomie exigerait aussi des preuves
+sur les appels exclus de ce dénominateur. L’admission est enregistrée de manière
+asynchrone. Un arrêt brutal peut perdre les appels en attente de leur premier
+enregistrement. La période de pause est exclue.
+
+Pour les lectures de notes au format JSON, le worker vérifie le chemin résolu et
+le Markdown brut. Des projections différentes d’octets identiques comptent dans
+`engine`. Des octets différents sur le même montage comptent dans `temporal`
+lorsque le mtime live précède ou égale la livraison et que le nouveau mtime disque
+se situe entre la livraison et l’observation directe. Les autres écarts (Markdown
+simple, lectures multifichiers, chronologie incertaine d’une copie) comptent dans
+`unknownRevision`. Les compteurs `temporal` et `unknownRevision` sont inclus dans
+les non-concluants. Un reçu Sync seul ne permet pas d’identifier la révision.
+
+À la racine du rapport, `tools`, `differences`, `inconclusive` et `replicaLagMs`
+décrivent les lignes JSONL conservées, y compris les anciennes. Les non-concluants
+de ce diagnostic incluent les refus. L’ancien champ `agreementRate` s’appelle
+désormais `agreementRateAmongComparable`. Pour partager les résultats de campagne,
+transmettre `campaign.totals` ou `campaign.tools`. Pour un diagnostic détaillé,
+`shadow.jsonl` contient des formes bornées, des codes et des empreintes à clé
+pour les requêtes et les chemins. Le dossier contient aussi
 `fingerprint.key`, qui reste privée. Les commandes `pause` et `resume`
 utilisent le même dossier et exigent `OBSIDIAN_VAULT` dans leur environnement.
 Le [juge natif planifié](../scripts/native-oracle/host-judge/README.fr.md)

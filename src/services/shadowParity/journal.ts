@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { link, lstat, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from "node:fs/promises";
+import { campaignReport } from "./campaign.js";
 import os from "node:os";
 import path from "node:path";
 import { shadowTools, type ShadowRecord } from "./contract.js";
@@ -162,6 +163,7 @@ export async function appendShadowRecord(directory: string, record: ShadowRecord
     shapes: record.shapes,
     comparable: record.comparable,
     reason: record.reason,
+    sameRevision: record.sameRevision,
     replica: {
       lastRefreshAt: record.replica.lastRefreshAt,
       upstreamSync: record.replica.upstreamSync,
@@ -201,7 +203,7 @@ export async function shadowReport(directory: string) {
   const categories = new Map<string, number>();
   const inconclusive = new Map<string, number>();
   const reasons = new Set(["budget", "worker", "payload", "live-error", "headless-error",
-    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope"]);
+    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "temporal", "unknown-revision", "headless-refusal"]);
   const lag: number[] = [];
   for (const name of [archive, active]) {
     const file = path.join(directory, name);
@@ -237,14 +239,27 @@ export async function shadowReport(directory: string) {
     }
   }
   lag.sort((a, b) => a - b);
+  const snapshots = [];
+  for (const name of await readdir(directory).catch(error => {
+    if (absent(error)) return [];
+    throw error;
+  })) {
+    if (!/^campaign-[a-f0-9-]{36}\.json$/u.test(name)) continue;
+    const file = path.join(directory, name);
+    const info = await regularFile(file);
+    if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
+    snapshots.push(JSON.parse(await readFile(file, "utf8")));
+  }
   return {
+    campaign: campaignReport(snapshots),
+    diagnosticScope: "retained-journal",
     tools: Object.fromEntries([...shadowTools].map(tool => {
       const counts = tools.get(tool) ?? { samples: 0, comparable: 0, agreements: 0 };
       return [tool, {
         ...counts,
         inconclusive: counts.samples - counts.comparable,
         status: counts.comparable ? "compared" : counts.samples ? "never-comparable" : "unsampled",
-        agreementRate: counts.comparable ? counts.agreements / counts.comparable : null,
+        agreementRateAmongComparable: counts.comparable ? counts.agreements / counts.comparable : null,
       }];
     })),
     inconclusive: Object.fromEntries(inconclusive),

@@ -45,7 +45,7 @@ async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch:
   const request = body as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
   const lane = mirror;
   if (!lane || !activeModern || request?.method !== "tools/call" ||
-      !isShadowTool(request.params?.name) || !lane.reserve()) return dispatch();
+      !isShadowTool(request.params?.name) || !lane.reserve(request.params.name)) return dispatch();
   const tool = request.params.name;
   const args = request.params.arguments;
   const capture: { tool: string; result?: unknown } = { tool };
@@ -56,7 +56,7 @@ async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch:
     signal.removeEventListener("abort", cancel);
     return true;
   };
-  const cancel = () => { if (take()) lane.release(); };
+  const cancel = () => { if (take()) lane.cancel(tool); };
   if (signal.aborted) {
     cancel();
     return dispatch();
@@ -77,7 +77,7 @@ async function observeModernShadow(body: unknown, signal: AbortSignal, dispatch:
             ? args as Record<string, unknown> : {},
           live: capture.result,
         });
-      } else lane.release();
+      } else lane.cancel(tool);
     });
   } catch (error) {
     cancel();
@@ -94,6 +94,13 @@ export function installShadowTransport(
     tool: string;
     args: Record<string, unknown>;
   }>();
+  const cancel = (id: string | number) => {
+    const job = pending.get(id);
+    if (job) {
+      pending.delete(id);
+      lane.cancel(job.tool);
+    }
+  };
   const start = transport.start.bind(transport);
   const send = transport.send.bind(transport);
   transport.start = () => {
@@ -102,10 +109,10 @@ export function installShadowTransport(
     transport.onmessage = (message, extra) => {
       if ("method" in message && message.method === "notifications/cancelled") {
         const id = message.params?.requestId;
-        if ((typeof id === "string" || typeof id === "number") && pending.delete(id)) lane.release();
+        if (typeof id === "string" || typeof id === "number") cancel(id);
       }
       if ("id" in message && "method" in message && message.method === "tools/call" &&
-          !pending.has(message.id) && isShadowTool(message.params?.name) && lane.reserve()) {
+          !pending.has(message.id) && isShadowTool(message.params?.name) && lane.reserve(message.params.name)) {
         const input = message.params?.arguments;
         pending.set(message.id, {
           tool: message.params.name as string,
@@ -116,7 +123,7 @@ export function installShadowTransport(
       onmessage?.(message, extra);
     };
     transport.onclose = () => {
-      for (const _request of pending) lane.release();
+      for (const job of pending.values()) lane.cancel(job.tool);
       pending.clear();
       onclose?.();
     };
@@ -126,7 +133,7 @@ export function installShadowTransport(
     let sending: Promise<void>;
     try { sending = send(message, options); }
     catch (error) {
-      if ("id" in message && message.id !== undefined && pending.delete(message.id)) lane.release();
+      if ("id" in message && message.id !== undefined) cancel(message.id);
       throw error;
     }
     if ("id" in message && message.id !== undefined && ("result" in message || "error" in message)) {
@@ -136,8 +143,8 @@ export function installShadowTransport(
         void sending.then(
           () => "result" in message
             ? lane.delivered({ ...job, live: message.result })
-            : lane.release(),
-          () => lane.release(),
+            : lane.cancel(job.tool),
+          () => lane.cancel(job.tool),
         );
       }
     }
