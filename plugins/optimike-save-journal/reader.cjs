@@ -1,0 +1,123 @@
+const { DatabaseSync } = require("node:sqlite");
+const { join } = require("node:path");
+const { DB_NAME } = require("./store.cjs");
+const { verifiedBytes } = require("./disappearance.cjs");
+const { notePath } = require("./paths.cjs");
+
+function openReader(directory) {
+  const db = new DatabaseSync(join(directory, DB_NAME), { readOnly: true });
+  db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;");
+
+  // Older databases can be read without migrating them.
+  const columns = db.prepare("PRAGMA table_info(entries)").all().map(column => column.name);
+  const actor = columns.includes("actorId") ? "actorId" : "'unknown' AS actorId";
+  const content = columns.includes("contentSource") ? "contentSource" : "NULL AS contentSource";
+
+  const local = columns.includes("localWrite") ? "localWrite" : "0 AS localWrite";
+  function entries({ path, since, until, deviceId } = {}) {
+    const filters = [];
+    const args = [];
+    for (const [condition, value] of [
+      ["(path = ? OR fromPath = ?)", path === undefined ? undefined : notePath(path)],
+      ["capturedMs >= ?", since === undefined ? undefined : Date.parse(since)],
+      ["capturedMs < ?", until === undefined ? undefined : Date.parse(until)],
+      ["deviceId = ?", deviceId],
+    ]) {
+      if (value === undefined) continue;
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error("Invalid date filter");
+      filters.push(condition);
+      args.push(value);
+      if (condition.startsWith("(path")) args.push(value);
+    }
+    const where = filters.length ? " WHERE " + filters.join(" AND ") : "";
+    const select = `SELECT deviceId, ${actor}, vaultId, seq, path, fromPath, savedAt, sha256, size, previousSha256, origin, event, ${content}, ${local}
+      FROM entries${where} ORDER BY seq`;
+    return (function* () {
+      for (const row of db.prepare(select).iterate(...args)) {
+        const { fromPath, contentSource, localWrite, ...entry } = row;
+        if (localWrite) entry.actorId = "unknown";
+        yield { ...entry, ...(localWrite ? { localWrite: true } : {}), ...(fromPath !== null ? { fromPath } : {}),
+          ...(contentSource !== null ? { contentSource } : {}) };
+      }
+    })();
+  }
+
+  const hasDisappearances = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'disappearances'").get();
+  const alertColumns = db.prepare("PRAGMA table_info(disappearances)").all().map(column => column.name);
+  const resolution = alertColumns.includes("resolution") ? ", d.resolvedMs, d.resolution" : "";
+  function* disappearances({ deviceId, path } = {}) {
+    if (!hasDisappearances) return;
+    const statement = db.prepare(`SELECT d.report, d.notifiedAt${resolution} FROM disappearances d
+      JOIN entries e ON e.seq = d.seq
+      WHERE (? IS NULL OR e.deviceId = ?) AND (? IS NULL OR e.path = ?)
+      ORDER BY d.seq`);
+    const name = path === undefined ? null : notePath(path);
+    for (const row of statement.iterate(deviceId ?? null, deviceId ?? null, name, name)) {
+      yield { ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
+        ...(row.resolution ? { resolution: row.resolution, resolvedAt: new Date(row.resolvedMs).toISOString() } : {}) };
+    }
+  }
+
+  const get = db.prepare("SELECT bytes FROM blobs WHERE sha256 = ?");
+  function restore(hash) {
+    if (!/^[\da-f]{64}$/.test(hash)) throw new Error("Expected a lowercase SHA-256");
+    return verifiedBytes(get.get(hash)?.bytes, hash);
+  }
+
+  function* exportDevice(deviceId) {
+    if (!deviceId) throw new Error("Device ID required");
+    // A read transaction pins all rows and bytes to one view while the writer prunes.
+    db.exec("BEGIN");
+    try {
+      const exported = new Set();
+      for (const entry of entries({ deviceId })) {
+        yield { type: "entry", entry };
+        for (const hash of [entry.sha256, entry.previousSha256]) {
+          if (!hash || exported.has(hash)) continue;
+          exported.add(hash);
+          const bytes = restore(hash);
+          if (bytes === null && hash === entry.sha256) throw new Error("Journal entry has no blob");
+          if (bytes !== null) yield { type: "blob", sha256: hash, base64: bytes.toString("base64") };
+        }
+      }
+    } finally {
+      db.exec("ROLLBACK");
+    }
+  }
+
+  return { entries, restore, exportDevice, disappearances, close: () => db.close() };
+}
+
+module.exports = { openReader };
+
+if (require.main === module) {
+  const { once } = require("node:events");
+  async function write(data) {
+    if (!process.stdout.write(data)) await once(process.stdout, "drain");
+  }
+  async function run([command, directory, ...args]) {
+    if (!directory || !["list", "get", "export", "disappearances"].includes(command)) {
+      throw new Error("Usage: node reader.cjs list|get|export|disappearances <journal-dir> [path/since/until, sha256 or deviceId]");
+    }
+    const reader = openReader(directory);
+    try {
+      if (command === "get") {
+        const bytes = reader.restore(args[0]);
+        if (bytes === null) throw new Error("Blob is absent");
+        await write(bytes);
+      } else {
+        const records = command === "list"
+          ? reader.entries({ path: args[0] || undefined, since: args[1] || undefined, until: args[2] || undefined })
+          : command === "disappearances" ? reader.disappearances({ deviceId: args[0] || undefined })
+            : reader.exportDevice(args[0]);
+        for (const record of records) await write(JSON.stringify(record) + "\n");
+      }
+    } finally {
+      reader.close();
+    }
+  }
+  run(process.argv.slice(2)).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
