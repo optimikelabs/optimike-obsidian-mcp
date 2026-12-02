@@ -128,6 +128,38 @@ SQLite. Un fichier peut changer entre sa lecture et la fin du scan. Les
 fichiers peuvent être observés à des moments différents. Cette fenêtre
 décrit uniquement le déroulement du scan.
 
+Pour `obsidian_read_note`, le JSON et le Markdown avec `includeStat: true`
+incluent `statProvenance` à côté des statistiques formatées `stats`.
+`statProvenance.source: "filesystem"` décrit les valeurs numériques de
+`content.stat` en JSON. `mtime` donne la modification locale observée en
+millisecondes Unix et `size` la taille en octets. `ctime` reste numérique.
+Il utilise la naissance signalée par le système ou, si elle manque, la date
+de changement de l’inode. `statProvenance.ctime` précise la source et
+indique `local-only`. Le système peut substituer la date de changement
+de l’inode et un téléchargement Sync peut créer sa propre date de naissance.
+
+`stats.modifiedTime` formate toujours le `mtime` observé, comme Desktop.
+Sync l’a conservé à la milliseconde près sur le banc. La parité reste à
+vérifier sur chaque copie. `stats.createdTime` utilise la propriété de
+création valide gérée par Frontmatter Date Manager et la qualifie de
+`recorded`. La provenance précise `precision: "minute"` ou `"second"`.
+Une propriété à la minute peut afficher `:00` dans la chaîne formatée.
+Cette propriété peut survivre à la recréation du fichier. Les champs
+`content.stat.ctime` et `stats.createdTime` peuvent donc différer dans la
+même réponse.
+
+La création vaut `"N/A"` si la politique est indisponible, le suivi de
+création désactivé, la note exclue ou la propriété absente ou invalide.
+Une date avant l’époque Unix ou plus de cinq minutes dans le futur donne
+`implausible_creation_date`. Une heure locale répétée donne
+`ambiguous_local_time`. La politique de lecture vérifie le champ de création,
+son périmètre et le fuseau `OPTIMIKE_VAULT_TIMEZONE` correspondant. Elle est
+mise en cache deux secondes. Les écritures gouvernées valident séparément
+l’ensemble de leurs réglages.
+
+Le JSON headless lit les propriétés et les tags dans le Markdown.
+Les métadonnées de liens sont accessibles via `obsidian_note_links`.
+
 ## Preuve de synchronisation amont
 
 Le statut runtime, la provenance des lectures et les deux endpoints HTTP

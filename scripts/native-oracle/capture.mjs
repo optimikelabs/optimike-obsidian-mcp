@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile, copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,9 @@ const tools = dirname(fileURLToPath(import.meta.url));
 const clean = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
 const release = `https://github.com/obsidianmd/obsidian-releases/releases/download/v${pinnedVersion}/obsidian_${pinnedVersion}_amd64.deb`;
 const pluginId = "native-oracle";
+const timestampProbe = "Properties.md";
+// Pick a fractional file time above the half-millisecond rounding boundary.
+const probeMtime = 1700000000.123789;
 
 async function json(path, value) {
   await mkdir(dirname(path), { recursive: true });
@@ -53,6 +56,7 @@ async function provision(work, archive, { bases, corpusId, files, rename }) {
     await mkdir(dirname(target), { recursive: true });
     const materialized = path.endsWith(".base") ? content.replace("  - type: table\n", "  - type: " + viewType + "\n") : content;
     await writeFile(target, materialized);
+    if (path.endsWith(".md")) await utimes(target, probeMtime, probeMtime);
   }
   await mkdir(join(work, "home"));
   await json(join(work, "profile", "obsidian", "obsidian.json"), {
@@ -119,6 +123,11 @@ async function main() {
     }
     if (capture.status !== "captured" || capture.obsidianVersion !== pinnedVersion || capture.corpus !== corpus.corpusId) {
       throw new Error("Desktop capture missing or observed an unexpected version");
+    }
+    if (Object.hasOwn(corpus.files, timestampProbe)) {
+      if (!capture.notes[timestampProbe]?.stat) throw new Error("Desktop did not capture the timestamp probe");
+      const { mtimeMs } = await stat(join(work, "vault", timestampProbe));
+      capture.notes[timestampProbe].diskStat = { mtimeMs };
     }
     capture.corpusDigest = corpus.corpusDigest;
     capture.filesystem = execFileSync("/usr/bin/findmnt", ["--noheadings", "--output", "FSTYPE", "--target", work], {

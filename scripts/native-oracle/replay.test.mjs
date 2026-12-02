@@ -20,11 +20,24 @@ test("the harness projects Desktop aliases and rejects a selector that collapses
 });
 
 function compareNote(path, note) {
+  const native = capture.notes[path];
+  const actual = { fileStat: native.stat, ...note, frontmatter: { ...note.frontmatter } };
+  delete actual.frontmatter.position;
   return compare(
-    { ...capture, files: [path], notes: { [path]: capture.notes[path] }, bases: [] },
-    { inventory: [path], notes: { [path]: note }, hasLinks: !!note.links, hasSelector: true },
+    { ...capture, files: [path], notes: { [path]: native }, bases: [] },
+    { inventory: [path], notes: { [path]: actual }, hasLinks: !!note.links, hasSelector: true },
   );
 }
+
+test("reference replay detects mismatched native note size and fractional mtime", () => {
+  const path = "Properties.md";
+  const native = capture.notes[path];
+  assert.equal(native.stat.size, Buffer.byteLength(files[path]));
+  assert.equal(native.stat.mtime, 1700000000124);
+  assert.ok(native.diskStat.mtimeMs > 1700000000123.5 && native.diskStat.mtimeMs < native.stat.mtime);
+  const actual = { ...headlessWithLinks(path), fileStat: { mtime: native.stat.mtime - 1, size: native.stat.size + 1 } };
+  assert.deepEqual(compareNote(path, actual).mismatches.map(({ surface }) => surface), ["note-size", "note-mtime"]);
+});
 
 test("a normalized path collision is recorded as an explicit read refusal", () => {
   const path = "Caf\u00e9/Item.md";

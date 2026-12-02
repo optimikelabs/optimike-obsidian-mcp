@@ -117,6 +117,36 @@ restart that reuses its SQLite snapshot. A file can change after its own
 read and before the scan completes. Files may be observed at different times,
 and this window describes scan timing only.
 
+With `obsidian_read_note`, JSON and Markdown with `includeStat: true`
+include `statProvenance` alongside the formatted `stats`. The top-level
+`statProvenance.source: "filesystem"` describes the numeric `content.stat`
+fields in JSON. `mtime` is the observed local modification time in Unix
+epoch milliseconds and `size` is in bytes. `ctime` remains numeric and is the
+runtime-reported local birthtime, or inode change time if birthtime is missing.
+`statProvenance.ctime` names the source and marks it `local-only`. The runtime
+can fall back to inode change time when the platform lacks birthtime, and
+a Sync download can create its own birthtime.
+
+`stats.modifiedTime` always formats the observed file `mtime`, as Desktop
+does. Sync preserved it to millisecond precision on the tested replicas.
+That observation does not establish source parity for every replica.
+`stats.createdTime` uses a valid managed Frontmatter Date Manager creation
+property and marks it `recorded`. Its provenance gives `precision: "minute"`
+or `"second"`. A minute-precision property can display `:00` in the
+formatted string. The property can outlive a recreated file, so
+`content.stat.ctime` and `stats.createdTime` can differ in the same response.
+
+Creation is `"N/A"` for an unavailable policy, disabled creation tracking,
+an excluded note, or a missing or invalid property. A value before the Unix
+epoch or over five minutes ahead gives `implausible_creation_date`. A repeated
+local wall time gives `ambiguous_local_time`. The read policy checks the
+settings that identify the creation field, its scope, and its matching
+`OPTIMIKE_VAULT_TIMEZONE`. It is cached for two seconds. Governed writes
+validate their full settings independently.
+
+The headless JSON projection reads frontmatter and tags from Markdown.
+Use `obsidian_note_links` for link metadata.
+
 ## Upstream Sync evidence
 
 Runtime status, note provenance and both HTTP status endpoints expose

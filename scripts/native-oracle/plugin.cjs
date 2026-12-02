@@ -98,6 +98,7 @@ module.exports = class NativeOracle extends Plugin {
       const content = contents[index];
       return [file.path, {
         contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
+        stat: { mtime: file.stat.mtime, size: file.stat.size },
         frontmatter: cached.frontmatter ?? {},
         tags: sort(new Set((getAllTags(cached) ?? []).map((tag) => tag.replace(/^#/u, "")))),
         links: cached.links ?? [],

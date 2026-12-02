@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -160,6 +160,12 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
     };
   }
 
+  const restFrontmatterReader = "services/obsidianRestAPI/readFrontmatter.js";
+  const parseContentFrontmatter = await moduleExists(join(dist, restFrontmatterReader))
+    && (await import(entry(restFrontmatterReader))).parseContentFrontmatter;
+  const frontmatterReader = "services/readMarkdownFrontmatter.js";
+  const readMarkdownFrontmatter = await moduleExists(join(dist, frontmatterReader))
+    && (await import(entry(frontmatterReader))).readMarkdownFrontmatter;
   const cache = new VaultCacheService();
   try {
     const registration = join(dist, "mcp-server/tools/obsidianGetFrontmatterTool/registration.js");
@@ -196,10 +202,14 @@ async function collect(dist, work, adapterFile, selectorDist, { bases, files }) 
         contentSha256: sha256(content.content),
         frontmatter: content.frontmatter,
         tags: sorted(new Set(content.tags ?? [])),
+        ...(note.statProvenance && { fileStat: content.stat }),
       };
       if (getFrontmatter) {
         const pairs = [];
-        for (const key of Object.keys(content.frontmatter)) {
+        const raw = parseContentFrontmatter
+          ? parseContentFrontmatter(content.content, true) ?? {}
+          : readMarkdownFrontmatter ? readMarkdownFrontmatter(content.content).frontmatter : content.frontmatter;
+        for (const key of Object.keys(raw)) {
           const response = await getFrontmatter({ filePath: diskPath, key });
           const { success, value } = JSON.parse(response.content[0].text);
           assert.ok(success);
@@ -318,7 +328,15 @@ export function compare(native, headless) {
       continue;
     }
     inspect("note-content", path, "high", note.contentSha256, current.contentSha256);
-    inspect("frontmatter", path, "medium", note.frontmatter, current.frontmatter);
+    // Local REST omits MetadataCache's reserved position field from note JSON.
+    const frontmatter = { ...note.frontmatter };
+    if (current.fileStat) delete frontmatter.position;
+    inspect("frontmatter", path, "medium", frontmatter, current.frontmatter);
+    if (note.stat) inspect("note-size", path, "medium", note.stat.size, current.fileStat?.size);
+    // Reapply a captured disk mtime to exercise Desktop's millisecond rounding.
+    if (Number.isFinite(note.diskStat?.mtimeMs) && Number.isFinite(note.stat?.mtime)) {
+      inspect("note-mtime", path, "medium", note.stat.mtime, current.fileStat?.mtime);
+    }
     if (headless.hasFrontmatterTool) inspect("frontmatter-key", path, "medium", note.frontmatter, current.frontmatterKeys);
     if (headless.baseProperties) inspect("base-frontmatter", path, "medium", note.frontmatter, headless.baseProperties[path]);
     inspect("tags", path, "medium", note.tags, current.tags);
@@ -446,6 +464,8 @@ export async function runReplay(values) {
       const target = join(vault, path);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content, { flag: "wx" });
+      const mtimeMs = native.notes[path]?.diskStat?.mtimeMs;
+      if (Number.isFinite(mtimeMs)) await utimes(target, mtimeMs / 1000, mtimeMs / 1000);
     }
     // Runtime config only permits log directories inside its package root.
     // Stage the build in the temporary package and read dependencies through a link.

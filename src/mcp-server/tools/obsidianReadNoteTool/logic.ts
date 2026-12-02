@@ -10,13 +10,16 @@ import { extractInlineTags } from "../../../services/markdownTags.js";
 import { readMarkdownFrontmatter } from "../../../services/readMarkdownFrontmatter.js";
 import {
   type FrontmatterReadSignal,
+  readContentFrontmatter,
   resolveReadFrontmatter,
 } from "../../../services/obsidianRestAPI/readFrontmatter.js";
+import { readManagedFilesystemCreationDate, type ManagedCreationDate } from "../../../services/operations/filesystemDatePolicy.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { normalizeVaultSlashes, toVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
 import {
   createFormattedStatWithTokenCount,
+  formatTimestamp,
   logger,
   RequestContext,
   retryWithDelay,
@@ -104,6 +107,9 @@ type FormattedStat = {
   tokenCountEstimate: number;
 };
 
+type CreationSource = { source: "frontmatter"; reliability: "recorded"; property: string; precision: "minute" | "second" } |
+  { source: "unavailable"; reason: Exclude<ManagedCreationDate["status"], "recorded"> };
+
 /**
  * Defines the structure of the successful response returned by the `processObsidianReadNote` function.
  * This object is typically serialized to JSON and sent back to the client.
@@ -121,7 +127,13 @@ export interface ObsidianReadNoteResponse {
    * Optional formatted file statistics.
    * Included if format='json', or if format='markdown' and includeStat=true.
    */
-  stats?: FormattedStat; // Renamed from stat
+  stats?: FormattedStat;
+  statProvenance?: {
+    source: "filesystem";
+    ctime: { source: "filesystem-reported-birthtime" | "filesystem-change-time"; reliability: "local-only" };
+    createdTime: CreationSource;
+    modifiedTime: { source: "filesystem"; reliability: "observed" };
+  };
   readPath?: "direct-filesystem";
   observedAt?: string;
 }
@@ -242,28 +254,45 @@ export const processObsidianReadNote = async (
     const normalizedPath = filesystemBacked ? normalizeVaultPathIdentity(diskPath) : toVaultPath(diskPath);
     const useAlias = normalizedPath !== diskPath && (filesystemBacked ||
       vaultCacheService.findMatchingPath(normalizedPath) === matchedPath);
-    const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry);
     const pathDetails = useAlias && filesystemBacked ? { diskPath } : {};
-    const formattedStat = needsFormattedStat ? await createFormattedStatWithTokenCount(
-      noteJson.stat,
-      noteJson.content ?? "",
-      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
-    ) : undefined;
-
+    const readDetails = {
+      ...pathDetails,
+      ...(observedAt && { readPath: "direct-filesystem" as const, observedAt }),
+    };
     const source = observedAt ? "filesystem" : "shared-cache";
     logger.info(`Serving ${matchedPath} from ${source}.`, {
       ...context,
       fallbackMode: source,
     });
+    if (!needsFormattedStat) return { ...readDetails, content: cacheEntry.content, stats: undefined };
+
+    const noteJson = buildNoteJsonFromCache(useAlias ? normalizedPath : diskPath, cacheEntry, diskEntry?.fileStat);
+    const formattedStat = await createFormattedStatWithTokenCount(
+      noteJson.stat,
+      noteJson.content,
+      { ...context, operation: "formatSharedCacheResponse", effectiveFilePath: matchedPath },
+    );
+    let statProvenance: ObsidianReadNoteResponse["statProvenance"];
+    if (diskEntry && formattedStat) {
+      const creation = await readManagedFilesystemCreationDate(
+        config.obsidianVaultPath, diskPath, noteJson.content, noteJson.frontmatter,
+      );
+      formattedStat.createdTime = creation.status === "recorded" ? formatTimestamp(creation.epochMs, context) : "N/A";
+      statProvenance = {
+        source: "filesystem",
+        ctime: { source: diskEntry.ctimeSource, reliability: "local-only" },
+        createdTime: creation.status === "recorded"
+          ? { source: "frontmatter", reliability: "recorded", property: creation.property, precision: creation.precision }
+          : { source: "unavailable", reason: creation.status },
+        modifiedTime: { source: "filesystem", reliability: "observed" },
+      };
+    }
 
     return {
-      ...pathDetails,
-      content: requestedFormat === "json" ? noteJson : (noteJson.content ?? ""),
+      ...readDetails,
+      content: requestedFormat === "json" ? noteJson : noteJson.content,
       stats: formattedStat ?? undefined,
-      ...(observedAt && {
-        readPath: "direct-filesystem" as const,
-        observedAt,
-      }),
+      ...(statProvenance && { statProvenance }),
     };
   };
 
@@ -539,18 +568,20 @@ function buildNoteJsonFromCache(
     mtime: number;
     size: number;
   },
+  fileStat?: NoteJson["stat"],
 ): NoteJson {
-  const { frontmatter, body } = readMarkdownFrontmatter(entry.content);
+  const parsed = fileStat ? readContentFrontmatter(entry.content) : readMarkdownFrontmatter(entry.content);
+  const frontmatter = parsed.frontmatter ?? {};
   return {
     content: entry.content,
     frontmatter,
     path: filePath,
-    stat: {
+    stat: fileStat ?? {
       ctime: entry.ctime,
       mtime: entry.mtime,
       size: entry.size,
     },
-    tags: extractTags(frontmatter, body),
+    tags: extractTags(frontmatter, parsed.body),
   };
 }
 
