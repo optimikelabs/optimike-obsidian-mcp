@@ -1643,13 +1643,16 @@ test("only an editor that displayed the current version can knowingly withdraw i
   ]);
 });
 
-test("order ignores line endings and excludes duplicate, blank and differently spaced lines", t => {
+test("order follows repeated and blank lines without confusing additional copies or changed text", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();
   const cases = [
     ["mixed-endings", "A\r\nB", "B\nA\r", "A\rB\r\nUnrelated", ["B", "A"]],
-    ["duplicate", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\n", undefined],
-    ["blank", "A\n\t \n", "\t \nA\n", "A\n\t \n", undefined],
+    ["duplicate", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\n", ["B", "A"]],
+    ["duplicate with addition", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\nX\n", ["B", "A"]],
+    ["added duplicate", "A\nB\n", "B\nA\n", "A\nA\nB\n", ["B", "A"]],
+    ["ambiguous added duplicate", "A\nB\n", "B\nA\n", "A\nB\nA\n", undefined],
+    ["blank", "A\n\n", "\nA\n", "A\n\n", ["", "A"]],
     ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", undefined],
     ["distinct-space", "A\nA \n", "A \nA\n", "A\nAddition\nA \n", ["A ", "A"]],
   ];
@@ -1660,6 +1663,17 @@ test("order ignores line endings and excludes duplicate, blank and differently s
     put(journal, after, { path });
     assert.deepEqual(journal.checkDisappearances().find(f => f.seq === receipt.seq)?.details.reordered, expectation, name);
   }
+});
+
+test("an edited line has no exact identity to connect its earlier move to a later reversal", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "[1]A\n[2]B\n");
+  const moved = save(journal, "[2]B\n[1]A\n");
+  save(journal, "[2]B!\n[1]A\n", { editorBaseSha256: moved.sha256 });
+  put(journal, "[1]A\n[2]B!\nX\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(read(journal.directory).restore(moved.sha256), Buffer.from("[2]B\n[1]A\n"));
 });
 
 test("pure order changes alert on exact reversal, while a corrupt note cannot block a healthy one", t => {

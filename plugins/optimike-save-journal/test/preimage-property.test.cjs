@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { mkdtempSync, mkdirSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, realpathSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { test } = require("node:test");
@@ -71,14 +71,23 @@ function* orderScenarios() {
 }
 
 function lostPairs({ old, saved, before, after }) {
-  const versions = [old, saved, before, after];
-  const unique = saved.filter(line => versions.every(version =>
-    version.includes(line) && version.indexOf(line) === version.lastIndexOf(line)));
   const pairs = [];
-  for (let i = 0; i < unique.length; i++) for (const right of unique.slice(i + 1)) {
-    const left = unique[i];
-    if (old.indexOf(left) > old.indexOf(right) && before.indexOf(left) < before.indexOf(right) &&
-        after.indexOf(left) > after.indexOf(right)) pairs.push([left, right]);
+  const names = [...new Set(saved)];
+  const contains = (sequence, expected) => {
+    let cursor = 0;
+    for (const name of sequence) if (name === expected[cursor]) cursor++;
+    return cursor === expected.length;
+  };
+  for (let i = 0; i < names.length; i++) for (const right of names.slice(i + 1)) {
+    const left = names[i];
+    const [original, change, prior, final] = [old, saved, before, after].map(lines =>
+      lines.filter(line => line === left || line === right));
+    if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
+    if (contains(prior, change) && !contains(prior, original) &&
+        contains(final, original) && !contains(final, change)) {
+      pairs.push({ names: [left, right], repeated: original.length > 2 || change.length > 2 ||
+        prior.length > 2 || final.length > 2, exact: contains(change, prior) && contains(original, final) });
+    }
   }
   return pairs;
 }
@@ -95,7 +104,8 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     return exec.call(this, simulated.startsWith("PRAGMA auto_vacuum = INCREMENTAL;")
       ? simulated + " PRAGMA journal_mode = MEMORY;" : simulated);
   });
-  const dir = mkdtempSync(join(tmpdir(), "save-journal-property-"));
+  const temp = realpathSync.native(tmpdir());
+  const dir = mkdtempSync(join(temp, "save-journal-property-"));
   const vault = join(dir, "vault");
   mkdirSync(vault);
   let now = Date.UTC(2026, 11, 2);
@@ -112,7 +122,7 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
   t.after(() => {
     reader.close();
     journal.close();
-    if (resolve(tmpdir(), dir) === dir && dir.startsWith(join(tmpdir(), "save-journal-property-"))) {
+    if (resolve(temp, dir) === dir && dir.startsWith(join(temp, "save-journal-property-"))) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -249,6 +259,10 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
   checks.order = 0;
   checks.orderWithExtra = 0;
   checks.orderSilent = 0;
+  checks.repeatedExactReversals = 0;
+  checks.repeatedExactSilentLosses = 0;
+  checks.orderSilentLosses = 0;
+  checks.orderFalseAlerts = 0;
   let index = 0;
   for (const scenario of orderScenarios()) {
     const i = index++;
@@ -273,22 +287,37 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
     });
     const findings = journal.checkDisappearances().filter(finding => finding.path === path);
     journal.markNotified(findings);
-    const order = findings.find(finding => finding.seq === savedEntry.seq && finding.triggerSeq === final.seq);
-    const expected = route !== "Mike" ? lostPairs(scenario) : [];
-    const flagged = order?.details?.reordered;
-    if (expected.length) {
+    const displayedCurrent = route === "Mike" || (route === "stale editor" && initial.sha256 === immediate.sha256);
+    const candidates = [[savedEntry, old, saved]];
+    if (immediate.seq !== savedEntry.seq) candidates.push([immediate, saved, before]);
+    const bySave = new Map(candidates.map(([entry, old, saved]) => [entry.seq, {
+      pairs: displayedCurrent ? [] : lostPairs({ old, saved, before, after }), saved,
+    }]));
+    for (const [seq, { pairs, saved }] of bySave) {
+      if (!pairs.length) continue;
       checks.order++;
       if (extra) checks.orderWithExtra++;
-      const label = !order && extra ? "e: no alert for order loss despite an unrelated addition"
-        : extra ? "e: order evidence with an unrelated addition" : "e: order loss";
-      const valid = flagged && expected.some(pair => pair[0] === flagged[0] && pair[1] === flagged[1]);
-      if ((!valid || !reader.restore(order.sha256)?.equals(Buffer.from(contents(saved)))) && !failures.has(label)) {
-        failures.set(label, { i, ...scenario, expected, alerted: Boolean(order), flagged });
+      const order = findings.find(finding => finding.seq === seq && finding.triggerSeq === final.seq);
+      if (!order) checks.orderSilentLosses++;
+      if (seq === savedEntry.seq && pairs.some(pair => pair.repeated && pair.exact)) {
+        checks.repeatedExactReversals++;
+        if (!findings.length) checks.repeatedExactSilentLosses++;
       }
-    } else {
+      const flagged = order?.details?.reordered;
+      const valid = flagged && pairs.some(pair => pair.names.includes(flagged[0]) && pair.names.includes(flagged[1]) &&
+        flagged[0] !== flagged[1]);
+      const label = extra ? "e: order loss with an unrelated addition" : "e: order loss";
+      if ((!valid || !reader.restore(order.sha256)?.equals(Buffer.from(contents(saved)))) && !failures.has(label)) {
+        failures.set(label, { i, ...scenario, expected: pairs, alerted: Boolean(order), flagged });
+      }
+    }
+    if (![...bySave.values()].some(({ pairs }) => pairs.length)) {
       checks.orderSilent++;
-      const label = "e: an intact or intentionally changed order stays silent";
-      if (flagged && !failures.has(label)) failures.set(label, { i, ...scenario, flagged });
+      if (findings.length) {
+        checks.orderFalseAlerts++;
+        const label = "e: an intact or intentionally changed order stays silent";
+        if (!failures.has(label)) failures.set(label, { i, ...scenario, findings });
+      }
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));

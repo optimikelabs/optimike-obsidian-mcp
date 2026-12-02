@@ -62,33 +62,99 @@ function changedLines(before, after) {
 function* linePositions(bytes) {
   const text = bytes.toString("latin1");
   const positions = new Map();
+  const lines = [];
   const endings = /\r\n?|\n/g;
   let start = 0;
-  let count = 0;
   while (start < text.length) {
-    if ((++count & 2047) === 0) yield;
+    if ((lines.length & 2047) === 0) yield;
+    if (lines.length === 1_000_000) throw new Error("A version exceeds the line-order comparison limit");
     const end = endings.exec(text);
     const line = text.slice(start, end?.index ?? text.length);
-    if (!/^[ \t]*$/.test(line)) positions.set(line, positions.has(line) ? -1 : positions.size);
+    const previous = positions.get(line);
+    if (Array.isArray(previous)) previous.push(lines.length);
+    else positions.set(line, previous === undefined ? lines.length : [previous, lines.length]);
+    lines.push(line);
     start = end ? endings.lastIndex : text.length;
   }
-  return positions;
+  return { positions, lines };
 }
 
 function* orderChanged(before, after) {
-  let last = -1;
-  let count = 0;
-  for (const [line, oldPosition] of before) {
-    if ((++count & 2047) === 0) yield;
-    const newPosition = after.get(line);
-    if (oldPosition < 0 || !(newPosition >= 0)) continue;
-    if (newPosition < last) return true;
-    last = newPosition;
+  // Insertion or deletion alone cannot reverse an order. Project to the
+  // shared texts and test the shorter sequence, including all occurrences.
+  const common = function* (version, other) {
+    const result = [];
+    for (let i = 0; i < version.lines.length; i++) {
+      if ((i & 2047) === 0) yield;
+      if (other.positions.has(version.lines[i])) result.push(version.lines[i]);
+    }
+    return result;
+  };
+  const old = yield* common(before, after);
+  const next = yield* common(after, before);
+  const [shorter, longer] = old.length <= next.length ? [old, next] : [next, old];
+  let matched = 0;
+  for (let i = 0; i < longer.length && matched < shorter.length; i++) {
+    if ((i & 2047) === 0) yield;
+    if (longer[i] === shorter[matched]) matched++;
   }
-  return false;
+  return matched !== shorter.length;
 }
 
-function* reversedPair(previous, saved, before, after) {
+function* repeatedPair(previous, saved, before, after) {
+  const shared = [];
+  const repeated = [];
+  const versions = [previous, saved, before, after];
+  let work = 0;
+  for (const [line] of saved) {
+    if ((++work & 2047) === 0) yield;
+    const positions = versions.map(version => version.get(line));
+    if (positions.includes(undefined)) continue;
+    const row = { line, rank: shared.length, positions, repeated: positions.some(Array.isArray) };
+    shared.push(row);
+    if (row.repeated) repeated.push(row);
+  }
+  function* pair(left, right) {
+    const sequence = [];
+    const a = Array.isArray(left) ? left : [left];
+    const b = Array.isArray(right) ? right : [right];
+    let i = 0, j = 0;
+    while (i < a.length || j < b.length) {
+      if ((++work & 2047) === 0) yield;
+      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+      if (i < a.length && (j === b.length || a[i] < b[j])) { sequence.push(0); i++; }
+      else { sequence.push(1); j++; }
+    }
+    return sequence;
+  }
+  function* contains(sequence, pattern) {
+    let matched = 0;
+    for (let i = 0; i < sequence.length && matched < pattern.length; i++) {
+      if ((++work & 2047) === 0) yield;
+      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+      if (sequence[i] === pattern[matched]) matched++;
+    }
+    return matched === pattern.length;
+  }
+  for (const a of repeated) for (const b of shared) {
+    if ((++work & 2047) === 0) yield;
+    if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+    if (a === b || (b.repeated && a.rank > b.rank)) continue;
+    const old = yield* pair(a.positions[0], b.positions[0]);
+    const kept = yield* pair(a.positions[1], b.positions[1]);
+    if ((yield* contains(kept, old)) || (yield* contains(old, kept))) continue;
+    const prior = yield* pair(a.positions[2], b.positions[2]);
+    if (!(yield* contains(prior, kept)) || (yield* contains(prior, old))) continue;
+    const head = yield* pair(a.positions[3], b.positions[3]);
+    if ((yield* contains(head, old)) && !(yield* contains(head, kept))) {
+      const changed = old.findIndex((value, i) => value !== kept[i]);
+      return kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
+    }
+  }
+  return null;
+}
+
+function* reversedPair(previous, saved, before, after, beforeLength) {
   // Visit unambiguous lines in saved order. A lost pair must be inverted
   // in both the older version and the new head, and intact before the write.
   const rows = [];
@@ -98,7 +164,7 @@ function* reversedPair(previous, saved, before, after) {
   for (const [line, position] of saved) {
     if ((++count & 2047) === 0) yield;
     const old = previous.get(line), prior = before.get(line), head = after.get(line);
-    if (position < 0 || !(old >= 0 && prior >= 0 && head >= 0)) continue;
+    if (![position, old, prior, head].every(Number.isInteger)) continue;
     const row = { line, old, prior, head };
     const neighbor = rows.at(-1);
     if (neighbor && neighbor.old > old && neighbor.prior < prior && neighbor.head > head) {
@@ -115,7 +181,7 @@ function* reversedPair(previous, saved, before, after) {
   // position. For crossing pairs, a prefix tree over prior positions tracks
   // the greatest head position among eligible lines in the left half.
   const scratch = new Array(rows.length);
-  const tree = new Array(before.size + 1);
+  const tree = new Array(beforeLength + 1);
   const epochs = new Uint32Array(tree.length);
   let epoch = 0;
   let steps = 0;
@@ -235,7 +301,8 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const previousOrder = entry.previousSha256 === hash ? context.after : yield* linePositions(previous);
     priorOrderHash = entry.previousSha256;
     priorOrder = previousOrder;
-    return yield* reversedPair(previousOrder, savedOrder, context.before, context.after);
+    const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
+    return (yield* reversedPair(...positions, context.before.lines.length)) ?? (yield* repeatedPair(...positions));
   }
 
   for (const observed of externalHistory ? entries : [...entries].reverse()) {
@@ -287,7 +354,9 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       }
     } else {
       if (!entry.sha256 || hash === entry.sha256 || (beforeHeads && !prior)) continue;
-      if (orderOnly && !(yield* headOrders(entry.path, prior, hash))) continue;
+      const exactReversal = entry.previousSha256 && hash === entry.previousSha256 &&
+        entry.previousSha256 !== entry.sha256 && (!beforeHeads || prior === entry.sha256);
+      if (orderOnly && !exactReversal && !(yield* headOrders(entry.path, prior, hash))) continue;
       const previous = bytes(entry.previousSha256);
       saved = bytes(entry.sha256);
       priorSaveHash = entry.previousSha256;
@@ -330,10 +399,10 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           }
         }
       }
-      // Keep the existing comparison for exact reversals of external preimages.
-      const externalReversal = externalHistory && !delta.length && entry.previousSha256 &&
-        entry.previousSha256 !== entry.sha256 && hash === entry.previousSha256 && (!beforeHeads || prior === entry.sha256);
-      if (!missing.length && !revived.length && !reordered && !externalReversal) continue;
+      // Retain the exact preimage reversal rule even when matching pairs
+      // cannot explain it (for example, identical texts with different EOLs).
+      const returnedToPreimage = exactReversal && (orderOnly ? !changedLines(previous, saved).length : !delta.length);
+      if (!missing.length && !revived.length && !reordered && !returnedToPreimage) continue;
     }
     yield {
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
