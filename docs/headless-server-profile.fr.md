@@ -22,28 +22,38 @@ fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
 première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
-d’extension, `file.inFolder()`, les tests simples d’égalité et d’inégalité sur
-des propriétés, ainsi que les groupes `and`, `or` et `not` à un seul opérande.
-Les filtres de requête peuvent utiliser les tables de propriétés JSON du
-Bridge sur les champs de fichier et sur certaines valeurs YAML. Les
-comparaisons enregistrées impliquant des dates ou des liens exigent Desktop.
+d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
+`file.hasProperty("…")` avec un argument littéral, ainsi que les tests simples
+d’égalité et d’inégalité sur des propriétés. Le test de présence respecte la
+casse de la clé, même si sa valeur est vide ou nulle et que le frontmatter est
+pris en charge. Les filtres acceptent les groupes `and`, `or` et `not` à un
+seul opérande. L’opérateur `!` peut nier directement un appel de fichier pris
+en charge, ou une expression prise en charge entre parenthèses. Les filtres de
+requête peuvent utiliser les tables de propriétés JSON du Bridge sur les champs
+de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
+impliquant des dates ou des liens exigent Desktop.
 
-Le tri numérique de la requête est prioritaire. Ses égalités sont départagées
-par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
+La limite de vue accepte un entier positif ou nul représentable exactement en
+JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
+premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la
+pagination de la requête. Le tri numérique de la requête est alors prioritaire.
+Ses égalités sont départagées par l’ordre natif lorsqu’il peut être établi. Le sélecteur vérifie l’ordre
 naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
 même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
 Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
-`base_order_locale_unavailable`. La pagination suit le tri.
+`base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
+page explicite, le service prend la limite de vue bornée entre 1 et 500,
+ou 20 si la vue n’a pas de limite.
 
 Desktop lit toutes les vues et refuse une vue mal formée. Les contrôles de
 sélection portent sur la vue demandée. Quand l’évaluation est désactivée, les
 options d’affichage des tables, cartes et listes et les colonnes de formules
 inutilisées sont prises en charge. Le tri actif sur une formule, les groupes
-qui filtrent les lignes, les limites de vue et les identités ambiguës exigent
-Desktop.
+qui filtrent les lignes, les valeurs de limite non prises en charge et les
+identités ambiguës exigent Desktop.
 
 Le sélecteur vérifie le réglage Fichiers exclus d’Obsidian dans
 `.obsidian/app.json` avant et après la requête. Il applique les préfixes de
@@ -51,7 +61,11 @@ chemin et les expressions simples entre barres obliques. Un réglage illisible
 (y compris un `app.json` avec un BOM UTF-8),
 une expression hors périmètre ou un dossier de configuration alternatif
 détecté exigent Desktop. Les exclusions MCP entraînent un refus si un fichier
-peut encore entrer dans la sélection. Un changement détecté pendant la lecture
+peut encore entrer dans la sélection. Un fichier ordinaire dont le nom contient
+un deux-points peut être écarté uniquement si un filtre positif et obligatoire
+`file.inFolder()` ou `file.path.startsWith()` de la Base ou de la vue active
+prouve que son dossier est hors de la sélection. Un préfixe doit désigner au
+moins un composant de dossier complet. Un changement détecté pendant la lecture
 est transitoire. Relancer la requête quand le coffre est stable.
 
 Une réponse acceptée indique `source: filesystem-selection`,
@@ -368,28 +382,45 @@ base. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
 UUID) par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
-`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows. Il le revérifie
-ensuite sous ce nom :
-identité, nombre de liens, et taille ou SHA-256. Il ne le supprime que s'il
-correspond encore. Sinon, il le remet sous son nom si ce nom est libre, ou le
-laisse sous le nom de quarantaine, et le signale par
-`displaced_external_change` ; une telle publication n'est jamais `committed`.
-Un fichier impossible à déplacer, par exemple ouvert sous Windows, est gardé.
-Le statut juge aussi, avec les mêmes règles, un fichier laissé sous le nom de
-quarantaine par une interruption. Tout autre fichier trouvé sous le nom du
-fichier temporaire est gardé et signalé de la même façon. Ce qui reste : un
-processus qui tenait déjà le fichier ouvert et y écrit entre la seconde
-vérification et la suppression, une fenêtre d'environ une milliseconde. Sans
-le renommage natif (pas de module FFI, ou un système de fichiers qui ne le
-permet pas), le processus crée un lien vers le nouveau nom et ne supprime
-l'ancien que s'il désigne encore le fichier lié ; un fichier renommé sur
-l'ancien nom entre ce contrôle et la suppression serait perdu. Un fichier
-étranger déposé sous le nom de quarantaine d'un fichier temporaire fait
-annoncer `displaced_external_change` même quand la publication est faite, et
-une note créée peut alors garder un second lien jusqu'à la suppression de ce
-fichier. Sur un système de fichiers sans liens physiques, la création est
-impossible, et une suppression qui passe par le lien laisse le fichier
-temporaire caché en place.
+`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins
+préfixés pour que les chemins de plus de 259 caractères fonctionnent. Il le
+revérifie ensuite sous ce nom : identité, nombre de liens, et taille ou
+SHA-256. Il ne le supprime que s'il correspond encore, et seulement tant que le
+nom de quarantaine désigne encore le fichier vérifié. Sous Windows, le
+processus tient d'abord le fichier par un handle qui n'admet que des lecteurs :
+tant qu'il le tient, aucun autre processus ne peut renommer un fichier sur le
+nom de quarantaine, ni renommer ou supprimer ce fichier, ni l'ouvrir en
+écriture, et le processus supprime le fichier par ce même handle. Un processus
+qui tenait déjà le fichier ouvert en écriture fait échouer cette prise, et le
+fichier est gardé. Sous Linux, un bail de lecture, que le noyau refuse tant
+qu'un processus tient le fichier ouvert en écriture, détecte cet écrivain de la
+même façon ; un processus qui ouvre le fichier en écriture pendant le bail
+attend qu'il se termine. Linux n'offre aucun appel qui supprime un nom
+seulement s'il désigne encore un fichier donné : le dernier contrôle
+d'identité et la suppression s'enchaînent donc sans attente, en appels
+synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels,
+quelques microsecondes, reste la seule fenêtre de ce côté. Un fichier qui ne
+correspond plus est remis sous son nom si ce nom est libre, ou laissé sous le
+nom de quarantaine, et signalé par `displaced_external_change` ; une telle
+publication n'est jamais `committed`. Un fichier impossible à déplacer ou à
+tenir est gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
+sous le nom de quarantaine par une interruption. Tout autre fichier trouvé sous
+le nom du fichier temporaire est gardé et signalé de la même façon. Sous macOS,
+et sans module FFI, ni prise ni bail : le même contrôle synchrone suivi de la suppression
+reste, et un écrivain qui tenait déjà le fichier ouvert perd ce qu'il écrit
+après le contrôle. Sur un système de fichiers Linux qui refuse les baux (par
+exemple un montage réseau ou 9p), le cas de l'écrivain reste ouvert de la même
+façon. Sans le renommage natif (pas de module FFI, ou un système de fichiers
+qui ne le permet pas), le processus relève l'identité du fichier, crée un lien
+vers le nouveau nom et ne supprime l'ancien que s'il désigne encore ce fichier,
+par la même suppression contrôlée ; si un autre fichier a pris le nouveau nom
+après le lien, il n'y touche pas, et il ne retire que son propre lien quand ce
+nom le désigne encore. Un fichier étranger déposé sous le nom de quarantaine
+d'un fichier temporaire fait annoncer `displaced_external_change` même quand la
+publication est faite, et une note créée peut alors garder un second lien
+jusqu'à la suppression de ce fichier. Sur un système de fichiers sans liens
+physiques, la création est impossible, et une suppression qui passe par le lien
+laisse le fichier temporaire caché en place.
 Sous Linux et macOS, l'identité inclut la date de création du fichier ; un
 système de fichiers qui n'en fournit pas refuse la publication avec
 `headless_stage_identity_unavailable`. Sous Docker, placez le coffre sur un

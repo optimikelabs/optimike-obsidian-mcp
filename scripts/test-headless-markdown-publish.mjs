@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync, renameSync, watch } from "node:fs";
+import { closeSync, openSync, readdirSync, renameSync, watch, writeSync } from "node:fs";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1185,6 +1185,193 @@ try {
         await clearLeftovers();
         record("quarantine Q1 name taken on the publishing path create", true, "not overwritten");
       } finally { await holder.close(); }
+    }
+    /** Files of the Allowed folder whose content includes `text`. */
+    const holding = async text => {
+      const found = [];
+      for (const name of await readdir(path.join(vault, "Allowed"))) {
+        const value = await readFile(path.join(vault, "Allowed", name)).catch(() => undefined);
+        if (value && value.toString().includes(text)) found.push(name);
+      }
+      return found;
+    };
+    // V6g: a publication in a folder whose quarantine path passes 260
+    // characters. Windows needs namespaced paths for the native rename and the
+    // removal hold. The note ends committed, with one link, and stays editable.
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      await freshReceipt();
+      const top = path.join(vault, "Allowed", "D".repeat(100));
+      const deep = `Allowed/${"D".repeat(100)}/${"E".repeat(100)}`;
+      await mkdir(path.join(vault, deep), { recursive: true });
+      const relative = `${deep}/V6g-${++sequence}.md`;
+      if (kind === "replace") await writeFile(path.join(vault, relative), original);
+      assert.ok(path.join(vault, deep, ".optimike-00000000-0000-0000-0000-000000000000.quarantine").length > 260, "V6g: long path expected");
+      const live = await server();
+      try {
+        const idempotencyKey = key("v6g");
+        const planned = await plan(live, kind, relative, idempotencyKey);
+        assert.ok(!planned.error, "V6g " + JSON.stringify(planned.body));
+        const result = await apply(live, kind, planned.body, idempotencyKey);
+        assert.equal(result.body.outcome, "committed", "V6g " + kind + " " + JSON.stringify(result.body));
+        assert.equal((await lstat(path.join(vault, relative))).nlink, 1, "V6g: the note keeps a single link");
+        assert.deepEqual(await stages(), [], "V6g: no stage or quarantine left");
+        const edit = key("v6g-edit");
+        const search = kind === "create" ? "New note." : "Changed body.";
+        const next = await call(live, "obsidian_text_patch_plan", { path: relative, idempotencyKey: edit,
+          operations: [{ op: "replace_literal", search, replacement: "Edited later." }] });
+        assert.ok(!next.error, "V6g: a later edit is planned " + JSON.stringify(next.body));
+        if (replaceable) {
+          const applied = await call(live, "obsidian_text_patch_apply", { planRef: next.body.planRef, idempotencyKey: edit });
+          assert.equal(applied.body.outcome, "committed", "V6g: a later edit is applied " + JSON.stringify(applied.body));
+        }
+      } finally { await live.close(); }
+      await rm(top, { recursive: true, force: true });
+      record("quarantine V6g quarantine path over 260 characters " + kind, true, "committed, one link, editable");
+    }
+    // V6d: in the checked fallback, a foreign file renamed onto the quarantine
+    // name between the link and the check. Only our own link may be undone.
+    {
+      await freshReceipt();
+      const relative = `Allowed/V6d-${++sequence}.md`;
+      const idempotencyKey = key("v6d");
+      const holder = await pausing("move_after_link", { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1" });
+      try {
+        const planned = await plan(holder, "create", relative, idempotencyKey);
+        let stageName;
+        const result = await paused(holder, "create", planned.body, idempotencyKey, "move_after_link", async () => {
+          stageName = stageNameOf(relative);
+          await renameOnto(quarantineOf(stageName), foreign);
+        });
+        assert.notEqual(result.body.outcome, "committed", "V6d " + JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "V6d " + JSON.stringify(result.body));
+        assert.equal((await bytes(quarantineOf(stageName)))?.toString(), foreign, "V6d: the foreign file keeps the quarantine name");
+        await clearLeftovers();
+        record("quarantine V6d foreign file renamed onto the quarantine name in the fallback create", true, "kept, not committed");
+      } finally { await holder.close(); }
+    }
+    // V6b: a foreign file renamed onto the quarantine name after the last
+    // asynchronous check, just before the removal. Windows holds the name, so
+    // the rename itself is refused; elsewhere the last synchronous identity
+    // check sees it. Either way the foreign file survives.
+    {
+      await freshReceipt();
+      const relative = `Allowed/V6b-${++sequence}.md`;
+      const idempotencyKey = key("v6b");
+      const holder = await pausing("remove_before_unlink");
+      try {
+        const planned = await plan(holder, "create", relative, idempotencyKey);
+        let renamed = false;
+        const result = await paused(holder, "create", planned.body, idempotencyKey, "remove_before_unlink", async () => {
+          try { await renameOnto(quarantineOf(stageNameOf(relative)), foreign); renamed = true; } catch { /* The name is held. */ }
+        });
+        assert.equal(renamed, process.platform !== "win32", "V6b: the rename onto a held name is refused on Windows only");
+        if (renamed) {
+          assert.notEqual(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
+          assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "V6b " + JSON.stringify(result.body));
+        } else assert.equal(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
+        const allowed = await readdir(path.join(vault, "Allowed"));
+        const survivors = [];
+        for (const name of allowed) if ((await readFile(path.join(vault, "Allowed", name)).catch(() => ""))?.toString() === foreign) survivors.push(name);
+        assert.equal(survivors.length, 1, "V6b: the foreign file survives " + JSON.stringify(allowed));
+        for (const name of allowed) if (name.endsWith(".foreign")) await rm(path.join(vault, "Allowed", name));
+        await clearLeftovers();
+        record("quarantine V6b foreign file renamed onto the quarantine name before the removal create", true,
+          renamed ? "kept, not committed" : "rename refused, committed");
+      } finally { await holder.close(); }
+    }
+    // V6c: the same race without any pause point. A watcher renames a foreign
+    // file onto the quarantine name after a short spin, from 0 to 1000 us.
+    {
+      let lost = 0, fired = 0;
+      for (let trial = 0; trial < raceTrials; trial++) {
+        const content = foreign + "V6c " + trial + "\n";
+        const spin = [0, 100, 300, 600, 1000][trial % 5];
+        const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+        let watcher;
+        await stopAndResume("create", "stage_written", `V6c-${trial}`, async () => {
+          await writeFile(spare, content);
+          let done = false;
+          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+            if (done || !String(name).endsWith(".quarantine")) return;
+            done = true;
+            const end = process.hrtime.bigint() + BigInt(spin * 1000);
+            while (process.hrtime.bigint() < end) { /* spin */ }
+            try { renameSync(spare, path.join(vault, "Allowed", String(name))); fired++; } catch { /* Held or gone: nothing renamed. */ }
+          });
+        });
+        watcher.close();
+        if (!(await holding(content)).length) lost++;
+        await rm(spare, { force: true });
+        await clearLeftovers();
+      }
+      assert.equal(lost, 0, `V6c: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
+      record("quarantine V6c watcher race onto the quarantine name create", true, `0/${raceTrials} lost, ${fired} renames fired`);
+    }
+    // Q10: a writer that already holds the stage open appends as soon as the
+    // quarantine name appears, after a short spin. Its bytes are never removed.
+    {
+      let lost = 0, wrote = 0;
+      for (let trial = 0; trial < raceTrials; trial++) {
+        const late = `Late append from an open handle ${trial}.\n`;
+        const spin = [0, 50, 200, 1000][trial % 4];
+        let fd, watcher, done = false;
+        const { body } = await stopAndResume("create", "stage_written", `Q10-${trial}`, async relative => {
+          fd = openSync(path.join(vault, stageNameOf(relative)), "a");
+          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+            if (done || !String(name).endsWith(".quarantine")) return;
+            done = true;
+            const end = process.hrtime.bigint() + BigInt(spin * 1000);
+            while (process.hrtime.bigint() < end) { /* spin */ }
+            try { writeSync(fd, late); wrote++; } catch { /* Closed. */ }
+          });
+        });
+        watcher.close();
+        if (!done) { writeSync(fd, late); wrote++; }
+        closeSync(fd);
+        assert.notEqual(body.outcome, "committed", "Q10 " + JSON.stringify(body));
+        if (!(await holding(late)).length) lost++;
+        await clearLeftovers();
+      }
+      assert.equal(lost, 0, `Q10: appends lost ${lost}/${raceTrials} (written ${wrote})`);
+      record("quarantine Q10 writer holding the stage open create", true, `0/${raceTrials} lost`);
+    }
+    // Q10b: the same writer, without timing luck. It holds the stage open and
+    // writes only if the removal reaches its last step, after every check. The
+    // hold (Windows) or the read lease (Linux) must keep the file before that.
+    {
+      await freshReceipt();
+      const relative = `Allowed/Q10b-${++sequence}.md`;
+      const idempotencyKey = key("q10b");
+      const holder = await pausing("stage_written");
+      const planned = await plan(holder, "create", relative, idempotencyKey);
+      const pending = apply(holder, "create", planned.body, idempotencyKey).catch(() => undefined);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      const fd = openSync(path.join(vault, stageNameOf(relative)), "a");
+      const late = "Late append after the last check.\n";
+      const resumed = await pausing("remove_before_unlink");
+      let reached = false, body;
+      try {
+        const first = status(resumed, "create", planned.body);
+        const step = await Promise.race([first.then(() => "settled"), waitFor(resumed.marker, 30_000).then(() => "paused", () => "settled")]);
+        if (step === "paused") {
+          reached = true;
+          writeSync(fd, late);
+          await rm(resumed.marker, { force: true });
+        }
+        await first;
+        body = await settled(resumed, "create", planned.body);
+      } finally { await resumed.close(); }
+      if (!reached) writeSync(fd, late);
+      closeSync(fd);
+      assert.equal(reached, false, "Q10b: the removal never reaches its last step while a writer holds the file");
+      assert.notEqual(body.outcome, "committed", "Q10b " + JSON.stringify(body));
+      assert.ok((await holding(late)).length, "Q10b: the writer's bytes survive");
+      await clearLeftovers();
+      record("quarantine Q10b writer holding the stage open, kept before the last step create", true, "kept, not committed");
     }
     if (replaceable) {
       // Q3b: a stop while the displaced original is in quarantine, nothing changed: committed, nothing left.

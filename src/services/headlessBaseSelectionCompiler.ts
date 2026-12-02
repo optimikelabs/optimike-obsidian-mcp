@@ -3,8 +3,8 @@ import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "y
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
-type ReadProperty = (key: string) => unknown;
-type Predicate = (notePath: string, read?: ReadProperty) => boolean | undefined;
+type NoteProperties = { read: (key: string) => unknown; has: (key: string) => boolean };
+type Predicate = (notePath: string, properties?: NoteProperties) => boolean | undefined;
 export type StoredSort = { property: string; direction: "ASC" | "DESC" };
 
 export function requiresDesktop(feature: string): never {
@@ -13,7 +13,7 @@ export function requiresDesktop(feature: string): never {
 }
 
 const quote = String.raw`"[^"\\\u0000-\u001f]*"`;
-const inFolder = new RegExp(String.raw`^file\.inFolder\((${quote})\)$`, "u");
+const fileMethod = new RegExp(String.raw`^file\.(inFolder|path\.startsWith|hasProperty)\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`, "u");
 const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
 const propertyComparison = new RegExp(String.raw`^(note\.)?([a-zA-Z][a-zA-Z0-9_]*)\s*(==|!=)\s*(${literal})$`, "u");
@@ -43,10 +43,10 @@ function unsupportedExpression(expression: string): never {
 }
 
 function combine(operator: "and" | "or" | "not", predicates: Predicate[]): Predicate {
-  return (note, read) => {
+  return (note, properties) => {
     let unresolved = false;
     for (const predicate of predicates) {
-      const result = predicate(note, read);
+      const result = predicate(note, properties);
       if (result === undefined) unresolved = true;
       else if (operator === "and" ? !result : result) return operator === "or";
     }
@@ -98,18 +98,40 @@ function looseEquals(actual: unknown, expected: string | number | boolean | null
   return Number(actual) === Number(expected);
 }
 
-function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, depth = 0): Predicate {
+function validFolderArgument(value: string): boolean {
+  return value !== "" && value.split("/").every(part => part && !part.startsWith(".") && !/[:\\]/u.test(part));
+}
+
+function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
+  depth = 0, requiredFolders?: Set<string>): Predicate {
   checkFilterBudget(budget, depth);
   if (typeof value === "string" && value.length <= 1024) {
     const expression = value.trim();
-    const folder = inFolder.exec(expression);
-    if (folder) {
-      const directory = JSON.parse(folder[1]!) as string;
-      if (!directory || directory.split("/").some(part => !part || part.startsWith(".") || /[:\\]/u.test(part))) {
-        return requiresDesktop("folder_argument");
+    if (expression.startsWith("!")) {
+      const operand = expression.slice(1).trim();
+      const wrapped = operand.startsWith("(") && operand.endsWith(")");
+      // An unwrapped comparison does not have the same precedence as !(a == b).
+      if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand)) {
+        return unsupportedExpression(expression);
       }
-      checkLiteral(directory);
-      return note => note.startsWith(directory + "/");
+      return combine("not", [compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1)]);
+    }
+    const method = fileMethod.exec(expression);
+    if (method) {
+      const argument = JSON.parse(method[2]!) as string;
+      checkLiteral(argument);
+      if (method[1] === "hasProperty") {
+        keys.add(argument);
+        return (_note, properties) => properties?.has(argument);
+      }
+      if (method[1] === "path.startsWith") {
+        const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
+        if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
+        return note => note.startsWith(argument);
+      }
+      if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
+      requiredFolders?.add(normalizeVaultPathIdentity(argument + "/").toLowerCase());
+      return note => note.startsWith(argument + "/");
     }
     const comparison = compare.exec(expression);
     if (comparison) {
@@ -131,9 +153,9 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, d
       const expected = JSON.parse(raw!) as string | number | boolean | null;
       if (typeof expected === "string" && !comparableString(expected)) return requiresDesktop("note_comparison_literal");
       keys.add(key!);
-      return (_note, read) => {
-        if (!read) return undefined;
-        const actual = read(key!);
+      return (_note, properties) => {
+        if (!properties) return undefined;
+        const actual = properties.read(key!);
         validateComparisonValue(actual);
         return looseEquals(actual, expected) === (operator === "==");
       };
@@ -143,7 +165,8 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>, d
   const { operator, parts } = filterGroup(value);
   if (!parts.length || operator === "not" && parts.length !== 1) return requiresDesktop("filter_shape");
   // Check all branches before evaluating any row.
-  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1)));
+  return combine(operator, parts.map(part => compile(part, budget, keys, depth + 1,
+    operator === "and" ? requiredFolders : undefined)));
 }
 
 function validStoredOrder(value: unknown): value is string[] {
@@ -231,7 +254,12 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string, ev
       evaluate && (view.order as string[] | undefined)?.some(item => item.startsWith("formula."))) {
     return requiresDesktop("base_view");
   }
-  if (Object.hasOwn(view, "limit")) return requiresDesktop("view_limit");
+  const limit = view.limit;
+  if (Object.hasOwn(view, "limit") && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0)) {
+    return requiresDesktop("view_limit");
+  }
+  // Desktop treats a stored zero as unlimited.
+  const viewLimit = typeof limit === "number" && limit > 0 ? limit : undefined;
   const viewSort = readViewSort(view);
   if (viewSort.some(item => item.property.startsWith("formula."))) return requiresDesktop("view_sort");
   if (Object.hasOwn(view, "columnSize") && (!record(view.columnSize) ||
@@ -258,17 +286,28 @@ export function compileHeadlessBaseSelection(yaml: string, viewName?: string, ev
 
   const budget = { nodes: 0 };
   const filterKeys = new Set<string>();
-  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget, filterKeys) : everyRow;
-  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys) : everyRow;
+  // Only required, positive folder bounds can prove a directory is out of scope.
+  const requiredFolders = new Set<string>();
+  const rootFilter = Object.hasOwn(parsed, "filters") ? compile(parsed.filters, budget, filterKeys, 0, requiredFolders) : everyRow;
+  const viewFilter = Object.hasOwn(view, "filters") ? compile(view.filters, budget, filterKeys, 0, requiredFolders) : everyRow;
   const matches = combine("and", [rootFilter, viewFilter]);
   return {
     properties: projection,
     filterKeys,
     viewSort,
+    viewLimit,
+    storedLimit: typeof limit === "number" ? limit : undefined,
+    isOutsideRequiredFolders: (parent: string) => {
+      const prefix = normalizeVaultPathIdentity(parent).toLowerCase();
+      for (const folder of requiredFolders) {
+        if (!prefix.startsWith(folder) && !folder.startsWith(prefix)) return true;
+      }
+      return false;
+    },
     matches: (diskPath: string) => {
       if (diskPath.split("/").some(component => component.startsWith("."))) return false;
       return matches(normalizeVaultPathIdentity(diskPath)) !== false;
     },
-    matchesProperties: (notePath: string, read: ReadProperty) => matches(notePath, read) === true,
+    matchesProperties: (notePath: string, properties: NoteProperties) => matches(notePath, properties) === true,
   };
 }

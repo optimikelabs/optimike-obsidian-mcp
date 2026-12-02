@@ -49,7 +49,7 @@ const cases = [
   ["any-unrecorded-stage-is-ours", publication, ": entry.bytes?.byteLength === 0;", ": true;", recovery, "foreign,window"],
   // The quarantine is the shared #311 helper: its rechecks are mutated by the tranche 13 runner;
   // here they must also hold on the tranche 14 paths.
-  ["shared-quarantine-recheck-skipped", publication, "if (observed && observed.identity === checked && expected(observed)) {", "if (true) {", recovery, "window"],
+  ["shared-quarantine-recheck-skipped", publication, "return Boolean(observed && observed.identity === checked && expected(observed));", "return true;", recovery, "window"],
   // The moved note of a removal, stopped in quarantine, must be judged ours and removed.
   ["parked-removal-not-ours", publication, "return ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest",
     "return false && ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest", recovery, "parked"],
@@ -66,9 +66,11 @@ const cases = [
   // Second independent review: each case of the "review2" section.
   ["quarantine-witness-refused", journal, "\.(?:tmp|quarantine)$/u.test(witness.name)", "\.tmp$/u.test(witness.name)", recovery, "review2"],
   ["parked-same-identity-any", publication,
-    ["if (parked && witness && parked.identity === witness.identity) {", "if (again && still && again.identity === parked.identity && still.identity === parked.identity) {"],
-    ["if (parked && witness) {", "if (again && still) {"], recovery, "review2"],
-  ["parked-recheck-skipped", publication, "if (expected && recheck && recheck.identity === parked.identity && expected(recheck)) {", "if (expected) {", recovery, "review2"],
+    ["if (parked && witness && parked.identity === witness.identity) {",
+      "async () => (await inspect(stage, image.relativePath).catch(() => undefined))?.identity === linked);"],
+    ["if (parked && witness) {", "async () => true);"], recovery, "review2"],
+  ["parked-recheck-skipped", publication, "return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));",
+    "return Boolean(recheck);", recovery, "review2"],
   ["removal-ours-without-identity", publication,
     "found.identity === ownStage && found.nlink === 1n && found.digest === publication.beforeSha256\n                ? observed => observed.nlink === 1n && observed.identity === ownStage && observed.digest",
     "found.nlink === 1n && found.digest === publication.beforeSha256\n                ? observed => observed.nlink === 1n && observed.digest", recovery, "review2"],
