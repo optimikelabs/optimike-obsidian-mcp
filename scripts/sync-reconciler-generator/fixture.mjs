@@ -46,7 +46,7 @@ const count = (text, line) => (text ?? "").split("\n").filter(s => s === line).l
 // loss is visible in Sync only.
 // `tailMinutes` keeps polling after the deadline (diagnosis of a late finding);
 // `inspect` sees the ledger before it closes.
-export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) {
+export async function exercise(events, { tailMinutes = 0, inspect, dist, simulateAlertNotes = true } = {}) {
   const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal } = await build(dist);
   const root = mkdtempSync(path.join(os.tmpdir(), "sync-scenario-"));
   const vaultRoot = path.join(root, "vault");
@@ -104,7 +104,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
-      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], alertWriter,
+      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"],
+      alertWriter: simulateAlertNotes ? alertWriter : undefined,
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
