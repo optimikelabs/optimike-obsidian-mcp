@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { startHeadlessSyncReconciler } from "../../../services/syncReconciler/index.js";
 import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
 import {
@@ -1346,6 +1347,8 @@ export function createGovernedNoteReplaceRuntime(
     journalPath,
     { executionLeaseMs: config.obsidianNoteReplaceExecutionLeaseMs, plannedRetentionMs: config.obsidianPlannedRetentionMs },
   );
+  const reconciler = authority ? startHeadlessSyncReconciler(authority.root, journalPath) : undefined;
+  reconciler?.setPendingSource({ list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) });
   const backend = new GovernedAtomicWriteBackend(
     planner ?? new RestAtomicWriteBackend(obsidianService!),
     journal,

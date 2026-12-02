@@ -173,6 +173,14 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_OPERON_READS: z.string().optional(),
     OPERON_TIMEZONE: z.string().optional(),
     OBSIDIAN_SHARED_CACHE_DB_PATH: z.string().optional(),
+    MCP_SYNC_RECONCILER: z.enum(["true", "false"]).default("false"),
+    MCP_SYNC_RECONCILER_OB_CLI: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_READER_PATH: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_READER_HOME: z.string().refine(path.isAbsolute).optional(),
+    MCP_SYNC_RECONCILER_SERVER_DEVICES: z.string().optional(),
+    MCP_SYNC_RECONCILER_WINDOW_SECONDS: z.coerce.number().int().min(1).max(600).default(12),
+    MCP_SYNC_RECONCILER_WATCH_HOURS: z.coerce.number().int().min(1).max(24 * 31).default(168),
+    MCP_SYNC_RECONCILER_SCHEDULE_SECONDS: z.string().regex(/^\d+(,\d+)*$/u).optional(),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
       .int()
@@ -581,6 +589,16 @@ export const config = {
   oauthJwksUri: env.OAUTH_JWKS_URI,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
   obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
+  syncReconciler: {
+    enabled: env.MCP_SYNC_RECONCILER === "true",
+    obCli: env.MCP_SYNC_RECONCILER_OB_CLI,
+    readerPath: env.MCP_SYNC_RECONCILER_READER_PATH,
+    readerHome: env.MCP_SYNC_RECONCILER_READER_HOME,
+    serverDevices: (env.MCP_SYNC_RECONCILER_SERVER_DEVICES ?? "").split(",").map(name => name.trim()).filter(Boolean),
+    windowSeconds: env.MCP_SYNC_RECONCILER_WINDOW_SECONDS,
+    watchHours: env.MCP_SYNC_RECONCILER_WATCH_HOURS,
+    scheduleSeconds: env.MCP_SYNC_RECONCILER_SCHEDULE_SECONDS?.split(",").map(Number),
+  },
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownRecovery: env.OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY,

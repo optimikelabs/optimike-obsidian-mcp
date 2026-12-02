@@ -56,3 +56,9 @@ export function checkConfiguredHeadlessSyncWrite(
   }
   return authority.lock.checkSyncAdmission(config.upstreamSyncHeartbeatFile, maximumAge, options);
 }
+
+export function isSyncConflictPath(relative: string): boolean {
+  return !/[:\\\x00-\x1f]/u.test(relative) &&
+    relative.split("/").every(part => part && part !== "." && part !== "..") &&
+    / \(Conflicted copy [^/]+ \d{12}\)\.md$/u.test(relative);
+}
