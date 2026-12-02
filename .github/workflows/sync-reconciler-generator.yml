@@ -1,0 +1,38 @@
+name: Generated Sync reconciliation cases
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sync-reconciler-generator.yml'
+      - 'scripts/sync-reconciler-generator/**'
+      - 'scripts/test-sync-reconciler-cases.mjs'
+      - 'scripts/test-support/sync-reconciler-*.mjs'
+      - 'src/services/syncReconciler/**'
+      - 'src/services/operations/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Replay the fixed regression corpus
+        run: node scripts/test-sync-reconciler-cases.mjs
+      - name: Generate occurrence and notification scenarios
+        run: node scripts/sync-reconciler-generator/run.mjs --seed 285 --count 128 --output "${{ runner.temp }}/sync-scenarios"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sync-scenario-results
+          path: ${{ runner.temp }}/sync-scenarios
+          if-no-files-found: ignore
