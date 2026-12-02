@@ -52,6 +52,14 @@ const cases = [
   // The moved note of a removal, stopped in quarantine, must be judged ours and removed.
   ["parked-removal-not-ours", publication, "return ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest",
     "return false && ownStage !== null && found.identity === ownStage && found.nlink === 1n && found.digest", recovery, "parked"],
+  // A note written in place after the move keeps its identity: only the digest sees it.
+  ["removal-ignores-digest", publication,
+    "found.nlink === 1n && found.digest === publication.beforeSha256\n                ? observed => observed.nlink === 1n && observed.identity === ownStage && observed.digest === publication.beforeSha256",
+    "found.nlink === 1n\n                ? observed => observed.nlink === 1n && observed.identity === ownStage", recovery, "parked"],
+  // The plan is authorized without content, the apply with the real bytes.
+  ["revert-apply-unauthorized", revert, "        if (row.status === \"planned\")\n            this.authorize(\"apply\", row, row.headlessMarkdown.revert === \"absence\");\n",
+    "", recovery, "policy"],
+  ["revert-before-image-unchecked", planner, "hash(restored) !== origin.basis.sha256", "false", recovery, "policy"],
   ["revert-unverified-source", revert, "if (source.status !== \"committed\") {", "if (false) {", recovery, "revert"],
   ["recover-exposed-without-opt-in", policy, "return config.headlessMarkdownRecovery && publicationFamilies().length > 0;",
     "return publicationFamilies().length > 0;", recovery, "inert", true],

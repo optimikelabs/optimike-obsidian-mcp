@@ -928,6 +928,60 @@ try {
     }
   }
 
+  if (section("policy")) {
+    // The plan of a revert is authorized without content; the apply is
+    // authorized again with the real bytes. A guarded size limit below them
+    // refuses the apply although the plan passed, and nothing is written.
+    const setup = await server();
+    let source, removal;
+    try {
+      source = await published(setup, "create", "Policy");
+      const first = key("policy-removal");
+      removal = await plan(setup, "revert", source.relative, first, { operationRef: source.planned.planRef });
+      assert.equal((await apply(setup, "revert", removal, first)).body.outcome, "committed");
+    } finally { await setup.close(); }
+    const limited = await server({ MCP_GUARDED_MAX_WRITE_CHARS: "4" });
+    try {
+      await freshReceipt();
+      const k = key("policy-rerevert");
+      const inverse = await plan(limited, "revert", source.relative, k, { operationRef: removal.planRef });
+      const result = await apply(limited, "revert", inverse, k);
+      assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+      assert.equal(await bytes(source.relative), undefined, "nothing was recreated");
+    } finally { await limited.close(); }
+    record("policy revert apply authorized with its real bytes", true, "guarded size limit refuses the apply");
+
+    // A retained before image that no longer matches its sealed basis (a damaged
+    // plan journal) is never restored.
+    const prepare = await server();
+    let damaged, removalPlan;
+    try {
+      damaged = await published(prepare, "create", "Damaged");
+      const first = key("damaged-removal");
+      removalPlan = await plan(prepare, "revert", damaged.relative, first, { operationRef: damaged.planned.planRef });
+      assert.equal((await apply(prepare, "revert", removalPlan, first)).body.outcome, "committed");
+    } finally { await prepare.close(); }
+    const file = path.join(authorityDirectory, readdirSync(authorityDirectory).find(name => name.endsWith(".markdown-plans")));
+    const db = new DatabaseSync(file);
+    try {
+      const rows = db.prepare("SELECT rowid, payload_json FROM obsidian_note_replace_plans").all();
+      const row = rows.find(item => removalPlan.planRef.endsWith(JSON.parse(item.payload_json).operationId));
+      const payload = JSON.parse(row.payload_json);
+      assert.ok(payload.headlessMarkdown?.revertBefore, "the removal retained the created bytes");
+      payload.headlessMarkdown.revertBefore = Buffer.from("Damaged image.\n").toString("base64");
+      db.prepare("UPDATE obsidian_note_replace_plans SET payload_json = ? WHERE rowid = ?").run(JSON.stringify(payload), row.rowid);
+    } finally { db.close(); }
+    const after = await server();
+    try {
+      await freshReceipt();
+      const k = key("damaged-rerevert");
+      const result = await call(after, tool.revert + "_plan", { path: damaged.relative, idempotencyKey: k, operationRef: removalPlan.planRef });
+      assert.ok(result.error || result.body.applyAllowed === false, JSON.stringify(result.body));
+      assert.equal(await bytes(damaged.relative), undefined, "nothing was restored");
+    } finally { await after.close(); }
+    record("policy damaged before image never restored", true, "revert plan refused");
+  }
+
   if (section("parked")) {
     // The revert of a creation stops for real while the moved note sits under its
     // quarantine name. Recover judges that file by the shared rule: ours is
