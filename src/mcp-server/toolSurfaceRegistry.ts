@@ -198,6 +198,7 @@ const GOVERNED_OPERATION_TOOL_NAMES = [
 
 const DIAGNOSTIC_TOOL_NAMES = [
   "obsidian_runtime_status",
+  "obsidian_sync_alerts",
   "obsidian_list_pending_operations",
   "obsidian_validate_format",
   "bases_check",
@@ -579,6 +580,7 @@ export const TOOL_SURFACE_REGISTRY: readonly ToolSurfaceEntry[] = [
   ),
 
   defineTool("obsidian_runtime_status", "runtime.status", "runtime", ALL_MODES),
+  defineTool("obsidian_sync_alerts", "runtime.status", "sync-alerts", ["headless-guarded", "headless-filesystem"]),
   defineTool(
     "obsidian_list_pending_operations",
     "runtime.status",

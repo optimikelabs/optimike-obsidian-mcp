@@ -43,6 +43,7 @@ import type { GovernedCanvasRuntime } from "../../../services/canvasProjectionRu
 import { registerGovernedCanvasTools } from "../governedCanvasTools/index.js";
 import { configuredFilesystemOperonReads, filesystemOperonService } from "../../../services/operon/filesystemService.js";
 import { registerOperonTools } from "../operonTools/index.js";
+import { registerSyncAlertsTool } from "../syncAlertsTool/registration.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
@@ -203,6 +204,7 @@ export async function registerRuntimeTools(
   if (governedCanvasRuntime) {
     pendingOperationSources.push(governedCanvasRuntime);
   }
+  if (registrationMode === "headless-guarded" || registrationMode === "headless-filesystem") registerSyncAlertsTool(server);
   registerOperationCockpitTool(server, pendingOperationSources);
   registerOperationCloseTool(server, governedNoteReplaceRuntime?.planningOnly ? undefined : governedNoteReplaceRuntime);
 

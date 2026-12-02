@@ -1,0 +1,229 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
+import type { Finding } from "./detect.js";
+
+/**
+ * An alert is one finding of severity `alert`, identified by what defines it inside its vault: the note's identity,
+ * the kind, the governed operation involved, the lines it cites, and for an overwrite the two Sync versions. The ledger and the alert notes
+ * belong to one vault, so no spelling of the vault's path enters the identifier: a link, another drive-letter case or
+ * a moved vault give the same identifier. The same alert seen again (a restart, a retry, a second pass) has the same
+ * identifier, in the ledger, in the alert note and through MCP.
+ */
+export type AlertState = "open" | "closed";
+
+/** What the alert note says now: never written, written open, written closed, or removed by a person. */
+export type AlertNoteState = "none" | "open" | "closed" | "gone";
+
+/** 0: an alert with its own note. 1: grouped into the vault's incident note. 2: the incident itself. */
+export type AlertGrouping = 0 | 1 | 2;
+
+export type AlertRow = {
+  alertId: string;
+  /** The note the alert is about ("" for an incident, which concerns the vault). */
+  path: string;
+  kind: Finding["kind"];
+  /** The finding as first recorded: the note is rendered from it, so a retry renders the very same bytes. */
+  finding: Finding & { affected?: string[] };
+  state: AlertState;
+  /** Each change of state adds one; the note follows the revisions. */
+  revision: number;
+  createdAtMs: number;
+  /** Observed time (both clocks, downtime not counted) when the loss episode on this note began. */
+  openedObservedMs: number;
+  closedAtMs: number | null;
+  grouping: AlertGrouping;
+  notePath: string | null;
+  noteState: AlertNoteState;
+  noteRevision: number;
+  noteOperationId: string | null;
+  /** `governed`: the receipt of the governed write. `existing`: a note already there bore this identifier. */
+  noteReceipt: "governed" | "existing" | null;
+  noteWrittenAtMs: number | null;
+  noteError: string | null;
+  noteAttempts: number;
+  /** Consecutive failed attempts for the note's current target; reset by a committed write. */
+  noteFailures: number;
+  /** Each failed attempt moves to a new idempotency key: a key that ended without a commit is never reused. */
+  noteKeySeq: number;
+  /** Observed time before which no new attempt is made (backoff after a failure). */
+  noteNextAttemptObservedMs: number;
+};
+
+/** Writes alert notes through the governed path (plan, apply, receipt), idempotent by key. */
+export type AlertNoteWriter = {
+  /** Vault-relative folder that holds the alert notes. */
+  readonly folder: string;
+  /** Exclusive creation of the alert note; a retry with the same key returns the same operation. */
+  create(notePath: string, content: string, idempotencyKey: string, alertId: string): Promise<AlertNoteReceipt>;
+  /** Frontmatter patch of the alert's state only; the rest of the note, and a person's edits, are kept. */
+  setState(notePath: string, state: AlertState, closedAtIso: string, idempotencyKey: string): Promise<AlertNoteReceipt>;
+};
+
+/**
+ * `committed`: the governed operation is committed. `existing`: a note already at this path bears this alert's
+ * identifier (an earlier attempt whose receipt was lost). `missing`: the note no longer exists. `pending`: the operation
+ * is still running elsewhere. `failed`: the operation ended without a commit (conflict, rejection): its key is spent.
+ */
+export type AlertNoteReceipt = { operationId: string | null; outcome: "committed" | "existing" | "missing" | "pending" | "failed"; reason?: string };
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+/**
+ * Kinds whose Sync versions define the event (one version replaced another). Other findings cite the current head,
+ * which moves with every upload while the loss stays the same: their versions never enter the identifier.
+ */
+const VERSIONED_KINDS = new Set<Finding["kind"]>(["server_overwrote_other", "other_overwrote_server", "server_overwrote_server", "other_overwrote_other"]);
+const ALERT_NOTE_NAME = /^sra-[0-9a-f]{24}\.md$/u;
+
+/** Stable identifier of an alert finding (`scope` only separates test fixtures; production leaves it empty). */
+export function alertIdentity(scope: string | null, finding: Finding): string {
+  const lines = (values: string[]) => [...values].sort();
+  const defining = {
+    v: 2,
+    ...(scope ? { scope } : {}),
+    note: normalizeVaultPathIdentity(finding.path),
+    kind: finding.kind,
+    operationId: finding.operationId ?? null,
+    ...(VERSIONED_KINDS.has(finding.kind) ? { lostUid: finding.lostUid ?? null, overwriterUid: finding.overwriterUid ?? null } : {}),
+    missing: lines(finding.missingLines),
+    revived: lines(finding.revivedLines),
+  };
+  return "sra-" + sha256(JSON.stringify(defining)).slice(0, 24);
+}
+
+/** Identifier of the vault's incident note for a period when the history could not be read. */
+export function incidentIdentity(scope: string | null, startedAtMs: number): string {
+  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), incident: "history_unreachable", startedAtMs })).slice(0, 24);
+}
+
+/** The alert findings of a proposal: digests are summaries, not alerts. */
+export function alertFindings(findings: readonly Finding[]): Finding[] {
+  return findings.filter(f => f.severity !== "digest");
+}
+
+/** A check that could not run, citing no line and no operation: one incident note per vault covers them all. */
+export function groupedInIncident(finding: Finding): boolean {
+  return finding.kind === "check_unverified" && finding.missingLines.length === 0 && !finding.operationId;
+}
+
+function folderOf(folder: string): string {
+  return folder.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
+}
+
+/** Vault-relative path of the alert note, named by its identifier. */
+export function alertNotePath(folder: string, alertId: string): string {
+  return path.posix.join(folderOf(folder), `${alertId}.md`);
+}
+
+/** Whether a name is an alert note's name (`sra-` and 24 hex digits). */
+export function isAlertNoteName(name: string): boolean {
+  return ALERT_NOTE_NAME.test(name);
+}
+
+/**
+ * Whether a governed write is one of the server's alert notes: directly in the alert folder, named by an identifier,
+ * and bearing that identifier in its frontmatter. Any other note of that folder stays watched.
+ */
+export function isAlertNoteWrite(folder: string | undefined, notePath: string, afterText: string | null | undefined): boolean {
+  if (!folder) return false;
+  const target = normalizeVaultPathIdentity(notePath.replace(/\\/gu, "/").replace(/^\/+/u, ""));
+  const dir = path.posix.dirname(target), name = path.posix.basename(target);
+  if (normalizeVaultPathIdentity(folderOf(folder)).toLowerCase() !== dir.toLowerCase() || !isAlertNoteName(name)) return false;
+  return typeof afterText === "string" && new RegExp(`^sync_alert_id: "?${name.slice(0, -3)}"?$`, "mu").test(afterText);
+}
+
+const MEANING: Record<string, string> = {
+  server_overwrote_other: "Le serveur a envoyé une version qui a remplacé celle d'un autre appareil, qu'il n'avait pas reçue : des lignes de cette version ne sont plus dans la note.",
+  other_overwrote_server: "Un autre appareil a envoyé une version qui a remplacé celle du serveur : des lignes écrites par le serveur ne sont plus dans la note.",
+  server_content_missing: "Des lignes ajoutées par une écriture gouvernée du serveur ne sont plus dans la note.",
+  server_write_never_published: "Une écriture gouvernée du serveur n'est jamais arrivée dans Sync.",
+  overlapping_edit: "Le serveur et un autre appareil ont modifié les mêmes lignes.",
+  conflict_copy_overwritten: "Une copie de conflit a été écrasée.",
+  conflict_copy_pending: "Des lignes ne survivent que dans une copie de conflit.",
+  deleted_after_server_write: "La note a été supprimée après une écriture gouvernée du serveur.",
+  local_copy_diverged: "La copie de la note sur le serveur diffère de la dernière version Sync.",
+  check_unverified: "La note n'a pas pu être contrôlée : une perte ne peut pas être exclue.",
+  deleted_note_restored: "Une note supprimée a été restaurée.",
+};
+
+const MAX_LINES = 40;
+const MAX_LINE_CHARS = 300;
+
+function quoted(lines: string[]): string[] {
+  const shown = lines.slice(0, MAX_LINES).map(line => "> " + (line.length > MAX_LINE_CHARS ? line.slice(0, MAX_LINE_CHARS) + " …" : line).replace(/\s+$/u, ""));
+  if (lines.length > MAX_LINES) shown.push(`> … et ${lines.length - MAX_LINES} lignes de plus`);
+  return shown;
+}
+
+/** Wikilink target for a note path (no extension for Markdown). */
+function link(notePath: string): string {
+  return notePath.replace(/\.md$/iu, "").replace(/[[\]|#^]/gu, " ");
+}
+
+function frontmatter(alert: Pick<AlertRow, "alertId" | "kind" | "createdAtMs">): string[] {
+  return ["---", `sync_alert_id: ${alert.alertId}`, "sync_alert_state: open", `sync_alert_kind: ${alert.kind}`,
+    `sync_alert_since: "${new Date(alert.createdAtMs).toISOString()}"`, "---"];
+}
+
+/** The alert note as first written. It depends only on the stored alert, so a retry renders the same bytes. */
+export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind" | "finding" | "createdAtMs" | "grouping">): string {
+  if (alert.grouping === 2) return renderIncidentNote(alert);
+  const f = alert.finding;
+  const since = new Date(alert.createdAtMs).toISOString();
+  const lines = [
+    ...frontmatter(alert),
+    `Alerte Sync sur [[${link(alert.path)}]] (\`${alert.path.replace(/`/gu, "'")}\`).`,
+    "",
+    MEANING[alert.kind] ?? `Constat : ${alert.kind}.`,
+    "",
+    "## Depuis quand",
+    "",
+    `Enregistrée par le réconciliateur du serveur le ${since}.`,
+  ];
+  if (f.lostUid !== undefined) lines.push(`Version perdue : version Sync ${f.lostUid}${f.lostDevice ? ` de ${f.lostDevice}` : ""}.`);
+  if (f.overwriterUid !== undefined) lines.push(`Remplacée par : version Sync ${f.overwriterUid}${f.overwriterDevice ? ` de ${f.overwriterDevice}` : ""}.`);
+  if (f.operationId) lines.push(`Opération gouvernée : ${f.operationId}.`);
+  if (f.missingLines.length) lines.push("", "## Ce qui a disparu", "", ...quoted(f.missingLines));
+  if (f.revivedLines.length) lines.push("", "## Ce qui est revenu", "", ...quoted(f.revivedLines));
+  lines.push(
+    "",
+    "## Comment récupérer",
+    "",
+    "- Rien n'a été modifié dans la note : le serveur n'applique jamais une réparation de lui-même.",
+    `- Le serveur garde une proposition de réparation pour cette note. Lisez-la avec l'outil MCP \`obsidian_sync_alerts\` (alerte \`${alert.alertId}\`), ou avec \`GET /sync-reconciler\`.`,
+    f.lostUid !== undefined
+      ? `- La version perdue est aussi dans l'historique des versions Sync de la note (version ${f.lostUid}).`
+      : "- Les versions antérieures sont dans l'historique des versions Sync de la note et dans la récupération de fichiers.",
+    "- Quand la note est de nouveau entière, le contrôle suivant ferme cette alerte : son état passe à « closed » ici.",
+    "- Supprimer cette note vaut traitement : elle n'est pas réécrite, sauf si la perte revient plus tard.",
+    "",
+  );
+  return lines.join("\n");
+}
+
+/** The vault's incident note: the history could not be read; the notes concerned are listed. */
+function renderIncidentNote(alert: Pick<AlertRow, "alertId" | "kind" | "finding" | "createdAtMs">): string {
+  const since = new Date(alert.createdAtMs).toISOString();
+  const affected = alert.finding.affected ?? [];
+  return [
+    ...frontmatter(alert),
+    "Incident Sync : l'historique Sync ne peut pas être lu.",
+    "",
+    "Les contrôles des notes écrites par le serveur sont en attente : une perte ne peut pas être exclue tant que l'historique ne répond pas.",
+    "",
+    "## Depuis quand",
+    "",
+    `Depuis le ${since}.`,
+    "",
+    "## Notes concernées",
+    "",
+    ...(affected.length ? affected.map(p => `- [[${link(p)}]]`) : ["- (liste à jour dans l'outil MCP `obsidian_sync_alerts`)"]),
+    "",
+    "## Que faire",
+    "",
+    "- Vérifier la connexion du serveur et son client Sync.",
+    "- Au retour de l'historique, les notes sont contrôlées aussitôt ; une perte trouvée aura sa propre note d'alerte.",
+    "- Quand l'historique répond de nouveau, cet incident se ferme : son état passe à « closed » ici.",
+    "",
+  ].join("\n");
+}

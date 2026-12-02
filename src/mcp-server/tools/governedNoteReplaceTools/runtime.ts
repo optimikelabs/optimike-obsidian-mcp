@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { governedAlertNoteWriter } from "./alertNoteWriter.js";
 import { startHeadlessSyncReconciler } from "../../../services/syncReconciler/index.js";
 import { createFilesystemWriteAuthority, filesystemJournalPath } from "../../../services/operations/headlessWriteAuthority.js";
 import { HeadlessMarkdownPlanner } from "../../../services/operations/headlessMarkdownPlanner.js";
@@ -1377,6 +1378,10 @@ export function createGovernedNoteReplaceRuntime(
     obsidianService ? new RestNoteDeleteBackend(obsidianService) : undefined,
     obsidianService ? [new RestVaultFileCreateBackend(obsidianService, "base"), new RestVaultFileCreateBackend(obsidianService, "canvas")] : [],
   );
+
+  if (reconciler && authority && config.syncReconciler.alertFolder) {
+    reconciler.setAlertWriter(governedAlertNoteWriter(runtime, authority.root, config.syncReconciler.alertFolder));
+  }
 
   // The application lifecycle closes the runtime explicitly. This synchronous
   // exit hook is a final fail-safe for startup paths that terminate through

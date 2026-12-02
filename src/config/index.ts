@@ -181,6 +181,12 @@ const EnvSchema = z
     MCP_SYNC_RECONCILER_WINDOW_SECONDS: z.coerce.number().int().min(1).max(600).default(12),
     MCP_SYNC_RECONCILER_WATCH_HOURS: z.coerce.number().int().min(1).max(24 * 31).default(168),
     MCP_SYNC_RECONCILER_SCHEDULE_SECONDS: z.string().regex(/^\d+(,\d+)*$/u).optional(),
+    // Vault-relative folder where the reconciler writes one note per stable alert (unset: alerts stay in MCP only).
+    MCP_SYNC_RECONCILER_ALERT_FOLDER: z.string().min(1).max(200)
+      .refine(value => !path.isAbsolute(value) && !value.replace(/\\/gu, "/").split("/").some(part => part === ".." || part === "." || part.startsWith(".") ||
+          /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/iu.test(part) || /[. ]$/u.test(part) || /[<>:"|?*\u0000-\u001f]/u.test(part)),
+        "a vault-relative folder without '.', '..', hidden parts or names Windows reserves").optional(),
+    MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(30),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
       .int()
@@ -598,6 +604,8 @@ export const config = {
     windowSeconds: env.MCP_SYNC_RECONCILER_WINDOW_SECONDS,
     watchHours: env.MCP_SYNC_RECONCILER_WATCH_HOURS,
     scheduleSeconds: env.MCP_SYNC_RECONCILER_SCHEDULE_SECONDS?.split(",").map(Number),
+    alertFolder: env.MCP_SYNC_RECONCILER_ALERT_FOLDER?.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""),
+    alertStableMinutes: env.MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES,
   },
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownApplyFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES ?? "").split(",").map(value => value.trim()),
