@@ -660,7 +660,8 @@ detects both cases after the fact. It never applies a repair.
   proves the publication: a slow legitimate write raises no alert. It is judged
   as unconfirmed once its owner has stopped, once its own publication returned
   without a confirmation (in that process), and in any case 30 minutes after it
-  was first seen: no intent stays silent for good. A confirmation that meets
+  was first seen (the first sight is kept in the governed journal, so a reader
+  that restarts does not start over): no intent stays silent for good. A confirmation that meets
   another process's lock is tried again (three attempts, each waiting the busy
   timeout); a plan its own process left `applying` is marked interrupted after a
   lease period, as after a crash. A writer whose clock runs ahead can hide a stopped publication for one lease
@@ -696,10 +697,11 @@ detects both cases after the fact. It never applies a repair.
   arrives: the publication marked published, a `committed` plan after the
   recovery's verified check, or proof of the publication itself, the write's
   exact bytes (SHA-256) in a Sync version uploaded by a server device or in
-  the note on disk. When another write of the note left the same bytes, only
-  the order of versions decides: a server upload of these bytes after the last
-  upload of the write just before this one can only come from this one; without
-  that order, or when a later write left the same bytes, the proof is not used. The confirmation then replaces
+  the note on disk. When another write of the note left the same bytes, those
+  bytes may come from elsewhere (a tool of the server's device restoring them):
+  a server upload of these bytes after the last upload of the write just before
+  this one then only ends "in flight" (the write is judged at once), and the
+  write stays unconfirmed for the attribution of losses. The confirmation then replaces
   "unconfirmed", and a proven loss notifies. Until then, a loss of an
   unconfirmed write notifies like a proven loss, never grouped. Bodies up to 8 MiB are kept, above the 5 MiB Sync
   accepts for a note; a larger write keeps hashes only and every check of that
@@ -986,7 +988,13 @@ Known behaviours to expect:
   a write (nor of a later write of the note), the note stays watched, with the
   same capped checks, up to 30 days after that write; then the surveillance is
   abandoned and that is notified (`check_unverified` with
-  `reason: "watch_abandoned_without_upload"`, citing the write's lines). A device that comes
+  `reason: "watch_abandoned_without_upload"`, citing the write's lines), at the
+  first pass after the bound, whatever the timing of the last check. A
+  surveillance ends only when both the wall clock and the observed time have
+  reached its end. The observed time is the elapsed time the reconciler saw pass
+  on both its monotonic and wall clocks, at most an hour per pass, kept across
+  restarts (downtime is not counted). A clock jump either way therefore never
+  ends a surveillance sooner: at worst it lasts longer. A device that comes
   back online later and uploads a stale copy is not judged. Raise the setting
   if devices stay offline longer.
 - **Deleted or renamed.** A note deleted upstream long after a server write is

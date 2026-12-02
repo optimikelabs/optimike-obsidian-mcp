@@ -22,6 +22,11 @@ export type WatchRow = {
   /** The one early retry a successful check elsewhere may give a failing path, spent until the path succeeds again
    * (left unchanged by an update that does not set it). */
   retrySpent?: boolean;
+  /** Wall time and observed time when the surveillance started (null for a surveillance older than the observed clock). */
+  wallStartMs?: number | null;
+  observedStartMs?: number | null;
+  /** The last complete check still waited for an upload of a write: the surveillance ends only through a last check. */
+  awaitingUpload?: boolean;
 };
 
 export type ProposalRow = {
@@ -141,6 +146,11 @@ export class SyncReconcilerLedger {
     // An unconfirmed intent whose writing operation is still alive: watched, silent until its publication is proven.
     ensureColumn(this.db, "sync_reconciler_writes", "in_flight", "ALTER TABLE sync_reconciler_writes ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0");
     ensureColumn(this.db, "sync_reconciler_watch", "retry_spent", "ALTER TABLE sync_reconciler_watch ADD COLUMN retry_spent INTEGER NOT NULL DEFAULT 0");
+    ensureColumn(this.db, "sync_reconciler_watch", "wall_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN wall_start_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_watch", "observed_start_ms", "ALTER TABLE sync_reconciler_watch ADD COLUMN observed_start_ms INTEGER");
+    ensureColumn(this.db, "sync_reconciler_watch", "awaiting_upload", "ALTER TABLE sync_reconciler_watch ADD COLUMN awaiting_upload INTEGER NOT NULL DEFAULT 0");
+    // Observed time: the elapsed time the reconciler saw pass, on both clocks, across restarts (downtime not counted).
+    this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT`);
     // Every notification, by proposal (the notice table keeps only the last one of a note).
     this.db.exec(`CREATE TABLE IF NOT EXISTS sync_reconciler_notifications (
       proposal_id TEXT NOT NULL, path TEXT NOT NULL, notified_at_ms INTEGER NOT NULL, PRIMARY KEY (proposal_id, notified_at_ms)) STRICT`);
@@ -206,10 +216,24 @@ export class SyncReconcilerLedger {
     };
   }
 
-  watch(notePath: string, untilMs: number, nextCheckMs: number): void {
-    this.db.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step) VALUES (?, ?, ?, 0)
+  watch(notePath: string, untilMs: number, nextCheckMs: number, wallNowMs?: number): void {
+    // A new surveillance records when it started, on the wall clock and on the observed clock.
+    this.db.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step, wall_start_ms, observed_start_ms) VALUES (?, ?, ?, 0, ?, ?)
       ON CONFLICT(path) DO UPDATE SET until_ms = max(until_ms, excluded.until_ms), next_check_ms = min(next_check_ms, excluded.next_check_ms), step = 0`)
-      .run(notePath, untilMs, nextCheckMs);
+      .run(notePath, untilMs, nextCheckMs, wallNowMs ?? null, wallNowMs === undefined ? null : this.observedNow());
+  }
+
+  /** The observed clock (ms): elapsed time the reconciler saw pass, never advanced by a clock jump. */
+  observedNow(): number {
+    const row = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_ms'`).get();
+    return row ? Number(row.value) : 0;
+  }
+
+  /** Advance the observed clock by an elapsed time already bounded by the caller. */
+  advanceObserved(deltaMs: number): number {
+    this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_ms', ?)
+      ON CONFLICT(key) DO UPDATE SET value = value + excluded.value`).run(Math.max(0, Math.floor(deltaMs)));
+    return this.observedNow();
   }
 
   watched(): WatchRow[] {
@@ -221,14 +245,19 @@ export class SyncReconcilerLedger {
       lastLocalStamp: row.last_local_stamp as string | null,
       lastError: row.last_error as string | null,
       retrySpent: Number(row.retry_spent) === 1,
+      wallStartMs: row.wall_start_ms === null || row.wall_start_ms === undefined ? null : Number(row.wall_start_ms),
+      observedStartMs: row.observed_start_ms === null || row.observed_start_ms === undefined ? null : Number(row.observed_start_ms),
+      awaitingUpload: Number(row.awaiting_upload) === 1,
     }));
   }
 
   updateWatch(row: WatchRow): void {
     this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
-      last_head_sha256 = ?, last_local_stamp = ?, last_error = ?, retry_spent = COALESCE(?, retry_spent) WHERE path = ?`)
+      last_head_sha256 = ?, last_local_stamp = ?, last_error = ?, retry_spent = COALESCE(?, retry_spent),
+      awaiting_upload = COALESCE(?, awaiting_upload) WHERE path = ?`)
       .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError,
-        row.retrySpent === undefined ? null : row.retrySpent ? 1 : 0, row.path);
+        row.retrySpent === undefined ? null : row.retrySpent ? 1 : 0,
+        row.awaitingUpload === undefined ? null : row.awaitingUpload ? 1 : 0, row.path);
   }
 
   /** Extend a surveillance to `untilMs` (never shortens it). */

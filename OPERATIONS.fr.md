@@ -646,7 +646,9 @@ après coup. Il n'applique jamais de réparation.
   déclenche pas d'alerte. Elle est jugée comme non confirmée dès que son
   propriétaire est arrêté, dès que sa propre publication a rendu la main sans
   confirmation (dans ce processus), et en tout cas 30 minutes après avoir été
-  vue : aucune intention ne reste muette indéfiniment. Une confirmation qui
+  vue (cette première observation est gardée dans le journal gouverné : un
+  lecteur qui redémarre ne repart pas de zéro) : aucune intention ne reste
+  muette indéfiniment. Une confirmation qui
   rencontre le verrou d'un autre processus est retentée (trois essais, chacun
   attendant le délai d'attente SQLite) ; un plan que son propre processus a
   laissé `applying` est marqué interrompu après une période de bail, comme après
@@ -689,11 +691,12 @@ après coup. Il n'applique jamais de réparation.
   `committed` après le contrôle vérifié de la reprise, ou preuve de la
   publication elle-même, les octets exacts de l'écriture (SHA-256) dans une
   version Sync envoyée par un appareil serveur ou dans la note sur le disque.
-  Quand une autre écriture de la note a laissé les mêmes octets, seul l'ordre
-  des versions décide : un envoi serveur de ces octets après le dernier envoi
-  de l'écriture qui précède celle-ci ne peut venir que de celle-ci ; sans cet
-  ordre, ou si une écriture postérieure a laissé les mêmes octets, la preuve
-  n'est pas retenue. La confirmation remplace alors « non confirmée », et
+  Quand une autre écriture de la note a laissé les mêmes octets, ces octets
+  peuvent venir d'ailleurs (un outil de l'appareil du serveur qui les
+  restaure) : un envoi serveur de ces octets après le dernier envoi de
+  l'écriture qui précède celle-ci met seulement fin à l'état « en vol »
+  (l'écriture est jugée aussitôt), et l'écriture reste non confirmée pour
+  l'attribution des pertes. La confirmation remplace alors « non confirmée », et
   une perte prouvée notifie. D'ici là, une perte d'une écriture non confirmée
   notifie comme une perte prouvée, sans regroupement. Les corps sont gardés jusqu'à
   8 Mio, au-dessus des 5 Mio que Sync accepte pour une note ; au-delà, seules
@@ -1019,7 +1022,15 @@ Comportements à connaître :
   d'une écriture suivante de la note), la note reste surveillée, avec les mêmes
   contrôles plafonnés, jusqu'à 30 jours après cette écriture ; la surveillance
   est alors abandonnée, et c'est notifié (`check_unverified` avec
-  `reason: "watch_abandoned_without_upload"`, qui cite les lignes de l'écriture). Un appareil qui revient en ligne plus tard et envoie
+  `reason: "watch_abandoned_without_upload"`, qui cite les lignes de
+  l'écriture), au premier passage après l'échéance, quel que soit le moment du
+  dernier contrôle. Une surveillance ne se termine que quand l'horloge murale
+  et le temps observé ont tous deux atteint son échéance. Le temps observé est
+  le temps que le réconciliateur a vu passer sur son horloge monotone et sur
+  l'horloge murale, au plus une heure par passage, conservé d'un redémarrage à
+  l'autre (le temps d'arrêt n'est pas compté). Un saut d'horloge, dans un sens
+  ou dans l'autre, ne ferme donc jamais une surveillance plus tôt : au pire, il
+  la prolonge. Un appareil qui revient en ligne plus tard et envoie
   une copie périmée n'est pas jugé. Augmentez ce réglage si des appareils
   restent hors ligne plus longtemps.
 - **Note supprimée ou renommée.** Une note supprimée ailleurs longtemps après

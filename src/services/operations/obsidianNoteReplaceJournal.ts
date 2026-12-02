@@ -545,6 +545,9 @@ export class ObsidianNoteReplaceJournal {
         `);
         this.migratePendingPublications();
         ensureColumn(this.db, "sync_reconciler_publications", "owner", "ALTER TABLE sync_reconciler_publications ADD COLUMN owner TEXT");
+        // When a reader first saw the intent in flight (wall clock), kept across reader restarts: it only ever brings
+        // the judgement earlier, never later.
+        ensureColumn(this.db, "sync_reconciler_publications", "first_seen_ms", "ALTER TABLE sync_reconciler_publications ADD COLUMN first_seen_ms INTEGER");
         this.ensureExecutionLeaseExpiryColumn();
         this.ensureDatePreparationFenceEpochColumn();
         this.renewExecutionLease();
@@ -686,9 +689,19 @@ export class ObsidianNoteReplaceJournal {
       if (owner && !released && (owner === this.executionOwner.instanceId || this.publicationOwnerAlive(owner))) {
         const since = this.inFlightSince.get(operationId) ?? now;
         this.inFlightSince.set(operationId, since);
-        if (now - since < this.publicationInFlightMs) return false;
+        // The first sight is also kept in the shared journal (wall clock): a reader that restarts does not start over.
+        // A wall clock that jumps ahead can only judge it sooner; one that goes back is covered by the monotonic delay.
+        const wall = this.now();
+        let firstSeen = row.first_seen_ms === null || row.first_seen_ms === undefined ? undefined : Number(row.first_seen_ms);
+        if (firstSeen === undefined) {
+          firstSeen = wall;
+          try { this.db.prepare("UPDATE sync_reconciler_publications SET first_seen_ms = ? WHERE operation_id = ? AND first_seen_ms IS NULL").run(wall, operationId); }
+          catch { /* kept in memory only */ }
+        }
+        const judged = now - since >= this.publicationJudgeMs || wall - firstSeen >= this.publicationJudgeMs;
+        if (now - since < this.publicationInFlightMs && !judged) return false;
         // In flight, watched silently; past `publicationJudgeMs`, judged even though its owner is alive.
-        if (now - since < this.publicationJudgeMs) inFlight.add(operationId);
+        if (!judged) inFlight.add(operationId);
         return true;
       }
       return true;

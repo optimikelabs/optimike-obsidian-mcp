@@ -699,8 +699,9 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     assert.ok(get14(id).firstNoticeAtS !== null && get14(id).firstNoticeAtS <= 1830, `${id}: judged within 30 minutes ${JSON.stringify(get14(id))}`);
     assert.ok(get14(id).cited, `${id}: the server line is cited`);
   }
-  // IF5: the same bytes as an earlier write, uploaded after the write in between: proven by the order of versions.
-  assert.deepEqual(get14("IF5").rows, [["op1", false], ["op2", false], ["op3", false]], `IF5: confirmed by the order ${JSON.stringify(get14("IF5"))}`);
+  // IF5: the same bytes as an earlier write, uploaded after the write in between: the order of versions ends "in flight"
+  // (judged at once), but never confirms (v15, OR2): op3 stays unconfirmed and its loss notifies, never grouped.
+  assert.deepEqual(get14("IF5").rows, [["op1", false], ["op2", false], ["op3", true]], `IF5: judged by the order, unconfirmed ${JSON.stringify(get14("IF5"))}`);
   assert.equal(get14("IF5").lossNoticeAtS, 600, "IF5: the loss notified at once");
   // IF1b: a journal that refuses every write after the link: the released intent is judged, the loss notified.
   assert.equal(get14("IF1b").lossNoticeAtS, 60, `IF1b: notified at the loss ${JSON.stringify(get14("IF1b"))}`);
@@ -711,7 +712,7 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
     assert.notEqual(x.planStatusAfter, "applying", `${id}: the plan is not left applying ${JSON.stringify(x)}`);
     assert.equal(x.lossNoticeAtS, at, `${id}: notified at the loss ${JSON.stringify(x)}`);
   }
-  assert.deepEqual(get14("IF1f").rows, [false, false, false], "IF1f: op3 confirmed by the order of versions");
+  assert.deepEqual(get14("IF1f").rows, [false, false, true], "IF1f: op3 released, judged and unconfirmed (the order never confirms)");
   // WN1, WN4: the surveillance waits for the first upload; the overwrite an hour later is a new, notified finding.
   for (const id of ["WN1", "WN4"]) assert.ok(get14(id).lossNoticeMinAfter !== null && get14(id).lossNoticeMinAfter <= 2, `${id}: notified ${JSON.stringify(get14(id))}`);
   // WN5: an upload seen only by the last check extends the surveillance. WN6: no upload in 30 days is notified.
@@ -730,4 +731,30 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   assert.ok(get14("BK5").notifiedMinAfterReturn !== null && get14("BK5").notifiedMinAfterReturn <= 30, `BK5: ${JSON.stringify(get14("BK5"))}`);
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK)`);
+// v15 cases (counter-check v15): the order of versions never confirms; clock jumps never end a surveillance sooner;
+// the abandonment is never skipped; a reader restart never resets the 30-minute judgement.
+{
+  const { results: r15 } = await import("./test-support/sync-reconciler-v15-cases.mjs");
+  const g = new Map(r15.map(x => [x.id, x]));
+  const get15 = id => { const x = g.get(id); assert.ok(x, id); assert.ok(!x.crash, `${id}: ${x.crash}`); return x; };
+  for (const id of ["OR2", "OR3"]) {
+    assert.ok(get15(id).lineBcited, `${id}: op2's line stays cited ${JSON.stringify(get15(id))}`);
+    assert.deepEqual(get15(id).rows, [["op1", false], ["op2", false], ["op3", true]], `${id}: op3 stays unconfirmed`);
+  }
+  for (const id of ["DF", "DF2"]) {
+    const x = get15(id);
+    assert.deepEqual([x.watchedDuringJump, x.watchedAfter], [1, 1], `${id}: a clock jump never ends the surveillance ${JSON.stringify(x)}`);
+    assert.ok(x.lossNoticeMinAfter !== null && x.lossNoticeMinAfter <= 2, `${id}: the overwrite after the jump notifies ${JSON.stringify(x)}`);
+  }
+  for (const id of ["AB1", "AB3"]) {
+    const x = get15(id);
+    assert.ok(x.abandonments === 1 && x.notified && x.watchedEnd === 0, `${id}: the abandonment is caught up, notified ${JSON.stringify(x)}`);
+  }
+  assert.ok(get15("AB1").abandonDay >= 31 && get15("AB1").abandonDay <= 32, `AB1: the stop is not counted ${JSON.stringify(get15("AB1"))}`);
+  assert.ok(get15("AB3").abandonDay < 30.5, `AB3: caught up at the next passes ${JSON.stringify(get15("AB3"))}`);
+  assert.ok(get15("K2").watchedBeforeUpload === 1 && get15("K2").lossNoticeMinAfter !== null && get15("K2").lossNoticeMinAfter <= 2,
+    `K2: op3 waits for its own upload ${JSON.stringify(get15("K2"))}`);
+  assert.ok(get15("IFR").firstNoticeAtS !== null && get15("IFR").firstNoticeAtS <= 1830, `IFR: judged at 30 minutes despite restarts ${JSON.stringify(get15("IFR"))}`);
+}
+
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR)`);

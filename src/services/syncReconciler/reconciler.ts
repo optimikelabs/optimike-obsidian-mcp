@@ -29,6 +29,8 @@ export type SyncReconcilerOptions = {
   runner?: DetectionRunner;
   /** Minimum delay between two checks of the same note triggered by local changes. */
   minCheckIntervalMs?: number;
+  /** Clock that never goes back, for the observed time of surveillances (default: `now` when given, else performance.now()). */
+  monotonicNow?: () => number;
   /** Bounds of one check: newest versions kept and total bytes read. */
   maxVersions?: number;
   maxHistoryBytes?: number;
@@ -82,6 +84,8 @@ const DEFAULT_SCHEDULE = [15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000, 
 const FAILED_CHECK_RETRY_MAX_MS = 30 * 60_000;
 /** Longest surveillance of a write whose upload Sync never shows; then it is abandoned, and that is notified. */
 const UPLOAD_WAIT_MAX_MS = 30 * 24 * 3_600_000;
+/** Largest elapsed time counted between two passes: a jump of either clock never counts as more. */
+const OBSERVED_STEP_MAX_MS = 3_600_000;
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 /**
@@ -109,6 +113,8 @@ export class SyncReconciler {
   private readonly maxBytes: number;
   private readonly longestIntervalMs: number;
   private readonly failedRetryMaxMs: number;
+  private readonly monotonicNow: () => number;
+  private lastClocks?: { mono: number; wall: number };
   private lastCheckAt: number | null = null;
   private lastError: string | null = null;
   private pending?: PendingPublications;
@@ -130,6 +136,7 @@ export class SyncReconciler {
     this.maxVersions = options.maxVersions ?? 400;
     this.maxBytes = options.maxHistoryBytes ?? 16 * 1024 * 1024;
     this.pending = options.pending;
+    this.monotonicNow = options.monotonicNow ?? options.now ?? (() => performance.now());
     this.longestIntervalMs = Math.max(...this.schedule);
     this.failedRetryMaxMs = Math.min(this.longestIntervalMs, FAILED_CHECK_RETRY_MAX_MS);
   }
@@ -184,10 +191,12 @@ export class SyncReconciler {
   /** Called once a governed write is published on the local disk. */
   recordWrite(write: Omit<LedgerWrite, "committedAtMs"> & { committedAtMs?: number }): void {
     const at = write.committedAtMs ?? this.now();
+    // The observed clock starts counting from here, so the new surveillance's observed time runs from its start.
+    this.observe();
     this.options.ledger.recordWrite({ ...write, committedAtMs: at });
     // A write stamped ahead of this reader's clock (a clock that went back, a writer's clock ahead) is first checked
     // from this reader's time, not an hour later.
-    this.options.ledger.watch(write.path, at + this.watchMs, Math.min(at, this.now()) + this.schedule[0]);
+    this.options.ledger.watch(write.path, at + this.watchMs, Math.min(at, this.now()) + this.schedule[0], this.now());
   }
 
   operation(operationId: string): OperationReconciliation | undefined {
@@ -228,6 +237,7 @@ export class SyncReconciler {
   /** Check every watched path now, after any check already running. */
   async checkAll(): Promise<CheckOutcome[]> {
     return this.exclusive(async () => {
+      this.observe();
       this.importPending();
       const results: CheckOutcome[] = [];
       for (const row of this.options.ledger.watched()) results.push(await this.check(row));
@@ -238,16 +248,18 @@ export class SyncReconciler {
   async tick(): Promise<void> {
     if (this.busy) return;
     await this.exclusive(async () => {
+      const observed = this.observe();
       this.importPending();
       const now = this.now();
       for (const row of this.options.ledger.watched()) {
         const failing = row.lastError !== null && row.lastError !== "history_truncated";
         // A due time further away than any interval comes from a wall clock that went back: the check is due now.
         const due = row.nextCheckMs <= now || row.nextCheckMs - now > (failing ? this.failedRetryMaxMs : this.longestIntervalMs);
-        if (row.untilMs < now && row.nextCheckMs > row.untilMs) {
+        if (this.ended(row, now, observed) && row.nextCheckMs > row.untilMs) {
           // A surveillance ends only after a last check that completed: not failed, not truncated, not stale. While the
-          // history is unavailable it goes on, so a loss is cited as soon as it can be.
-          if (row.lastCheckedMs !== null && row.lastCheckedMs >= row.untilMs && row.lastError === null) {
+          // history is unavailable it goes on, so a loss is cited as soon as it can be. A note still waiting for an upload
+          // goes through a last check, which abandons it and notifies.
+          if (row.lastCheckedMs !== null && row.lastCheckedMs >= row.untilMs && row.lastError === null && !row.awaitingUpload) {
             this.options.ledger.unwatch(row.path);
             continue;
           }
@@ -257,7 +269,7 @@ export class SyncReconciler {
           // The window runs from the first upload Sync shows (a server that stayed off sends late): a check that saw it
           // later than the write, or that still waits for it, extends the surveillance instead of ending it.
           const after = this.options.ledger.watched().find(w => w.path === row.path);
-          if (!final.error && !final.truncated && !(after && after.untilMs >= now)) {
+          if (!final.error && !final.truncated && !(after && !this.ended(after, now, observed))) {
             // At the bound, a write whose upload Sync never showed is abandoned: that is notified, with its lines.
             if (final.awaitingUpload?.length) this.abandonWithoutUpload(row.path, final.awaitingUpload, now);
             this.options.ledger.unwatch(row.path);
@@ -272,6 +284,26 @@ export class SyncReconciler {
       }
       this.options.ledger.prune(now - this.watchMs - 7 * 24 * 3_600_000);
     });
+  }
+
+  /**
+   * Advance the observed clock by the time both clocks saw pass since the last pass, at most an hour: a jump of the wall
+   * clock (either way) or of the monotonic one never counts. Downtime is not counted: a surveillance only gets longer.
+   */
+  private observe(): number {
+    const mono = this.monotonicNow(), wall = this.now();
+    const last = this.lastClocks;
+    this.lastClocks = { mono, wall };
+    if (!last) return this.options.ledger.observedNow();
+    const step = Math.min(mono - last.mono, wall - last.wall, OBSERVED_STEP_MAX_MS);
+    return step > 0 ? this.options.ledger.advanceObserved(step) : this.options.ledger.observedNow();
+  }
+
+  /** A surveillance ends when both the wall clock and the observed time reached its end. */
+  private ended(row: WatchRow, now: number, observed: number): boolean {
+    if (row.untilMs >= now) return false;
+    if (row.wallStartMs == null || row.observedStartMs == null) return true;
+    return observed - row.observedStartMs >= row.untilMs - row.wallStartMs;
   }
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -440,6 +472,7 @@ export class SyncReconciler {
       this.options.ledger.updateWatch({
         ...row, untilMs: Math.max(row.untilMs, current?.untilMs ?? row.untilMs), lastCheckedMs: now, lastHeadUid: head?.uid ?? null,
         lastHeadSha256: head?.sha256 ?? null, lastLocalStamp: localStamp, lastError: truncated ? "history_truncated" : null, retrySpent: false,
+        awaitingUpload: awaitingUpload.length > 0,
         // A moving head is checked again soon; a quiet one backs off.
         step: rescheduled ? 0 : settled ? step : Math.min(row.step, 1),
         nextCheckMs: rescheduled ? Math.min(rescheduled.nextCheckMs, next) : next,
@@ -458,7 +491,7 @@ export class SyncReconciler {
       // after the history returns, with at most two attempts per hour and path. Any check that succeeds brings the
       // failed ones due at once (see retryFailedChecks).
       const failStep = row.lastError !== null && row.lastError !== "history_truncated" ? Math.min(row.step + 1, this.schedule.length - 1) : 0;
-      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep, retrySpent: undefined,
+      this.options.ledger.updateWatch({ ...row, lastError: message, step: failStep, retrySpent: undefined, awaitingUpload: undefined,
         nextCheckMs: now + Math.min(this.schedule[failStep], FAILED_CHECK_RETRY_MAX_MS) });
       // A check that cannot judge is visible as an unverified proposal, never silent.
       const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
@@ -478,9 +511,9 @@ export class SyncReconciler {
   /**
    * Unconfirmed writes whose publication is proven: a Sync version uploaded by a server device, or the note on disk,
    * holds exactly the write's bytes. They are confirmed in the ledger. When another write of the note left the same
-   * bytes, only the order of versions can tell: a server upload of these bytes after the last upload of the write just
-   * before this one can only come from this one. Without that order (or with a later write of the same bytes), the write
-   * stays unconfirmed.
+   * bytes, those bytes may come from elsewhere (a tool of the server's device restoring them): the order of versions (a
+   * server upload of these bytes after the last upload of the write just before this one) then only ends "in flight", so
+   * the write is judged at once, and it stays unconfirmed for the attribution of losses.
    */
   private confirmPublished(writes: LedgerWrite[], versions: HistoryVersion[], local: Pick<DetectionInput, "localText" | "localUnreadable">): LedgerWrite[] {
     return writes.map((write, index) => {
@@ -494,7 +527,9 @@ export class SyncReconciler {
       } else {
         const prior = writes[index - 1];
         const afterPrior = prior && !same.some(other => writes.indexOf(other) > index) ? this.lastUploadUid(prior, versions) : undefined;
-        uploaded = afterPrior !== undefined && versions.some(v => v.uid > afterPrior && this.carries(v, write));
+        const ordered = afterPrior !== undefined && versions.some(v => v.uid > afterPrior && this.carries(v, write));
+        if (ordered && write.inFlight) { const { inFlight: _inFlight, ...judged } = write; return judged; }
+        return write;
       }
       if (!uploaded && !onDisk) return write;
       this.options.ledger.confirmWrite(write.operationId);
