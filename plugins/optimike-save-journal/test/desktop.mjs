@@ -466,26 +466,28 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   console.log("Disappearance smoke: grouped and persistent alerts, local provenance, startup gap, command and explicit dismissal");
 }
 
+async function saveNote(evaluate, path, text) {
+  await evaluate(async ({ path, text }) => {
+    const file = app.vault.getFileByPath(path) ?? await app.vault.create(path, "");
+    const leaf = app.workspace.getLeaf(false);
+    await leaf.openFile(file, { active: true });
+    leaf.view.requestSave = () => { leaf.view.dirty = true; };
+    leaf.view.editor.setValue(text);
+    await leaf.view.save();
+  }, { path, text });
+  return (await receipt(evaluate, hash(text), "modify", "editor-save")).entry;
+}
+
 async function remoteVaultWrites(session, reader) {
   const { evaluate, mark, vault } = session;
   const advance = ms => evaluate(ms => window.journalFixture.advance(ms), ms);
-  async function saveNote(path, text) {
-    await evaluate(async ({ path, text }) => {
-      const file = app.vault.getFileByPath(path) ?? await app.vault.create(path, "");
-      const leaf = app.workspace.getLeaf(false);
-      await leaf.openFile(file, { active: true });
-      leaf.view.requestSave = () => { leaf.view.dirty = true; };
-      leaf.view.editor.setValue(text);
-      await leaf.view.save();
-    }, { path, text });
-    return (await receipt(evaluate, hash(text), "modify", "editor-save")).entry;
-  }
+  const save = (path, text) => saveNote(evaluate, path, text);
 
   mark("Sync Vault API writes and remote deletion");
   for (const kind of ["binary", "merge", "delete"]) {
     mark("Sync Vault API " + kind);
     const file = "Sync-" + kind + ".md";
-    const kept = await saveNote(file, "Important " + kind + "\n");
+    const kept = await save(file, "Important " + kind + "\n");
     await evaluate(async ({ file, kind, id, seq }) => {
       const journal = app.plugins.plugins[id];
       window.syncAlert = new Promise(resolve => {
@@ -514,7 +516,7 @@ async function remoteVaultWrites(session, reader) {
   }
 
   mark("attestation stops at a Vault event");
-  const kept = await saveNote("Listener.md", "Keep this line\n");
+  const kept = await save("Listener.md", "Keep this line\n");
   await evaluate(async ({ id, seq }) => {
     const { vault, fileManager } = app;
     const journal = app.plugins.plugins[id];
@@ -545,8 +547,8 @@ async function remoteVaultWrites(session, reader) {
   mark("explicit folder rename for ten tracked Markdown notes");
   await evaluate(async () => { await app.vault.createFolder("Old folder"); });
   const names = Array.from({ length: 10 }, (_, i) => "/N" + i + ".md");
-  for (const [i, name] of names.entries()) await saveNote("Old folder" + name, "Original child " + i + "\n");
-  await saveNote("Folder-index.md", "Index\n[[Old folder/N0]]\n");
+  for (const [i, name] of names.entries()) await save("Old folder" + name, "Original child " + i + "\n");
+  await save("Folder-index.md", "Index\n[[Old folder/N0]]\n");
   await evaluate(async () => {
     app.vault.setConfig("alwaysUpdateLinks", true);
     await app.fileManager.renameFile(app.vault.getFolderByPath("Old folder"), "New folder");
@@ -569,7 +571,7 @@ async function remoteVaultWrites(session, reader) {
   assert.ok([...reader.disappearances()].every(f => !f.path.includes(" folder/") && f.path !== "Folder-index.md"));
 
   mark("an exact file move while the plugin is stopped");
-  const original = await saveNote("Before-offline.md", "Intact bytes after a move\n");
+  const original = await save("Before-offline.md", "Intact bytes after a move\n");
   await setEnabled(evaluate, false);
   await evaluate(({ source, destination }) => {
     window.fixtureMove = journalFixture.vaultPaths([destination], [source]);
@@ -584,8 +586,7 @@ async function remoteVaultWrites(session, reader) {
   assert.equal(moved.sha256, original.sha256);
   assert.equal(moved.contentSource, "matched-relocation");
   assert.deepEqual([...reader.disappearances({ path: original.path })], []);
-  await reviewSyncAndLocalGestures(session, reader, saveNote);
-  await verifyDiskCheck(session, reader, saveNote);
+  await reviewSyncAndLocalGestures(session, reader, save);
   console.log("Sync boundary smoke: binary, merge, delete, listener, ten folder children and offline relocation");
 }
 
@@ -822,8 +823,8 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
         }
         if (children.length === 1) await journalFixture.advance(3_600);
         for (const child of children) {
-          await deliver(child.destination, false);
           await journalFixture.advance(700);
+          await deliver(child.destination, false);
         }
         if (errors.length || sync.error) throw new Error(errors.join("; ") || "Sync fixture failed");
         const moves = children.map(child => {
@@ -831,9 +832,14 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
           return window.fixtureRelocations.find(matches) ??
             journalFixture.event(plugin.receipts, "relocation", matches);
         });
-        // Observe an idle state after the last push, then cross the quiet boundary.
-        await journalFixture.advance(500);
-        await journalFixture.advance(5_000);
+        // Sample at the last idle signal, then drive the renderer's real
+        // quiet-state request at exact times regardless of worker poll phase.
+        if (plugin.syncQuietCutoff() !== null) throw new Error("Sync was quiet immediately after the final push");
+        await journalFixture.advance(4_999);
+        if (plugin.syncQuietCutoff() !== null) throw new Error("Sync was quiet before five seconds");
+        await journalFixture.advance(1);
+        if (plugin.syncQuietCutoff() === null) throw new Error("Sync was not quiet after five seconds");
+        plugin.onWorkerMessage({ type: "sync-state-request" });
         await Promise.all(moves);
         return gaps;
       } finally { for (const restore of overrides) restore(); }
@@ -1067,9 +1073,10 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   console.log("Real syncFileDown: delayed moves up to twenty notes, ambiguous copies, timers and MessageChannel");
 }
 
-async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
+async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
+  const save = (path, text) => saveNote(evaluate, path, text);
   mark("disk check after a missed observer event");
-  const saved = await saveNote("Missed event.md", "A recognized save outside the observer\n");
+  const saved = await save("Missed event.md", "A recognized save outside the observer\n");
   const diskCheck = (asOfMs, seq) => evaluate(async ({ id, asOfMs, seq }) => {
     const plugin = app.plugins.plugins[id];
     const alert = seq && new Promise(resolve => {
@@ -1091,7 +1098,7 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader, saveNote) {
   await diskCheck(baselineTime);
   assert.equal((await diskCheck(baselineTime)).read, 0, "an unchanged pass reads no Markdown bytes");
 
-  const pending = await saveNote("Pending write.md", "Kept line\nIntentional local removal\n");
+  const pending = await save("Pending write.md", "Kept line\nIntentional local removal\n");
   const localVersion = "Kept line\n";
   await evaluate(async ({ id, localVersion }) => {
     const plugin = app.plugins.plugins[id];
@@ -1429,7 +1436,21 @@ await desktop(exe, async session => {
     reader.close();
   }
 }, { ...options, settings: { actorId: "fixture-author" } });
-if (disappearanceOnly) process.exit(0);
+if (disappearanceOnly) {
+  // The disk benchmark requires an unchanged vault. Core plugin fixtures in
+  // the preceding session can still rewrite other watched notes.
+  await desktop(exe, async session => {
+    const { evaluate } = session;
+    const state = await ready(evaluate);
+    assert.match(state.status, /: active$/, state.detail);
+    await startEditor(evaluate);
+    const reader = openReader(state.directory);
+    try { await verifyDiskCheck(session, reader); }
+    finally { reader.close(); }
+    console.log("Disk checks: freshness, pending captures, missed observer event and hook repair");
+  }, { expectedVersion, appAsar, withoutNode: true, settings: { actorId: "fixture-author" } });
+  process.exit(0);
+}
 
 if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => {
   const state = await ready(evaluate);
