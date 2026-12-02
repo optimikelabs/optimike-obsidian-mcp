@@ -102,6 +102,12 @@ such as `now` and `today` are refused. Link equality uses a proven target
 from the same complete Markdown inventory. Missing targets, aliases as
 targets, ambiguous suffixes and unproven formula link contexts are refused.
 An alias used only as a display label does not change target identity.
+The resolver inventories Markdown paths containing brackets or a hash.
+These characters remain outside the supported link-target syntax. A
+complete filename and alias inventory allows a bare unresolved wikilink
+to be treated as a non-match in link membership. Ambiguous names and alias
+targets still refuse. Scalar local date-times with a space separator have
+the same scope as scalar date-times with a `T` separator.
 Text `contains` ignores case for qualified characters, while list membership
 is case sensitive. String comparisons keep text ordering. An empty value
 stays empty during evaluation and renders as `null` at the Bridge boundary.

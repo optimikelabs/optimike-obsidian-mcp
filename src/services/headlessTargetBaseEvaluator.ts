@@ -6,7 +6,7 @@ class Refusal extends Error {
 }
 function refuse(feature: string): never { throw new Refusal(feature); }
 
-type Atom = null | boolean | number | string | { kind: "date" | "prefix"; value: string }
+type Atom = null | boolean | number | string | { kind: "date" | "prefix" | "embedded"; value: string }
   | { kind: "datetime"; value: string; source: string }
   | { kind: "link" | "wikilink"; target: string; spelling: string; display: string }
   | { kind: "file"; target: string };
@@ -15,7 +15,9 @@ type Input = { file: string; properties: Readonly<Record<string, unknown>>; time
 
 // Callers must supply the complete, identity-checked Markdown inventory from
 // the same snapshot. No filesystem reads or resolution outside this inventory.
-export function createTargetLinkResolver(files: readonly string[]) {
+// Supply a complete alias inventory to enable any negative link proof.
+export function createTargetLinkResolver(files: readonly string[], aliases?: readonly string[]) {
+  const aliasNames = aliases && new Set(aliases.map(fold));
   const identities = new Map<string, string[]>();
   const entries = new Set(files);
   for (const file of entries) {
@@ -29,7 +31,7 @@ export function createTargetLinkResolver(files: readonly string[]) {
       identities.set(key, matches);
     }
   }
-  return (target: string, context: string, label?: string): Extract<Atom,{spelling:string}> => {
+  const resolve = (target: string, context: string, label?: string): Extract<Atom,{spelling:string}> => {
     if (!entries.has(context) || !target || target !== target.normalize("NFC") ||
         /[\[\]#|\\:\x00-\x1f]/u.test(target) || target.startsWith("/") || target.length > 512 ||
         label !== undefined && /[\[\]#|\x00-\x1f]/u.test(label)) return refuse("link_target");
@@ -43,10 +45,19 @@ export function createTargetLinkResolver(files: readonly string[]) {
     }
     return { kind:"link", target:matches[0]!, spelling:target, display:"[[" + target + (label === undefined ? "" : "|" + label) + "]]" };
   };
+  return Object.assign(resolve, {
+    isAbsentSimpleName(target: string) {
+      // Only a bare ASCII stem. Keep paths, anchors, accented spellings,
+      // case collisions and ambiguous names under the regular resolver.
+      const key = fold(target);
+      return aliasNames !== undefined && /^[A-Za-z0-9][A-Za-z0-9 _-]{0,127}$/u.test(target) &&
+        target === target.trim() && !aliasNames.has(key) && !identities.has(key + ".md");
+    },
+  });
 }
 function fold(s: string) { return s.normalize("NFC").toLowerCase(); }
 function safeMarkdownPath(s: string) {
-  return s.endsWith(".md") && s === s.normalize("NFC") && !/[\[\]#|\\:\x00-\x1f\ufffd]/u.test(s) &&
+  return s.endsWith(".md") && s === s.normalize("NFC") && !/[|\\:\x00-\x1f\ufffd]/u.test(s) &&
     s.split("/").every(part => part && !part.startsWith(".") && !part.endsWith("."));
 }
 type ResolveLink = ReturnType<typeof createTargetLinkResolver>;
@@ -108,6 +119,8 @@ function equal(left: Value, right: Value): boolean {
     return equal(date(left),right);
   }
   if (isLink(left) && isLink(right)) return left.target === right.target;
+  if (left === "" && typeof right === "object" && right.kind === "embedded" ||
+      right === "" && typeof left === "object" && left.kind === "embedded") return false;
   if (typeof left === "object" || typeof right === "object") {
     if (typeof left !== "object" || typeof right !== "object" || left.kind !== right.kind) {
       return refuse("value_equality_unproven");
@@ -141,6 +154,14 @@ function literal(token: string): Value {
     return refuse("literal_escape");
   }
 }
+function embeddedWikiTargets(value: string) {
+  const pattern = /\[\[([A-Za-z0-9][A-Za-z0-9 _-]{0,127})\]\]/gu;
+  const targets = [...value.matchAll(pattern)].map(match=>match[1]!);
+  const rest = value.replace(pattern,"");
+  if (targets.length && targets.length <= 256 && !/[\[\]<>\r\n]/u.test(rest)) return targets;
+  return undefined;
+}
+
 function property(value: unknown, resolve: ResolveLink, file: string, timeZone: string | undefined, depth = 0): Value {
   if (depth > 8) return refuse("value_depth");
   if (value == null || typeof value === "boolean") return value ?? null;
@@ -150,7 +171,8 @@ function property(value: unknown, resolve: ResolveLink, file: string, timeZone: 
     const wikilink = /^\[\[([^|\]]+)(?:\|([^\]]*))?\]\]$/u.exec(value);
     if (wikilink) return { ...resolve(wikilink[1]!,file,wikilink[2]), kind:"wikilink" };
     if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return date(value);
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/u.test(value)) return localDateTime(value,timeZone);
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$/u.test(value)) return localDateTime(value,timeZone);
+    if (embeddedWikiTargets(value)) return { kind:"embedded", value };
     // Other date-like or link-like forms need separate evidence.
     if (!/[\[\]<>\r\n]/u.test(value) && !/^\d{4}-\d{2}-\d{2}/u.test(value)) return value;
   }
@@ -167,7 +189,8 @@ const civilFormatters = new Map<string, Intl.DateTimeFormat>();
 
 function localDateTime(value: string, timeZone: string | undefined): Atom {
   if (timeZone !== "Europe/Paris" && timeZone !== "America/Los_Angeles") return refuse("datetime_zone_unproven");
-  const civil = value.length === 16 ? value + ":00" : value;
+  const normalized = value.replace(" ","T");
+  const civil = normalized.length === 16 ? normalized + ":00" : normalized;
   const epoch = Date.parse(civil + "Z");
   if (!Number.isFinite(epoch) || new Date(epoch).toISOString().slice(0,19) !== civil) {
     return refuse("date_value_unproven");
@@ -199,7 +222,7 @@ function display(value: Value): string | null {
   if (typeof value !== "object") return String(value);
   if (value.kind === "link" || value.kind === "wikilink") return value.display;
   if (value.kind === "file") return value.target;
-  if (value.kind === "date" || value.kind === "datetime") return value.value;
+  if (value.kind === "date" || value.kind === "datetime" || value.kind === "embedded") return value.value;
   return refuse("formula_output_unproven");
 }
 
@@ -208,6 +231,12 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
   const name = path.posix.basename(input.file, ".md");
   const cache = new Map<string, Value>();
   let budget = 8192;
+  const noteValue = (key: string) => {
+    const keys = Object.keys(input.properties).filter(name=>fold(name)===fold(key));
+    if (keys.length > 1 || keys.length === 1 && keys[0] !== key) return refuse("note_key_unproven");
+    return keys.length ? input.properties[key] : null;
+  };
+  const decode = (value: unknown) => property(value,resolveLink,input.file,input.timeZone);
   const formula = (key: string): Value => {
     if (cache.has(key)) return cache.get(key)!;
     const expression = program.formulas.get(key);
@@ -223,11 +252,7 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
       case "literal": return literal(node.token);
       case "reference":
         if (node.space === "formula") return formula(node.key);
-        if (node.space === "note") {
-          const keys = Object.keys(input.properties).filter(key=>fold(key)===fold(node.key));
-          if (keys.length > 1 || keys.length === 1 && keys[0] !== node.key) return refuse("note_key_unproven");
-          return property(keys.length ? input.properties[node.key] : null,resolveLink,input.file,input.timeZone);
-        }
+        if (node.space === "note") return decode(noteValue(node.key));
         switch (node.key) {
           case "file": return { kind:"file", target:input.file };
           case "file.path": return input.file;
@@ -262,8 +287,28 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         if (node.name === "if") return read(truth(read(args[0]!)) ? args[1]! : args[2]!);
         if (node.name === "and") return args.every(arg=>truth(read(arg)));
         if (node.name === "or") return args.some(arg=>truth(read(arg)));
-        // Native null receivers have no membership. Do not resolve a
-        // link argument that cannot affect the result.
+        // A missing bare wikilink can be skipped only for native link
+        // membership, never when projecting it or using it as another value.
+        if (node.name === ".contains" && node.receiver?.kind === "reference" && node.receiver.space === "note") {
+          const raw = noteValue(node.receiver.key);
+          if (raw == null) return null;
+          const argument = read(args[0]!);
+          if (isLink(argument) && argument.kind === "link") {
+            const embedded = typeof raw === "string" && raw.length <= 4096 ? embeddedWikiTargets(raw) : undefined;
+            const values = embedded ? embedded.map(name=>"[["+name+"]]") : Array.isArray(raw) ? raw : [raw];
+            if (values.length > 256) return refuse("note_value_unproven");
+            if (embedded || Array.isArray(raw) || typeof raw === "string" && raw.startsWith("[[")) {
+              let matched = false;
+              for (const item of values) {
+                const link = typeof item === "string" && /^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/u.exec(item);
+                if (link && resolveLink.isAbsentSimpleName(link[1]!)) continue;
+                if (equal(decode(item),argument)) matched = true;
+              }
+              return matched;
+            }
+          }
+        }
+        // Native null receivers have no membership.
         const membershipReceiver = node.name === ".contains" && node.receiver ? read(node.receiver) : undefined;
         if (membershipReceiver === null) return null;
         const values = args.map(read);
@@ -293,6 +338,9 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
         const receiver = membershipReceiver === undefined ? read(node.receiver) : membershipReceiver;
         switch (node.name) {
           case ".contains":
+            if (receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" && receiver.kind === "embedded") {
+              return containsText(receiver.value,plain(first));
+            }
             return Array.isArray(receiver) ? receiver.some(item=>equal(item,first)) : containsText(plain(receiver),plain(first));
           case ".startsWith":
           case ".endsWith": {
@@ -321,7 +369,9 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
             if (kind === "array") return false;
             if (!["list","string","date"].includes(kind)) return refuse("value_type_unproven");
             if (kind === "list") return Array.isArray(receiver);
-            if (kind === "string") return typeof receiver === "string" || isLink(receiver) && receiver.kind === "wikilink";
+            if (kind === "string") return typeof receiver === "string" ||
+              receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" &&
+              (receiver.kind === "wikilink" || receiver.kind === "embedded");
             return receiver !== null && !Array.isArray(receiver) && typeof receiver === "object" && (receiver.kind === "date" || receiver.kind === "datetime");
           }
           default: return refuse("value_method_unproven");
@@ -338,7 +388,11 @@ export function evaluateTargetRow(program: TargetProgram, input: Input, resolveL
       const value = formula(key);
       const rendered = Array.isArray(value) ? value.map(item=>{
         if (item === null || Array.isArray(item)) return refuse("formula_output_unproven");
-        return typeof item === "object" && item.kind === "datetime" ? item.source : display(item);
+        if (typeof item === "object" && item.kind === "datetime") {
+          if (item.source.includes(" ")) return refuse("formula_output_unproven");
+          return item.source;
+        }
+        return display(item);
       }).join(", ") : display(value);
       return [key, rendered === "" ? null : rendered];
     }));

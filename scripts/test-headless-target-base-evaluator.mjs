@@ -183,3 +183,31 @@ test("native date-time review distinguishes list spelling, indexed values and tr
     else assert.deepEqual(result,{status:"matched",computed:{x:expected}},zone+" "+file);
   }
 });
+
+test("native selection admits reserved path characters and only the proven missing-link domain", async () => {
+  const fixtures=JSON.parse(await readFile(new URL("./fixtures/target-bases-bounded-links-bridge.json",import.meta.url),"utf8"));
+  const rejected=new Set(["Accent","AliasTarget","BadRelative","Case","Fragment","Path","Twin"]);
+  const resolve=createTargetLinkResolver(fixtures.files,["Alternate"]);
+  for(const view of ["Values","Selected"]){
+    const plan=compileTargetBase(fixtures.base,{evaluate:true,view});
+    assert.ok(plan.program);
+    for(const {file,md,computed} of fixtures.rows){
+      const label=file.slice(5,-3);
+      const result=evaluateTargetRow(plan.program,{file,properties:readMarkdownFrontmatter(md).frontmatter},resolve);
+      if(rejected.has(label)) assert.equal(result.status,"refused",file);
+      else if(view==="Selected"&&!fixtures.selected.includes(file)) assert.equal(result.status,"excluded",file);
+      else assert.deepEqual(result,{status:"matched",computed},file);
+    }
+  }
+});
+
+test("native embedded links retain their text while membership uses the resolved target", async () => {
+  const fixtures=JSON.parse(await readFile(new URL("./fixtures/target-bases-bounded-shapes-bridge.json",import.meta.url),"utf8"));
+  const plan=compileTargetBase(fixtures.base,{evaluate:true});
+  assert.ok(plan.program);
+  const resolve=createTargetLinkResolver(fixtures.files,[]);
+  for(const {file,md,computed} of fixtures.rows){
+    const result=evaluateTargetRow(plan.program,{file,properties:readMarkdownFrontmatter(md).frontmatter},resolve);
+    assert.deepEqual(result,{status:"matched",computed},file);
+  }
+});

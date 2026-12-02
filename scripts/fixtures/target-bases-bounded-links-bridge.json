@@ -1,0 +1,178 @@
+{
+  "base": "filters: file.inFolder(\"Data\")\nformulas:\n  x: 'items.contains(link(\"Anchor\"))'\n  y: 'file.path'\nviews:\n  - type: table\n    name: Values\n    order: [file.name, formula.x, formula.y]\n  - type: table\n    name: Selected\n    order: [file.name, formula.x, formula.y]\n    filters: 'items.contains(link(\"Anchor\"))'\n",
+  "obsidian": "1.15.1",
+  "bridge": "1.3.2",
+  "files": [
+    "Ready.md",
+    "Nest/Twin.md",
+    "Probe.md",
+    "Other/Twin.md",
+    "Data/Twin.md",
+    "Data/ScalarMissing.md",
+    "Data/Scalar.md",
+    "Data/Relative.md",
+    "Data/Positive.md",
+    "Data/Path]Close.md",
+    "Data/Path[Open.md",
+    "Data/Path.md",
+    "Data/Path#Hash.md",
+    "Data/Mixed.md",
+    "Data/Fragment.md",
+    "Data/Case.md",
+    "Data/BadRelative.md",
+    "Data/AliasTarget.md",
+    "Data/AliasLabel.md",
+    "Data/Accent.md",
+    "Data/Absent.md",
+    "Anchor.md"
+  ],
+  "rows": [
+    {
+      "file": "Data/Absent.md",
+      "md": "---\nitems: [\"[[MissingOther]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/Absent.md"
+      }
+    },
+    {
+      "file": "Data/Accent.md",
+      "md": "---\nitems: [\"[[Ánchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/Accent.md"
+      }
+    },
+    {
+      "file": "Data/AliasLabel.md",
+      "md": "---\nitems: [\"[[MissingOther|Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/AliasLabel.md"
+      }
+    },
+    {
+      "file": "Data/AliasTarget.md",
+      "md": "---\nitems: [\"[[Alternate]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/AliasTarget.md"
+      }
+    },
+    {
+      "file": "Data/BadRelative.md",
+      "md": "---\nitems: [\"[[../MissingOther]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/BadRelative.md"
+      }
+    },
+    {
+      "file": "Data/Case.md",
+      "md": "---\nitems: [\"[[anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Case.md"
+      }
+    },
+    {
+      "file": "Data/Fragment.md",
+      "md": "---\nitems: [\"[[Anchor#Section]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Fragment.md"
+      }
+    },
+    {
+      "file": "Data/Mixed.md",
+      "md": "---\nitems: [\"[[MissingOther]]\",\"[[Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Mixed.md"
+      }
+    },
+    {
+      "file": "Data/Path.md",
+      "md": "---\nitems: [\"[[Other/Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/Path.md"
+      }
+    },
+    {
+      "file": "Data/Path[Open.md",
+      "md": "---\nitems: [\"[[Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Path[Open.md"
+      }
+    },
+    {
+      "file": "Data/Path]Close.md",
+      "md": "---\nitems: [\"[[Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Path]Close.md"
+      }
+    },
+    {
+      "file": "Data/Path#Hash.md",
+      "md": "---\nitems: [\"[[Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Path#Hash.md"
+      }
+    },
+    {
+      "file": "Data/Positive.md",
+      "md": "---\nitems: [\"[[Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Positive.md"
+      }
+    },
+    {
+      "file": "Data/Relative.md",
+      "md": "---\nitems: [\"[[../Anchor]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Relative.md"
+      }
+    },
+    {
+      "file": "Data/Scalar.md",
+      "md": "---\nitems: \"[[Anchor]]\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "true",
+        "y": "Data/Scalar.md"
+      }
+    },
+    {
+      "file": "Data/ScalarMissing.md",
+      "md": "---\nitems: \"[[MissingOther]]\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/ScalarMissing.md"
+      }
+    },
+    {
+      "file": "Data/Twin.md",
+      "md": "---\nitems: [\"[[Twin]]\"]\n---\nSynthetic.\n",
+      "computed": {
+        "x": "false",
+        "y": "Data/Twin.md"
+      }
+    }
+  ],
+  "selected": [
+    "Data/Case.md",
+    "Data/Fragment.md",
+    "Data/Mixed.md",
+    "Data/Path[Open.md",
+    "Data/Path]Close.md",
+    "Data/Path#Hash.md",
+    "Data/Positive.md",
+    "Data/Relative.md",
+    "Data/Scalar.md"
+  ]
+}

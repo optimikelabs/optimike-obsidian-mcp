@@ -112,6 +112,13 @@ L'égalité des liens exige une cible prouvée dans le même inventaire
 Markdown complet. Les cibles absentes, les alias utilisés comme cibles,
 les suffixes ambigus et les contextes de formule non prouvés sont refusés.
 Un alias d'affichage conserve l'identité de la cible.
+Le résolveur inventorie les chemins Markdown contenant des crochets ou
+un dièse. Ces caractères restent hors du domaine des cibles de lien.
+Avec un inventaire complet des noms et alias, la recherche d’un lien dans
+une propriété peut écarter un wikilien simple dont la cible est absente.
+Les homonymes et les alias utilisés comme cibles restent refusés.
+Les dates-heures locales séparées par une espace sont admises dans les
+mêmes conditions que le séparateur `T` pour les valeurs scalaires.
 La recherche `contains` dans le texte ignore la casse pour les caractères
 qualifiés, et la recherche dans une liste la respecte. Les comparaisons
 entre chaînes gardent l'ordre textuel. Une valeur vide reste vide pendant

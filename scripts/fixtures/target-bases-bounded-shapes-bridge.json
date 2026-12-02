@@ -1,0 +1,73 @@
+{
+  "base": "filters: file.inFolder(\"Data\")\nformulas:\n  x: items\n  y: 'items.isType(\"string\")'\n  z: 'items.contains(link(\"Anchor\"))'\n  w: 'items == \"\"'\n  u: 'items.contains(\"Anchor\")'\nviews:\n  - type: table\n    name: V\n    order: [file.name]\n",
+  "obsidian": "1.15.1",
+  "bridge": "1.3.2",
+  "files": [
+    "Ready.md",
+    "Probe.md",
+    "Other.md",
+    "Data/Suffix.md",
+    "Data/Unknown.md",
+    "Data/Prefix.md",
+    "Data/Parenthesis.md",
+    "Data/Pair.md",
+    "Anchor.md"
+  ],
+  "rows": [
+    {
+      "file": "Data/Pair.md",
+      "md": "---\nitems: \"[[Anchor]], [[Other]]\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "[[Anchor]], [[Other]]",
+        "y": "true",
+        "z": "true",
+        "w": "false",
+        "u": "true"
+      }
+    },
+    {
+      "file": "Data/Parenthesis.md",
+      "md": "---\nitems: \"([[Anchor]])\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "([[Anchor]])",
+        "y": "true",
+        "z": "true",
+        "w": "false",
+        "u": "true"
+      }
+    },
+    {
+      "file": "Data/Prefix.md",
+      "md": "---\nitems: \"label [[Anchor]]\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "label [[Anchor]]",
+        "y": "true",
+        "z": "true",
+        "w": "false",
+        "u": "true"
+      }
+    },
+    {
+      "file": "Data/Suffix.md",
+      "md": "---\nitems: \"[[Anchor]] label\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "[[Anchor]] label",
+        "y": "true",
+        "z": "true",
+        "w": "false",
+        "u": "true"
+      }
+    },
+    {
+      "file": "Data/Unknown.md",
+      "md": "---\nitems: \"[[Unavailable]] label\"\n---\nSynthetic.\n",
+      "computed": {
+        "x": "[[Unavailable]] label",
+        "y": "true",
+        "z": "false",
+        "w": "false",
+        "u": "false"
+      }
+    }
+  ]
+}
