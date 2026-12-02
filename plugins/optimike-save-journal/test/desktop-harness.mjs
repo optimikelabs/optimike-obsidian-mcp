@@ -51,7 +51,8 @@ async function cdpSession(url, signal) {
 }
 
 export async function desktop(executable, run, { install = true, settings, syncedLocation = false,
-  appAsar, expectedVersion, withoutNode = false, offscreen = false, initialFiles = {}, prepareVault } = {}) {
+  appAsar, expectedVersion, withoutNode = false, offscreen = process.env.SAVE_JOURNAL_TEST_VISIBLE !== "1",
+  initialFiles = {}, prepareVault } = {}) {
   const parent = await realpath(process.env.SAVE_JOURNAL_TEST_TEMP ?? tmpdir());
   const lab = await mkdtemp(join(parent, "save-journal-desktop-"));
   const profile = join(lab, "profile");

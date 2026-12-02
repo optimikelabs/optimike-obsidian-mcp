@@ -14,7 +14,6 @@ if (!exe || !/^\d+\.\d+\.\d+$/.test(expectedVersion ?? "") || process.platform !
 const disappearanceOnly = process.env.SAVE_JOURNAL_DISAPPEARANCE_ONLY === "1";
 const options = {
   expectedVersion, appAsar, withoutNode: true,
-  offscreen: disappearanceOnly || process.env.SAVE_JOURNAL_TEST_OFFSCREEN === "1",
   ...(disappearanceOnly ? { initialFiles: { "Untracked copy.md": "Same bytes in an untracked copy\n" } } : {}),
 };
 const lifecycleOnly = process.env.SAVE_JOURNAL_LIFECYCLE_ONLY === "1";
@@ -737,19 +736,71 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   for (const child of children) await syncDown(child.destination, child.text);
   for (const child of children) await confirmMove(child.saved, child.destination);
   const busy = state => evaluate(state => { app.internalPlugins.plugins.sync.instance.syncing = state; }, state);
-  for (const [count, pullMs] of [[1, 4_100], [10, 360], [20, 200]]) {
+  mark("built-in Sync request loop with gaps between the phone's pushes");
+  for (const count of [1, 3, 10, 20]) {
     const phoneChildren = Array.from({ length: count }, (_, i) => ({
       path: `Phone source/Deleted first ${count}-${i}.md`,
       destination: `Phone destination/Deleted first ${count}-${i}.md`,
       text: `Moved with the order used by Sync ${count}-${i}\n`,
     }));
     for (const child of phoneChildren) await saveNote(child.path, child.text);
-    await busy(true);
-    try {
-      for (const child of phoneChildren) await remove(child.path);
-      for (const child of phoneChildren) await syncDown(child.destination, child.text, pullMs);
-      for (const child of phoneChildren) assert.deepEqual(findings(child.path), []);
-    } finally { await busy(false); }
+    const idleGaps = await evaluate(async ({ children, count }) => {
+      const core = app.internalPlugins.plugins.sync;
+      const sync = core.instance;
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const overrides = [];
+      function replace(target, key, value) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, key);
+        Object.defineProperty(target, key, { configurable: true, writable: true, value });
+        overrides.unshift(() => descriptor ? Object.defineProperty(target, key, descriptor) : delete target[key]);
+      }
+      const queue = [];
+      const errors = [];
+      const versions = new Map(children.map(child => [child.destination, child.text]));
+      let gaps = 0;
+      try {
+        // Keep Obsidian's onPushedFile and requestSync. Substitute only the
+        // authenticated server step, one queued item at a time.
+        replace(core, "enabled", true);
+        for (const [key, value] of Object.entries({
+          pause: false, initial: false, vaultId: "test-vault", server: null,
+          newServerFiles: queue, version: 0,
+        })) replace(sync, key, value);
+        replace(sync, "_sync", async () => {
+          const item = queue.shift();
+          if (!item) return false;
+          if (item.deleted) {
+            const stop = new Error("synthetic deletion");
+            try {
+              await sync.syncFileDown({ pull: async () => {
+                await app.vault.delete(app.vault.getFileByPath(item.path));
+                throw stop;
+              } }, { ...item, path: "__no_fixture_note__.md" });
+            } catch (error) {
+              if (error !== stop) errors.push(error.message);
+            }
+          } else {
+            await sync.syncFileDown({ pull: async () => {
+              await sleep(300);
+              return new TextEncoder().encode(versions.get(item.path)).buffer;
+            } }, item);
+          }
+          return true;
+        });
+        let uid = 0;
+        const deliver = (path, deleted) => {
+          if (uid && !sync.syncing && !queue.length) gaps++;
+          sync.onPushedFile({ path, uid: ++uid, deleted, folder: false, ctime: 0, mtime: Date.now() });
+        };
+        for (const child of children) { await sleep(400); deliver(child.path, true); await sleep(50); }
+        if (count === 1) await sleep(3_600);
+        for (const child of children) { await sleep(700); deliver(child.destination, false); await sleep(50); }
+        while (sync.syncing || queue.length) await sleep(50);
+        if (errors.length || sync.error) throw new Error(errors.join("; ") || "Sync fixture failed");
+        return gaps;
+      } finally { for (const restore of overrides) restore(); }
+    }, { children: phoneChildren, count });
+    assert.ok(idleGaps >= count, "Sync must return to idle between pushes");
     for (let attempt = 0; attempt < 150; attempt++) {
       if (phoneChildren.every(child => entries(child.destination).some(e => e.contentSource === "matched-relocation"))) break;
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -773,6 +824,31 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   await remove(untracked.path);
   await waitForAlert(untracked.seq);
   assert.equal(entries(untracked.path).at(-1).event, "delete");
+
+  mark("late exact creation resolves a notified deletion and preserves the evidence");
+  const lateText = "Recovered by a late Sync creation\n";
+  const late = await saveNote("Delayed source.md", lateText);
+  const lateDestination = "Delayed destination.md";
+  const deletionStarted = Date.now();
+  await remove(late.path);
+  await waitForAlert(late.seq);
+  assert.ok(Date.now() - deletionStarted >= 5_000, "a quiet or disabled Sync still grants the minimum wait");
+  await syncDown(lateDestination, lateText);
+  await evaluate(async ({ id, path }) => {
+    const plugin = app.plugins.plugins[id];
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if (!plugin.lossNotices.has(path)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Resolved deletion notice stayed open");
+  }, { id, path: late.path });
+  const [lateEvidence] = findings(late.path);
+  assert.equal(lateEvidence.resolution, "renamed to " + lateDestination);
+  assert.ok(lateEvidence.notifiedAt);
+  const lateMove = entries(lateDestination).find(entry => entry.contentSource === "matched-relocation");
+  assert.equal(lateMove?.fromPath, late.path);
+  await syncDown(lateDestination, "Different from the recovered content\n");
+  await waitForAlert(lateMove.seq);
 
   mark("pending Sync deletion reattaches to a creation made while stopped");
   const stoppedText = "Unchanged through a restart during Sync\n";

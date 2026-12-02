@@ -121,6 +121,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
         `);
       }
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
+      db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
     });
     const head = db.prepare("SELECT sha256 FROM heads WHERE path = ?");
     const setHead = db.prepare("INSERT INTO heads VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256");
@@ -167,6 +168,17 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       WHERE seq = ? AND (? IS NULL OR triggerSeq = ?) AND notifiedAt IS NULL`);
     const resolve = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
       WHERE seq = ? AND triggerSeq = ? AND resolvedMs IS NULL`);
+    const recentOpenLoss = `resolvedMs IS NULL AND (json_extract(report, '$.kind') IS NULL OR
+      json_extract(report, '$.kind') <> 'verification-impossible')
+      AND coalesce(notifiedAt, json_extract(report, '$.checkedAt')) BETWEEN ? AND ?`;
+    const recentAlertedDeletions = db.prepare(`SELECT e.seq, e.path, e.sha256, e.size FROM entries e
+      WHERE e.sha256 = ? AND e.event = 'delete' AND e.origin = 'external' AND e.localWrite = 0
+      AND e.sha256 = e.previousSha256 AND e.path <> ?
+      AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.path = e.path AND later.seq > e.seq)
+      AND EXISTS (SELECT 1 FROM disappearances d WHERE d.triggerSeq = e.seq AND ${recentOpenLoss})
+      LIMIT 2`);
+    const resolveRelocated = db.prepare(`UPDATE disappearances SET resolvedMs = ?, resolution = ?
+      WHERE triggerSeq = ? AND ${recentOpenLoss}`);
     const lostBlob = db.prepare(`SELECT e.sha256 FROM disappearances d JOIN entries e ON e.seq = d.seq
       WHERE d.seq = ? AND (? IS NULL OR d.triggerSeq = ?) LIMIT 1`);
     const expireReports = db.prepare("DELETE FROM disappearances WHERE resolvedMs <= ?");
@@ -337,6 +349,20 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
       return { destination, ...expected };
     }
 
+    function lateRelocation(entry) {
+      if (entry?.event !== "create" || entry.origin !== "external" || entry.localWrite ||
+          entry.previousSha256 || pendingWithHash.get(entry.sha256) ||
+          latestAtPath.get(entry.path)?.seq !== entry.seq) return null;
+      const observedMs = Date.parse(entry.savedAt);
+      const since = new Date(observedMs - RELOCATION_WINDOW_MS).toISOString();
+      const candidates = recentAlertedDeletions.all(entry.sha256, entry.path, since, entry.savedAt);
+      if (candidates.length !== 1) return null;
+      const [deletion] = candidates;
+      if ((latestMoveAway.get(deletion.path)?.seq ?? 0) > deletion.seq) return null;
+      const candidate = relocationDestination(deletion.path, deletion, observedMs, observedMs);
+      return candidate && { ...candidate, deletion, lateArrival: { since, arrival: entry.savedAt } };
+    }
+
     function canSettleDeletion(deletion) {
       return !head.get(deletion.path) && latestAtPath.get(deletion.path)?.seq === deletion.seq &&
         pendingWithHash.all(deletion.sha256).length === 1;
@@ -358,7 +384,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
 
     function append(input) {
       const { event, observedMs, bytes, skipIfSame, captureId = null, snapshotFailed, gapOnly,
-        matchedRelocation, matchedDeletion, waitForRelocation } = input;
+        matchedRelocation, matchedDeletion, lateArrival, waitForRelocation } = input;
       const localWrite = input.origin === "local";
       // Keep the installed reader and the external judge's enum compatible.
       const origin = localWrite ? "external" : input.origin;
@@ -425,6 +451,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
           const scan = (origin === "external" && !localWrite) ||
             (latest?.origin === "editor-save" && latest.actorId !== actorId);
           if (matchedDeletion) finishCheck.run(matchedDeletion.seq);
+          if (lateArrival) resolveRelocated.run(now(), "renamed to " + name,
+            matchedDeletion.seq, lateArrival.since, lateArrival.arrival);
           if (scan && !matchedRelocation && [name, fromPath].some(target => target &&
               localHistory.get(observedMs - retentionDays * DAY_MS, seq, target, target))) {
             queueCheck.run(seq);
@@ -444,7 +472,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now }) {
     prune();
     return { append, prune, checkDisappearances, checkSteps, openDisappearances, markNotified,
       resolveDisappearance, restoreDisappearance, watchedPaths, reconcile, reconciliationHead, reconcileRelocation,
-      liveRelocation, pendingRelocation, canSettleDeletion, reconcilePendingRelocation,
+      liveRelocation, pendingRelocation, lateRelocation, canSettleDeletion, reconcilePendingRelocation,
       pendingDeletions: (until = Number.MAX_SAFE_INTEGER) => pendingDeletions.all(until),
       knownHeadPaths: () => new Set(db.prepare("SELECT path FROM heads").all().map(row => row.path)),
       deletionForHash: hash => {

@@ -146,8 +146,12 @@ function start() {
     if (!candidate) return;
     const bytes = await verifyMove(journal, workerData.vault, inventory, deletion.path, candidate);
     if (!bytes || closing) return;
-    journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
-      bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion });
+    const { lateArrival } = candidate;
+    const moved = journal.append({ origin: "external", event: "rename", path: candidate.destination, fromPath: deletion.path,
+      bytes, observedMs: Date.now(), matchedRelocation: true, matchedDeletion: deletion, lateArrival });
+    if (lateArrival && moved) {
+      parentPort.postMessage({ type: "open-disappearances", findings: journal.openDisappearances(), relocated: true });
+    }
   }
 
   async function diskCheck() {
@@ -193,9 +197,9 @@ function start() {
         try { journal.close(); } finally { parentPort.close(); }
         return;
       }
-      if (request.type === "sync-idle") {
+      if (request.type === "sync-quiet") {
         serialize(async () => {
-          await settleDeletions(journal.pendingDeletions().filter(deletion => deletion.capturedMs <= request.observedMs));
+          await settleDeletions(journal.pendingDeletions().filter(deletion => deletion.capturedMs <= request.cutoffMs));
           scheduleMoves();
         });
         return;
@@ -254,6 +258,12 @@ function start() {
         if (closing) return;
         const entry = journal.append(bytes ? { ...input, path: candidate.destination, fromPath: input.path,
           event: "rename", matchedRelocation: true, bytes } : { ...input, waitForRelocation: true });
+        const late = journal.lateRelocation(entry);
+        if (late) {
+          try { await settleMove(late.deletion, late); }
+          catch (failure) { if (!closing) error({ path: late.deletion.path, message: failure.message }); }
+        }
+        if (closing) return;
         parentPort.postMessage({ type: "receipt", id: request.id, entry, durableAt: Date.now() });
         if (entry && !entry.localWrite) enqueueScan();
         if (input.event === "delete" || deletion) scheduleMoves();

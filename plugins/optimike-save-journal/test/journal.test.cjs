@@ -903,7 +903,40 @@ test("a pending external deletion survives restart and only one later destinatio
   assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [original.seq]);
 });
 
-test("an unreadable Sync state holds a deletion until the durable two-minute deadline", async t => {
+test("a late exact external creation resolves only recent deletion alerts and keeps their evidence", t => {
+  const { open, put, save, advance, read } = disappearanceFixture(t);
+  const journal = open();
+  const source = save(journal, "Retained on a different path\n");
+  const deleted = put(journal, null, { event: "delete" });
+  assert.deepEqual(journal.checkDisappearances().map(f => f.seq), [source.seq]);
+  journal.markNotified([source.seq]);
+  advance(119_997);
+  const bytes = journal.restoreDisappearance(source.seq);
+  const same = put(journal, bytes, { event: "create", path: "New.md" });
+  const late = journal.lateRelocation(same);
+  assert.equal(late?.deletion.seq, deleted.seq);
+  assert.equal(late.destination, same.path);
+  journal.append({ origin: "external", event: "rename", path: same.path, fromPath: late.deletion.path,
+    bytes, observedMs: Date.parse(same.savedAt), matchedRelocation: true, matchedDeletion: late.deletion,
+    lateArrival: late.lateArrival });
+  assert.deepEqual(journal.openDisappearances(), []);
+  const [retained] = read(journal.directory).disappearances();
+  assert.equal(retained.resolution, "renamed to New.md");
+  assert.equal(retained.triggerSeq, deleted.seq);
+  assert.ok(retained.notifiedAt);
+  assert.deepEqual(journal.restoreDisappearance(source.seq), bytes);
+
+  const expired = save(journal, "Old loss\n", { path: "Expired.md" });
+  put(journal, null, { event: "delete", path: expired.path });
+  journal.checkDisappearances();
+  journal.markNotified([expired.seq]);
+  advance(120_000);
+  const oldMatch = put(journal, "Old loss\n", { event: "create", path: "After deadline.md" });
+  assert.equal(journal.lateRelocation(oldMatch), null);
+  assert.deepEqual(journal.openDisappearances().map(f => f.seq), [expired.seq]);
+});
+
+test("a missing quiet-state reply still releases a deletion at the durable two-minute deadline", async t => {
   const config = fixture(t);
   const journal = openJournal(config);
   const observedMs = Date.now() - 118_000;

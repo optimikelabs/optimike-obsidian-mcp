@@ -118,7 +118,7 @@ function bindChannelMessages({ port1, port2 }, context) {
 
 function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   normalizePath = name => name, { knownPlugin = () => false, sync, recovery, composer,
-    modalPrototype, buttonPrototype, renderer, scriptSettings = () => ({}) } = {}) {
+    modalPrototype, buttonPrototype, renderer, onSyncDownload, scriptSettings = () => ({}) } = {}) {
   const adapter = vault.adapter;
   const nativeFs = adapter.fsPromises;
   if (!nativeFs || !adapter.files || typeof nativeFs.writeFile !== "function" ||
@@ -280,6 +280,13 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
       const original = sync?.[method];
       if (typeof original !== "function") continue;
       replace(sync, method, original => function (...args) {
+        if (method === "syncFileDown" && onSyncDownload) {
+          return remoteWrite.run(true, async () => {
+            onSyncDownload();
+            try { return await original.apply(this, args); }
+            finally { onSyncDownload(); }
+          });
+        }
         return remoteWrite.run(true, () => original.apply(this, args));
       });
     }

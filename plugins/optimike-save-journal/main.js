@@ -65,15 +65,33 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         },
       };
       const corePlugin = id => this.app.internalPlugins?.plugins?.[id]?.instance;
-      this.syncIdle = () => {
+      const quietMs = 5_000;
+      let quietSince = null;
+      let lastVersion;
+      this.syncQuietCutoff = () => {
         const plugin = this.app.internalPlugins?.plugins?.sync;
         const sync = plugin?.instance;
-        if (sync?.syncing === true || sync?.newServerFiles?.length > 0) return false;
-        return plugin?.enabled === false || (sync?.syncing === false && Array.isArray(sync.newServerFiles));
+        const now = performance.now();
+        const cutoff = Date.now() - quietMs;
+        const queue = sync?.newServerFiles;
+        if (sync?.syncing === true || (Array.isArray(queue) && queue.length > 0)) {
+          quietSince = null;
+          return null;
+        }
+        if (plugin?.enabled === false || sync?.syncing !== false || !Array.isArray(queue)) {
+          quietSince = null;
+          return cutoff;
+        }
+        // Core Sync sets version on every received push, even when the whole
+        // queue was drained between two polls or its listener was already bound.
+        if (quietSince === null || lastVersion !== sync.version) quietSince = now;
+        lastVersion = sync.version;
+        return now - quietSince >= quietMs ? cutoff : null;
       };
       this.installCapture = () => installNativeCapture(vault, MarkdownView.prototype, capture, this.app.fileManager, normalizePath, {
           knownPlugin: id => Object.hasOwn(this.app.plugins.plugins, id),
           sync: corePlugin("sync"),
+          onSyncDownload: () => { quietSince = performance.now(); },
           recovery: corePlugin("file-recovery"),
           composer: corePlugin("note-composer"),
           modalPrototype: Modal.prototype,
@@ -457,6 +475,8 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.lossReview?.close();
     const modal = new Modal(this.app);
     this.lossReview = modal;
+    this.lossReviewName = name;
+    modal.onClose = () => { if (this.lossReview === modal) this.lossReview = null; };
     modal.setTitle(name ? "Saved versions for " + name : "Open save alerts");
     modal.contentEl.createEl("p", {
       text: findings.length ? "Download a version for manual recovery, then mark it restored or ignore the alert."
@@ -508,8 +528,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   onWorkerMessage(message) {
     const generation = this.generation;
     if (message.type === "sync-state-request") {
-      if (!this.closing && this.syncIdle?.() && !this.pending.size && !this.nativeWrites.size) {
-        this.send({ type: "sync-idle", observedMs: Date.now() });
+      const cutoffMs = this.syncQuietCutoff?.();
+      if (!this.closing && cutoffMs != null && !this.pending.size && !this.nativeWrites.size) {
+        this.send({ type: "sync-quiet", cutoffMs });
       }
       return;
     }
@@ -556,6 +577,10 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         try {
           this.showDisappearances(message.findings, message.type === "open-disappearances");
           if (message.resolution || message.list) this.reviewLosses(message.findings);
+          else if (message.relocated && this.lossReview) {
+            const name = this.lossReviewName;
+            this.reviewLosses(name ? message.findings.filter(f => f.path === name) : message.findings, name);
+          }
         } catch (error) {
           this.failed("Could not display save disappearances. " + error.message);
         }
