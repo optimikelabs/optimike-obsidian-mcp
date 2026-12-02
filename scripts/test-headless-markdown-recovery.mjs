@@ -954,6 +954,24 @@ try {
       } finally { await resumed.close(); }
       record("parked revert(create) " + (changed ? "changed file kept" : "own note removed"), true, changed ? "kept, recorded" : "committed, nothing left");
     }
+    // A writer that held the note open writes into it after the move, before
+    // the check: same identity, other bytes. Recover never removes it.
+    {
+      const { relative, planned, idempotencyKey } = await interrupted("revert", "Moved-written", "after_exchange");
+      const moved = path.posix.join(path.posix.dirname(relative), stageName(relative));
+      assert.ok(await bytes(moved), "the moved note is under its stage name");
+      await writeFile(path.join(vault, moved), "Written after the move.\n", { flag: "a" });
+      const kept = await bytes(moved);
+      const resumed = await server();
+      try {
+        const result = await recover(resumed, "revert", planned, idempotencyKey);
+        assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
+        const back = await bytes(relative);
+        assert.ok(back?.equals(kept) || (await bytes(moved))?.equals(kept), "the written note is back at its path or kept");
+        await accounted("moved-written");
+      } finally { await resumed.close(); }
+      record("parked revert(create) note written after the move kept", true, "not committed, bytes kept");
+    }
   }
 } catch (error) {
   record("failure", false, error instanceof Error ? error.stack ?? error.message : String(error));
