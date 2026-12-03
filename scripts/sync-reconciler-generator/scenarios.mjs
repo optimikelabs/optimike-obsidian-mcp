@@ -36,21 +36,6 @@ export function generate(seed) {
     if (edge === 1) return RECEPTION_WINDOW_MS;
     return 1 + draw(RECEPTION_WINDOW_MS);
   };
-  // Sample collisions directly as well as combining them with the faults below.
-  // Otherwise unrelated faults often prevent the two uploads from ever meeting.
-  if (draw(4) === 0) {
-    const plan = { type: "plan", id: 1, copies: 1 + draw(3) };
-    const close = { type: draw(4) === 0 ? "failAfter" : "confirm", id: 1 };
-    const send = { type: "send", id: 1 };
-    const episode = { type: "preserve", device: draw(2) ? "phone" : "tablet",
-      simultaneous: true, typed: true, skewMs: skew() };
-    if (draw(2)) episode.noAnnotation = true;
-    // Without an annotation, a repeated run gives the detector evidence to
-    // distinguish this case from two uploads with exactly the same bytes.
-    if (episode.noAnnotation || draw(2)) episode.extra = 1 + draw(2);
-    return [plan, { type: "publish", id: 1 }, ...(draw(2) ? [send, close] : [close, send]), episode,
-      ...(draw(2) ? [{ type: "receive" }] : [])];
-  }
   const events = [];
   const insert = (e, from = 0, to = events.length) => {
     const at = from + draw(to - from + 1);
@@ -97,17 +82,34 @@ export function generate(seed) {
   if (draw(6) === 0) insert({ type: "suspend", minutes: SUSPEND_MINUTES[draw(SUSPEND_MINUTES.length)] });
   if (draw(4) === 0) {
     episode.simultaneous = true;
-    episode.skewMs = skew();
     if (draw(2)) episode.typed = true;
   }
   if (episode.type === "preserve" && episode.typed) {
     if (draw(4) === 0) episode.extra = 1 + draw(2);
     if (draw(4) === 0) episode.late = true;
     if (draw(4) === 0) episode.move = true;
-    if (episode.extra && draw(2)) episode.noAnnotation = true;
     if (draw(4) === 0) events.unshift({ type: "seedLine", id: 1 + draw(3) });
   }
   for (const e of events) if (e.type === "purge" && draw(3) === 0) e.keep = 2;
+  // Keep the existing fault draws stable. Draw the new collision variations
+  // only after the mixed scenario is complete.
+  // Sample collisions directly as well as combining them with the faults below.
+  // Otherwise unrelated faults often prevent the two uploads from ever meeting.
+  if (draw(4) === 0) {
+    const plan = { type: "plan", id: 1, copies: 1 + draw(3) };
+    const close = { type: draw(4) === 0 ? "failAfter" : "confirm", id: 1 };
+    const send = { type: "send", id: 1 };
+    const episode = { type: "preserve", device: draw(2) ? "phone" : "tablet",
+      simultaneous: true, typed: true, skewMs: skew() };
+    if (draw(2)) episode.noAnnotation = true;
+    // Without an annotation, a repeated run gives the detector evidence to
+    // distinguish this case from two uploads with exactly the same bytes.
+    if (episode.noAnnotation || draw(2)) episode.extra = 1 + draw(2);
+    return [plan, { type: "publish", id: 1 }, ...(draw(2) ? [send, close] : [close, send]), episode,
+      ...(draw(2) ? [{ type: "receive" }] : [])];
+  }
+  if (episode.simultaneous) episode.skewMs = skew();
+  if (episode.extra && draw(2)) episode.noAnnotation = true;
   events.push({ type: "online" });
   return events;
 }
