@@ -205,11 +205,16 @@ if (modes.includes(mode)) {
       // inventory and a recent Sync receipt cannot prove the old bytes.
       const staged = path.join(vault, "swap.tmp");
       await fs.writeFile(staged, replacement);
+      // Let the birthtime and the last change differ by more than a millisecond.
+      await new Promise(resolve => setTimeout(resolve, 20));
       await fs.utimes(staged, initialTime / 1000, initialTime / 1000);
       await fs.rename(staged, note);
       const disk = await client.call("obsidian_read_note", { filePath: "Note.md", format: "json" });
       assert.equal(disk.isError, false);
       assert.equal(disk.payload.content.content, replacement);
+      // Only direct reads report the birthtime; this route keeps the last change.
+      const swapped = await fs.stat(note, { bigint: true });
+      assert.equal(disk.payload.content.stat.ctime, Math.round(Number(swapped.ctimeNs) / 1e6));
       assert.equal(disk.payload.sha256, sha(replacement));
       assert.equal(disk.payload.provenance.mtime, disk.payload.content.stat.mtime);
       assert.equal(disk.payload.provenance.mtime, initialTime);
@@ -435,6 +440,37 @@ if (modes.includes(mode)) {
       assert.equal(collision.payload.provenance.source, "unknown");
       assert.equal(collision.payload.provenance.partial, true);
       assert.equal((await client.tools()).tools.find(tool => tool.name === "obsidian_read_note").annotations.readOnlyHint, true);
+
+      // Windows reports an epoch creation time. Only direct reads trust it: with
+      // both provenance options, this route keeps answering with the last change.
+      if (process.platform === "win32") {
+        const epochNote = path.join(vault, "Epoch.md");
+        await fs.writeFile(epochNote, initial);
+        await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+          // Windows PowerShell runs on .NET Framework, which has no DateTime.UnixEpoch.
+          "[IO.File]::SetCreationTimeUtc($env:EPOCH_NOTE, [DateTime]::SpecifyKind([DateTime]'1970-01-01', 'Utc'))"],
+        { env: { ...process.env, EPOCH_NOTE: epochNote } });
+        const epoch = await fs.stat(epochNote, { bigint: true });
+        assert.equal(epoch.birthtimeNs, 0n, "the fixture reports an epoch birthtime");
+        const changed = Math.round(Number(epoch.ctimeNs / 1_000_000_000n) * 1_000 +
+          Number(epoch.ctimeNs % 1_000_000_000n) / 1_000_000);
+        config.obsidianHeadlessNoteStatProvenance = true;
+        try {
+          const json = await client.call("obsidian_read_note", { filePath: "Epoch.md", format: "json" });
+          assert.equal(json.isError, false, JSON.stringify(json.payload));
+          assert.equal(json.payload.content.stat.ctime, changed);
+          const stats = await client.call("obsidian_read_note", { filePath: "Epoch.md", includeStat: true });
+          assert.equal(stats.payload.statProvenance.ctime.source, "filesystem-change-time");
+          config.obsidianHeadlessDirectReads = true;
+          const epochDirect = await connect(undefined);
+          const directStats = await epochDirect.call("obsidian_read_note", { filePath: "Epoch.md", includeStat: true });
+          assert.equal(directStats.isError, false, JSON.stringify(directStats.payload));
+          assert.equal(directStats.payload.statProvenance.ctime.source, "filesystem-reported-birthtime");
+        } finally {
+          config.obsidianHeadlessNoteStatProvenance = false;
+          config.obsidianHeadlessDirectReads = false;
+        }
+      }
     });
   });
 }

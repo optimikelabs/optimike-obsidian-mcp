@@ -26,10 +26,11 @@ import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultC
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/service.js";
 import {
   collectCapabilityManifest,
+  restrictCapabilityManifest,
   resolveToolRegistrationMode,
   type CapabilityProbeDependencies,
 } from "../../../services/capabilityManifest.js";
-import { resolveToolProfile } from "../../toolProfileRuntime.js";
+import { resolveToolProfile, restrictedToolNames } from "../../toolProfileRuntime.js";
 import {
   registerGovernedNoteReplaceTools,
   type GovernedNoteReplaceRuntime,
@@ -134,6 +135,7 @@ export async function registerRuntimeTools(
           asset: Boolean(governedNoteReplaceRuntime?.assetImport),
         },
       });
+      const exposed = restrictedToolNames(server);
       return {
         content: [
           {
@@ -158,7 +160,9 @@ export async function registerRuntimeTools(
                       removalRaceDetection: removalRaceDetection() } : {}),
                     ...(configuredHeadlessMarkdownRecoveries().length ? { recoveryFamilies: configuredHeadlessMarkdownRecoveries() } : {}) },
                 }),
-                capabilityManifest,
+                capabilityManifest: exposed
+                  ? restrictCapabilityManifest(capabilityManifest, exposed)
+                  : capabilityManifest,
               },
               null,
               2,

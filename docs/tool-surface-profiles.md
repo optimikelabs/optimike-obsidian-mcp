@@ -131,6 +131,47 @@ A session is bound to both verified identity and tool profile. A `sessionId` cre
 
 The profile context is request-scoped only while that session's `McpServer` instance is created; several profiles can coexist on one shared backend without process-global profile mutation.
 
+## Restricting exposure to qualified tools
+
+Set `MCP_TOOL_ALLOWLIST` to a comma-separated list of exact tool names. For
+example, to expose only note reads and runtime status on a headless server:
+
+```bash
+MCP_TOOL_ALLOWLIST=obsidian_read_note,obsidian_runtime_status node dist/index.js
+```
+
+Spaces around names are ignored, and unknown names are silently dropped. An
+unset or empty value keeps the existing profile behavior. A tool must be
+registered, selected by the current profile, and named in the list. With
+`full`, every registered tool is a candidate. Excluded tools are hidden from
+`tools/list` and direct `tools/call` requests for them are refused.
+
+Set the variable in the server process to restrict direct stdio and all HTTP
+profile routes. When connecting to an already-running backend, the stdio proxy
+uses the profile selection from the full registered inventory, then applies its
+own allowlist to the tools the backend exposes. Local proxy tools outside the
+resulting catalogue return `tool_not_exposed`. A backend started by the proxy
+inherits the setting.
+
+The proxy refreshes the effective catalogue before dispatching a call, so a
+late registration can change which tools are callable without a client
+refresh. With a nonempty allowlist, tool and schema descriptions, connection
+instructions, the tool-routing resource, runtime capability recommendations
+and vault-instruction refusals refer only to tools in the effective
+catalogue. With enforced vault instructions and the required reader hidden,
+writes that require those instructions cannot be planned on this surface.
+
+With an active allowlist, a modern Skills publication is withheld when a
+name in its optional `requiredTools` array is absent from the effective
+catalogue. The check applies to listing and metadata lookup. A resource
+shared with an eligible Skill remains readable under that Skill's manifest,
+including for publications addressable only by URI (`listed: false`). Declare
+the tools the Skill needs to run in the publication config.
+Historical mentions and optional alternatives in the Skill text do not
+count as requirements. An unset or empty allowlist retains the usual
+profile-based publication policy. Choose names whose behavior you have
+qualified for your runtime.
+
 ## Server-owned, client-assisted
 
 The server profile is the portable contract. A client can reduce or defer that surface further, but never becomes Optimike's source of truth.

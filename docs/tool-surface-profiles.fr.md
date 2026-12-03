@@ -121,6 +121,52 @@ Une session est liée à son identité vérifiée et à son profil. Un `sessionI
 
 Le contexte de profil est limité à la requête pendant la création du `McpServer` de la session ; plusieurs profils peuvent coexister sur un même backend sans mutation d’un profil global de processus.
 
+## Limiter l’exposition aux outils qualifiés
+
+Définissez `MCP_TOOL_ALLOWLIST` avec les noms exacts des outils, séparés par des
+virgules. Par exemple, pour exposer uniquement la lecture de notes et l’état du
+serveur en mode headless :
+
+```bash
+MCP_TOOL_ALLOWLIST=obsidian_read_note,obsidian_runtime_status node dist/index.js
+```
+
+Les espaces autour des noms et les noms inconnus sont ignorés, sans erreur.
+Une variable absente ou vide conserve le comportement habituel du profil.
+Un outil doit être enregistré, sélectionné par le profil courant et présent
+dans la liste. Avec `full`, tous les outils enregistrés sont candidats. Les
+outils exclus disparaissent de `tools/list` et leurs appels directs via
+`tools/call` sont refusés.
+
+Définissez la variable dans le processus serveur pour restreindre le stdio
+direct et toutes les routes de profil HTTP. Lorsqu’il se connecte à un backend
+déjà démarré, le proxy stdio s’appuie sur le profil calculé à partir de
+l’inventaire complet des outils enregistrés, puis applique sa propre liste aux
+outils exposés par le backend. Un outil local absent du catalogue final renvoie
+`tool_not_exposed`. Un backend démarré par le proxy hérite de la variable.
+
+Le proxy actualise le catalogue effectif avant de traiter un appel. Un
+enregistrement tardif peut donc changer les outils appelables sans
+actualisation côté client. Avec une liste non vide, les descriptions des
+outils et de leurs schémas, les consignes de connexion, le guide de routage,
+les recommandations du statut du runtime et les refus liés aux consignes
+de coffre ne citent que les outils du catalogue effectif. Si les consignes
+de coffre sont imposées et que leur outil de lecture est masqué, les
+écritures qui requièrent ces consignes ne peuvent pas être planifiées sur
+cette surface.
+
+Avec une liste blanche active, une publication Skills en protocole moderne
+est masquée si un nom de son tableau facultatif `requiredTools` est absent du
+catalogue effectif. Le contrôle s’applique au listage et à la consultation
+des métadonnées. Une ressource partagée avec une Skill éligible reste
+lisible via son manifeste, y compris si cette publication est accessible
+uniquement par URI (`listed: false`). Déclarez dans la configuration de
+publication les outils indispensables à l’exécution de la Skill. Les mentions
+historiques et les options proposées dans son texte restent libres. Une
+liste absente ou vide conserve la politique de publication par profil.
+Choisissez des outils dont vous avez qualifié le comportement dans votre
+environnement d’exécution.
+
 ## Contrat serveur, optimisation client
 
 Le profil serveur est le contrat portable. Un client peut encore réduire ou différer cette surface, mais ne devient jamais la source de vérité d’Optimike.

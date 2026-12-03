@@ -66,6 +66,7 @@ export type CapabilityState =
 export type CapabilityReasonCode =
   | "ready"
   | "profile_hidden"
+  | "tool_allowlist_hidden"
   | "runtime_mode_unavailable"
   | "runtime_not_initialized"
   | "local_rest_not_configured"
@@ -105,6 +106,7 @@ export type CapabilityReasonCode =
 export type CapabilityNextAction =
   | "none"
   | "switch_tool_profile"
+  | "review_tool_allowlist"
   | "use_live_runtime"
   | "restart_mcp_runtime"
   | "configure_local_rest"
@@ -1337,14 +1339,6 @@ export function projectCapabilityManifest(
     operonRead,
     operon.write,
   ].map((capability) => projectSlowObservation(capability, input));
-  const summary = {
-    ready: capabilities.filter((item) => item.state === "ready").length,
-    degraded: capabilities.filter((item) => item.state === "degraded").length,
-    blocked: capabilities.filter((item) => item.state === "blocked").length,
-    unavailable: capabilities.filter((item) => item.state === "unavailable")
-      .length,
-    hidden: capabilities.filter((item) => item.state === "hidden").length,
-  };
   const admissionPressured =
     input.admission.queued > 0 ||
     input.admission.rejectedQueueFull > 0 ||
@@ -1356,7 +1350,7 @@ export function projectCapabilityManifest(
     profile: input.profile,
     registrationMode: input.registrationMode,
     probeTimeoutMs: CAPABILITY_PROBE_TIMEOUT_MS,
-    summary,
+    summary: summarizeCapabilities(capabilities),
     admission: {
       transport: input.transport,
       state:
@@ -1371,6 +1365,46 @@ export function projectCapabilityManifest(
     ...(mcpProtocolMode() === "dual"
       ? { applyConfirmation: applyConfirmationManifest() }
       : {}),
+  };
+}
+
+function summarizeCapabilities(capabilities: readonly CapabilityManifestEntry[]): CapabilityManifest["summary"] {
+  const summary = { ready: 0, degraded: 0, blocked: 0, unavailable: 0, hidden: 0 };
+  for (const { state } of capabilities) summary[state]++;
+  return summary;
+}
+
+export function restrictCapabilityManifest(
+  manifest: CapabilityManifest,
+  exposed: ReadonlySet<string>,
+): CapabilityManifest {
+  const capabilities = manifest.capabilities.map((capability): CapabilityManifestEntry => {
+    const preferredTools = capability.preferredTools.filter((name) => exposed.has(name));
+    const hidden = capability.discoverable && !visible(exposed, capability.id);
+    return {
+      ...capability,
+      preferredTools,
+      ...(capability.operations && {
+        operations: capability.operations.filter(({ tool }) => exposed.has(tool)),
+      }),
+      ...(hidden && {
+        discoverable: false,
+        state: "hidden",
+        reasonCode: "tool_allowlist_hidden",
+        nextAction: "review_tool_allowlist",
+      }),
+    };
+  });
+  return {
+    ...manifest,
+    capabilities,
+    summary: summarizeCapabilities(capabilities),
+    ...(manifest.applyConfirmation && {
+      applyConfirmation: {
+        ...manifest.applyConfirmation,
+        tools: manifest.applyConfirmation.tools.filter((name) => exposed.has(name)),
+      },
+    }),
   };
 }
 

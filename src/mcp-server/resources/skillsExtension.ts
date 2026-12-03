@@ -3,7 +3,7 @@ import { z } from "zod/v3";
 import { ProtocolError, ProtocolErrorCode, type McpRequestContext, type Server,
   type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import type { ExternalRootsService } from "../../services/externalRootsService.js";
-import { SkillRegistry, SkillRegistryError, isSkillResourceUri, readSkillsPublicationConfig } from "../../services/skills/skillRegistry.js";
+import { SkillRegistry, SkillRegistryError, isSkillResourceUri, readSkillsPublicationConfig, type SkillToolSurfaceProvider } from "../../services/skills/skillRegistry.js";
 import type { ToolProfileId } from "../toolProfiles.js";
 import { mcpSchema } from "../mcpSchema.js";
 import { activeHttpRequestId } from "../transports/httpRequestState.js";
@@ -37,11 +37,12 @@ async function safe<T>(operation: () => Promise<T>): Promise<T> {
  */
 export async function configuredSkillRegistry(
   roots: ExternalRootsService | undefined, profile: ToolProfileId, context?: McpRequestContext,
+  toolSurface?: SkillToolSurfaceProvider,
 ): Promise<SkillRegistry | undefined> {
   const file = process.env.MCP_SKILLS_CONFIG_FILE?.trim();
   if (context?.era !== "modern" || !file) return undefined;
   if (!roots) throw new SkillRegistryError("configuration_invalid");
-  return new SkillRegistry(roots, await readSkillsPublicationConfig(file), profile);
+  return new SkillRegistry(roots, await readSkillsPublicationConfig(file), profile, toolSurface);
 }
 
 /** Public SDK extension registration. With an McpServer, install this before

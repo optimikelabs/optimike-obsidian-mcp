@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { McpServer } from "@modelcontextprotocol/server";
+import { visibleToolGuidance } from "./toolExposureGuidance.js";
+import { restrictedToolNames } from "./toolProfileRuntime.js";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   currentInstructionRules,
   evaluateReader,
@@ -396,6 +398,72 @@ export function currentVaultInstructionsCall(
 // Messages
 
 const READ_TOOL = "obsidian_read_note";
+
+const INSTRUCTIONS_READ_UNAVAILABLE =
+  "Writes cannot be planned on this surface because the required vault instructions cannot be read here.";
+
+export function projectVaultInstructionsText(
+  text: string, exposed: ReadonlySet<string>, enforce = text.includes("reasonCode vault_instructions_unread"),
+): string {
+  const guidance = visibleToolGuidance(text, exposed);
+  if (!exposed.has(READ_TOOL) && text.includes(READ_TOOL)) {
+    const missing = enforce ? INSTRUCTIONS_READ_UNAVAILABLE
+      : "Read the applicable vault instructions through an available surface before writing.";
+    return [guidance, missing].filter(Boolean).join(" ");
+  }
+  return guidance;
+}
+
+export function projectVaultInstructionsResult(
+  result: CallToolResult, exposed: ReadonlySet<string>,
+): CallToolResult {
+  function project(payload: any) {
+    const report = payload?.vaultInstructions;
+    if (!report || typeof report !== "object") return payload;
+    const { nextActions, message, ...fields } = report;
+    const actions = Array.isArray(nextActions)
+      ? nextActions.filter(({ tool }) => exposed.has(tool))
+      : [];
+    const instructions = typeof message === "string" ? projectVaultInstructionsText(message, exposed, report.mode === "enforce") : undefined;
+    const error = payload.error;
+    return {
+      ...payload,
+      vaultInstructions: {
+        ...fields,
+        ...(actions.length && { nextActions: actions }),
+        ...(instructions && { message: instructions }),
+      },
+      ...(typeof error?.message === "string" && {
+        error: {
+          ...error,
+          message: projectVaultInstructionsText(error.message, exposed, report.mode === "enforce"),
+          ...(!exposed.has(READ_TOOL) && error.details?.reasonCode === "vault_instructions_unread" && {
+            details: { ...error.details, retryable: false },
+          }),
+        },
+      }),
+    };
+  }
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      if (block.type !== "text") return block;
+      try {
+        const payload = JSON.parse(block.text);
+        const projected = project(payload);
+        return payload === projected ? block : {
+          ...block,
+          text: JSON.stringify(projected, null, /^\{\s*\n/u.test(block.text) ? 2 : undefined),
+        };
+      } catch {
+        return block;
+      }
+    }),
+    ...(typeof result.structuredContent === "object" && result.structuredContent !== null
+      ? { structuredContent: project(result.structuredContent) }
+      : {}),
+  };
+}
 
 function statusSentence(family: string): string {
   return `First call ${family}_status with this planRef. Only if it reports phase planned:`;
@@ -1173,14 +1241,12 @@ export function installVaultInstructionsGate(
       return register(name, configuration, callback);
     }
     return register(name, configuration, async (...args: any[]) => {
-      switch (role.kind) {
-        case "read-proof":
-          return recordReadProof(runtime, args, callback);
-        case "apply":
-          return gateApply(runtime, name, role.family, args, callback);
-        default:
-          return gateWrite(runtime, name, role, args, callback);
-      }
+      if (role.kind === "read-proof") return recordReadProof(runtime, args, callback);
+      const result = await (role.kind === "apply"
+        ? gateApply(runtime, name, role.family, args, callback)
+        : gateWrite(runtime, name, role, args, callback));
+      const exposed = restrictedToolNames(server);
+      return exposed ? projectVaultInstructionsResult(result, exposed) : result;
     });
   }) as typeof server.registerTool;
   installed.add(server);
@@ -1222,6 +1288,7 @@ async function rootInstructionFiles(runtime: VaultInstructionsRuntime): Promise<
  */
 export async function vaultInstructionsServerText(
   runtime: VaultInstructionsRuntime | undefined,
+  exposed?: ReadonlySet<string>,
 ): Promise<string | undefined> {
   if (!runtime) return undefined;
   const { mode } = currentVaultInstructionsCall(runtime.settings);
@@ -1239,7 +1306,8 @@ export async function vaultInstructionsServerText(
       "Writes are refused with reasonCode vault_instructions_unread until each applicable file has been read with obsidian_read_note in its current version; the refusal lists the exact files to read.",
     );
   }
-  return lines.join(" ");
+  const text = lines.join(" ");
+  return exposed ? projectVaultInstructionsText(text, exposed) : text;
 }
 
 export type { EvaluatedInstructionFile };

@@ -27,6 +27,16 @@ frontmatter en cache. Après compilation du serveur, rejouez la capture avec
 isolé, `node scripts/mutate-headless-bases-selection.mjs --view-selection`
 éprouve les mêmes cas en modifiant le build le temps de chaque mutation.
 
+Le [corpus des filtres enregistrés](../scripts/native-oracle/fixtures/bases-filter-lexing-1.15.1.json)
+contient les notes de synthèse, les expressions et les résultats relevés hors
+ligne avec l’analyseur de formules, les opérateurs et le lecteur de frontmatter
+de la version épinglée. Il comprend les 691 observations de la relecture et
+une série de variantes de séparateurs. Pour `"invalid"`, la CI exige un refus,
+même si le filtre invalide de Desktop ne renvoie aucune ligne. Pour une
+expression valide, un refus explicite est également accepté. Les captures du
+prédicat de dossier vérifient les lignes indépendamment des contraintes de
+langue et de tri du service.
+
 Pour capturer la pagination et la portée de l’inventaire via la route réelle du
 Bridge, compilez le plugin avec `npm ci --prefix plugins/obsidian-bases-bridge`
 puis `npm run build --prefix plugins/obsidian-bases-bridge`. Passez ensuite

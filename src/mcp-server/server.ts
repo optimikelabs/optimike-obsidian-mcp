@@ -1,6 +1,6 @@
 import { registerAssetImportTools } from "./tools/assetImportTools/registration.js";
 import { configuredSkillRegistry, installSkillsExtension } from "./resources/skillsExtension.js";
-import { resolveToolProfile } from "./toolProfileRuntime.js";
+import { resolveToolAllowlist, resolveToolProfile, restrictedToolNames } from "./toolProfileRuntime.js";
 import { installLegacyToolCatalog } from "./legacyToolCatalog.js";
 import {
   installToolSearchHints,
@@ -1877,7 +1877,7 @@ async function createMcpServerInstance(
     vaultCacheService,
   );
   const instructions = withToolSearchInstruction(
-    await vaultInstructionsServerText(vaultInstructions),
+    await vaultInstructionsServerText(vaultInstructions, resolveToolAllowlist()),
   );
   const server = new McpServer(
     { name: config.mcpServerName, version: config.mcpServerVersion },
@@ -1907,8 +1907,13 @@ async function createMcpServerInstance(
     const isHeadlessGuarded = config.obsidianRuntimeMode === "headless-guarded";
     const isHeadlessFilesystem =
       config.obsidianRuntimeMode === "headless-filesystem";
-    const headlessBaseSelection = isHeadlessReadonly && (config.obsidianHeadlessBasesSelection || config.obsidianHeadlessBasesTarget) && config.obsidianVaultPath
-      ? new HeadlessBaseSelectionService(config.obsidianVaultPath, config.obsidianHeadlessBasesTarget)
+    // Without Obsidian, bases_query reads the Base and its rows from disk.
+    // The opt-in settings keep the selector's own refusal reasons.
+    const basesSelectionOptIn = isHeadlessReadonly &&
+      (config.obsidianHeadlessBasesSelection || config.obsidianHeadlessBasesTarget);
+    const headlessBaseSelection = (isHeadlessReadonly || isHeadlessGuarded || isHeadlessFilesystem) && config.obsidianVaultPath
+      ? new HeadlessBaseSelectionService(config.obsidianVaultPath,
+        isHeadlessReadonly && config.obsidianHeadlessBasesTarget, !basesSelectionOptIn)
       : undefined;
     const localBasesService = vaultCacheService
       ? new LocalBasesService(vaultCacheService)
@@ -1918,7 +1923,9 @@ async function createMcpServerInstance(
     if (skillsActive) {
       externalRootsService = config.externalRootsFile
         ? await ExternalRootsService.fromConfigFile(config.externalRootsFile) : undefined;
-      const registry = await configuredSkillRegistry(externalRootsService, resolveToolProfile(), servingContext);
+      const registry = await configuredSkillRegistry(
+        externalRootsService, resolveToolProfile(), servingContext, () => restrictedToolNames(server),
+      );
       if (registry) installSkillsExtension(server.server, registry, { deferResourceRead: true });
     }
     registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
@@ -1993,7 +2000,7 @@ async function createMcpServerInstance(
       );
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
-      await registerBasesQueryTool(server, undefined, localBasesService);
+      await registerBasesQueryTool(server, undefined, headlessBaseSelection);
     } else if (!isHeadlessReadonly && obsidianService) {
       await registerObsidianNoteLinksTool(server, obsidianService);
       await registerObsidianDeleteNoteTool(
@@ -2032,7 +2039,7 @@ async function createMcpServerInstance(
     } else if (isHeadlessReadonly && localBasesService) {
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
-      await registerBasesQueryTool(server, undefined, localBasesService, headlessBaseSelection);
+      await registerBasesQueryTool(server, undefined, headlessBaseSelection);
     } else {
       logger.info(
         "Skipping live/write/Bases tools because runtime mode is headless-readonly or Obsidian REST is unavailable.",
