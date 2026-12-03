@@ -144,6 +144,15 @@ jobs:
         run: npm run test:launchers
       - if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
         run: npm run test:migrations:windows
+      # This exact node:sqlite version binds an empty binary value as NULL.
+      - name: Set up Node 22.13.1 for the journal regression
+        if: env.RUN_SUITE == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.1'
+      - name: Test the save journal on Node 22.13.1
+        if: env.RUN_SUITE == 'true'
+        run: node --test plugins/optimike-save-journal/test/journal.test.cjs plugins/optimike-save-journal/test/preimage-property.test.cjs
 
   bridge-privacy:
     needs: changes
