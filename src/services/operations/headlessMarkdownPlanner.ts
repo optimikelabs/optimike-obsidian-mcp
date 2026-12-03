@@ -15,6 +15,7 @@ import { checkConfiguredHeadlessSyncWrite } from "../upstreamSyncEvidence.js";
 import { syncReceiptAdmitsSeal, type SealedSyncReceipt } from "../upstreamSyncReceipt.js";
 import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName } from "../vaultPathIdentity.js";
 import { operationDigest, type OperationProof } from "./contract.js";
+import { REMOVAL_RACE_DETECTION_UNAVAILABLE } from "./filesystemAtomicExchange.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import {
@@ -516,9 +517,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         ...(hold ? { hold } : {}),
       }));
     } catch (error) {
-      // A cleanup error leaves the publication open and names itself.
-      return error instanceof McpError && error.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
-        ? { status: "outcome_unknown", reason: HEADLESS_TRANSIENT_FILESYSTEM_ERROR } : { status: "pending" };
+      // A cleanup error, or a runtime that cannot detect a removal race,
+      // leaves the publication open and names itself.
+      const reason = error instanceof McpError ? error.details?.reasonCode : undefined;
+      return reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR || reason === REMOVAL_RACE_DETECTION_UNAVAILABLE
+        ? { status: "outcome_unknown", reason } : { status: "pending" };
     }
   }
 
