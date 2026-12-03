@@ -136,7 +136,7 @@ const runtimeStatus = { name: "obsidian_runtime_status", arguments: {} };
 const unknownTool = "unknown_private_tool_marker";
 const absentToolCases = [
   [listRequest.name, "SERVICE_UNAVAILABLE", "tool_not_exposed", /refresh the tool list/iu],
-  ["obsidian_get_frontmatter", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu],
+  ["bases_functions", "SERVICE_UNAVAILABLE", "tool_requires_obsidian", /open Obsidian/iu],
   [unknownTool, "NOT_FOUND", "tool_unknown", /unknown tool/iu],
 ];
 
