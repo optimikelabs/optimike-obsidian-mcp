@@ -102,7 +102,8 @@ scenarios and qualifying `reception_not_proven` findings by publication state
 and by evidence (an annotation or a repeated run alone). This measures the
 two observable paths without coupling the generator to detector line numbers.
 Purged histories, carrier uploads and chains are left out of this count:
-there the bytes no longer force one path.
+there the bytes no longer force one path. The replayed cases in
+`scripts/test-support/sync-reconciler-identical-cases.mjs` cover them.
 The 4,096-scenario CI budget requires inputs for all four combinations and a
 finding for each of the four combinations.
 `--require-reception-coverage` also applies this gate to a shorter mutation
