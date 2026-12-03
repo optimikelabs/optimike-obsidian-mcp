@@ -1302,7 +1302,8 @@ export function createGovernedNoteReplaceRuntime(
 ): GovernedNoteReplaceRuntime | undefined {
   const families = configuredHeadlessMarkdownPlans();
   const authority = !obsidianService && families.length
-    ? createFilesystemWriteAuthority(config.obsidianVaultPath!, undefined, config.headlessMarkdownApplyAllowedPathPrefixes) : undefined;
+    ? createFilesystemWriteAuthority(config.obsidianVaultPath!,
+      undefined, config.headlessMarkdownApplyAllowedPathPrefixes, config.obsidianVaultExcludePatterns) : undefined;
   if (!obsidianService && !authority) return undefined;
   const planner = authority && new HeadlessMarkdownPlanner(authority);
   // Keep plan-only rows separate from a journal served by Desktop.

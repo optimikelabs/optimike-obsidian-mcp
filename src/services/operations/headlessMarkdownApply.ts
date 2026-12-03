@@ -1,6 +1,9 @@
 import { PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
-import { AT_SEALED_PATH, DISPLACEMENT_UNRESOLVED, isPublicationDisplacement, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import {
+  AT_SEALED_PATH, CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED,
+  isPublicationDisplacement, OUTSIDE_PUBLICATION_SCOPE, OUTSIDE_SCOPE_CLEANUP_PENDING, SYNC_RUNNING_RETRY,
+} from "./headlessMarkdownPublication.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
 } from "./obsidianNoteReplaceJournal.js";
@@ -34,7 +37,7 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
   const observedVaultPath = "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined;
   // A settled plan has discarded its content. A move can change the
   // diagnostic, but the operation remains terminal and unconfirmed.
-  const status = plan.status === "failed" && outcome.status === "outcome_unknown" && outcome.reason === DISPLACEMENT_UNRESOLVED
+  const status = plan.status === "failed" && outcome.status === "outcome_unknown" && isPublicationDisplacement(outcome.reason)
     ? "failed" : outcome.status;
   if (status === plan.status && plan.failure === outcome.reason && plan.observedVaultPath === observedVaultPath) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], status, outcome.reason,
@@ -44,7 +47,8 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
 /** Strip saved paths when a receipt has no observation from this call. */
 export function withoutPublicationObservation(plan: ObsidianNoteReplacePlan): ObsidianNoteReplacePlan {
   return plan.observedVaultPath ? { ...plan, observedVaultPath: undefined,
-    failure: isPublicationDisplacement(plan.failure) ? DISPLACEMENT_UNRESOLVED : plan.failure } : plan;
+    failure: plan.failure === OUTSIDE_SCOPE_CLEANUP_PENDING ? CLEANUP_PENDING
+      : isPublicationDisplacement(plan.failure) ? DISPLACEMENT_UNRESOLVED : plan.failure } : plan;
 }
 
 /** Status of an applying or interrupted publication: settle it from the
@@ -91,14 +95,20 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       retryable: true,
     };
   }
-  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === "publication_private_cleanup_pending") {
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" &&
+    (plan.failure === CLEANUP_PENDING || plan.failure === OUTSIDE_SCOPE_CLEANUP_PENDING)) {
     return { reasonCode: plan.failure, ...(plan.observedVaultPath && { observedVaultPath: plan.observedVaultPath }),
-      message: "The private publication link still needs cleanup. Request status to retry.",
+      message: plan.failure === OUTSIDE_SCOPE_CLEANUP_PENDING
+        ? "The note's inode was found outside the publication scope. Its content was not verified. Request status to retry private link cleanup."
+        : "The private publication link still needs cleanup. Request status to retry.",
       mutationMayHaveApplied: true, retryable: true };
   }
-  if (plan.headlessMarkdown && (plan.status === "outcome_unknown" || plan.status === "failed") && plan.failure === DISPLACEMENT_UNRESOLVED) {
+  if (plan.headlessMarkdown && (plan.status === "outcome_unknown" || plan.status === "failed") &&
+    (plan.failure === DISPLACEMENT_UNRESOLVED || plan.failure === DISPLACEMENT_SEARCH_INCOMPLETE)) {
     return { reasonCode: plan.failure,
-      message: "The published note moved and its location could not be verified. Request status to locate it.",
+      message: plan.failure === DISPLACEMENT_SEARCH_INCOMPLETE
+        ? "The location search reached its directory limit. Request status to continue from where it stopped."
+        : "The note may have moved. Its location could not be verified. Request status to locate it.",
       mutationMayHaveApplied: true, retryable: true };
   }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
@@ -106,7 +116,9 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
   return {
     reasonCode: plan.failure,
     ...(plan.observedVaultPath && { observedVaultPath: plan.observedVaultPath }),
-    message: plan.failure === AT_SEALED_PATH
+    message: plan.failure === OUTSIDE_PUBLICATION_SCOPE
+      ? "The note's inode was found outside the publication scope. Its content was not verified. The publication remains unconfirmed."
+      : plan.failure === AT_SEALED_PATH
       ? "The note was found at the sealed path with the sealed bytes. The interrupted publication remains unconfirmed."
       : plan.failure === "headless_markdown_seal_publish_path_forbidden" ? PUBLICATION_SCOPE_MESSAGE : mutationMayHaveApplied
       ? "The publication could not be confirmed. The note may hold the sealed bytes. Read it before planning again."

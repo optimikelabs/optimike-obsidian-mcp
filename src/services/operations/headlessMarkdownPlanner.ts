@@ -19,7 +19,8 @@ import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import {
-  DISPLACEMENT_UNRESOLVED, isPublicationDisplacement, publicationPlanDigest, SYNC_RUNNING_RETRY,
+  CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED, isPublicationDisplacement,
+  OUTSIDE_SCOPE_CLEANUP_PENDING, publicationPlanDigest, SYNC_RUNNING_RETRY,
 } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
@@ -368,11 +369,12 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       } } : {}) };
     }
     const { observedVaultPath } = result;
-    if (result.reason === "publication_private_cleanup_pending") {
+    if (result.reason === CLEANUP_PENDING || result.reason === OUTSIDE_SCOPE_CLEANUP_PENDING) {
       return { status: "outcome_unknown", reason: result.reason, observedVaultPath };
     }
     if (isPublicationDisplacement(result.reason) && !observedVaultPath) {
-      return { status: "outcome_unknown", reason: DISPLACEMENT_UNRESOLVED };
+      return { status: "outcome_unknown", reason: result.reason === DISPLACEMENT_SEARCH_INCOMPLETE
+        ? DISPLACEMENT_SEARCH_INCOMPLETE : DISPLACEMENT_UNRESOLVED };
     }
     if (result.phase === "idle") return { status: "pending" };
     const publication = result.publication

@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
 import type { readConfiguredHeadlessSync } from "./upstreamSyncEvidence.js";
-import { createVaultExclusionMatcher, isVaultPathExcluded } from "./vaultExclusions.js";
+import { vaultReadVisibility } from "./vaultExclusions.js";
 import {
   findSiblingPathCollisions,
   normalizeVaultPathIdentity,
@@ -183,14 +183,14 @@ export type VaultFileObservation = VaultEntry & { version: BigIntStats };
 
 export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
-  private readonly exclusions: ReturnType<typeof createVaultExclusionMatcher>;
+  private readonly visible: ReturnType<typeof vaultReadVisibility>;
 
   constructor(
     private readonly vault: string,
     excludePatterns: string[],
     private readonly observationTime?: () => number | undefined,
   ) {
-    this.exclusions = createVaultExclusionMatcher(excludePatterns);
+    this.visible = vaultReadVisibility(excludePatterns);
   }
 
   async isAvailable(): Promise<boolean> {
@@ -201,14 +201,6 @@ export class HeadlessVaultReader {
     } catch {
       return false;
     }
-  }
-
-  private visible(relative: string, directory: boolean): boolean {
-    if (!relative) return directory;
-    if (relative.split("/").some(part => part.startsWith("."))) return false;
-    const suffix = directory ? "/" : "";
-    return !isVaultPathExcluded(relative + suffix, this.exclusions) &&
-      !isVaultPathExcluded(normalizeVaultPathIdentity(relative) + suffix, this.exclusions);
   }
 
   // The cache compares the full path after an exact miss. Search all matching

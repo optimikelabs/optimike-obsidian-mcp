@@ -7,17 +7,19 @@ import { link, lstat, open, readdir, readFile, realpath } from "node:fs/promises
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { DEFAULT_VAULT_EXCLUDE_PATTERNS, vaultReadVisibility } from "../vaultExclusions.js";
+import { sameVersion } from "../headlessVaultFilesystem.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { withinPublicationDirectories, PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
-import { PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
+import { findSiblingPathCollisions, PATH_NORMALIZATION_COLLISION, resolveUniqueVaultDiskPath, uniqueVaultDiskName, vaultDirectoryName } from "../vaultPathIdentity.js";
 import { operationDigest } from "./contract.js";
 import {
   ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRenameNoReplace, nativeWriterLease,
 } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { blockedFile, digest, observe } from "./filesystemWriteObservation.js";
+import { blockedFile, digest, observe, pathStillObserved } from "./filesystemWriteObservation.js";
 import {
   MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationState, type HeadlessRow,
 } from "./headlessOperationJournal.js";
@@ -60,11 +62,34 @@ function directoryChain(root: string, directory: string, expectedParent?: string
 }
 
 export const DISPLACEMENT_UNRESOLVED = "publication_displacement_unresolved";
+export const DISPLACEMENT_SEARCH_INCOMPLETE = "publication_displacement_search_incomplete";
+export const OUTSIDE_PUBLICATION_SCOPE = "publication_outside_scope_content_unverified";
+export const CLEANUP_PENDING = "publication_private_cleanup_pending";
+export const OUTSIDE_SCOPE_CLEANUP_PENDING = "publication_private_cleanup_pending_outside_scope";
 const AT_DISPLACED_PATH = "published_at_displaced_path";
 export const AT_SEALED_PATH = "published_at_sealed_path";
 
 export function isPublicationDisplacement(reason?: string) {
-  return reason === DISPLACEMENT_UNRESOLVED || reason === AT_DISPLACED_PATH || reason === AT_SEALED_PATH;
+  return reason === DISPLACEMENT_UNRESOLVED || reason === DISPLACEMENT_SEARCH_INCOMPLETE
+    || reason === OUTSIDE_PUBLICATION_SCOPE || reason === AT_DISPLACED_PATH || reason === AT_SEALED_PATH;
+}
+
+const vaultRelative = (root: string, filename: string) => path.relative(root, filename).split(path.sep).join("/");
+const within = (filename: string, directory: string) => filename === directory || filename.startsWith(directory + path.sep);
+
+function publicationVisibility(context: FilesystemWriteWorkerContext) {
+  return vaultReadVisibility(context.vaultExcludePatterns ?? DEFAULT_VAULT_EXCLUDE_PATTERNS);
+}
+
+async function publicationDirectories(context: FilesystemWriteWorkerContext, visible: ReturnType<typeof publicationVisibility>) {
+  const { root, publicationPathPrefixes = [] } = context;
+  const resolveDirectory = async (name: string) => {
+    if (!visible(name, true)) return undefined;
+    return resolveUniqueVaultDiskPath(root, name, true, relative => visible(relative, true)).catch(() => undefined);
+  };
+  const grants = (await Promise.all(publicationPathPrefixes.map(resolveDirectory)))
+    .filter((directory): directory is string => directory !== undefined);
+  return { grants, resolveDirectory };
 }
 
 /** A matching inode can have more than one name. Verify the bytes through a
@@ -76,14 +101,14 @@ async function matchesDisplacedNote(root: string, filename: string, identity: st
     const directory = path.dirname(filename);
     const chain = directoryChain(root, directory);
     if (!chain) return false;
-    const same = (stat: BigIntStats) => stat.isFile() && filesystemIdentity(stat) === identity
-      && stat.size === entry.size && stat.mtimeNs === entry.mtimeNs && stat.ctimeNs === entry.ctimeNs;
+    const same = (stat: BigIntStats) => stat.isFile() && sameVersion(entry, stat) && filesystemIdentity(stat) === identity;
     const file = await open(filename, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0));
     try {
       if (!same(await file.stat({ bigint: true }))) return false;
       const bytes = Buffer.alloc(Number(entry.size) + 1);
       let offset = 0;
       while (offset < bytes.length) {
+        if (directoryChain(root, directory) !== chain || !same(lstatSync(filename, { bigint: true }))) return false;
         const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
         if (!bytesRead) break;
         offset += bytesRead;
@@ -95,44 +120,101 @@ async function matchesDisplacedNote(root: string, filename: string, identity: st
   } catch { return false; }
 }
 
-/** Diagnose a move without following links or using a found name for cleanup.
- * Outside the configured grants retain only the original basename lookup for
- * directory moves. Alternate names are considered only inside the grants. */
-async function displacedNote(context: FilesystemWriteWorkerContext, relative: string, identity: string, afterSha256: string) {
-  const { root, publicationPathPrefixes = [] } = context;
+function matchesDisplacedIdentity(root: string, filename: string, identity: string) {
+  try {
+    const directory = path.dirname(filename);
+    const chain = directoryChain(root, directory);
+    if (!chain) return false;
+    const entry = lstatSync(filename, { bigint: true, throwIfNoEntry: false });
+    return entry?.isFile() && filesystemIdentity(entry) === identity && directoryChain(root, directory) === chain;
+  } catch { return false; }
+}
+
+const DIRECTORY_SEARCH_BUDGET = 8192;
+
+/** Resume the name-ordered depth-first scan without revisiting earlier subtrees. */
+function precedesCursor(relative: string, cursor: string[]) {
+  const parts = relative.split("/");
+  for (let i = 0; i < Math.min(parts.length, cursor.length); i++) {
+    if (parts[i] !== cursor[i]) return parts[i]! < cursor[i]!;
+  }
+  return false;
+}
+
+type Displacement = { reason: string; actual?: string; cursor?: string };
+
+/** Check the sealed name before each scan. Search granted directories for a
+ * verified note, then visible ungranted directories for the original basename. */
+async function displacedNote(context: FilesystemWriteWorkerContext, relative: string, identity: string, afterSha256: string,
+  previousCursor?: string): Promise<Displacement> {
+  const { root } = context;
   const basename = path.posix.basename(relative);
   const parent = path.posix.dirname(relative);
-  const resolveDirectory = (name: string) => resolveUniqueVaultDiskPath(root, name, true).catch(() => undefined);
+  const visible = publicationVisibility(context);
+  const { grants, resolveDirectory } = await publicationDirectories(context, visible);
+  const inside = (directory: string) => grants.some(grant => within(directory, grant));
   const sealedParent = parent === "." ? root : await resolveDirectory(parent);
-  const matches = (directory: string, name: string) => matchesDisplacedNote(root, path.join(directory, name), identity, afterSha256);
-  const observedPath = (directory: string, name: string) => path.relative(root, path.join(directory, name)).split(path.sep).join("/");
-  if (sealedParent && directoryChain(root, sealedParent)
-    && (await readdir(sealedParent).catch((): string[] => [])).includes(basename) && await matches(sealedParent, basename)) {
-    return { reason: AT_SEALED_PATH, actual: observedPath(sealedParent, basename) };
-  }
-
-  const grants = (await Promise.all(publicationPathPrefixes.map(resolveDirectory)))
-    .filter((directory): directory is string => directory !== undefined);
-  const pending = [root];
-  // Bound directory enumeration. A large flat folder costs one visit.
-  let directories = 8192;
-  while (pending.length && directories-- > 0) {
-    const directory = pending.pop()!;
-    if (await realpath(directory).catch(() => undefined) !== directory) continue;
-    const granted = grants.some(grant => directory === grant || directory.startsWith(grant + path.sep));
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
-    entries.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
-    const children: string[] = [];
-    for (const entry of entries) {
-      if (entry.isDirectory()) children.push(path.join(directory, entry.name));
-      else if (entry.isFile() && (entry.name === basename || granted) && await matches(directory, entry.name)) {
-        const reason = directory === sealedParent && entry.name === basename ? AT_SEALED_PATH : AT_DISPLACED_PATH;
-        return { reason, actual: observedPath(directory, entry.name) };
+  if (sealedParent && directoryChain(root, sealedParent)) {
+    const filename = path.join(sealedParent, basename);
+    const actual = vaultRelative(root, filename);
+    const hasSealedName = async () => {
+      try { return uniqueVaultDiskName(await readdir(sealedParent), basename) === basename; }
+      catch { return false; }
+    };
+    if (visible(actual, false) && await hasSealedName()) {
+      if (inside(sealedParent) && await matchesDisplacedNote(root, filename, identity, afterSha256)) {
+        return { reason: AT_SEALED_PATH, actual };
+      }
+      if (!inside(sealedParent) && matchesDisplacedIdentity(root, filename, identity)) {
+        return { reason: OUTSIDE_PUBLICATION_SCOPE, actual };
       }
     }
-    for (const child of children.reverse()) pending.push(child);
   }
-  return { reason: DISPLACEMENT_UNRESOLVED, actual: undefined };
+
+  let remaining = DIRECTORY_SEARCH_BUDGET;
+  for (const zone of previousCursor?.startsWith("outside:") ? ["outside"] : ["inside", "outside"]) {
+    const cursor = previousCursor?.startsWith(zone + ":") ? previousCursor.slice(zone.length + 1) : undefined;
+    const cursorParts = cursor?.split("/");
+    const pending = [root];
+    while (pending.length) {
+      const directory = pending.pop()!;
+      const diskPath = vaultRelative(root, directory);
+      if (cursorParts && diskPath && precedesCursor(diskPath, cursorParts)) continue;
+      const granted = inside(directory);
+      if (zone === "outside" ? granted : !granted && !grants.some(grant => within(grant, directory))) continue;
+      // Enumerate the ancestors of the cursor to reach the next subtree, but
+      // process their files only once per scan.
+      const visited = cursor !== undefined && cursor !== diskPath && (!diskPath || cursor.startsWith(diskPath + "/"));
+      if (!visited && remaining-- === 0) {
+        return { reason: DISPLACEMENT_SEARCH_INCOMPLETE, cursor: zone + ":" + diskPath };
+      }
+      if (await realpath(directory).catch(() => undefined) !== directory) continue;
+      const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+      entries.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+      const collisions = findSiblingPathCollisions(entries.map(entry => entry.name));
+      const children: string[] = [];
+      for (const entry of entries) {
+        const name = entry.name;
+        if (collisions.has(name) || /[:\\\x00-\x1f]/u.test(name)) continue;
+        const actual = diskPath ? diskPath + "/" + name : name;
+        if (entry.isDirectory()) {
+          if (visible(actual, true)) children.push(path.join(directory, name));
+        } else if (!visited && entry.isFile() && (name === basename || granted) && (granted || zone === "outside")
+            && /\.md$/iu.test(name) && visible(actual, false)) {
+          const filename = path.join(directory, name);
+          if (granted && await matchesDisplacedNote(root, filename, identity, afterSha256)) {
+            const reason = directory === sealedParent && name === basename ? AT_SEALED_PATH : AT_DISPLACED_PATH;
+            return { reason, actual };
+          }
+          if (!granted && matchesDisplacedIdentity(root, filename, identity)) {
+            return { reason: OUTSIDE_PUBLICATION_SCOPE, actual };
+          }
+        }
+      }
+      for (const child of children.reverse()) pending.push(child);
+    }
+  }
+  return { reason: DISPLACEMENT_UNRESOLVED };
 }
 
 async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRow,
@@ -156,13 +238,19 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
     "displaced_private_stage").catch(() => "kept");
   }
   assertVaultBinding(context.root, context.binding);
-  const { actual, reason } = identity && publication
-    ? await displacedNote(context, relative, identity, publication.afterSha256)
-    : { actual: undefined, reason: DIRECTORY_CHANGED };
+  const { actual, reason, cursor }: Displacement = identity && publication
+    ? await displacedNote(context, relative, identity, publication.afterSha256, publication.displacementCursor)
+    : { reason: DIRECTORY_CHANGED };
   assertVaultBinding(context.root, context.binding);
-  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id, actual));
+  if (identity) journal.transaction(tx => {
+    tx.recordDisplacement(row.id, actual);
+    tx.saveDisplacementCursor(row.id, cursor);
+  });
   const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.send?.({ kind: "publication-alert", reason, operationId: row.id });
+  if (result.phase === "idle" && reason === OUTSIDE_PUBLICATION_SCOPE) {
+    return { ...result, reason: OUTSIDE_SCOPE_CLEANUP_PENDING, observedVaultPath: actual };
+  }
   return { ...result, observedVaultPath: actual };
 }
 
@@ -269,19 +357,22 @@ async function datePolicyDigest(root: string) {
   return policy.digest;
 }
 
-type Observed = { bytes: Uint8Array | undefined; digest: string; mode: number; identity: string; nlink: bigint };
+type Observed = {
+  bytes: Uint8Array | undefined; digest: string; mode: number; identity: string; nlink: bigint; version: BigIntStats;
+};
 
-async function inspect(filename: string, relative: string): Promise<Observed | undefined> {
+async function inspect(filename: string, relative: string, parentUnchanged?: () => boolean): Promise<Observed | undefined> {
+  if (parentUnchanged && !parentUnchanged()) return undefined;
   let entry: BigIntStats;
   try { entry = await lstat(filename, { bigint: true }); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
   if (!entry.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
-  if (entry.nlink !== 1n) return { bytes: undefined, digest: "", mode: 0, identity: filesystemIdentity(entry), nlink: entry.nlink };
+  if (entry.nlink !== 1n) return { bytes: undefined, digest: "", mode: 0, identity: filesystemIdentity(entry), nlink: entry.nlink, version: entry };
   try {
-    const state = await observe(filename, relative);
-    return { ...state, identity: filesystemIdentity(entry), nlink: 1n };
+    const state = await observe(filename, relative, entry, parentUnchanged);
+    return { ...state, identity: filesystemIdentity(state.version), nlink: state.version.nlink };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -478,15 +569,16 @@ async function moveNoReplace(from: string, to: string) {
  * left in quarantine, where a later recovery judges it.
  */
 async function removeVerified(stage: string, relative: string, checked: string, expected: (observed: Observed) => boolean,
-  point: string): Promise<Removal> {
+  point: string, parentUnchanged?: () => boolean): Promise<Removal> {
   await pauseAt(point);
+  if (parentUnchanged && !parentUnchanged()) return "kept";
   const quarantine = quarantineName(stage);
   try { await moveNoReplace(stage, quarantine); } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" && !await lstat(quarantine).catch(() => undefined) ? "absent" : "kept";
   }
   await pauseAt(point + "_quarantined");
   const removal = await removeIfSame(quarantine, checked, async () => {
-    const observed = await inspect(quarantine, relative).catch(foreignOnly);
+    const observed = await inspect(quarantine, relative, parentUnchanged).catch(foreignOnly);
     return Boolean(observed && observed.identity === checked && expected(observed));
   });
   if (removal === "removed") return "removed";
@@ -499,8 +591,6 @@ function changedStage() {
   return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
 }
 
-const CLEANUP_PENDING = "publication_private_cleanup_pending";
-
 function privateLinkPending(stage: string, identity: string) {
   return [stage, quarantineName(stage)].some(name => {
     try {
@@ -511,12 +601,18 @@ function privateLinkPending(stage: string, identity: string) {
 }
 
 function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
-  phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string, observedPath?: string): FilesystemWriteResult {
+  phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string, observedPath?: string,
+  confirm?: () => boolean): FilesystemWriteResult {
   const finished = journal.transaction(tx => {
     const image = tx.beforeWrite(row.id);
     const identity = tx.publication(row.id)?.stageIdentity;
     if (image && identity && PRIVATE_STAGE.test(image.stageName) &&
         privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity)) return false;
+    if (confirm && !confirm()) {
+      phase = "conflict";
+      publication = "unconfirmed";
+      reason = PUBLICATION_UNCONFIRMED;
+    }
     tx.finishWrite(row, phase, reason);
     tx.setPublicationState(row.id, publication, reason, observedPath);
     return true;
@@ -684,7 +780,8 @@ export async function publishMarkdown(
   let published;
   try {
     await syncDirectory(admitted.directory);
-    published = await inspect(admitted.target, command.relativePath);
+    const parentUnchanged = chain ? () => directoryChain(context.root, admitted.directory) === chain : undefined;
+    published = await inspect(admitted.target, command.relativePath, parentUnchanged);
     assertVaultBinding(context.root, context.binding);
   } catch (error) {
     if (chain && directoryChain(context.root, admitted.directory) !== chain)
@@ -697,7 +794,9 @@ export async function publishMarkdown(
   if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
-  const result = settle(journal, applying, "committed", "published");
+  const verified = published;
+  const result = settle(journal, applying, "committed", "published", undefined, undefined, () =>
+    (!chain || directoryChain(context.root, admitted.directory) === chain) && pathStillObserved(admitted.target, verified.version));
   await pauseAt("after_receipt");
   return result;
 }
@@ -741,26 +840,31 @@ export async function resolvePublication(
   }
   if (publication.reason === DISPLACEMENT_UNRESOLVED)
     return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
-  const parts = image.relativePath.split("/");
-  const parentRelative = parts.slice(0, -1).join("/");
   const chain = PRIVATE_STAGE.exec(image.stageName)?.[1];
-  let directory: string;
-  try {
-    directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative, true) : context.root;
-  } catch (error) {
-    if (chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
-    if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
-      return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change");
-    }
-    throw error;
-  }
+  // An old vault-local creation stage has no durable directory witness.
+  if (!chain && publication.kind === "create") return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
+  const visible = publicationVisibility(context);
+  const { grants, resolveDirectory } = await publicationDirectories(context, visible);
+  const parentRelative = path.posix.dirname(image.relativePath);
+  const directory = parentRelative === "." ? context.root : await resolveDirectory(parentRelative);
   assertVaultBinding(context.root, context.binding);
-  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
-  const target = path.join(directory, parts.at(-1)!);
+  const recoveredChain = directory && directoryChain(context.root, directory);
+  if (!directory || !recoveredChain || (chain && recoveredChain !== chain)
+    || !grants.some(grant => within(directory, grant))) {
+    return chain ? directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity)
+      : settle(journal, row, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
+  }
+  const target = path.join(directory, path.posix.basename(image.relativePath));
+  if (!visible(vaultRelative(context.root, target), false)) {
+    return chain ? directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity)
+      : settle(journal, row, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
+  }
+  const parentUnchanged = () => directoryChain(context.root, directory) === recoveredChain;
   const stage = path.join(chain ? path.dirname(journal.recoveryPath()) : directory, image.stageName);
+  const stageParentUnchanged = chain ? undefined : parentUnchanged;
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
-  let current = await inspect(target, image.relativePath);
+  let current = await inspect(target, image.relativePath, parentUnchanged);
   // The directory can be unchanged while Sync moves the note itself.
   if (chain && ownStage && current?.identity !== ownStage && privateLinkPending(stage, ownStage))
     return directoryAlert(journal, row, context, image.relativePath, ownStage);
@@ -781,12 +885,9 @@ export async function resolvePublication(
     }
     return undefined;
   };
-  // An old vault-local stage may now belong to a different directory.
-  // Leave the names untouched when there is no durable chain witness.
-  if (!chain && publication.kind === "create") return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   const quarantine = quarantineName(stage);
-  let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
-  let witness = await inspect(stage, image.relativePath);
+  let parked = await inspect(quarantine, image.relativePath, stageParentUnchanged).catch(() => undefined);
+  let witness = await inspect(stage, image.relativePath, stageParentUnchanged);
   if (parked && witness && parked.identity === witness.identity && ours(parked)) {
     // A move into quarantine stopped between its link and its unlink: the stage
     // name still holds the file, so the extra name loses nothing.
@@ -794,7 +895,7 @@ export async function resolvePublication(
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     parked = undefined;
-    witness = await inspect(stage, image.relativePath);
+    witness = await inspect(stage, image.relativePath, stageParentUnchanged);
   }
   if (parked) {
     // A removal stopped while the file was in quarantine: judge it by the same
@@ -803,7 +904,7 @@ export async function resolvePublication(
     await pauseAt("recovery_quarantine_check");
     const parkedIdentity = parked.identity;
     const removal = expected ? await removeIfSame(quarantine, parkedIdentity, async () => {
-      const recheck = await inspect(quarantine, image.relativePath).catch(foreignOnly);
+      const recheck = await inspect(quarantine, image.relativePath, stageParentUnchanged).catch(foreignOnly);
       return Boolean(recheck && recheck.identity === parkedIdentity && expected(recheck));
     }) : "kept";
     if (removal === "kept") {
@@ -811,23 +912,25 @@ export async function resolvePublication(
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     await syncDirectory(directory);
-    current = await inspect(target, image.relativePath);
+    current = await inspect(target, image.relativePath, parentUnchanged);
   }
   if (witness) {
     const expected = ours(witness);
     // Anything else under the stage name came from another writer, and so does
     // a file that changed between the check and the removal: keep it.
-    if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {
+    if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear", stageParentUnchanged) === "kept") {
       return settle(journal, row, "conflict", "unconfirmed", "displaced_external_change");
     }
     await syncDirectory(directory);
-    current = await inspect(target, image.relativePath);
+    current = await inspect(target, image.relativePath, parentUnchanged);
   }
   if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   if (current?.nlink === 1n && current.digest === publication.afterSha256) {
+    const version = current.version;
     // Matching bytes are attributed to the MCP only when the note is the file it staged.
     return ownStage !== null && current.identity === ownStage
-      ? settle(journal, row, "committed", "published")
+      ? settle(journal, row, "committed", "published", undefined, undefined, () =>
+        parentUnchanged() && pathStillObserved(target, version))
       : settle(journal, row, "conflict", "unconfirmed", MATCHING_BYTES_UNATTRIBUTED);
   }
   const untouched = publication.kind === "create" ? !current : current?.digest === publication.beforeSha256;
@@ -855,9 +958,13 @@ export async function reconcilePublication(
   // The private image is gone. Recheck the retained proof even after a
   // location was reported, since that name may have moved again.
   if (row.phase === "conflict" && isPublicationDisplacement(row.reason) && publication?.stageIdentity) {
-    const { actual, reason } = await displacedNote(context, publication.path, publication.stageIdentity, publication.afterSha256);
+    const { actual, reason, cursor } = await displacedNote(context, publication.path, publication.stageIdentity,
+      publication.afterSha256, publication.displacementCursor);
     assertVaultBinding(context.root, context.binding);
-    journal.transaction(tx => tx.locateDisplacedPublication(row.id, reason, actual));
+    journal.transaction(tx => {
+      tx.locateDisplacedPublication(row.id, reason, actual);
+      tx.saveDisplacementCursor(row.id, cursor);
+    });
     return { operationId, phase: "conflict", publication: "unconfirmed", reason, observedVaultPath: actual };
   }
   return { operationId, phase: row.phase === "applying" ? "idle" : row.phase as FilesystemWriteResult["phase"],

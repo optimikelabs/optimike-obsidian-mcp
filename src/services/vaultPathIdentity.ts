@@ -74,7 +74,9 @@ export async function vaultDirectoryName(parent: string, names: string[], segmen
 }
 
 /** Look up the spelling of an existing path. Callers must still prove containment. */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string, directoryAliases = false): Promise<string> {
+export async function resolveUniqueVaultDiskPath(
+  root: string, relative: string, directoryAliases = false, directoryVisible?: (relative: string) => boolean,
+): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[:\\\x00-\x1f]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -88,6 +90,9 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string,
       throw new McpError(BaseErrorCode.NOT_FOUND, "Vault path could not be found.");
     }
     current = path.join(current, name);
+    if (directoryVisible && !directoryVisible(path.relative(root, current).split(path.sep).join("/"))) {
+      throw new McpError(BaseErrorCode.NOT_FOUND, "Vault path could not be found.");
+    }
     if ((await lstat(current)).isSymbolicLink()) {
       throw new McpError(BaseErrorCode.FORBIDDEN, "Vault path identity cannot be verified through a symbolic link.");
     }

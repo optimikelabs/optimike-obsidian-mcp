@@ -1,4 +1,5 @@
 import ignore from "ignore";
+import { normalizeVaultPathIdentity } from "./vaultPathIdentity.js";
 
 export const DEFAULT_VAULT_EXCLUDE_PATTERNS = [
   ".obsidian/**",
@@ -52,4 +53,16 @@ export function isVaultPathExcluded(
 ): boolean {
   const normalized = normalizeVaultRelativePath(filePath);
   return normalized.length > 0 && matcher.ignores(normalized);
+}
+
+/** Visibility shared by direct reads and publication location diagnostics. */
+export function vaultReadVisibility(patterns: string[]) {
+  const exclusions = createVaultExclusionMatcher(patterns);
+  return (relative: string, directory: boolean): boolean => {
+    if (!relative) return directory;
+    if (relative.split("/").some(part => part.startsWith("."))) return false;
+    const suffix = directory ? "/" : "";
+    return !isVaultPathExcluded(relative + suffix, exclusions) &&
+      !isVaultPathExcluded(normalizeVaultPathIdentity(relative) + suffix, exclusions);
+  };
 }

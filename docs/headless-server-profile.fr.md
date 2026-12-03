@@ -366,29 +366,44 @@ du coffre et du périmètre d’Obsidian Sync. Placez cet état privé sur le m�
 système de fichiers que le coffre. La seule opération dans le coffre crée un
 lien physique sous un nom neuf. Un nom déjà pris ou un lien entre volumes
 entraîne un refus sans remplacement. Le lien exclusif empêche l’écrasement d’une note existante. Le nettoyage utilise le nom privé.
-Le serveur détecte les déplacements hors du dossier autorisé. Si Sync déplace le
-dossier après le dernier contrôle d’identité et avant la transaction du journal,
-le reçu peut indiquer `committed` pour une note déplacée. Sur NTFS, une variante
-Unicode distincte pour le système de fichiers peut aussi apparaître après le
-contrôle des noms voisins. Ces fenêtres sont acceptées pour le laboratoire.
-La protection par le système de fichiers sera étudiée séparément avant toute
-écriture dans un coffre personnel.
+Le processus vérifie la chaîne de dossiers et la version du fichier de façon
+synchrone dans la transaction du journal, juste avant d’inscrire la
+confirmation. Un renommage concurrent peut encore se produire après le
+dernier contrôle d’identité et avant la validation de la transaction du journal.
+Le reçu peut alors indiquer `committed` pour une note déplacée. Pour vérifier
+le contenu, le processus contrôle le dossier et le chemin avant de lire les
+octets depuis le descripteur déjà vérifié. Node ne peut pas réunir ce contrôle
+et la lecture dans une seule opération du système de fichiers. Un déplacement
+concurrent dans cet intervalle peut déplacer le même inode pendant la lecture.
+Le processus contrôle de nouveau le dossier et le fichier après la lecture.
+Sur NTFS, une variante Unicode distincte pour le système de fichiers peut
+aussi apparaître après le contrôle des noms voisins. Ces fenêtres sont
+acceptées pour le laboratoire. La protection par le système de fichiers sera
+étudiée séparément avant toute écriture dans un coffre personnel.
 
 Sync peut appliquer le déplacement d’un dossier effectué sur un autre appareil.
-Il ne crée pas de liens symboliques. Le serveur vérifie l’identité de chaque
-dossier autour de la création du lien et avant de confirmer. Le dossier peut
-bouger entre deux vérifications, et Sync peut déplacer la note après le reçu.
-Un déplacement détecté laisse l’opération non confirmée. Le statut vérifie
-l’inode et le SHA-256 scellé. Il vérifie d’abord le chemin scellé, puis
-poursuit dans un ordre fixe. La recherche accepte un autre nom dans les
-dossiers de publication configurés. Ailleurs dans le coffre, elle cherche
-uniquement le nom d’origine pour diagnostiquer les déplacements de dossiers.
-Le refus indique `observedVaultPath` et le motif `published_at_sealed_path` ou
-`published_at_displaced_path`, selon le chemin vérifié. Chaque appel de statut
-revérifie le chemin. Si aucun chemin ne peut être vérifié, le serveur retire
-l’ancienne observation et renvoie `publication_displacement_unresolved` pour
-permettre un nouvel appel de statut. Le nettoyage reste en attente tant qu’un
-lien privé attribué subsiste.
+Il ne crée pas de liens symboliques. Un déplacement détecté laisse l’opération
+non confirmée. Le statut vérifie d’abord le chemin scellé, puis cherche le même
+inode et le SHA-256 scellé dans les dossiers actuellement autorisés pour la
+publication, y compris sous un autre nom. Ailleurs dans le coffre, il recherche
+le nom d’origine en vérifiant uniquement les noms et l’identité du fichier.
+Toutes les recherches respectent les exclusions de lecture headless, notamment
+les dossiers cachés, `.obsidian` et les exclusions configurées.
+
+Un emplacement vérifié dans le périmètre donne `observedVaultPath` et le
+motif `published_at_sealed_path` ou `published_at_displaced_path`. Un inode
+retrouvé hors périmètre donne `observedVaultPath` avec le motif
+`publication_outside_scope_content_unverified` et reste non confirmé. Chaque
+appel de statut actualise l’observation. Si la recherche atteint sa limite de
+dossiers, `publication_displacement_search_incomplete` invite à rappeler le
+statut. L’appel suivant reprend le parcours enregistré, même après un
+redémarrage. Si un déplacement ramène le fichier dans une partie déjà
+parcourue, un nouveau parcours peut le découvrir après la fin du premier.
+Si le parcours s’achève sans emplacement, `publication_displacement_unresolved`
+efface l’ancienne observation. Le nettoyage reste en attente tant qu’un lien
+privé attribué subsiste. Si le statut retrouve l’inode hors périmètre pendant
+le nettoyage, `publication_private_cleanup_pending_outside_scope` indique
+l’emplacement dont seul l’inode a été vérifié et invite à rappeler le statut.
 
 Sur un coffre de test APFS sous macOS, six appels ont pris de 0,43 à 0,58 ms
 entre le début du lien et la fin du contrôle suivant. Cette mesure ne fixe
@@ -401,8 +416,9 @@ du modèle. Sur le serveur, limitez les droits du compte aux dossiers agents
 et à son état privé.
 
 Le statut règle une publication interrompue à partir du journal et des
-fichiers, sans réécrire. Il ne confirme une publication que si la note est le
-fichier même que le processus a préparé. Une note qui porte les octets scellés
+fichiers, sans réécrire. Pour confirmer une publication, le processus relève
+l’identité et le SHA-256 sur le même fichier ouvert et vérifie que le chemin
+désigne toujours cette version de l’inode préparé. Une note qui porte les octets scellés
 dans un autre fichier se termine en `failed` avec le motif
 `matching_bytes_unattributed` : un autre processus, Sync par exemple, les a
 apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes

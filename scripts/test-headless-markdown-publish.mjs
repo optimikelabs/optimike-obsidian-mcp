@@ -1866,8 +1866,8 @@ try {
       assert.match(guide, lang === "md" ? /before the rename.{0,80}`\.tmp`/u : /avant le renommage.{0,80}`\.tmp`/u);
     }
     if (section("window-docs")) {
-      assert.match(guide, lang === "md" ? /last identity check and before the journal transaction.{0,80}`committed`/u :
-        /dernier contrôle d’identité et avant la transaction du journal.{0,80}`committed`/u, "residual commit window");
+      assert.match(guide, lang === "md" ? /last identity check and before the journal transaction commits.{0,80}`committed`/u :
+        /dernier contrôle d’identité et avant la validation de la transaction du journal.{0,80}`committed`/u, "residual commit window");
       assert.match(guide, /NTFS.{0,30}Unicode/u, "NTFS Unicode sibling window");
     }
   }
@@ -1891,9 +1891,14 @@ try {
           await rename(moved, path.join(vault, "Found"));
         }
         const checked = (await status(holder, "create", planned)).body;
-        assert.equal(checked.refusal?.reasonCode, "published_at_displaced_path", kind);
-        assert.equal(checked.refusal.observedVaultPath.split(path.sep).join("/"),
-          (kind === "unresolved" ? "Found" : path.basename(moved)) + "/New.md");
+        if (kind === "archive") {
+          assert.equal(checked.refusal?.reasonCode, "publication_displacement_unresolved", "hidden directory is excluded");
+          assert.equal(checked.refusal?.observedVaultPath, undefined);
+        } else {
+          assert.equal(checked.refusal?.reasonCode, "publication_outside_scope_content_unverified", kind);
+          assert.equal(checked.refusal.observedVaultPath.split(path.sep).join("/"),
+            (kind === "unresolved" ? "Found" : path.basename(moved)) + "/New.md");
+        }
         record("displaced note " + kind, true);
       } finally {
         await holder.close();
@@ -1911,9 +1916,9 @@ try {
       const planned = (await plan(holder, "create", dir + "/New.md", id)).body;
       const reply = (await paused(holder, "create", planned, id, "after_exchange",
         () => rename(path.join(vault, dir), path.join(vault, "MovedNotice")))).body;
-      assert.equal(reply.refusal?.reasonCode, "published_at_displaced_path");
+      assert.equal(reply.refusal?.reasonCode, "publication_outside_scope_content_unverified");
       await holder.close();
-      assert.ok(holder.diagnostics().includes("(node:" + holder.pid + ") [published_at_displaced_path]"), "operator alert missing from server stderr");
+      assert.ok(holder.diagnostics().includes("(node:" + holder.pid + ") [publication_outside_scope_content_unverified]"), "operator alert missing from server stderr");
       record("operator receives server warning", true);
     } finally { await holder.close(); }
   }
@@ -1946,7 +1951,7 @@ try {
       assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
       const privateName = path.resolve(vault, stageNameOf(src));
       const inode = (await stat(privateName)).ino;
-      const filed = "Filed-" + scenario;
+      const filed = "Allowed/Filed-" + scenario;
       const external = path.join(scratch, scenario);
       const movedFile = scenario === "moved-file";
       if (movedFile) await rename(path.join(vault, src), path.join(vault, "Allowed/New.md"));
@@ -2056,25 +2061,219 @@ try {
           await found(first, relative, "published_at_sealed_path");
           await found(second, relative, "published_at_sealed_path");
           await rename(target, outside);
-          await found(first, earlier);
+          await found(first, earlier, "publication_outside_scope_content_unverified");
         } else {
           const selected = (await check(first)).refusal?.observedVaultPath;
           assert.ok([earlier, later].includes(selected));
-          await found(second, selected);
+          await found(second, selected, "publication_outside_scope_content_unverified");
           const survivor = selected === earlier ? later : earlier;
           await rename(absolute(selected), outside + ".alias");
-          await found(second, survivor);
+          await found(second, survivor, "publication_outside_scope_content_unverified");
           await rename(absolute(survivor), outside + ".survivor");
           const replay = (await plan(second, "create", relative, id)).body;
           assert.equal(replay.refusal?.observedVaultPath, undefined, "a plan replay cannot vouch for a saved path");
           assert.equal(replay.nextAction, "status");
           await missing("failed");
           await rename(outside + ".survivor", absolute(survivor));
-          await found(second, survivor);
+          await found(second, survivor, "publication_outside_scope_content_unverified");
         }
       }
       record(scenario, true);
     } finally { await first.close(); await second.close(); }
+  }
+  if (section("status-read-scope")) {
+    const { marker, options } = await cleanupFixture();
+    const relative = "Allowed/Status-Scope.md";
+    const target = path.join(vault, relative);
+    const audit = path.join(scratch, "status-read-audit.mjs");
+    const log = path.join(scratch, "status-read-audit.jsonl");
+    // Intercept the actual bytes and excluded directory enumeration in the worker.
+    await writeFile(audit, String.raw`
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
+  const relative = filename => path.relative(process.env.OBSIDIAN_VAULT, filename).split(path.sep).join("/");
+  const record = (operation, name, bytes) =>
+    fs.appendFileSync(process.env.STATUS_READ_LOG, JSON.stringify({ operation, name, bytes }) + "\n");
+  // A trailing /** excludes tmp's entries; the reader may enumerate tmp itself.
+  const excluded = name => /^(?:(?:Private|\.archive|\.obsidian)(?:\/|$)|tmp\/)/u.test(name);
+  for (const operation of ["lstatSync", "readdirSync"]) {
+    const original = fs[operation];
+    fs[operation] = (filename, ...args) => {
+      if (typeof filename === "string" && excluded(relative(filename))) record(operation, relative(filename));
+      return original(filename, ...args);
+    };
+  }
+  for (const operation of ["lstat", "readdir"]) {
+    const original = fs.promises[operation];
+    fs.promises[operation] = async (filename, ...args) => {
+      const name = relative(filename);
+      if (excluded(name)) record(operation, name);
+      return original(filename, ...args);
+    };
+  }
+  const open = fs.promises.open;
+  fs.promises.open = async (filename, ...args) => {
+    const file = await open(filename, ...args);
+    const name = relative(filename);
+    if (name.startsWith("../") || !name.endsWith("/Status-Scope.md")) return file;
+    const read = file.read.bind(file);
+    file.read = async (...params) => {
+      const result = await read(...params);
+      if (result.bytesRead) record("read", name, result.bytesRead);
+      return result;
+    };
+    return file;
+  };
+  syncBuiltinESMExports();
+}
+`);
+    await writeFile(marker, "");
+    await writeFile(log, "");
+    await mkdir(path.join(vault, "Other"), { recursive: true });
+    const first = await server(options);
+    let statusServer;
+    try {
+      const id = key("status-read-scope");
+      const planned = (await plan(first, "create", relative, id)).body;
+      assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      await rm(marker);
+      statusServer = await server({ ...options, STATUS_READ_LOG: log,
+        OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "Other",
+        OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Private",
+        NODE_OPTIONS: options.NODE_OPTIONS + " --import=" + pathToFileURL(audit).href });
+      const revoked = (await status(statusServer, "create", planned)).body;
+      assert.equal(await readFile(log, "utf8"), "", "zero vault content bytes after the sealed path grant is revoked");
+      assert.equal(revoked.outcome, "failed");
+      assert.equal(revoked.refusal?.reasonCode, "publication_outside_scope_content_unverified");
+      assert.equal(revoked.refusal?.observedVaultPath, relative);
+      assert.match(revoked.refusal.message, /content was not verified/u);
+      const archive = path.join(vault, "Visible-Status-Archive");
+      await mkdir(archive);
+      const displaced = path.join(archive, "Status-Scope.md");
+      await rename(target, displaced);
+      const found = (await status(statusServer, "create", planned)).body;
+      assert.equal(await readFile(log, "utf8"), "", "zero vault content bytes for a visible out-of-scope alias");
+      assert.equal(found.refusal?.reasonCode, revoked.refusal.reasonCode);
+      assert.equal(found.refusal?.observedVaultPath, "Visible-Status-Archive/Status-Scope.md");
+      for (const name of ["Private", ".archive", ".obsidian", "tmp"]) {
+        await mkdir(path.join(vault, name), { recursive: true });
+        await link(displaced, path.join(vault, name, "Status-Scope.md"));
+      }
+      await rm(displaced);
+      const hidden = (await status(statusServer, "create", planned)).body;
+      assert.equal(await readFile(log, "utf8"), "", "excluded directories were neither visited nor read");
+      assert.equal(hidden.refusal?.reasonCode, "publication_displacement_unresolved");
+      assert.equal(hidden.refusal?.observedVaultPath, undefined);
+      assert.equal(intents(relative)[0].state, "unconfirmed");
+      record("status respects revoked grants and read exclusions", true, "0 content bytes; excluded locations omitted");
+    } finally { await first.close(); await statusServer?.close(); }
+  }
+  if (section("status-search-resumes")) {
+    const { marker, options } = await cleanupFixture();
+    const relative = "Allowed/Deep-Scope/Original.md";
+    const parent = path.join(vault, "Allowed", "Deep-Scope");
+    const distant = "Allowed/Deep-Scope/d8199/Returned.md";
+    await mkdir(parent);
+    await writeFile(marker, "");
+    let instance = await server(options);
+    try {
+      const id = key("status-search-resumes");
+      const planned = (await plan(instance, "create", relative, id)).body;
+      assert.equal((await apply(instance, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      const outside = path.join(scratch, "deep-move.md");
+      await rename(path.join(vault, relative), outside);
+      await rm(marker);
+      assert.equal((await status(instance, "create", planned)).body.refusal?.reasonCode, "publication_displacement_unresolved");
+      for (let i = 0; i < 8200; i++) await mkdir(path.join(parent, "d" + String(i).padStart(4, "0")));
+      await rename(outside, path.join(vault, distant));
+      const first = (await status(instance, "create", planned)).body;
+      assert.equal(first.nextAction, "status");
+      await instance.close();
+      instance = await server(options);
+      const second = (await status(instance, "create", planned)).body;
+      assert.equal(second.refusal?.observedVaultPath, distant, "the next worker must search beyond the first directory batch");
+      assert.equal(second.refusal?.reasonCode, "published_at_displaced_path");
+      assert.equal(first.refusal?.reasonCode, "publication_displacement_search_incomplete");
+      assert.equal(intents(relative)[0].state, "unconfirmed");
+      record("status location search resumes after restart", true, "8,200 directories");
+    } finally {
+      await instance.close();
+      await rm(parent, { recursive: true, force: true });
+    }
+  }
+  for (const scenario of ["commit-observation-identity", "commit-path-recheck", "status-path-recheck"]) {
+    if (!section(scenario)) continue;
+    const relative = "Allowed/" + scenario + ".md";
+    const target = path.join(vault, relative);
+    const kept = path.join(scratch, scenario + ".original");
+    const replace = async () => {
+      await rename(target, kept);
+      await writeFile(target, await readFile(kept), { flag: "wx" });
+    };
+    let options = {};
+    let marker;
+    if (scenario !== "commit-path-recheck") {
+      const fault = path.join(scratch, scenario + ".mjs");
+      if (scenario === "status-path-recheck") ({ marker, options } = await cleanupFixture());
+      await writeFile(fault, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { TEST_SWAP_PATH: target, TEST_SWAP_KEPT: kept, TEST_SWAP_ON: point } = process.env;
+const swap = () => {
+  if (fs.existsSync(kept)) return;
+  fs.renameSync(target, kept);
+  fs.writeFileSync(target, fs.readFileSync(kept), { flag: "wx" });
+};
+if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js") && point === "lstat") {
+  const lstat = fs.promises.lstat;
+  fs.promises.lstat = async (filename, ...args) => {
+    const stat = await lstat(filename, ...args);
+    if (filename === target && (stat.nlink === 1n || stat.nlink === 1)) swap();
+    return stat;
+  };
+} else if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
+  const open = fs.promises.open;
+  fs.promises.open = async (filename, ...args) => {
+    const file = await open(filename, ...args);
+    if (filename === target) {
+      const close = file.close.bind(file);
+      file.close = async () => { await close(); swap(); };
+    }
+    return file;
+  };
+}
+syncBuiltinESMExports();
+`);
+      options = { ...options, TEST_SWAP_PATH: target, TEST_SWAP_KEPT: kept,
+        TEST_SWAP_ON: scenario === "commit-observation-identity" ? "lstat" : "close",
+        NODE_OPTIONS: [options.NODE_OPTIONS, "--import=" + pathToFileURL(fault).href].filter(Boolean).join(" ") };
+    }
+    await freshReceipt();
+    if (marker) await writeFile(marker, "");
+    const instance = scenario === "commit-path-recheck" ? await pausing("after_check") : await server(options);
+    try {
+      const id = key(scenario);
+      const planned = (await plan(instance, "create", relative, id)).body;
+      let result;
+      if (scenario === "commit-path-recheck") {
+        result = await paused(instance, "create", planned, id, "after_check", replace);
+      } else {
+        result = await apply(instance, "create", planned, id);
+        if (marker) {
+          assert.equal(result.body.refusal?.reasonCode, "publication_private_cleanup_pending");
+          await rm(marker);
+          result = await status(instance, "create", planned);
+        }
+      }
+      assert.equal(sha(await readFile(kept)), planned.expectedContentSha256, "the staged note was interposed");
+      assert.equal(sha(await readFile(target)), planned.expectedContentSha256, "the replacement has the same bytes");
+      assert.notEqual((await stat(kept)).ino, (await stat(target)).ino);
+      assert.notEqual(result.body.outcome, "committed", "identical bytes at a different inode are not a commit");
+      assert.notEqual(intents(relative)[0].state, "published");
+      record(scenario, true);
+    } finally { await instance.close(); }
   }
   if (section("cleanup-retry")) {
     const { marker, options } = await cleanupFixture();
@@ -2111,15 +2310,33 @@ try {
       const secondKey = key("cleanup-move");
       const secondPlan = (await plan(instance, "create", movedDir + "/Moved.md", secondKey)).body;
       assert.equal((await apply(instance, "create", secondPlan, secondKey)).body.refusal?.reasonCode, first.refusal.reasonCode);
-      await rename(path.join(vault, movedDir), path.join(vault, ".moved-during-cleanup"));
+      await rename(path.join(vault, movedDir), path.join(vault, "Allowed/Moved-During-Cleanup"));
       const moved = (await status(instance, "create", secondPlan)).body;
       assert.equal(moved.refusal?.reasonCode, first.refusal.reasonCode);
-      assert.equal(moved.refusal.observedVaultPath.split(path.sep).join("/"), ".moved-during-cleanup/Moved.md");
+      assert.equal(moved.refusal?.observedVaultPath, "Allowed/Moved-During-Cleanup/Moved.md");
       await rm(marker);
       const settled = (await status(instance, "create", secondPlan)).body;
       assert.equal(settled.refusal?.reasonCode, "published_at_displaced_path");
       assert.equal((await stat(path.join(vault, settled.refusal.observedVaultPath))).nlink, 1);
       record("displacement located while private cleanup is pending", true);
+
+      const outsidePlanId = key("cleanup-outside-scope");
+      await mkdir(path.join(vault, "Allowed/MoveOutsideDuringCleanup"));
+      const outsidePlan = (await plan(instance, "create", "Allowed/MoveOutsideDuringCleanup/Note.md", outsidePlanId)).body;
+      await writeFile(marker, "");
+      assert.equal((await apply(instance, "create", outsidePlan, outsidePlanId)).body.refusal?.reasonCode, first.refusal.reasonCode);
+      await rename(path.join(vault, "Allowed/MoveOutsideDuringCleanup"), path.join(vault, "MovedOutsideDuringCleanup"));
+      const outsidePending = (await status(instance, "create", outsidePlan)).body;
+      assert.equal(outsidePending.outcome, "outcome_unknown");
+      assert.equal(outsidePending.nextAction, "status");
+      assert.equal(outsidePending.refusal?.reasonCode, "publication_private_cleanup_pending_outside_scope");
+      assert.equal(outsidePending.refusal?.observedVaultPath, "MovedOutsideDuringCleanup/Note.md");
+      assert.match(outsidePending.refusal.message, /content was not verified/u);
+      await rm(marker);
+      const outsideSettled = (await status(instance, "create", outsidePlan)).body;
+      assert.equal(outsideSettled.outcome, "failed");
+      assert.equal(outsideSettled.refusal?.reasonCode, "publication_outside_scope_content_unverified");
+      record("out-of-scope identity is reported while private cleanup is pending", true);
     } finally { await instance.close(); }
   }
   if (section("directory-move")) {
@@ -2153,7 +2370,7 @@ try {
               await mkdir(path.join(vault, grant, "Inner"), { recursive: true });
               await writeFile(sentinel, "Replacement directory sentinel.");
             });
-            const reason = point === "after_exchange" ? "published_at_displaced_path" : "publication_directory_changed";
+            const reason = point === "after_exchange" ? "publication_outside_scope_content_unverified" : "publication_directory_changed";
             assert.equal(reply.body.refusal?.reasonCode, reason, JSON.stringify(reply.body));
             const checked = await status(holder, "create", planned.body);
             assert.equal(checked.body.refusal?.reasonCode, reason);

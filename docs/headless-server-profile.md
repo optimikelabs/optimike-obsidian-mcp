@@ -335,27 +335,42 @@ vault and outside Obsidian Sync. Place private state on the same filesystem as
 the vault. The only namespace change inside the vault is a hard link to a new
 name. An existing name or a cross-volume link fails without replacement.
 The exclusive link prevents overwriting an existing note. Cleanup uses the private staging name.
-Directory confinement relies on detection. Sync can move the directory after the last
-identity check and before the journal transaction: a `committed` receipt is then
-possible for a displaced note. On NTFS, a Unicode spelling distinct to the filesystem
-can also appear after the sibling-name check. These residual windows are accepted for
-the laboratory. Filesystem-enforced confinement needs separate evaluation before use
-on a personal vault.
+The worker checks the directory chain and the file version synchronously
+inside the journal transaction, immediately before recording a commit.
+A concurrent rename can still land after the last identity check and before
+the journal transaction commits. A `committed` receipt is then possible for a
+displaced note. During a content check, the worker verifies the directory and
+filename before reading through an already checked file descriptor. Node
+cannot make the directory check and the read one filesystem operation. A
+concurrent directory move in that gap can move the same inode while a read is
+in progress. The worker checks the directory and file again after reading.
+On NTFS, a Unicode spelling distinct to the filesystem can also appear after
+the sibling-name check. These residual windows are accepted for the laboratory.
+Filesystem-enforced confinement needs separate evaluation before use on a
+personal vault.
 
 Sync can apply a directory move made on another device. It does not create
-symlinks. The worker checks the identities of the directory chain around the
-link and again before committing. A directory can move between checks, and
-Sync can move a verified note after a receipt. A detected move leaves the
-operation unconfirmed. Status checks the inode and sealed SHA-256. It checks
-the sealed path first, then searches in a fixed order. The search accepts a
-different name inside the configured publication directories. Elsewhere in
-the vault it looks only for the original filename, to diagnose directory moves.
-The refusal carries `observedVaultPath` and either `published_at_sealed_path`
-or `published_at_displaced_path`, according to the verified location. Each
-status call rechecks the location. If no path can be verified, it drops the
-previous observation and reports `publication_displacement_unresolved` so
-the caller can request status again. A remaining attributable private link
-keeps cleanup pending until status verifies its removal.
+symlinks. A detected move leaves the operation unconfirmed. Status checks the
+sealed path first, then looks for the same inode and sealed SHA-256 throughout
+the currently granted publication directories, including under a different
+filename. For the original filename elsewhere in the vault, it checks names
+and file identity only. All lookups respect the headless read exclusions,
+including hidden directories, `.obsidian` and configured exclusions.
+
+A verified location in scope carries `observedVaultPath` and either
+`published_at_sealed_path` or `published_at_displaced_path`. An inode found
+outside the publication scope carries `observedVaultPath` with
+`publication_outside_scope_content_unverified` and stays unconfirmed. Each
+status call refreshes that observation. When the search reaches its directory
+limit, `publication_displacement_search_incomplete` asks the caller to
+request status again. The next call resumes the saved traversal, including
+after a server restart. If a move places the file behind the saved cursor, a
+new traversal can find it after the current pass ends. When a pass finishes
+without a location, `publication_displacement_unresolved` clears the previous
+observation. A remaining attributable private link keeps cleanup pending until
+status verifies its removal. If status finds an out-of-scope location during
+cleanup, `publication_private_cleanup_pending_outside_scope` reports its
+identity-only observation and asks the caller to request status again.
 A macOS APFS fixture measured 0.43–0.58 ms between starting the link and
 finishing the next directory check across six calls. This sample is not a
 latency bound. The twelve coordinated moves in the same fixture produced six
@@ -366,8 +381,9 @@ the vault or private state is outside this model. Harden a server by restricting
 its account to the agent directories and its private state.
 
 Status settles an interrupted publication from the journal and the files,
-without writing again. It confirms a publication only when the note is the very
-file the worker staged. A note that holds the sealed bytes in another file ends
+without writing again. To confirm a publication, the worker gets the identity
+and SHA-256 from the same open file and rechecks that its path still points to
+that version of the staged inode. A note that holds the sealed bytes in another file ends
 as `failed` with reason `matching_bytes_unattributed`: another writer such as
 Sync brought them, or the MCP published and another writer then rewrote the
 same bytes. Treat it as possibly published. Status removes the worker's own

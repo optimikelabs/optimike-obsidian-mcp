@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { lstat, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
+import { sameVersion } from "../headlessVaultFilesystem.js";
 import { resolveUniqueVaultDiskPath } from "../vaultPathIdentity.js";
 import { MAX_RECOVERY_NOTE_BYTES } from "./headlessOperationJournal.js";
 
-/** Observation helpers shared by the filesystem write effects. Moved unchanged
- * from filesystemWriteEffect.ts so Markdown publication can reuse them. */
+/** Observation helpers shared by the filesystem write effects. */
 export const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 export function changed() {
@@ -19,30 +20,42 @@ export function blockedFile(name: string, action: string) {
     { reasonCode: "headless_recovery_path_blocked", retryable: false, filePath: name });
 }
 
-export async function observe(target: string, relative: string) {
-  const stat = await lstat(target);
-  if (!stat.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
-  if (stat.nlink !== 1) throw blockedFile(relative, "Remove the extra hard link or replace this entry with an independent file.");
-  const file = await open(target, "r");
+const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
+
+export function pathStillObserved(target: string, version: BigIntStats) {
   try {
-    const entry = await file.stat();
-    if (entry.ino !== stat.ino || entry.dev !== stat.dev || entry.nlink !== 1 || !entry.isFile()) throw changed();
-    const keep = entry.size <= MAX_RECOVERY_NOTE_BYTES;
-    const buffer = Buffer.alloc(keep ? entry.size + 1 : 64 * 1024);
+    const current = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    return current?.isFile() === true && sameVersion(version, current) && version.birthtimeNs === current.birthtimeNs;
+  } catch { return false; }
+}
+
+export async function observe(target: string, relative: string, expected?: BigIntStats, parentUnchanged?: () => boolean) {
+  const stat = expected ?? await lstat(target, { bigint: true });
+  if (!stat.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+  if (stat.nlink !== 1n) throw blockedFile(relative, "Remove the extra hard link or replace this entry with an independent file.");
+  const file = await open(target, READ_FLAGS);
+  try {
+    const entry = await file.stat({ bigint: true });
+    if (!entry.isFile() || !sameVersion(stat, entry) || entry.birthtimeNs !== stat.birthtimeNs) throw changed();
+    const keep = entry.size <= BigInt(MAX_RECOVERY_NOTE_BYTES);
+    const buffer = Buffer.alloc(keep ? Number(entry.size) + 1 : 64 * 1024);
     const hash = createHash("sha256");
     let bytesRead = 0;
     for (;;) {
+      if (parentUnchanged && (!parentUnchanged() || !pathStillObserved(target, entry))) throw changed();
       const offset = keep ? bytesRead : 0;
       const available = keep ? buffer.length - offset : buffer.length;
       const result = await file.read(buffer, offset, available, bytesRead);
       if (result.bytesRead === 0) break;
       bytesRead += result.bytesRead;
-      if (bytesRead > entry.size) throw changed();
+      if (BigInt(bytesRead) > entry.size) throw changed();
       hash.update(buffer.subarray(offset, offset + result.bytesRead));
     }
-    const after = await file.stat();
-    if (bytesRead !== entry.size || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs) throw changed();
-    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"), mode: entry.mode & 0o777 };
+    const after = await file.stat({ bigint: true });
+    if (BigInt(bytesRead) !== entry.size || !sameVersion(entry, after)
+      || (parentUnchanged && (!parentUnchanged() || !pathStillObserved(target, after)))) throw changed();
+    return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"),
+      mode: Number(entry.mode & 0o777n), version: after };
   } finally {
     await file.close();
   }
