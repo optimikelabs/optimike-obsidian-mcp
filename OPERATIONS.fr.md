@@ -984,11 +984,14 @@ après coup. Il n'applique jamais de réparation.
     épisode : il commence à son premier enregistrement et garde ce début tant
     qu'elle reste ouverte, et quand elle se rouvre moins de 30 minutes
     observées après sa fermeture (des lignes d'elle seule perdues de nouveau).
-    Une alerte sans ligne citée rejoint l'épisode d'une alerte de la note qui
-    partage son opération, ouverte ou fermée depuis moins de 30 minutes
-    observées, et garde son début quand elle se rouvre dans ce délai. Après une
+    Une alerte sans ligne citée, ou la partie en retard d'une alerte
+    (ci-dessous), rejoint l'épisode d'une alerte de la note qui partage son
+    opération ou une ligne citée (perdue ou revenue), ouverte ou fermée depuis
+    moins de 30 minutes observées, et garde son début quand elle se rouvre dans
+    ce délai. Après une
     fermeture d'au moins 30 minutes observées, ou après qu'une personne a
-    supprimé la note d'alerte, un nouvel épisode attend son propre délai.
+    supprimé la note d'alerte, un nouvel épisode attend son propre délai. Une
+    vraie perte (ci-dessous) est écrite dès sa détection, sans attendre.
     La note dit quelle note, ce qui a disparu, depuis quand, et comment
     le récupérer ; Obsidian Sync la porte sur tous les appareils.
     `note.state: "open"` (ou `"closed"`), `note.operationId` et
@@ -1012,7 +1015,10 @@ après coup. Il n'applique jamais de réparation.
   coupure réseau de quelques minutes) n'est jamais écrite dans une note : elle
   reste consultable par MCP. Une perte qui dure est écrite au plus
   `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` de temps observé après le début de
-  son épisode, plus un passage, quand l'écriture réussit. Une écriture qui
+  son épisode, plus un passage, quand l'écriture réussit. Une vraie perte est
+  écrite au passage qui l'enregistre, sans délai ; rien ne le désactive
+  (l'ancien réglage `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE` a disparu et
+  est ignoré). Une écriture qui
   échoue apparaît dans l'outil MCP (`note.write: "retrying"`, puis `"failing"`
   après trois échecs de suite, avec `note.error`) et est retentée après 30 s,
   en doublant jusqu'à toutes les 30 minutes, aussi longtemps que l'alerte le
@@ -1035,7 +1041,52 @@ après coup. Il n'applique jamais de réparation.
   après sa fermeture garde son identifiant, sa note et son échéance ; après
   une fermeture plus longue, un nouvel incident attend son propre délai. Les
   historiques incomplets ou trop volumineux et les disparitions ont leurs
-  propres notes. `/statusz` donne `openAlerts`,
+  propres notes. Avec un dossier d'alertes configuré, chaque ligne citée par
+  une alerte est **en retard** ou **disparue** (règle 1). Une ligne n'est en
+  retard que si l'alerte peut venir d'un envoi tardif (une écriture jamais
+  publiée, un contenu manquant d'intention inconnue, une copie du serveur en
+  avance sur la tête Sync, `reason: "server_copy_differs_from_sync_head"`, ou
+  un ordre qui diffère entre la copie du serveur et la tête Sync, `reason:
+  "local_copy_order_differs"`), si la copie du serveur la garde à sa place
+  (autant d'occurrences que la dernière écriture gouvernée du serveur en a
+  laissé, dans le même ordre), si aucune version Sync d'un contrôle complet ne
+  l'a jamais eue à cette place, et si aucune disparition ouverte ne la
+  contient. Les lignes en retard partagent une note d'incident de retard Sync
+  par coffre, sous l'identifiant de la partie en retard de l'alerte ; le MCP
+  liste toujours chacune avec ses lignes et l'identifiant de l'incident dans
+  `groupedIn`. Toute autre ligne citée a disparu : un ordre de lignes perdu,
+  une perte faite dans Sync (même avant que le serveur la reçoive), une ligne
+  que la copie du serveur a perdue. Une ligne reconnue perdue ne retourne
+  jamais dans l'incident de retard. Une disparition est une **vraie perte**
+  (`realLoss: true`) quand les octets la prouvent : la copie du serveur a
+  perdu la ligne à sa place (`localLoss: true`) ou Sync l'a perdue, une
+  version l'avait à cette place et la plus récente ne l'a plus
+  (`syncLoss: true`), et l'alerte peut juger (pas un contrôle non vérifié, pas
+  une lecture incertaine comme `ambiguous_occurrence` ou `place_not_found`).
+  Une ligne que la copie du serveur et la version Sync la plus récente ont
+  toutes deux n'est jamais prouvée perdue. Sa note est écrite au passage qui l'enregistre. Les
+  autres disparitions (copie illisible, historique incomplet, lecture
+  incertaine) attendent le délai de stabilité depuis leur propre début. Entre
+  deux contrôles, chaque passage juge de nouveau les alertes de chaque note qui
+  a une ligne en retard, ou une disparition pas encore prouvée ni notée, sur
+  sa copie telle qu'elle est : une ligne que la copie perd quitte l'incident
+  au même passage, et une disparition que la copie prouve désormais réelle est
+  écrite à ce passage, même quand la lecture de l'historique attend. Quand l'historique n'a pas été lu en entier, une ligne
+  ne reste en retard que si elle l'était déjà. La note de retard est due dès
+  que l'épisode d'un membre dure depuis 30 minutes observées. Comme l'incident
+  d'historique, l'incident de retard se rouvre dans les 30 minutes observées
+  avec son identifiant et sa note. Si une ligne est encore en retard six
+  heures observées après avoir été trouvée en retard (compté par ligne, jamais
+  par épisode), une note d'incident de
+  coffre de plus dit que Sync est en retard depuis plus de six heures
+  (`reason: "sync_delay_exceeded"`, écrite aussitôt, fermée quand plus aucune
+  ligne n'attend depuis si longtemps) ; aucun membre ne quitte l'incident de
+  retard, la borne n'écrit donc jamais une rafale de notes. Sans dossier
+  d'alertes, il n'y a pas d'incident de retard : chaque ligne citée appartient
+  à une disparition, et le réconciliateur retire le regroupement dès son
+  démarrage, avant que l'outil MCP puisse le lire ; le premier appel après un
+  redémarrage ne montre alors aucun membre `groupedIn` ni incident de retard
+  ouvert. `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

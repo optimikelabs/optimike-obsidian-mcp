@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, w
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { whileLocked } from "./locked-journal.mjs";
+import { alertOracle } from "./alert-oracle.mjs";
 import os from "node:os";
 import path from "node:path";
 // Production modules validate the runtime environment at import time.
@@ -19,8 +20,9 @@ async function build(directory = process.env.SYNC_RECONCILER_DIST) {
   if (!builds.has(root)) {
     const load = file => import(new URL(file, root).href);
     builds.set(root, Promise.all([load("services/syncReconciler/ledger.js"), load("services/syncReconciler/reconciler.js"),
-      load("services/operations/obsidianNoteReplaceJournal.js")]).then(([l, r, j]) =>
-      ({ SyncReconcilerLedger: l.SyncReconcilerLedger, SyncReconciler: r.SyncReconciler, ObsidianNoteReplaceJournal: j.ObsidianNoteReplaceJournal })));
+      load("services/operations/obsidianNoteReplaceJournal.js"), load("services/syncReconciler/detectRunner.js")]).then(([l, r, j, d]) =>
+      ({ SyncReconcilerLedger: l.SyncReconcilerLedger, SyncReconciler: r.SyncReconciler, ObsidianNoteReplaceJournal: j.ObsidianNoteReplaceJournal,
+        inlineRunner: d.inlineRunner })));
   }
   return builds.get(root);
 }
@@ -48,7 +50,7 @@ const count = (text, line) => (text ?? "").split("\n").filter(s => s === line).l
 // `tailMinutes` keeps polling after the deadline (diagnosis of a late finding);
 // `inspect` sees the ledger before it closes.
 export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) {
-  const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal } = await build(dist);
+  const { SyncReconcilerLedger, SyncReconciler, ObsidianNoteReplaceJournal, inlineRunner } = await build(dist);
   const root = mkdtempSync(path.join(os.tmpdir(), "sync-scenario-"));
   const vaultRoot = path.join(root, "vault");
   mkdirSync(vaultRoot);
@@ -87,24 +89,37 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
   // Alert notes, kept across restarts like a vault: keyed like the governed path (a key already used returns its
   // operation). `created` counts the creations per note, so a second note for one alert is visible.
   const alertNotes = new Map(), alertOps = new Map();
+  // I7: the generator's own model of alert episodes and deadlines (see alert-oracle.mjs).
+  const oracle = alertOracle({ enabled: alertNotesEnabled });
   const alertWriter = {
     folder: "Sync alerts",
     async create(notePath, content, key) {
-      if (!alertOps.has(key)) { alertOps.set(key, "op-" + alertOps.size); alertNotes.set(notePath, { content, created: (alertNotes.get(notePath)?.created ?? 0) + 1 }); }
+      if (!alertOps.has(key)) {
+        alertOps.set(key, "op-" + alertOps.size);
+        alertNotes.set(notePath, { content, created: (alertNotes.get(notePath)?.created ?? 0) + 1 });
+        oracle.create(key.split(":")[0]);
+      }
       return { operationId: alertOps.get(key), outcome: "committed" };
     },
     async setState(notePath, state, closedAt, key) {
       if (!alertNotes.has(notePath)) return { operationId: null, outcome: "missing" };
-      if (!alertOps.has(key)) alertOps.set(key, "op-" + alertOps.size);
+      if (!alertOps.has(key)) { alertOps.set(key, "op-" + alertOps.size); oracle.setState(path.posix.basename(notePath, ".md"), state); }
       return { operationId: alertOps.get(key), outcome: "committed" };
     },
   };
+  // The Sync versions the reconciler's last check of the note judged (rule 1 reads what Sync held from them); a new
+  // process starts without any.
+  let judged;
   function open() {
     processStart = real;
+    judged = undefined;
+    oracle.opened();
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
       vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], ...(alertNotesEnabled ? { alertWriter } : {}),
+      runner: { async run(input) { if (input.path === note) judged = [...input.versions].sort((a, b) => a.uid - b.uid).map(v => v.deleted ? null : v.text); return inlineRunner.run(input); },
+        close: () => inlineRunner.close?.() },
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
@@ -131,8 +146,15 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     if (pendingId !== undefined) retired.add(pendingId);
     pendingId = undefined;
   }
-  async function tick() {
+  // One pass of the reconciler, framed by the oracle: its clock before, its sample after.
+  async function pass() {
+    oracle.clock(wall(), mono(), Math.round((real - Date.UTC(2026, 0, 4)) / MINUTE));
     await service.tick();
+    oracle.sample(ledger.alerts?.() ?? [], disk, ledger.observedNow(), { writes: ledger.writesFor(note), judged,
+      findings: (ledger.openProposal(note)?.findings ?? []).filter(f => f.severity !== "digest") });
+  }
+  async function tick() {
+    await pass();
     const notices = ledger.notifiedProposals();
     for (const p of ledger.proposals({})) {
       if (!createdSeen.has(p.id)) createdSeen.set(p.id, real);
@@ -222,7 +244,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         case "lock":
           await whileLocked(path.join(root, "journal.sqlite"), async () => {
             assert.throws(() => journal.renewExecutionLease(), /locked|busy/i);
-            await service.tick();
+            await pass();
           });
           journal.renewExecutionLease();
           break;
@@ -296,9 +318,11 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         check("I6", alertId ?? notePath, created === 1 && !!alertId && alertRows.get(alertId)?.notePath === notePath,
           "one note per alert, listed with its identifier", `created ${created}, listed ${alertId ? alertRows.has(alertId) : "no id"}`);
       }
+      // I7: every alert note created at the pass the generator's own episode model makes it due, never earlier or later.
       if (alertNotesEnabled) {
-        const due = ledger.alertsDueForNote(30 * MINUTE);
-        check("I7", note, due.length === 0, "every eligible alert note delivered", due.map(a => a.alertId));
+        const { violations: late, checks: passes } = oracle.result();
+        checked.I7 = (checked.I7 ?? 0) + passes;
+        violations.push(...late);
       }
       // Cost of the rule that bytes never confirm: notified proposals citing a loss whose publication is unconfirmed.
       const notices = ledger.notifiedProposals();

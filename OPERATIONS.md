@@ -953,11 +953,13 @@ detects both cases after the fact. It never applies a repair.
     it starts when the disappearance is first recorded and keeps that start
     while it stays open, and when it reopens less than 30 observed minutes
     after it closed (lines of it alone lost again). An alert without cited
-    lines joins the episode of an alert of the note that shares its operation,
+    lines, or the late part of an alert (below), joins the episode of an alert
+    of the note that shares its operation or a cited line (lost or revived),
     open or closed less than 30 observed minutes ago, and keeps its start when
-    it reopens within that time. After a closure of 30 observed minutes or
-    more, or after a person deleted the alert note, a new episode waits its
-    own delay. The note says which note, what disappeared, since when, and how to recover;
+    it reopens within that time. After a closure of 30 observed minutes
+    or more, or after a person deleted the alert note, a new episode waits its
+    own delay. A real loss (below) is written at detection, without waiting.
+    The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
     `"closed"`), `note.operationId` and `note.receipt: "governed"` in the MCP
     tool are the receipt of that governed write: this is what "delivered" means
@@ -978,7 +980,10 @@ detects both cases after the fact. It never applies a repair.
   network outage of a few minutes) is never written in a note: it stays
   readable through MCP. A loss that stays is written at most
   `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after its episode
-  began, plus one pass, when the write succeeds. A write that fails is shown in
+  began, plus one pass, when the write succeeds. A real loss is written on the
+  pass that records it, without the delay; nothing turns this off (the
+  earlier `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE` setting is gone and
+  ignored). A write that fails is shown in
   the MCP tool (`note.write: "retrying"`, then `"failing"` after three failures
   in a row, with `note.error`) and tried again after 30 s, doubling up to every
   30 minutes, for as long as the alert needs it. An attempt that ended without
@@ -999,6 +1004,47 @@ detects both cases after the fact. It never applies a repair.
   minutes after it closed keeps its identifier, its note and its deadline;
   after a longer closure, a new incident waits its own delay. Incomplete or
   oversized histories and disappearances have individual notes.
+  With an alert folder configured, each line an alert cites is **late** or
+  has **disappeared** (rule 1). A line is late only when the alert can come
+  from a late upload (a never-published write, missing content of unknown
+  intent, a server copy ahead of the Sync head, `reason:
+  "server_copy_differs_from_sync_head"`, or an order that differs between the
+  server copy and the Sync head, `reason: "local_copy_order_differs"`), the
+  server copy still holds it in its place (as many occurrences as the
+  server's last governed write left, in the same order), no Sync version of
+  a complete check ever held it there, and no open disappearance holds it.
+  Late lines share one Sync delay incident note per vault, under the
+  identifier of the alert's late part; the MCP still lists each with its
+  citations and `groupedIn` incident identifier. Every other cited line has
+  disappeared: a lost line order, a loss made in Sync (even before the server
+  receives it), a line the server copy lost. A line that turned out lost
+  never goes back to the delay incident. A disappearance is a **real loss**
+  (`realLoss: true`) when the bytes prove it: the server copy lost the line
+  in its place (`localLoss: true`) or Sync lost it, a version held it there
+  and the newest no longer does (`syncLoss: true`), and the alert can judge
+  (not an unverified check, not an uncertain reading such as
+  `ambiguous_occurrence` or `place_not_found`). A line both the server copy
+  and the newest Sync version hold is never proven lost.
+  Its note is written on the pass that records it. Other disappearances
+  (an unreadable copy, an incomplete history, an uncertain reading) wait the
+  stability delay from their own start. Between checks, every pass judges
+  again the alerts of each note with a late line, or with a disappearance
+  not yet proven and not yet noted, on its copy as it is now: a line the copy
+  loses leaves the incident in the same pass, and a disappearance the copy
+  now proves real is written in that pass, even while the history read is in
+  backoff. When the history was not read in full, a line
+  stays late only if it already was. The delay note is due once a member's
+  episode has lasted 30 observed minutes. Like the history incident, the delay
+  incident reopens within 30 observed minutes with its identifier and note.
+  If a line is still late six observed hours after it was first found late
+  (counted per line, never per episode), one more vault incident note says that Sync has been late for more than six
+  hours (`reason: "sync_delay_exceeded"`, written at once, closed when no
+  line has waited that long); no member leaves the delay incident, so the
+  bound never writes a burst of notes.
+  Without an alert folder there is no delay incident: every cited line
+  belongs to a disappearance, and the reconciler drops the grouping when it
+  starts, before the MCP tool can read it, so the first call after a restart
+  lists no `groupedIn` member and no open delay incident.
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without

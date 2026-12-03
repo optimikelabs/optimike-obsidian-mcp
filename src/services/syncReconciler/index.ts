@@ -55,6 +55,8 @@ export function startHeadlessSyncReconciler(vaultRoot: string, journalPath: stri
     watchMs: settings.watchHours * 3_600_000,
     ...(settings.scheduleSeconds ? { scheduleMs: settings.scheduleSeconds.map(seconds => seconds * 1000) } : {}),
     alertStableMs: settings.alertStableMinutes * 60_000,
+    // The runtime sets the governed writer once it exists; without a folder, delivery is disabled before exposure.
+    alertWriterPending: Boolean(settings.alertFolder),
   });
   setActiveSyncReconciler(active);
   active.start();

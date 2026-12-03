@@ -3,14 +3,16 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
 import { readdirSync } from "node:fs";
-import { alertFindings, alertIdentity, alertNotePath, citedLines, disappearances, groupedInIncident, incidentIdentity, isAlertNoteName,
-  isAlertNoteWrite, renderAlertNote, type AlertGrouping, type AlertNoteWriter, type AlertRow, type AlertState, type LostCitation } from "./alerts.js";
+import { alertFindings, alertIdentity, alertNotePath, citedLines, classifyCitations, disappearances, groupedInIncident, incidentIdentity,
+  isAlertNoteName, isAlertNoteWrite, renderAlertNote, restrictedFinding, syncHeldLines, type SyncHeld, type AlertNoteWriter, type AlertRow, type AlertState,
+  type DelayEvidence, type IncidentReason, type LostCitation } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
 import { counts } from "./merge3.js";
 import { normalizeText } from "./serverContent.js";
-import { LEDGER_TEXT_LIMIT, SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
+import { LEDGER_TEXT_LIMIT, SyncReconcilerLedger, type AlertInput, type OperationReconciliation, type ProposalRow,
+  type WatchRow } from "./ledger.js";
 
 export type SyncReconcilerOptions = {
   vaultRoot: string;
@@ -45,6 +47,11 @@ export type SyncReconcilerOptions = {
   vaultKey?: string;
   /** Writes the alert notes (none: alerts stay recorded and readable through MCP only). */
   alertWriter?: AlertNoteWriter;
+  /**
+   * A writer will be set after construction (`setAlertWriter`): the Sync delay incident is kept meanwhile. Without a
+   * writer and without this, delivery is disabled from construction on, before anything reads the alerts.
+   */
+  alertWriterPending?: boolean;
   /** Observed time an alert stays open before its note is written (default 30 minutes). */
   alertStableMs?: number;
   now?: () => number;
@@ -153,7 +160,12 @@ export class SyncReconciler {
   private readonly pendingImportErrorsByOperation = new Map<string, string>();
   private readonly vaultKey: string | null;
   private alertWriter?: AlertNoteWriter;
+  /** active: a writer delivers notes. pending: a writer is expected. disabled: no notes, hence no Sync delay incident. */
+  private alertDelivery: "active" | "pending" | "disabled";
+  private delayDisabledReconciled = false;
   private readonly alertStableMs: number;
+  /** Per note, the cited lines a Sync version of its last complete check held (rule 1, condition 3). */
+  private readonly syncHeld = new Map<string, SyncHeld>();
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -175,11 +187,17 @@ export class SyncReconciler {
     this.vaultKey = options.vaultKey ?? null;
     this.alertWriter = options.alertWriter;
     this.alertStableMs = options.alertStableMs ?? ALERT_NOTE_STABLE_MS;
+    this.alertDelivery = options.alertWriter ? "active" : options.alertWriterPending ? "pending" : "disabled";
+    // Applied before the reconciler is exposed to MCP: a restart without an alert folder never lists stale grouping.
+    this.reconcileDisabledDelay();
   }
 
   /** Where alert notes are written; the reconciler never watches that folder (its own notes would alert on themselves). */
   setAlertWriter(writer: AlertNoteWriter | undefined): void {
     this.alertWriter = writer;
+    this.alertDelivery = writer ? "active" : "disabled";
+    this.delayDisabledReconciled = false;
+    this.reconcileDisabledDelay();
   }
 
   /** One page of alerts after a paging key (see the ledger's `alertsPage`). */
@@ -203,53 +221,116 @@ export class SyncReconciler {
   }
 
   /**
-   * The alerts of a note follow its open proposal and the most recent check failure. An alert that cites lines belongs
-   * to the disappearance of those lines (`disappearances`: one identifier and one note per disappearance, whatever the
-   * kinds of alert, the Sync versions or the part of the lines still missing). An alert that cites no line has its own
-   * identifier; a failed history read with no operation is grouped into the vault's incident.
+   * The alerts of a note follow its open proposal and the most recent check failure. Each line an alert cites is late
+   * or has disappeared (rule 1, `classifyCitations`): the late part of an alert joins the Sync delay incident under that
+   * part's own identifier, and lines that disappeared belong to a disappearance (rule 2, `disappearances`: one
+   * identifier and one note per disappearance, written at detection for a real loss). An alert that cites no line has
+   * its own identifier; a failed history read with no operation is grouped into the vault's history incident. Without
+   * alert notes, nothing is judged late: every cited line belongs to a disappearance.
    */
   private async refreshAlerts(notePath: string, now: number, failedCheck?: Finding): Promise<void> {
+    this.reconcileDisabledDelay();
     const open = this.options.ledger.openProposal(notePath);
     const findings = open?.findings ?? [];
     // An already unverified proposal is kept on failure. Keep its findings and reflect the current failed check.
     const current = failedCheck ? [...findings.filter(f => !f.checkFailure), failedCheck] : findings;
-    const rows = new Map<string, { alertId: string; finding: AlertRow["finding"]; grouping: AlertGrouping }>();
-    const lost: LostCitation[] = [];
+    const rows = new Map<string, AlertInput>();
+    const citing = alertFindings(current).filter(finding => citedLines(finding).length > 0);
     for (const finding of alertFindings(current)) {
-      const lines = citedLines(finding);
-      if (lines.length) { lost.push({ finding, lines }); continue; }
+      if (citedLines(finding).length) continue;
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!rows.has(alertId)) rows.set(alertId, { alertId, finding, grouping: groupedInIncident(finding) ? 1 : 0 });
     }
-    const cited = new Set(lost.flatMap(c => c.lines));
     const known = this.options.ledger.knownDisappearances(notePath);
+    const copy = citing.length || known.length ? await this.localAlertLines(notePath) : undefined;
+    const judging = this.alertDelivery !== "disabled";
+    const evidence: DelayEvidence | undefined = judging ? {
+      last: this.lastGovernedLines(notePath), copy, syncHeld: this.syncHeld.get(notePath),
+      wasLate: new Set(this.options.ledger.delayLines(notePath)), disappeared: new Set(known.filter(d => d.open).flatMap(d => d.lines)),
+    } : undefined;
+    const lost: LostCitation[] = [];
+    const late = new Set<string>();
+    for (const finding of citing) {
+      if (!evidence) {
+        lost.push({ finding, lines: citedLines(finding) });
+        continue;
+      }
+      const verdict = classifyCitations(finding, evidence);
+      if (verdict.late.length) {
+        for (const line of verdict.late) late.add(line);
+        const part = restrictedFinding(finding, verdict.late);
+        const alertId = alertIdentity(this.vaultKey, part);
+        if (!rows.has(alertId)) rows.set(alertId, { alertId, finding: part, grouping: 3 });
+      }
+      if (verdict.lost.length) {
+        lost.push({ finding, lines: verdict.lost, proven: verdict.proven, localLoss: verdict.localLoss, syncLoss: verdict.syncLoss });
+      }
+    }
+    const cited = new Set(lost.flatMap(c => c.lines));
     // Content is back only once the server's copy holds it too (a copy that cannot be read proves nothing), unless a
     // governed write of the server removed the line itself.
-    const local = known.length ? await this.localAlertLines(notePath) : undefined;
+    const local = copy ? counts(copy) : undefined;
     const removed = this.governedRemovals(notePath);
     const established = (line: string) => (local?.has(line) ?? false) || removed.has(line);
     for (const d of disappearances(this.vaultKey, notePath, known, lost, cited, established)) {
-      rows.set(d.alertId, { alertId: d.alertId, finding: d.finding, grouping: 5 });
+      const proved = (pick: (c: LostCitation) => string[] | undefined) => d.members.some(c => (pick(c) ?? []).some(line => d.lines.includes(line)));
+      rows.set(d.alertId, { alertId: d.alertId, finding: d.finding, grouping: 5, provenLoss: proved(c => c.proven),
+        localLoss: proved(c => c.localLoss), syncLoss: proved(c => c.syncLoss) });
     }
     this.options.ledger.syncAlerts(notePath, [...rows.values()], now);
-    this.options.ledger.syncIncident(now, (startedAtMs, collision) => incidentIdentity(this.vaultKey, startedAtMs, collision));
+    this.options.ledger.syncLateLines(notePath, late);
+    this.syncAlertIncident(now, "history_unreachable");
+    if (judging) {
+      this.syncAlertIncident(now, "sync_delayed");
+      this.syncAlertIncident(now, "sync_delay_exceeded");
+    }
   }
 
-  /** The lines of the server's copy with their counts; empty for a missing file, undefined when it cannot be read. */
-  private async localAlertLines(notePath: string): Promise<Map<string, number> | undefined> {
+  private reconcileDisabledDelay(): void {
+    if (this.alertDelivery !== "disabled" || this.delayDisabledReconciled) return;
+    this.options.ledger.clearDelayGrouping();
+    this.syncAlertIncident(this.now(), "sync_delayed");
+    this.syncAlertIncident(this.now(), "sync_delay_exceeded");
+    this.delayDisabledReconciled = true;
+  }
+
+  private syncAlertIncident(now: number, reason: IncidentReason): void {
+    this.options.ledger.syncIncident(now, (startedAtMs, collision) =>
+      incidentIdentity(this.vaultKey, startedAtMs, collision, reason), reason);
+  }
+
+  /** The lines of the server's copy, in order; empty for a missing file, undefined when it cannot be read. */
+  private async localAlertLines(notePath: string): Promise<string[] | undefined> {
     const file = path.join(this.options.vaultRoot, notePath);
     try {
       if ((await stat(file)).size > LEDGER_TEXT_LIMIT) return undefined;
       const bytes = await readFile(file);
       const text = bytes.toString("utf8");
       if (!Buffer.from(text, "utf8").equals(bytes)) return undefined;
-      const lines = normalizeText(text).split("\n");
-      if (lines.at(-1) === "") lines.pop();
-      return counts(lines);
+      return textLines(text);
     } catch (error) {
       // A missing file proves absence. A file we cannot read never proves presence or loss.
-      return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Map() : undefined;
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined;
     }
+  }
+
+  /** The note as the server's last governed write left it (rule 1's reference), when the ledger kept its text. */
+  private lastGovernedLines(notePath: string): string[] | undefined {
+    const last = this.options.ledger.writesFor(notePath).filter(w => w.afterText !== null).at(-1);
+    return last ? textLines(last.afterText!) : undefined;
+  }
+
+  /**
+   * What Sync held of the lines a check's alerts cite (rule 1, condition 3), from that check's versions; forgotten when
+   * the history was not read in full (the line then stays late only if it already was).
+   */
+  private recordSyncHeld(notePath: string, versions: readonly HistoryVersion[] | undefined, findings: readonly Finding[]): void {
+    if (!versions) {
+      this.syncHeld.delete(notePath);
+      return;
+    }
+    const texts = [...versions].sort((a, b) => a.uid - b.uid).map(v => v.deleted || v.text === null ? null : textLines(v.text));
+    this.syncHeld.set(notePath, syncHeldLines(this.lastGovernedLines(notePath), texts, findings.flatMap(citedLines)));
   }
 
   /** Lines a governed write of the note removed itself (its result holds fewer than the bytes it started from). */
@@ -257,10 +338,23 @@ export class SyncReconciler {
     const removed = new Set<string>();
     for (const write of this.options.ledger.writesFor(notePath)) {
       if (write.beforeText === null || write.afterText === null) continue;
-      const after = counts(normalizeText(write.afterText).split("\n"));
-      for (const [line, n] of counts(normalizeText(write.beforeText).split("\n"))) if ((after.get(line) ?? 0) < n) removed.add(line);
+      const after = counts(textLines(write.afterText));
+      for (const [line, n] of counts(textLines(write.beforeText))) if ((after.get(line) ?? 0) < n) removed.add(line);
     }
     return removed;
+  }
+
+  /**
+   * Between checks of a note, rule 1 is applied again to the alerts of every note with a Sync delay member or an
+   * unproven disappearance without a note, on its copy as it is now: a line the copy loses leaves the delay incident in
+   * the same pass, and a disappearance the copy now proves real is written at once, even while the history read is in
+   * backoff. The six-hour incident follows observed time.
+   */
+  private async settleSyncDelay(): Promise<void> {
+    for (const notePath of this.options.ledger.pathsToJudge()) {
+      await this.refreshAlerts(notePath, this.now(), this.options.ledger.openCheckFailure(notePath));
+    }
+    this.syncAlertIncident(this.now(), "sync_delay_exceeded");
   }
 
   /**
@@ -272,7 +366,11 @@ export class SyncReconciler {
    */
   async deliverAlerts(): Promise<void> {
     const writer = this.alertWriter;
-    if (!writer) return;
+    if (!writer) {
+      this.reconcileDisabledDelay();
+      return;
+    }
+    await this.settleSyncDelay();
     for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
       const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
       const attempt = alert.noteKeySeq ? `:a${alert.noteKeySeq}` : "";
@@ -680,6 +778,7 @@ export class SyncReconciler {
         detection.findings.push({ kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
           severity: "alert", reason: "history_truncated" });
       }
+      this.recordSyncHeld(row.path, truncated ? undefined : versions, detection.findings);
       const head = detection.head;
       const outcome: CheckOutcome = { path: row.path, headUid: head?.uid ?? null, findings: detection.findings, ...(truncated ? { truncated: true as const } : {}),
         ...(awaitingUpload.length ? { awaitingUpload } : {}) };
@@ -1009,4 +1108,11 @@ function sameFindings(left: Finding[], right: Finding[]): boolean {
 
 export function contentSha256(text: string): string {
   return sha256(text);
+}
+
+/** A text's lines as the reconciler compares them (normalized line endings, no final empty line). */
+function textLines(text: string): string[] {
+  const lines = normalizeText(text).split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
 }

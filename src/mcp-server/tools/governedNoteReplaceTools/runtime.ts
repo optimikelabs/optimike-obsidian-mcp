@@ -1430,8 +1430,10 @@ export function createGovernedNoteReplaceRuntime(
   );
 
   // Stable alerts are written as notes in the configured folder, through this runtime's governed creation and patches.
-  if (reconciler && headless && config.syncReconciler.alertFolder) {
-    reconciler.setAlertWriter(governedAlertNoteWriter(runtime, headless, config.syncReconciler.alertFolder));
+  // Without a folder (or a governed creation), delivery is disabled: the reconciler drops its Sync delay grouping.
+  if (reconciler && headless) {
+    const folder = config.syncReconciler.alertFolder;
+    reconciler.setAlertWriter(folder ? governedAlertNoteWriter(runtime, headless, folder) : undefined);
   }
 
   // The application lifecycle closes the runtime explicitly. This synchronous

@@ -73,11 +73,11 @@ const upload = (p, text, device, at) => {
   versions.get(p).push({ uid: ++uid, ts, device, deleted: false, text, sha256: sha(text) });
 };
 // In-memory alert notes, keyed like the governed path: a key already used returns its operation, never a second note.
-const notesWritten = new Map(), operations = new Map();
+const notesWritten = new Map(), operations = new Map(), noteMinute = new Map(), lossAt = new Map();
 const writer = {
   folder: "Sync alerts",
   async create(notePath, content, key) {
-    if (!operations.has(key)) { operations.set(key, "op-" + operations.size); notesWritten.set(notePath, content); }
+    if (!operations.has(key)) { operations.set(key, "op-" + operations.size); notesWritten.set(notePath, content); noteMinute.set(notePath, T); }
     return { operationId: operations.get(key), outcome: "committed" };
   },
   async setState(notePath, state, closedAt, key) {
@@ -129,6 +129,7 @@ for (let k = 1; k <= WRITES; k++) {
 `, "");
     upload(n, lost, "phone", T);
     writeFileSync(file, lost);
+    lossAt.set(`Ligne serveur ${k}.`, T);
   }
   await advance(1);
 }
@@ -156,6 +157,14 @@ const result = {
   notifiedReasons: reasons, allReasons,
   pendingLeft: journal.pendingPublications().length,
   openAtEnd: ledger.proposals({ state: "open" }).length, delayMs: V.delayMs,
+  // Each real loss: minutes from the removal, and from the first alert citing it, to its first individual note.
+  realLosses: [...lossAt].map(([line, removedAt]) => {
+    const citing = alerts.filter(a => a.finding.missingLines?.includes(line));
+    const detected = Math.min(...citing.map(a => a.createdAtMs));
+    const noted = Math.min(...citing.filter(a => (a.grouping === 0 || a.grouping === 5) && noteMinute.has(a.notePath)).map(a => noteMinute.get(a.notePath)));
+    return { line, individualNote: Number.isFinite(noted), removalToNoteMin: Number.isFinite(noted) ? (noted - removedAt) / MIN : null,
+      detectionToNoteMin: Number.isFinite(noted) && Number.isFinite(detected) ? (noted - detected) / MIN : null };
+  }),
 };
 close();
 rmSync(root, { recursive: true, force: true });

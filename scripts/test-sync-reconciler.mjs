@@ -900,10 +900,11 @@ const detect = (versions, ledger, extra = {}) => {
     const view = syncAlertsView(reconciler, {});
     assert.deepEqual(view.alerts.map(a => [a.alertId, a.state, a.note.state]), [[alert.alertId, "open", "none"]]);
     assert.ok(view.alerts[0].missingLines.includes("Ajout humain."), JSON.stringify(view.alerts[0]));
-    // Not stable yet: no note.
+    // A real loss (Sync held the line the server's write overwrote): written on the first delivery, not after 30 minutes.
+    assert.equal(view.alerts[0].realLoss, true);
     await reconciler.deliverAlerts();
-    assert.equal(calls.length, 0, "an alert open for less than 30 minutes is not written");
-    // 31 minutes later, two passes: one note, written once.
+    assert.deepEqual(calls.map(c => c[0]), ["create"], "a real loss is written at detection");
+    // 31 minutes and many passes later: still one note, written once.
     for (let pass = 0; pass < 31; pass++) { now += 60_000; await reconciler.tick(); }
     await reconciler.tick();
     assert.equal(notes.size, 1, "one note");
