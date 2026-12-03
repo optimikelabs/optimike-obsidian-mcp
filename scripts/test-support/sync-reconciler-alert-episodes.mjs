@@ -678,12 +678,13 @@ function lateNote(f, note, lines) {
   f.writeLocal(note, lines);
 }
 
-async function firstDeliveryMinute(f, from, to, predicate) {
-  for (let minute = from; ; minute++) {
+// One delivery pass every `step` minutes from `from` to `to`; the minute of the pass that first wrote a matching note.
+async function firstDeliveryMinute(f, from, to, predicate, step = 1) {
+  for (let minute = from; ; minute += step) {
     await f.service.deliverAlerts();
     if ([...f.notes.values()].some(predicate)) return minute;
     if (minute >= to) return null;
-    f.advance(1);
+    f.advance(step);
   }
 }
 const delayNote = content => /Incident Sync : Sync en retard\./u.test(content);
@@ -890,12 +891,14 @@ test("D4: six hours late writes one more incident note; no member leaves the del
     await f.check(note);
     ids.push(alertIdentity(null, finding));
   }
-  assert.equal(await firstDeliveryMinute(f, 0, 400, exceededNote), 360, "at six hours, not before");
+  // A pass every ten minutes up to 350, then every minute: no note before six hours, and the note at 360.
+  assert.equal(await firstDeliveryMinute(f, 0, 350, exceededNote, 10), null, "not before six hours");
+  assert.equal(await firstDeliveryMinute(f, 350, 400, exceededNote), 360, "at six hours");
   assert.equal(f.notes.size, 2, "the delay incident (at 30) and the six-hour incident: no burst");
   // Sync receives A on one note: other citations, the same line still late, still no note of its own.
   f.findings.set("A.md", [delayedFinding("A.md", "server_content_missing", { missingLines: ["B"] })]);
   await f.check("A.md");
-  for (let minute = 0; minute < 60; minute++) { f.advance(1); await f.service.deliverAlerts(); }
+  for (let minute = 0; minute < 60; minute += 10) { f.advance(10); await f.service.deliverAlerts(); }
   assert.equal(f.notes.size, 2);
   assert.ok(mcpRows(f).filter(r => r.path).every(r => r.groupedIn && r.note.state === "none"));
   // Sync catches up: both incidents close.
@@ -914,7 +917,8 @@ test("D4: a steady four-hour delay with a write every ten minutes never reaches 
     const late = written.filter(w => minute - w.at < 240).map(w => w.line);
     f.findings.set("N.md", [delayedFinding("N.md", "server_write_never_published", { missingLines: late, operationId: undefined })]);
     await f.check("N.md");
-    for (let step = 0; step < 10; step++) { f.advance(1); await f.service.deliverAlerts(); }
+    f.advance(10);
+    await f.service.deliverAlerts();
   }
   assert.equal([...f.notes.values()].filter(exceededNote).length, 0, "no line waited six hours");
   assert.equal(f.notes.size, 1, "one delay incident note, nothing individual");

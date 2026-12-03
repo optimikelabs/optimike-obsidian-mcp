@@ -322,8 +322,10 @@ export class SyncReconcilerLedger {
             .run(grouping, JSON.stringify(finding), alertId);
         }
         if (row) {
+          // Only a flag that rises is written: a pass that proves nothing new leaves the ledger untouched.
           this.db.prepare(`UPDATE sync_reconciler_alerts SET proven_loss = MAX(proven_loss, ?), local_loss = MAX(local_loss, ?),
-            sync_loss = MAX(sync_loss, ?) WHERE alert_id = ?`).run(proven, local, sync, alertId);
+            sync_loss = MAX(sync_loss, ?) WHERE alert_id = ? AND (proven_loss < ? OR local_loss < ? OR sync_loss < ?)`)
+            .run(proven, local, sync, alertId, proven, local, sync);
         }
         if (!row) {
           // opened_observed_ms mirrors the episode's start for older builds reading the same ledger.
@@ -344,8 +346,9 @@ export class SyncReconcilerLedger {
         }
         // A disappearance not yet noted takes the lines found lost with its own (its note is rendered from this finding).
         if (row && grouping === 5) {
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'`)
-            .run(JSON.stringify(finding), alertId);
+          const json = JSON.stringify(finding);
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'
+            AND finding_json IS NOT ?`).run(json, alertId, json);
         }
       }
       for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
@@ -494,7 +497,8 @@ export class SyncReconcilerLedger {
         return this.alert(alertId);
       }
       if (current.note_state === "none" && Number(current.note_attempts) === 0) {
-        this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ?`).run(JSON.stringify(finding), current.alert_id);
+        const json = JSON.stringify(finding);
+        this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND finding_json IS NOT ?`).run(json, current.alert_id, json);
       }
       return this.alert(String(current.alert_id));
     });
@@ -511,10 +515,13 @@ export class SyncReconcilerLedger {
   syncLateLines(notePath: string, lines: ReadonlySet<string>): void {
     this.transaction(() => {
       const observed = this.observedNow();
+      const kept = new Set<string>();
       for (const row of this.db.prepare(`SELECT line FROM sync_reconciler_late_lines WHERE path = ?`).all(notePath)) {
-        if (!lines.has(String(row.line))) this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ? AND line = ?`).run(notePath, row.line);
+        if (lines.has(String(row.line))) kept.add(String(row.line));
+        else this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ? AND line = ?`).run(notePath, row.line);
       }
       for (const line of lines) {
+        if (kept.has(line)) continue;
         this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_late_lines (path, line, since_observed_ms) VALUES (?, ?, ?)`).run(notePath, line, observed);
       }
     });
