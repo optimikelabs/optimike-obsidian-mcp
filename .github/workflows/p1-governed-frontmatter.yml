@@ -2,6 +2,7 @@ name: P1 Governed Frontmatter
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/p1-governed-frontmatter.yml"
       - "src/services/frontmatterPatchCompiler.ts"
@@ -25,6 +26,7 @@ concurrency:
 
 jobs:
   p1-contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

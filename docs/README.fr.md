@@ -21,6 +21,10 @@ question.
 | Opérateur Tasks/Operon          | [Contrat MCP Operon](operon-mcp-contract.fr.md)           | [Audit CLI/API](operon-cli-audit.fr.md), [Validation locale](operon-local-validation.md), [profil public ÉLYSIA](../profiles/elysia-tasks/README.fr.md) |
 | Contributeur ou relecteur       | [Décisions d’architecture](adr/README.md)                 | [Arbre du dépôt](tree.md), README des plugins                                                                                                           |
 
+La [CI des pull requests](testing.md#local-checks-and-heavy-suites) ignore les jobs
+sur les PR en brouillon et les lance au passage à « prête à relire », puis à
+chaque push tant que la PR reste prête, selon les filtres existants.
+
 ## Trouver la page qui fait foi
 
 | Question                                                                            | Autorité                                                                                |

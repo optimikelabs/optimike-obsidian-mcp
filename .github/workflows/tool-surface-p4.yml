@@ -2,6 +2,7 @@ name: Tool Surface P4
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "package.json"
       - "README.md"
@@ -33,6 +34,7 @@ concurrency:
 
 jobs:
   docs-and-evals:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:

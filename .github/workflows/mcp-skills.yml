@@ -2,6 +2,7 @@ name: MCP Skills over MCP
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/services/skills/**"
       - "src/services/externalRootsService.ts"
@@ -26,6 +27,7 @@ concurrency:
 
 jobs:
   skills:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

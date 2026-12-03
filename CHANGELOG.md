@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI jobs are skipped for draft pull requests and run when a pull request is marked ready for review, subject to the existing workflow filters.
+
 ### Fixed
 
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
