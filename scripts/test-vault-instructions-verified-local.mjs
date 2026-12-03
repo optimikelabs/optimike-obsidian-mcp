@@ -13,7 +13,7 @@ import { mock } from "node:test";
 import { syncBuiltinESMExports } from "node:module";
 
 const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "verified-local-")));
-const vault = path.join(temp, "served");
+const vault = await fs.realpath(await fs.mkdtemp(path.join(temp, "Édition-")));
 const copy = path.join(temp, "copy");
 const rootRules = "\uFEFF\uFEFF# Root\r\n";
 const relative = "Projects/AGENTS.md";
@@ -26,18 +26,32 @@ let busy = false;
 let probes = 0;
 let attestation;
 let clientSocket;
+let serverEndpoints;
+let clientEndpoints;
+function endpoints(socket) {
+  return {
+    localAddress: socket.localAddress, localPort: socket.localPort, remoteAddress: socket.remoteAddress,
+    remotePort: socket.remotePort, connecting: socket.connecting, destroyed: socket.destroyed,
+  };
+}
 let servedRoot = vault;
 let bridgeState = "open";
 let challenges = 0;
+let attempts = 0;
 const requests = new EventEmitter();
-const clientRequests = channel("http.client.request.start");
+const clientRequests = channel("http.client.request.created");
 const captureSocket = ({ request }) => {
   if (!request.hasHeader("x-optimike-instructions-challenge")) return;
-  clientSocket = request.socket;
-  if (challenges === 0) {
-    // The Windows runner returned no remotePort on its connected client socket.
-    Object.defineProperty(clientSocket, "remotePort", { value: undefined });
-  }
+  attempts++;
+  requests.emit("attempt");
+  request.once("response", response => { clientEndpoints = endpoints(response.socket); });
+  request.once("socket", socket => {
+    clientSocket = socket;
+    if (attempts === 1) {
+      // The Windows runner returned no remotePort on its connected client socket.
+      Object.defineProperty(socket, "remotePort", { value: undefined });
+    }
+  });
 };
 clientRequests.subscribe(captureSocket);
 const server = http.createServer(async (req, res) => {
@@ -45,7 +59,6 @@ const server = http.createServer(async (req, res) => {
   if (req.url === "/extensions/obsidian-atomic-write-bridge/status") {
     challenges++;
     requests.emit("challenge");
-    if (bridgeState === "closed") return res.writeHead(503).end();
     if (bridgeState === "silent") return;
     if (busy) await delay(2600);
     if (res.destroyed) return;
@@ -57,6 +70,7 @@ const server = http.createServer(async (req, res) => {
       process.getgroups?.().sort((a, b) => a - b), root, req.socket.remotePort, req.socket.localPort,
       String(stat.dev), String(stat.ino), String(stat.birthtimeNs),
     ])).digest("hex");
+    serverEndpoints = endpoints(req.socket);
     attestation = res;
     res.writeHead(200, { "X-Optimike-Instructions-Proof": proof }).flushHeaders();
     return;
@@ -104,6 +118,7 @@ try {
   const service = new ObsidianRestApiService();
   local = defaultVaultInstructionsRuntime(service, { async updateCacheForFile(p) { refreshed = p; } });
   await local.source.prepare();
+  if (local.source.kind !== "filesystem") await diagnoseFixtureProof(service);
   assert.equal(local.source.kind, "filesystem", "the fixture and backend must agree on the initial lease");
 
   const beforeRestart = challenges;
@@ -274,6 +289,21 @@ try {
   await fs.rm(temp, { recursive: true, force: true });
 }
 
+async function diagnoseFixtureProof(service) {
+  const { inspectInstructionsRoot, instructionsRootProof } = await import("../dist/services/vaultInstructionsRoot.js");
+  const root = await inspectInstructionsRoot(vault);
+  const challenge = "7cdd14a5-43eb-43a7-b89d-04b23710ea19";
+  let lease;
+  try {
+    lease = await service.attestInstructionsRoot(challenge, AbortSignal.timeout(5000));
+    assert.ok(lease.connected(), "fixture lease is still open");
+    assert.equal(lease.proof, instructionsRootProof(challenge, root.path, root.stat, lease.clientPort, lease.serverPort));
+  } finally {
+    console.error("Synthetic proof endpoints", { clientEndpoints, serverEndpoints, inodeAvailable: Boolean(root.stat.ino) });
+    lease?.close();
+  }
+}
+
 async function dropLease() {
   assert.equal(clientSocket.localPort, attestation.socket.remotePort);
   const closed = once(clientSocket, "close");
@@ -282,32 +312,38 @@ async function dropLease() {
 }
 
 async function checkBackoff(source) {
-  const before = challenges;
-  bridgeState = "closed";
+  const before = attempts;
+  const port = server.address().port;
+  const watchdog = setTimeout(() => { throw new Error("Offline retry fixture stalled"); }, 10_000);
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     mock.timers.tick(60_000);
     await source.prepare();
-    assert.equal(challenges, before, "a live lease sends no keepalive challenges");
+    assert.equal(attempts, before, "a live lease sends no keepalive challenges");
+    const stopped = once(server, "close");
+    server.close();
     await dropLease();
+    await stopped;
     for (const ms of [1000, 2000, 5000, 15000, 15000, 15000]) {
-      const arrived = once(requests, "challenge", { signal: AbortSignal.timeout(5000) });
+      const attempted = once(requests, "attempt", { signal: AbortSignal.timeout(5000) });
       mock.timers.tick(ms);
-      await arrived;
-      await source.prepare(); // Join the observed request; its failure arms the next delay.
+      await attempted;
+      await source.prepare(); // Join this outgoing challenge until connection refusal.
     }
     mock.timers.tick(7000);
     await source.prepare();
-    assert.equal(challenges - before, 6, "six challenges during a 60-second outage");
+    assert.equal(attempts - before, 6, "six challenges during a 60-second outage");
     source.close();
     mock.timers.tick(60_000);
     await source.prepare();
-    assert.equal(challenges - before, 6);
+    assert.equal(attempts - before, 6);
   } finally {
     mock.timers.reset();
-    bridgeState = "open";
+    clearTimeout(watchdog);
+    server.listen(port, "127.0.0.1");
+    await once(server, "listening");
   }
-  console.log("Closed Bridge: six challenges in 60 simulated seconds");
+  console.log("Closed listener: six outgoing challenges in 60 simulated seconds");
 }
 
 async function withWriteTool(runtime, test) {
