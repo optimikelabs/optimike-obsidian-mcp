@@ -418,10 +418,9 @@ runtime, or a filesystem that lacks it), the worker records the file identity,
 links the new name, and removes the old name only if it still designates that
 file, through the same checked removal; if another file took the new name after
 the link, it is left alone, and the worker undoes only a link that still
-designates its own file. A foreign file placed under a stage's quarantine name
-makes status report `displaced_external_change` even when the publication was
-made, and a created note can then keep a second link until that file is
-removed. On a filesystem without hard links, creation is not possible and a
+designates its own file. When a foreign file blocks the private quarantine name, it is preserved.
+If an owned second link remains, status reports `publication_private_cleanup_pending`
+and retries cleanup after the name becomes free. On a filesystem without hard links, creation is not possible and a
 removal that falls back to linking leaves the hidden stage file in place.
 On Linux and macOS the identity
 includes the file birth time; a filesystem that reports none refuses

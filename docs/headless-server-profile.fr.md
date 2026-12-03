@@ -460,10 +460,9 @@ qui ne le permet pas), le processus relève l'identité du fichier, crée un lie
 vers le nouveau nom et ne supprime l'ancien que s'il désigne encore ce fichier,
 par la même suppression contrôlée ; si un autre fichier a pris le nouveau nom
 après le lien, il n'y touche pas, et il ne retire que son propre lien quand ce
-nom le désigne encore. Un fichier étranger déposé sous le nom de quarantaine
-d'un fichier temporaire fait annoncer `displaced_external_change` même quand la
-publication est faite, et une note créée peut alors garder un second lien
-jusqu'à la suppression de ce fichier. Sur un système de fichiers sans liens
+nom le désigne encore. Le serveur conserve tout fichier étranger qui occupe le nom de quarantaine privé.
+Si un second lien attribué subsiste, le statut indique `publication_private_cleanup_pending`
+et reprend le nettoyage une fois le nom libéré. Sur un système de fichiers sans liens
 physiques, la création est impossible, et une suppression qui passe par le lien
 laisse le fichier temporaire caché en place.
 Sous Linux et macOS, l'identité inclut la date de création du fichier ; un

@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { removalWriterDetection } from "../dist/services/operations/filesystemAtomicExchange.js";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { createFilesystemWriteAuthority } from "../dist/services/operations/headlessWriteAuthority.js";
 import { readHeadlessPublicationIntents } from "../dist/services/operations/headlessOperationJournal.js";
@@ -1319,17 +1320,23 @@ try {
           await writeFile(path.join(vault, foreignName), foreign);
         });
         assert.notEqual(result.body.outcome, "committed", JSON.stringify(result.body));
-        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", JSON.stringify(result.body));
+        assert.equal(result.body.refusal?.reasonCode, "publication_private_cleanup_pending", JSON.stringify(result.body));
         assert.equal((await bytes(foreignName)).toString(), foreign, "Q1: the foreign quarantine file is intact");
-        await clearLeftovers();
+        assert.equal((await lstat(path.join(vault, relative))).nlink, 2);
+        await rm(path.join(vault, foreignName));
+        const retry = await server();
+        try { assert.equal((await status(retry, "create", planned.body)).body.outcome, "committed"); }
+        finally { await retry.close(); }
+        assert.equal((await lstat(path.join(vault, relative))).nlink, 1);
         record("quarantine Q1 name taken on the publishing path create", true, "not overwritten");
       } finally { await holder.close(); }
     }
-    /** Files of the Allowed folder whose content includes `text`. */
+    /** Synthetic note and private staging names whose content includes `text`. */
     const holding = async text => {
       const found = [];
-      for (const name of await readdir(path.join(vault, "Allowed"))) {
-        const value = await readFile(path.join(vault, "Allowed", name)).catch(() => undefined);
+      const names = (await readdir(path.join(vault, "Allowed"))).map(name => path.join("Allowed", name));
+      for (const name of [...names, ...await stages()]) {
+        const value = await readFile(path.join(vault, name)).catch(() => undefined);
         if (value && value.toString().includes(text)) found.push(name);
       }
       return found;
@@ -1382,9 +1389,13 @@ try {
           await renameOnto(quarantineOf(stageName), foreign);
         });
         assert.notEqual(result.body.outcome, "committed", "V6d " + JSON.stringify(result.body));
-        assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "V6d " + JSON.stringify(result.body));
-        assert.equal((await bytes(quarantineOf(stageName)))?.toString(), foreign, "V6d: the foreign file keeps the quarantine name");
-        await clearLeftovers();
+        assert.equal(result.body.refusal?.reasonCode, "publication_private_cleanup_pending", "V6d " + JSON.stringify(result.body));
+        const blocker = quarantineOf(stageName);
+        assert.equal((await bytes(blocker))?.toString(), foreign, "V6d: the foreign file keeps the quarantine name");
+        await rm(path.join(vault, blocker));
+        const retry = await server();
+        try { assert.equal((await status(retry, "create", planned.body)).body.outcome, "committed"); }
+        finally { await retry.close(); }
         record("quarantine V6d foreign file renamed onto the quarantine name in the fallback create", true, "kept, not committed");
       } finally { await holder.close(); }
     }
@@ -1408,11 +1419,9 @@ try {
           assert.notEqual(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
           assert.equal(result.body.refusal?.reasonCode, "displaced_external_change", "V6b " + JSON.stringify(result.body));
         } else assert.equal(result.body.outcome, "committed", "V6b " + JSON.stringify(result.body));
-        const allowed = await readdir(path.join(vault, "Allowed"));
-        const survivors = [];
-        for (const name of allowed) if ((await readFile(path.join(vault, "Allowed", name)).catch(() => ""))?.toString() === foreign) survivors.push(name);
-        assert.equal(survivors.length, 1, "V6b: the foreign file survives " + JSON.stringify(allowed));
-        for (const name of allowed) if (name.endsWith(".foreign")) await rm(path.join(vault, "Allowed", name));
+        const survivors = await holding(foreign);
+        assert.equal(survivors.length, 1, "V6b: the foreign file survives");
+        await rm(path.join(vault, survivors[0]));
         await clearLeftovers();
         record("quarantine V6b foreign file renamed onto the quarantine name before the removal create", true,
           renamed ? "kept, not committed" : "rename refused, committed");
@@ -1455,9 +1464,14 @@ try {
       record("quarantine V6c watcher race onto the quarantine name create", true,
         `${lost}/${raceTrials} lost${lost ? " (Linux residual window, never committed)" : ""}, ${fired} renames fired`);
     }
+    const nativeWriterPlatform = process.platform === "linux" || process.platform === "win32";
+    if (!nativeWriterPlatform) {
+      assert.equal(removalWriterDetection(vault).reason, "platform_without_leases");
+      console.log("NOT COVERED Q10, Q10b and V7w — the platform has no writer lease or exclusive deletion handle");
+    }
     // Q10: a writer that already holds the stage open appends as soon as the
     // quarantine name appears, after a short spin. Its bytes are never removed.
-    {
+    if (nativeWriterPlatform) {
       let lost = 0, wrote = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
         const late = `Late append from an open handle ${trial}.\n`;
@@ -1486,7 +1500,7 @@ try {
     // Q10b: the same writer, without timing luck. It holds the stage open and
     // writes only if the removal reaches its last step, after every check. The
     // hold (Windows) or the read lease (Linux) must keep the file before that.
-    {
+    if (nativeWriterPlatform) {
       await freshReceipt();
       const relative = `Allowed/Q10b-${++sequence}.md`;
       const idempotencyKey = key("q10b");
@@ -1542,13 +1556,15 @@ try {
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
       const folder = `Allowed/N5-${++sequence}`;
       await mkdir(path.join(vault, folder));
-      const { relative, planned } = await stopOnly("create", "publish_before_clear_quarantined", "N5", folder);
+      const { relative, planned, stageName } = await stopOnly("create", "publish_before_clear_quarantined", "N5", folder);
+      const privateDir = path.resolve(vault, path.dirname(stageName));
+      const originalMode = (await stat(privateDir)).mode & 0o777;
       let first, second;
-      await chmod(path.join(vault, folder), 0o555);
+      await chmod(privateDir, 0o555);
       try {
         const resumed = await server();
         try { first = await settled(resumed, "create", planned, 5_000); } finally { await resumed.close(); }
-      } finally { await chmod(path.join(vault, folder), 0o755); }
+      } finally { await chmod(privateDir, originalMode); }
       assert.notEqual(first.outcome, "committed", "N5 first " + JSON.stringify(first));
       assert.notEqual(first.refusal?.reasonCode ?? first.reason, "displaced_external_change", "N5 first " + JSON.stringify(first));
       const resumed = await server();
@@ -1597,7 +1613,7 @@ try {
     // V7w: a process opens the quarantined file for writing while the removal
     // runs. Windows refuses the open; on Linux the open waits on the lease and
     // the last step keeps the file. Its bytes are never lost.
-    {
+    if (nativeWriterPlatform) {
       const { planned, stageName } = await stopOnly("create", "stage_written", "V7w");
       const late = "Bytes written by a late opener.\n";
       const resumed = await pausing("remove_before_unlink");
@@ -2057,6 +2073,7 @@ try {
         const id = key("property");
         const content = "Synthetic trial " + trial + "\n";
         const before = await inventory();
+        await freshReceipt();
         const planned = await plan(instance, "create", target, id, { content });
         if (planned.error) {
           assert.deepEqual(await inventory(), before);
