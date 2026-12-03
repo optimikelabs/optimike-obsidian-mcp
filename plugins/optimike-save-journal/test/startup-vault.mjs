@@ -48,7 +48,7 @@ async function measure(label, repo) {
       await app.plugins.loadManifests();
       if (app.plugins.plugins[id]) throw new Error("Fixture activated before timing");
       const view = window.startupView;
-      view.editor.setValue("Startup capture: \n");
+      journalFixture.type(view.editor, "Startup capture: \n");
       view.editor.setCursor({ line: 0, ch: view.editor.getLine(0).length });
       const start = performance.now();
       await app.plugins.loadPlugin(id);

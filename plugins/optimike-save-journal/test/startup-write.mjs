@@ -70,7 +70,7 @@ async function nativeWrite({ evaluate, vault, mark }, enabled, { held = false, s
   const result = await evaluate(async ({ id, text, stallPreimage }) => {
     const plugin = app.plugins.plugins[id];
     const view = window.fixtureStartupView;
-    view.editor.setValue(text);
+    journalFixture.type(view.editor, text);
     const readyAtRequest = !!plugin?.directory;
     const original = plugin?.stageSnapshot;
     const lateRead = stallPreimage && Promise.withResolvers();
@@ -209,7 +209,7 @@ async function unknownPreimage() {
             return read(reserve);
           });
         };
-        view.editor.setValue(inside);
+        journalFixture.type(view.editor, inside);
         fs.writeFileSync(filename, outside);
         try { await view.save(); }
         finally { plugin.stageSnapshot = stage; gate.resolve(); }

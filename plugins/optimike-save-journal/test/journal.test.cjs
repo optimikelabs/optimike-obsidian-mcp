@@ -965,6 +965,53 @@ test("bounded restart failure counts discarded captures and names their paths in
   } finally { plugin.onunload(); }
 });
 
+test("only attributed CodeMirror document changes attest the displayed version on save", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const receipts = [];
+  const adapter = {
+    files: { "Note.md": { type: "file" } },
+    fsPromises: { async writeFile() {} },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+  };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  class EditorView {
+    update(transactions) { this.text = transactions.at(-1).text; }
+    dispatch(transaction) { this.update([transaction]); }
+  }
+  class View {
+    app = { vault };
+    file = { path: "Note.md" };
+    editor = { cm: new EditorView() };
+    setViewData(text) { this.editor.cm.text = text; }
+    getViewData() { return this.editor.cm.text; }
+    save() { return vault.modify(this.file, this.getViewData()); }
+  }
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    failed: assert.fail,
+    submit: (entry, bytes, _native, evidence) => {
+      if (entry.event === "modify") receipts.push([entry, bytes, evidence?.editorBase?.text]);
+    },
+  });
+  try {
+    for (const userEvent of [undefined, "input.type"]) {
+      const view = new View();
+      view.setViewData("A\nB\n");
+      view.editor.cm.dispatch({ docChanged: true, text: "B\nA\n",
+        isUserEvent: event => userEvent?.startsWith(event) ?? false });
+      await view.save();
+    }
+  } finally { hooks.uninstall(); }
+  assert.deepEqual(receipts.map(([entry, bytes, displayed]) =>
+    [entry.origin, Boolean(entry.unattestedEditor), bytes, displayed]), [
+    ["editor-save", true, "B\nA\n", undefined],
+    ["editor-save", false, "B\nA\n", "A\nB\n"],
+  ]);
+});
+
 test("file actions require matching file-manager, adapter and Vault events", async () => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const events = new EventEmitter();
@@ -1593,6 +1640,207 @@ test("the configured managed date list replaces defaults and applies only to top
     assert.deepEqual(finding.details.missing, ['création: "yesterday"', 'nested.updated: "retained"']);
     assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from(initial));
   } finally { journal.close(); }
+});
+
+test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {
+  const cases = [
+    ["exact E1 replay with an unrelated addition", "A\nB\n", "B\nA\n", "A\nB\nExternal line.\n", "reordered"],
+    ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
+    ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
+    ["unrelated addition preserves the saved order", "A\nB\n", "B\nA\n", "B\nA\nExternal line.\n"],
+    ["the saved block precedes the competing duplicate", "A\nB\n", "B\nA\n",
+      "B\nA\nB\nExternal line.\n"],
+    ["two full sections still form a block before the appended paragraph",
+      "# Plan\n\n## North\nBirds\n\n## South\nTrees\n",
+      "# Plan\n\n## South\nTrees\n\n## North\nBirds\n",
+      "# Plan\n\n## South\nTrees\n\n## North\nBirds\n\nA phone added this paragraph.\n"],
+    ["a repeated empty separator alone does not make the saved order uncertain",
+      "Early paragraph.\n\n", "\nEarly paragraph.\n",
+      "\nA phone added this paragraph.\nEarly paragraph.\n\n"],
+    ["extra occurrence preserves only the saved order", "A\nB\n", "B\nA\n", "B\nA\nA\nExternal line.\n"],
+  ];
+  for (const [label, before, saved, after, component] of cases) await t.test(label, t => {
+    const path = "Order.md";
+    const opts = { ...fixture(t), now: () => start, monotonicNow: () => 0,
+      settings: { retentionDays: 30, maxBytes: 128 * 1024, actorId: "e1-client" } };
+    const journal = openJournal(opts);
+    let receipt, overwrite;
+    try {
+      append(journal, before, { path });
+      receipt = append(journal, saved, { path, origin: "editor-save" });
+      overwrite = append(journal, after, { path });
+      journal.checkDisappearances();
+    } finally { journal.close(); }
+    const reader = openReader(journal.directory);
+    try {
+      assert.deepEqual(reader.restore(receipt.sha256), Buffer.from(saved));
+      const alerts = [...reader.disappearances({ path })];
+      assert.deepEqual(alerts.map(finding => [finding.seq, finding.triggerSeq, finding.sha256]),
+        component ? [[receipt.seq, overwrite.seq, receipt.sha256]] : []);
+      if (component) {
+        const { missing, reordered, orderAmbiguous } = alerts[0].details;
+        assert.deepEqual({ missing, reordered, orderAmbiguous }, {
+          missing: [], reordered: component === "reordered" ? ["B", "A"] : undefined,
+          orderAmbiguous: component === "orderAmbiguous" ? ["B", "A"] : undefined,
+        });
+      }
+    } finally { reader.close(); }
+  });
+});
+
+test("an existing journal keeps pending comparisons when it learns to check order", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  put(journal, "A\nB\n");
+  const saved = save(journal, "B\nA\n");
+  put(journal, "A\nB\nAddition\n");
+  const dbPath = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const db = new DatabaseSync(dbPath);
+  try { db.exec("ALTER TABLE disappearance_checks DROP COLUMN orderOnly"); }
+  finally { db.close(); }
+  journal = open();
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]),
+    [[saved.seq, ["B", "A"]]]);
+});
+
+test("the same file keeps one history across filesystem case aliases and NFC spellings", t => {
+  const { open, put, save, read, config } = disappearanceFixture(t);
+  const writePath = path.join(config.vault, "Note.md");
+  const alias = path.join(config.vault, "note.md");
+  fs.writeFileSync(writePath, "A\nB\n");
+  const alternate = fs.statSync(alias, { bigint: true, throwIfNoEntry: false });
+  const sameFile = alternate && alternate.ino === fs.statSync(writePath, { bigint: true }).ino;
+  const journal = open();
+  const reader = read(journal.directory);
+  put(journal, "A\nB\n", { path: "Note.md" });
+  const saved = save(journal, "B\nA\n", { path: "Note.md" });
+  fs.writeFileSync(writePath, "B\nA\n");
+  fs.writeFileSync(alias, "A\nB\nX\n");
+  journal.reconcile("note.md", fs.readFileSync(alias));
+  const alerts = journal.checkDisappearances();
+  if (sameFile) {
+    assert.deepEqual(fs.readFileSync(writePath), fs.readFileSync(alias));
+    assert.deepEqual(alerts.map(f => [f.seq, f.details.reordered]), [[saved.seq, ["B", "A"]]]);
+    assert.deepEqual([...reader.entries({ path: "note.md" })].map(entry => entry.path), ["Note.md", "Note.md", "Note.md"]);
+    assert.deepEqual([...reader.disappearances({ path: "note.md" })].map(f => f.seq), [saved.seq]);
+    assert.deepEqual(reader.restore(saved.sha256), Buffer.from("B\nA\n"));
+  } else {
+    assert.deepEqual(fs.readFileSync(writePath), Buffer.from("B\nA\n"));
+    assert.deepEqual(alerts, []);
+    assert.deepEqual([...reader.entries({ path: "note.md" })].map(entry => entry.path), ["note.md"]);
+  }
+  journal.markNotified(alerts);
+  put(journal, "A\nB\n", { path: "Café.MD" });
+  const unicode = save(journal, "B\nA\n", { path: "Café.MD" });
+  put(journal, "A\nB\nX\n", { path: "Cafe\u0301.MD" });
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.details.reordered]), [[unicode.seq, ["B", "A"]]]);
+});
+
+test("opening a case-insensitive vault unifies legacy case aliases without replacing saved bytes", t => {
+  const { open, put, save, read, config } = disappearanceFixture(t);
+  const note = path.join(config.vault, "Note.md");
+  fs.writeFileSync(note, "A\nB\n");
+  if (!fs.existsSync(path.join(config.vault, "note.md"))) return;
+  let journal = open();
+  put(journal, "A\nB\n", { path: "Note.md" });
+  const original = save(journal, "B\nA\n", { path: "Note.md" });
+  const adjunct = put(journal, "B\nA\nX\n", { path: "Note.md" });
+  const dbPath = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("DROP TABLE note_names");
+    db.prepare("UPDATE entries SET path = 'note.md' WHERE seq = ?").run(adjunct.seq);
+    db.prepare("INSERT INTO heads VALUES ('note.md', ?)").run(adjunct.sha256);
+    db.prepare("UPDATE heads SET sha256 = ? WHERE path = 'Note.md'").run(original.sha256);
+  } finally { db.close(); }
+  journal = open();
+  assert.equal(journal.reconciliationHead("NOTE.md").sha256, adjunct.sha256);
+  const overwritten = put(journal, "A\nB\nX\n", { path: "note.md" });
+  const alerts = journal.checkDisappearances();
+  assert.deepEqual(alerts.map(f => [f.seq, f.triggerSeq, f.details.reordered]), [[original.seq, overwritten.seq, ["B", "A"]]]);
+  assert.deepEqual(read(journal.directory).restore(original.sha256), Buffer.from("B\nA\n"));
+});
+
+test("a lost order can involve non-adjacent lines and coexist with a lost addition", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "A\nB\nX\nRemoved\n");
+  const saved = save(journal, "B\nX\nA\nContribution\n");
+  save(journal, "B\nA\nX\nContribution\n");
+  const trigger = put(journal, "A\nB\nX\nUnrelated\n");
+  const lost = journal.checkDisappearances().find(finding => finding.seq === saved.seq);
+  assert.equal(lost.triggerSeq, trigger.seq);
+  assert.deepEqual(lost.details.reordered, ["B", "A"]);
+  assert.deepEqual(lost.details.missing, ["Contribution"]);
+});
+
+test("only an editor that displayed the current version can knowingly withdraw its saved order", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  for (const origin of ["stale", "local", "programmatic", "mike"]) {
+    const path = origin + ".md";
+    const starting = put(journal, "A\nB\nUnrelated old\n", { path });
+    const saved = save(journal, "B\nA\nUnrelated old\n", { path });
+    if (origin === "mike") {
+      save(journal, "A\nB\n", { path, editorBaseSha256: saved.sha256 });
+      put(journal, "A\nB\nUnrelated Sync change\n", { path });
+    } else {
+      put(journal, "A\nB\nUnrelated new\n", { path,
+        origin: origin === "local" ? "local" : "editor-save",
+        ...(origin === "programmatic" ? { unattestedEditor: true } : { editorBaseSha256: starting.sha256 }),
+      });
+    }
+  }
+  journal.close();
+  journal = open();
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.path, f.details.reordered]), [
+    ["stale.md", ["B", "A"]], ["local.md", ["B", "A"]], ["programmatic.md", ["B", "A"]],
+  ]);
+});
+
+test("order follows repeated and blank lines without confusing additional copies or changed text", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const cases = [
+    ["mixed-endings", "A\r\nB", "B\nA\r", "A\rB\r\nUnrelated", ["B", "A"]],
+    ["duplicate", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\n", ["B", "A"]],
+    ["duplicate with addition", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nB\nX\n", ["B", "A"]],
+    ["added duplicate", "A\nB\n", "B\nA\n", "A\nA\nB\n", ["B", "A"]],
+    ["blank", "A\n\n", "\nA\n", "A\n\n", ["", "A"]],
+    ["spaced", " A\nB\n", "B\nA\n", " A\nB\n", undefined],
+    ["distinct-space", "A\nA \n", "A \nA\n", "A\nAddition\nA \n", ["A ", "A"]],
+  ];
+  for (const [name, before, saved, after, expectation] of cases) {
+    const path = name + ".md";
+    put(journal, before, { path });
+    const receipt = save(journal, saved, { path });
+    put(journal, after, { path });
+    assert.deepEqual(journal.checkDisappearances().find(f => f.seq === receipt.seq)?.details.reordered, expectation, name);
+  }
+});
+
+test("a repeated line added to a large note with no saved reordering stays silent", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const common = Array.from({ length: 800 }, (_, n) => `Entry ${n}\nEntry ${n}\n`).join("");
+  put(journal, common);
+  save(journal, common + "One addition\n");
+  put(journal, common + "One addition\nEntry 0\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("an edited line has no exact identity to connect its earlier move to a later reversal", t => {
+  const { open, put, save, read } = disappearanceFixture(t);
+  const journal = open();
+  put(journal, "[1]A\n[2]B\n");
+  const moved = save(journal, "[2]B\n[1]A\n");
+  save(journal, "[2]B!\n[1]A\n", { editorBaseSha256: moved.sha256 });
+  put(journal, "[1]A\n[2]B!\nX\n");
+  assert.deepEqual(journal.checkDisappearances(), []);
+  assert.deepEqual(read(journal.directory).restore(moved.sha256), Buffer.from("[2]B\n[1]A\n"));
 });
 
 test("pure order changes alert on exact reversal, while a corrupt note cannot block a healthy one", t => {

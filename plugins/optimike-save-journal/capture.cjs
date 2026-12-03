@@ -7,6 +7,7 @@ const { inside, isNote, notePath } = require("./paths.cjs");
 const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 const PREIMAGE_BUDGET_MS = 100;
 const JOURNAL_HOOKS = new WeakSet();
+const USER_EDIT_EVENTS = ["input", "delete", "move", "undo", "redo"];
 const RENDERER_CONTEXTS = new WeakMap();
 const SYNC_PLUGINS = new Set(["obsidian-livesync", "remotely-save", "remotely-save-pro"]);
 const SYNC_METHODS = ["_sync", "syncFileDown", "restoreVersion"];
@@ -165,6 +166,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
   const editorStates = new WeakMap();
   const editorViews = new WeakMap();
   const wrappedEditors = new WeakSet();
+  const codeMirrorViews = new WeakMap();
+  const wrappedCodeMirror = new WeakSet();
   const operation = new AsyncLocalStorage();
   const localCall = new AsyncLocalStorage();
   const fileAction = new AsyncLocalStorage();
@@ -394,10 +397,31 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         [...frame.matchAll(PLUGIN_FRAME)].length > 0);
     }
 
+    function trackCodeMirror(view) {
+      const cm = view.editor?.cm;
+      if (typeof cm?.update !== "function") return;
+      codeMirrorViews.set(cm, view);
+      const prototype = Object.getPrototypeOf(cm);
+      if (wrappedCodeMirror.has(prototype)) return;
+      wrappedCodeMirror.add(prototype);
+      replace(prototype, "update", update => function codeMirrorUpdate(transactions) {
+        const current = editorStates.get(codeMirrorViews.get(this));
+        if (current && !current.programmatic) {
+          const changes = transactions.filter(transaction => transaction.docChanged);
+          if (changes.length && (changes.some(transaction =>
+            !USER_EDIT_EVENTS.some(event => transaction.isUserEvent?.(event))) || pluginEdit(codeMirrorUpdate))) {
+            current.programmatic = true;
+          }
+        }
+        return update.call(this, transactions);
+      });
+    }
+
     function trackView(view, text) {
       const state = { file: view.file, text, programmatic: false };
       editorStates.set(view, state);
       if (!view.editor) return;
+      trackCodeMirror(view);
       editorViews.set(view.editor, view);
       const prototype = Object.getPrototypeOf(view.editor);
       if (wrappedEditors.has(prototype)) return;

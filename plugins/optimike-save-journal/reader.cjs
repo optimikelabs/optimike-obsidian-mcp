@@ -2,7 +2,7 @@ const { DatabaseSync } = require("node:sqlite");
 const { join } = require("node:path");
 const { DB_NAME } = require("./store.cjs");
 const { verifiedBytes } = require("./disappearance.cjs");
-const { notePath } = require("./paths.cjs");
+const { notePath, noteKey } = require("./paths.cjs");
 
 function openReader(directory) {
   const db = new DatabaseSync(join(directory, DB_NAME), { readOnly: true });
@@ -14,11 +14,14 @@ function openReader(directory) {
   const content = columns.includes("contentSource") ? "contentSource" : "NULL AS contentSource";
 
   const local = columns.includes("localWrite") ? "localWrite" : "0 AS localWrite";
+  const findName = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'note_names'").get() &&
+    db.prepare("SELECT path FROM note_names WHERE key = ?");
+  const journalPath = input => (findName && findName.get(noteKey(input))?.path) || notePath(input);
   function entries({ path, since, until, deviceId } = {}) {
     const filters = [];
     const args = [];
     for (const [condition, value] of [
-      ["(path = ? OR fromPath = ?)", path === undefined ? undefined : notePath(path)],
+      ["(path = ? OR fromPath = ?)", path === undefined ? undefined : journalPath(path)],
       ["capturedMs >= ?", since === undefined ? undefined : Date.parse(since)],
       ["capturedMs < ?", until === undefined ? undefined : Date.parse(until)],
       ["deviceId = ?", deviceId],
@@ -51,7 +54,7 @@ function openReader(directory) {
       JOIN entries e ON e.seq = d.seq
       WHERE (? IS NULL OR e.deviceId = ?) AND (? IS NULL OR e.path = ?)
       ORDER BY d.seq`);
-    const name = path === undefined ? null : notePath(path);
+    const name = path === undefined ? null : journalPath(path);
     for (const row of statement.iterate(deviceId ?? null, deviceId ?? null, name, name)) {
       yield { ...JSON.parse(row.report), notifiedAt: row.notifiedAt,
         ...(row.resolution ? { resolution: row.resolution, resolvedAt: new Date(row.resolvedMs).toISOString() } : {}) };

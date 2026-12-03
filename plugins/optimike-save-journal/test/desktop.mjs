@@ -167,7 +167,7 @@ async function save(evaluate, document, overwrite) {
       }
     };
     try {
-      if (overwrite !== undefined) view.editor.setValue(document);
+      if (overwrite !== undefined) journalFixture.type(view.editor, document);
       await view.save();
       if (overwrite === undefined && await adapter.read(note) === document) return document;
       const { error, overwritten } = await written;
@@ -303,7 +303,7 @@ async function deletionDuringSave({ evaluate, vault, mark }, reader) {
       return snapshot;
     };
     try {
-      view.editor.setValue(text);
+      journalFixture.type(view.editor, text);
       const save = view.save();
       await started.promise;
       // Sync's deletion path bypasses FileManager. The adapter still queues it
@@ -342,7 +342,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   const values = ["Initial\nfirst local addition\n", "Initial\nfirst local addition\nsecond local addition\n"];
   const saves = [];
   for (const text of values) {
-    await evaluate(value => window.fixtureView.editor.setValue(value), text);
+    await evaluate(value => journalFixture.type(window.fixtureView.editor, value), text);
     await save(evaluate, text);
     saves.push((await receipt(evaluate, hash(text), "modify", "editor-save")).entry);
   }
@@ -428,7 +428,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
 
   mark("startup reconciliation before the next editor save");
   const watched = external + "Offline guard\n";
-  await evaluate(text => window.fixtureView.editor.setValue(text), watched);
+  await evaluate(text => journalFixture.type(window.fixtureView.editor, text), watched);
   await save(evaluate, watched);
   const third = (await receipt(evaluate, hash(watched), "modify", "editor-save")).entry;
   const mtime = Date.UTC(2025, 0, 10, 12);
@@ -462,7 +462,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
   assert.deepEqual(await readFile(join(vault, note)), Buffer.from(outside));
   await setEnabled(evaluate, true);
   const localAfterBoot = outside + "Another local edit\n";
-  await evaluate(text => window.fixtureView.editor.setValue(text), localAfterBoot);
+  await evaluate(text => journalFixture.type(window.fixtureView.editor, text), localAfterBoot);
   await save(evaluate, localAfterBoot);
   const next = (await receipt(evaluate, hash(localAfterBoot), "modify", "editor-save")).entry;
   const startupReceipt = [...reader.entries({ path: note })].find(entry => entry.sha256 === hash(outside));
@@ -611,7 +611,7 @@ async function disappearanceAlert({ evaluate, vault, mark }, reader) {
       saving.requestSave = () => { saving.dirty = true; };
       if (mode === "plugin") {
         Function("editor", "text", "editor.setValue(text);\n//# sourceURL=plugin:fixture-editor-edit")(saving.editor, baseline);
-      } else saving.editor.setValue(baseline + (mode === "stale" ? "Typed from the stale view\n" : ""));
+      } else journalFixture.type(saving.editor, baseline + (mode === "stale" ? "Typed from the stale view\n" : ""));
       if (mode !== "reloaded") {
         window.preimageAlert = journalFixture.event(plugin.receipts, "disappearance-notified",
           () => plugin.lossNotices.has(path));
@@ -646,10 +646,10 @@ async function saveNote(evaluate, path, text) {
     const leaf = app.workspace.getLeaf(false);
     await leaf.openFile(file, { active: true });
     leaf.view.requestSave = () => { leaf.view.dirty = true; };
-    leaf.view.editor.setValue(text);
+    journalFixture.type(leaf.view.editor, text);
     await leaf.view.save();
   }, { path, text });
-  return (await receipt(evaluate, hash(text), "modify", "editor-save")).entry;
+  return (await receipt(evaluate, hash(text), "modify", "editor-save", false, path)).entry;
 }
 
 async function remoteVaultWrites(session, reader) {
@@ -827,7 +827,7 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     await new Promise(resolve => app.metadataCache.onCleanCache(resolve));
     const editor = app.workspace.activeLeaf.view.editor;
     const query = "Block target#^Unique paragraph";
-    editor.setValue("[[" + query);
+    journalFixture.type(editor, "[[" + query);
     const suggest = app.workspace.editorSuggest.suggests.find(item => item.suggestManager);
     const start = { line: 0, ch: 2 };
     const end = { line: 0, ch: query.length + 2 };
@@ -893,7 +893,6 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   }, { recovery, prior });
   await localReceipt(recovery, prior);
 
-  mark("actual syncFileDown relocations and an ambiguous destination");
   const syncDown = async (path, text) => evaluate(async ({ path, text }) => {
     const sync = app.internalPlugins.plugins.sync.instance;
     sync.vault ??= app.vault;
@@ -901,6 +900,67 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
     const server = { pull: async () => new TextEncoder().encode(text).buffer };
     await sync.syncFileDown(server, { path, uid: 1, folder: text === undefined, ctime: 0, mtime: Date.now() });
   }, { path, text });
+  mark("saved editor order survives an unrelated Sync edit and alerts on reversal");
+  const intactPath = "Order intact.md";
+  const lostPath = "Order lost.md";
+  const oldOrder = "Step A\nStep B\n";
+  const savedOrder = "Step B\nStep A\n";
+  await saveNote(intactPath, oldOrder);
+  await saveNote(intactPath, savedOrder);
+  await saveNote(lostPath, oldOrder);
+  const savedOrderEntry = await saveNote(lostPath, savedOrder);
+  const intact = savedOrder + "Unrelated remote addition\n";
+  await syncDown(intactPath, intact);
+  await receipt(evaluate, hash(intact), "modify", "external");
+  await syncDown(lostPath, oldOrder + "Unrelated remote addition\n");
+  await waitForAlert(savedOrderEntry.seq);
+  assert.deepEqual(findings(intactPath), []);
+  const [lostOrder] = findings(lostPath);
+  assert.deepEqual(lostOrder.details.reordered, ["Step B", "Step A"]);
+  assert.deepEqual(reader.restore(lostOrder.sha256), Buffer.from(savedOrder));
+  const detail = await evaluate(({ id, path }) =>
+    app.plugins.plugins[id].lossNotices.get(path)?.notice.noticeEl.textContent, { id, path: lostPath });
+  assert.match(detail, /(?:Saved order lost|Ordre sauvegardé perdu).*Step B.*Step A/);
+
+  const ambiguousPath = "Order ambiguous.md";
+  await saveNote(ambiguousPath, oldOrder);
+  const ambiguousSave = await saveNote(ambiguousPath, savedOrder);
+  await syncDown(ambiguousPath, oldOrder + "Step A\nUnrelated remote addition\n");
+  await waitForAlert(ambiguousSave.seq);
+  const warning = await evaluate(({ id, path }) =>
+    app.plugins.plugins[id].lossNotices.get(path)?.notice.noticeEl.textContent, { id, path: ambiguousPath });
+  assert.match(warning, /(?:Saved order uncertain|Ordre sauvegardé incertain).*Step B.*Step A/);
+
+  mark("CodeMirror only excuses an annotated human edit on the displayed order");
+  const cmSaves = new Map();
+  for (const route of ["Mike", "replaceRange", "dispatch"]) {
+    const path = "Order editor " + route + ".md";
+    await saveNote(path, oldOrder);
+    cmSaves.set(route, await saveNote(path, savedOrder));
+    const edited = await evaluate(async ({ route, oldOrder, path, id }) => {
+      const view = app.workspace.activeLeaf.view;
+      if (view.file.path !== path || view.editor.getValue() === oldOrder) throw new Error("Wrong editor fixture base");
+      const received = journalFixture.event(app.plugins.plugins[id].receipts, "durable", ({ entry }) =>
+        entry.path === path && entry.origin === "editor-save");
+      if (route === "Mike") journalFixture.type(view.editor, oldOrder);
+      else Function("editor", "text", (route === "replaceRange"
+        ? "return editor.replaceRange(text, { line: 0, ch: 0 }, { line: editor.lastLine(), ch: 0 });"
+        : "return editor.cm.dispatch({ changes: { from: 0, to: editor.cm.state.doc.length, insert: text } });") +
+        "\n//# sourceURL=plugin:fixture-order-edit")(view.editor, oldOrder);
+      await view.save();
+      return (await received).entry;
+    }, { route, oldOrder, path, id });
+    const prior = cmSaves.get(route);
+    if (route !== "Mike") {
+      await waitForAlert(prior.seq);
+      assert.deepEqual(findings(path).map(f => [f.seq, f.triggerSeq, f.details.reordered]),
+        [[prior.seq, edited.seq, ["Step B", "Step A"]]]);
+      assert.deepEqual(reader.restore(prior.sha256), Buffer.from(savedOrder));
+    }
+  }
+  assert.deepEqual(findings(cmSaves.get("Mike").path), []);
+
+  mark("actual syncFileDown relocations and an ambiguous destination");
   const remove = path => evaluate(path => app.vault.delete(app.vault.getFileByPath(path)), path);
   const confirmMove = async (saved, destination) => {
     await remove(saved.path);
@@ -1287,7 +1347,7 @@ async function verifyDiskCheck({ evaluate, mark, vault }, reader) {
     plugin.flush = () => {};
     window.fixtureResumeCapture = () => { plugin.flush = flush; plugin.flush(); };
     const view = app.workspace.activeLeaf.view;
-    view.editor.setValue(localVersion);
+    journalFixture.type(view.editor, localVersion);
     await view.save();
     await plugin.serial;
     if (!plugin.pending.size) throw new Error("The save did not reach the pending queue");
@@ -1454,7 +1514,7 @@ await desktop(exe, async session => {
         }
         mark(phase + " warmup");
         // Use the same note size and warm-up in each half of a pair.
-        await evaluate(() => window.fixtureView.editor.setValue(("x".repeat(99) + "\n").repeat(200)));
+        await evaluate(() => journalFixture.type(window.fixtureView.editor, ("x".repeat(99) + "\n").repeat(200)));
         const warmup = await type(session, " warmup");
         await save(evaluate, warmup.document);
         if (enabled) await receipt(evaluate, hash(warmup.document), "modify", undefined, true);
@@ -1560,7 +1620,7 @@ await desktop(exe, async session => {
           plugin.startWorker = () => retry.resolve();
           const text = "Saved while the worker is down\n";
           try {
-            window.fixtureView.editor.setValue(text);
+            journalFixture.type(window.fixtureView.editor, text);
             await window.fixtureView.save();
             if (plugin.directory) throw new Error("The worker restarted before the crash test save");
             if (await app.vault.read(app.vault.getFileByPath("Example.md")) !== text) {
@@ -1585,7 +1645,7 @@ await desktop(exe, async session => {
     assert.match(restarts.detail, /Worker outage: .+ to /);
     const resumed = "First save after worker restart";
     await evaluate(async value => {
-      window.fixtureView.editor.setValue(value);
+      journalFixture.type(window.fixtureView.editor, value);
       await window.fixtureView.save();
     }, resumed);
     assert.equal((await receipt(evaluate, hash(resumed), "modify", "editor-save")).entry.origin, "editor-save");
@@ -1614,7 +1674,7 @@ await desktop(exe, async session => {
         return result;
       };
       try {
-        window.fixtureView.editor.setValue(data);
+        journalFixture.type(window.fixtureView.editor, data);
         await window.fixtureView.save();
         await saved;
         return {
@@ -1699,7 +1759,7 @@ if (!lifecycleOnly && !deletionOnly) await desktop(exe, async ({ evaluate }) => 
     const leaf = app.workspace.getLeaf(false);
     await leaf.openFile(file, { active: true });
     leaf.view.requestSave = () => { leaf.view.dirty = true; };
-    leaf.view.editor.setValue(text);
+    journalFixture.type(leaf.view.editor, text);
     await leaf.view.save();
     return { notice: await visible, savedOnDisk: await app.vault.read(file) === text };
   }, { id, text });
