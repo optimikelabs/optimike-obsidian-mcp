@@ -801,16 +801,33 @@ detects both cases after the fact. It never applies a repair.
     An occurrence restored later at its place cancels the loss.
   - When other occurrences shared the place, the lost one may be a person's:
     the finding carries `reason: "ambiguous_occurrence"`.
-  - A Sync merge keeps a single copy of the same line inserted at the same
-    place by two writers, and no version shows the other copy. This is
-    reported with the same reason when the server copy merged a person's
+  - A Sync merge can collapse identical copies of a line inserted at the same
+    place by two writers. The missing copies appear in neither version. The
+    loss is reported with the same reason when the server copy merged a person's
     version before the next write, or when the server uploaded its result over
     a version it never received. When a person's version uploaded within the
     window after the server's (reception not proven) changed the neighbours of
-    the server's line, and holds that line there (its previous version did not)
-    but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
-    this from a person adding a line next to the server's right after
-    receiving it, so some of these are false alerts.
+    the server's line and added a copy there, the finding carries
+    `reason: "reception_not_proven"` if some of the expected copies are missing.
+    A higher copy count can also leave reception unproven within the window,
+    even with the same neighbouring lines, when the copies form a single run
+    and the person's previous version held none there. An alert on an
+    unconfirmed write leaves its publication status unchanged. If the person's
+    previous version is older than the history read, the check compares with
+    the bytes the server last synced. If Sync no longer shows the write's
+    upload, the check uses a later server upload that holds its lines. The
+    person's version is then compared with that upload, at the place where
+    the upload holds the line (falling back to the write's original place to
+    count copies in versions that predate both new neighbours): an edit
+    elsewhere after receiving it is not evidence. With no such upload, the
+    person's newest version after the write must show changed neighbours. A
+    place emptied by a later confirmed governed write is no longer checked,
+    for an unconfirmed write as for a confirmed one (a partial removal keeps
+    checking the remaining copies). A person's version that reached Sync after
+    a server upload is never taken as merged into it, even with the same
+    timestamp. In a chain of writes carried by one upload (confirmed or not),
+    changed neighbours at one site put every line the person holds from the
+    chain in doubt if their previous version lacked that line.
   - A value is superseded only when a governed write removed it (its own
     diff). Another value for the same key, even in the server's later bytes,
     proves nothing: it may be a person's.
@@ -1063,6 +1080,35 @@ and its own copy:
 - A person's device offline longer than the window may upload a stale merge
   that drops another person's line. The drop is taken as deliberate. If the
   dropped line was written by the server, it is reported.
+- A device that has yet to receive the server's line can insert the same line
+  in the same place and upload more than 12 seconds after the server's upload.
+  This can happen after sleep, while Sync runs in the background, or when it
+  is slow. The later upload is treated as having received the line, so a
+  collapsed copy can go unreported.
+- The person's upload may contain exactly the same bytes as the server's.
+  Without another change or an extra copy, this history can be silent even
+  when Sync collapsed the two insertions.
+- If Sync no longer shows the server's upload (a purged history) and no later
+  server upload holds its lines, the window cannot be applied. A repeated run
+  of copies with unchanged neighbouring lines then goes unreported.
+- Moving the only line that anchored the server's insertion from before the
+  inserted run to after it can remove the evidence that the insertions share
+  a place. A collapsed copy can go unreported.
+- When the server inserted one copy and the person's version contains two
+  copies separated by another line at that site (`R / Note. / R`), this check
+  stays quiet. The same bytes can also come from someone who received the
+  server's line and then added the intervening line and one copy. Reporting
+  this shape would also flag every such edit made after receipt within the
+  window.
+- Within the window, copying a line directly next to a copy just received can
+  produce a false alert, with or without a separate annotation. Obsidian Sync
+  creates no version when a device receives a note, so nothing proves receipt.
+  In two synthetic benches, each such edit uploaded 8 seconds after the
+  server produced a false `reception_not_proven` finding: 50 findings for
+  50 edits, notified as one proposal per note (5 and 10 notes). At 30 seconds
+  there were none. Without the separate annotation, this cost comes from
+  applying the repeated-run rule to the whole window. Adding a different line
+  next to one just received can also trigger a false alert.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
 - A deliberate deletion of a person's line within the window after receiving

@@ -816,18 +816,37 @@ après coup. Il n'applique jamais de réparation.
   - Quand d'autres occurrences partageaient la place, celle qui manque peut
     être celle d'une personne : le constat porte
     `reason: "ambiguous_occurrence"`.
-  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au même
-    endroit par deux auteurs, et aucune version ne montre l'autre. C'est
-    signalé avec la même raison quand la copie du serveur a fusionné la version
+  - Une fusion Sync peut réunir des exemplaires identiques d'une ligne insérée
+    au même endroit par deux auteurs. Les exemplaires perdus n'apparaissent
+    dans aucune version. La perte est signalée avec la même raison quand la copie du serveur a fusionné la version
     d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
     résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
     d'une personne envoyée dans la fenêtre après celle du serveur (réception
-    non prouvée) a changé les voisines de la ligne du serveur et contient cette
-    ligne à cet endroit (sa version précédente ne la contenait pas), mais pas
-    plus que la version du serveur, le constat porte
-    `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
-    d'une personne qui ajoute une ligne à côté de celle du serveur juste après
-    l'avoir reçue : une partie de ces constats sont de fausses alertes.
+    non prouvée) a changé les voisines de la ligne du serveur et a ajouté un
+    exemplaire à cet endroit, le constat porte `reason: "reception_not_proven"`
+    s'il manque des exemplaires. Même un nombre supérieur d'exemplaires laisse
+    la réception non prouvée s'ils se suivent au même endroit et si la version
+    précédente de la personne n'en contenait aucun à cet endroit. Dans la
+    fenêtre, la réception peut rester non prouvée même si les lignes voisines
+    sont inchangées. Une alerte sur une écriture non confirmée laisse son
+    statut de publication intact. Si la version précédente de la personne
+    précède l'historique lu, le contrôle la remplace par les octets que le
+    serveur a synchronisés en dernier. Si Sync ne montre plus l'envoi de
+    l'écriture, le contrôle utilise un envoi serveur ultérieur qui porte ses
+    lignes. La version de la personne est alors comparée à cet envoi, à
+    l'endroit où il porte la ligne (avec repli sur la place d'origine de
+    l'écriture pour compter les exemplaires dans les versions antérieures aux
+    deux nouvelles voisines) : une modification ailleurs après l'avoir reçu ne
+    prouve rien. Une place vidée par une écriture gouvernée confirmée
+    ultérieure n'est plus contrôlée, que l'écriture soit confirmée ou non (un
+    retrait partiel conserve le contrôle des exemplaires restants). Une
+    version arrivée dans Sync après un envoi du serveur n'est jamais tenue pour
+    fusionnée dans cet envoi, même à horodatage égal. Sans un tel envoi, les
+    lignes voisines doivent avoir changé dans la version la plus récente de la
+    personne après l'écriture. Dans une chaîne d'écritures portée par un même
+    envoi (confirmées ou non), un changement de voisines à un endroit met en
+    doute chaque ligne de la chaîne que la personne a dans cette version et
+    qu'elle n'avait pas dans la précédente.
   - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
     propre différence). Une autre valeur pour la même clé, même dans les octets
     d'une écriture suivante du serveur, ne prouve rien : elle peut venir d'une
@@ -1111,6 +1130,37 @@ l'historique Sync et sa propre copie.
   envoyer une fusion périmée qui perd la ligne d'une autre personne. La perte
   est prise pour un geste volontaire. Si la ligne perdue avait été écrite par
   le serveur, elle est signalée.
+- Un appareil qui n'a pas encore reçu la ligne du serveur peut insérer la
+  même ligne au même endroit et l'envoyer plus de 12 secondes après le serveur.
+  Cela peut arriver après une veille, quand Sync tourne en arrière-plan ou
+  quand il est lent. Le contrôle considère que l'envoi tardif avait reçu la
+  ligne. Un exemplaire fusionné peut donc passer sans alerte.
+- L'envoi de la personne peut contenir exactement les mêmes octets que celui
+  du serveur. Sans autre modification ni exemplaire supplémentaire, le
+  contrôle peut rester silencieux même si Sync a fusionné les deux insertions.
+- Si Sync ne montre plus l'envoi du serveur (historique purgé) et qu'aucun
+  envoi ultérieur du serveur ne contient ses lignes, la fenêtre ne peut pas
+  s'appliquer. Une série d'exemplaires dont les lignes voisines n'ont pas
+  changé passe alors sans alerte.
+- Déplacer la seule ligne qui ancrait l'insertion du serveur, de l'avant
+  vers l'après du bloc inséré, peut effacer l'indice que les insertions ont
+  eu lieu au même endroit. Un exemplaire fusionné peut passer sans alerte.
+- Si le serveur a inséré un exemplaire et que la version de la personne en
+  contient deux séparés par une autre ligne à cet endroit
+  (`R / Note. / R`), le contrôle reste silencieux. Les mêmes octets peuvent
+  aussi venir d'une personne qui a reçu la ligne du serveur, puis ajouté la
+  ligne intermédiaire et un exemplaire. Signaler cette forme signalerait aussi
+  chacune de ces modifications faites après réception dans la fenêtre.
+- Dans la fenêtre, copier une ligne juste à côté d'un exemplaire reçu peut
+  déclencher une fausse alerte, avec ou sans annotation distincte. Obsidian
+  Sync ne crée aucune version quand un appareil reçoit une note : rien ne
+  prouve la réception. Sur deux bancs synthétiques, chacune de ces
+  modifications envoyée 8 secondes après le serveur a produit un faux constat
+  `reception_not_proven` : 50 constats pour 50 modifications, notifiés en une
+  proposition par note (5 et 10 notes). À 30 secondes, aucun. Sans
+  annotation distincte, ce coût vient de la règle de la série répétée,
+  appliquée à toute la fenêtre. Ajouter une autre ligne à côté d'une ligne
+  tout juste reçue peut aussi déclencher une fausse alerte.
 - Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
 - Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre

@@ -14,6 +14,9 @@
 // version Sync holds, inside the ledger or not. A person on another device may
 // add a note or put back an earlier version, and the server's Sync client may
 // not receive it, nor the person's final version: a loss then shows in Sync only.
+// Two uploads may arrive close together even though the person edited before
+// receiving the server's copy. Sync stamps each version when it arrives.
+export const RECEPTION_WINDOW_MS = 12_000;
 export const JUMP_HOURS = [1, 6, 24, 72, 192, 504, 1008];
 export const SUSPEND_MINUTES = [5, 30, 120, 480, 720];
 
@@ -24,6 +27,14 @@ export function generate(seed) {
     let x = Math.imul(state ^ (state >>> 15), state | 1);
     x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
     return ((x ^ (x >>> 14)) >>> 0) % limit;
+  };
+  // Most uploads are staggered. Keep exact ties and the inclusive boundary in
+  // the sample so both remain reproducible.
+  const skew = () => {
+    const edge = draw(64);
+    if (edge === 0) return 0;
+    if (edge === 1) return RECEPTION_WINDOW_MS;
+    return 1 + draw(RECEPTION_WINDOW_MS);
   };
   const events = [];
   const insert = (e, from = 0, to = events.length) => {
@@ -51,7 +62,8 @@ export function generate(seed) {
   if (draw(5) === 0) insert({ type: "deviceRestore", device: draw(2) ? "phone" : "tablet", pick: draw(4), received: draw(4) !== 0 });
   if (draw(3) === 0) insert({ type: "restoreTool", pick: draw(4) });
   const action = ["overwrite", "edit", "delete", "preserve"][draw(4)];
-  events.push({ type: action, device: draw(2) ? "phone" : "tablet" });
+  const episode = { type: action, device: draw(2) ? "phone" : "tablet" };
+  events.push(episode);
   // The server's Sync client is paused, stopped or failing one time in four.
   if (draw(4)) events.push({ type: "receive" });
   if (draw(2)) insert({ type: "restart" });
@@ -68,7 +80,50 @@ export function generate(seed) {
     if (draw(8)) insert({ type: "jumpBack" }, at + 1);
   }
   if (draw(6) === 0) insert({ type: "suspend", minutes: SUSPEND_MINUTES[draw(SUSPEND_MINUTES.length)] });
+  if (draw(4) === 0) {
+    episode.simultaneous = true;
+    if (draw(2)) episode.typed = true;
+  }
+  if (episode.type === "preserve" && episode.typed) {
+    if (draw(4) === 0) episode.extra = 1 + draw(2);
+    if (draw(4) === 0) episode.late = true;
+    if (draw(4) === 0) episode.move = true;
+    if (draw(4) === 0) events.unshift({ type: "seedLine", id: 1 + draw(3) });
+  }
+  for (const e of events) if (e.type === "purge" && draw(3) === 0) e.keep = 2;
+  // Keep the existing fault draws stable. Draw the new collision variations
+  // only after the mixed scenario is complete.
+  // Sample collisions directly as well as combining them with the faults below.
+  // Otherwise unrelated faults often prevent the two uploads from ever meeting.
+  if (draw(4) === 0) {
+    const plan = { type: "plan", id: 1, copies: 1 + draw(3) };
+    const close = { type: draw(4) === 0 ? "failAfter" : "confirm", id: 1 };
+    const send = { type: "send", id: 1 };
+    const episode = { type: "preserve", device: draw(2) ? "phone" : "tablet",
+      simultaneous: true, typed: true, skewMs: skew() };
+    // The annotation and the extra copies are drawn independently. Without
+    // either, both uploads carry the same bytes (a documented limit).
+    if (draw(2)) episode.noAnnotation = true;
+    if (draw(2)) episode.extra = 1 + draw(2);
+    return [plan, { type: "publish", id: 1 }, ...(draw(2) ? [send, close] : [close, send]), episode,
+      ...(draw(2) ? [{ type: "receive" }] : [])];
+  }
+  if (episode.simultaneous) episode.skewMs = skew();
+  if (episode.type === "preserve" && episode.typed && draw(2)) episode.noAnnotation = true;
   events.push({ type: "online" });
+  // Drawn last so the earlier draws stay stable: a write whose own upload is not in the history, its lines carried by a
+  // later write's upload, which the person either received and edited elsewhere (seen, I7) or missed while typing the
+  // same lines concurrently (typed, I8) within the window (family CW).
+  if (draw(16) === 0) {
+    const close = id => ({ type: draw(3) ? "failAfter" : "confirm", id });
+    const first = [{ type: "plan", id: 1, copies: 1 + draw(2) }, { type: "publish", id: 1 }, close(1)];
+    const second = [{ type: "plan", id: 2, copies: 1 + draw(2) }, { type: "publish", id: 2 }];
+    const closeSecond = close(2), send = { type: "send", id: 2 };
+    const carried = { type: "preserve", device: draw(2) ? "phone" : "tablet", simultaneous: true,
+      ...(draw(2) ? { seen: true } : { typed: true }), skewMs: skew() };
+    return [...first, ...second, ...(draw(2) ? [send, closeSecond] : [closeSecond, send]),
+      carried, ...(draw(2) ? [{ type: "receive" }] : [])];
+  }
   return events;
 }
 
@@ -78,7 +133,7 @@ export function valid(events) {
   let pending = null, remote = false, delivered = false, jumped = false;
   const writes = new Map();
   for (const e of events) {
-    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send", "die"].includes(e.type)
+    if (["plan", "publish", "confirm", "failBefore", "failAfter", "send", "die", "seedLine"].includes(e.type)
         && (!Number.isInteger(e.id) || e.id < 1 || e.id > 3)) return false;
     switch (e.type) {
       case "plan":
@@ -103,6 +158,9 @@ export function valid(events) {
       case "send":
         if (!["published", "confirm", "failAfter"].includes(writes.get(e.id)) || remote) return false;
         break;
+      case "seedLine":
+        if (remote || writes.size) return false;
+        break;
       case "deviceEdit": case "deviceRestore":
         if (remote || !["tablet", "phone"].includes(e.device) || typeof e.received !== "boolean") return false;
         if (e.type === "deviceRestore" && (!Number.isInteger(e.pick) || e.pick < 0 || e.pick > 3)) return false;
@@ -115,6 +173,14 @@ export function valid(events) {
         break;
       case "delete": case "edit": case "overwrite": case "preserve":
         if (remote || !["tablet", "phone"].includes(e.device)) return false;
+        if (e.simultaneous !== undefined && e.simultaneous !== true) return false;
+        if (e.skewMs !== undefined && (!e.simultaneous || !Number.isInteger(e.skewMs) || e.skewMs < 0 || e.skewMs > RECEPTION_WINDOW_MS)) return false;
+        if (e.noAnnotation !== undefined && (e.noAnnotation !== true || e.type !== "preserve" || !e.typed)) return false;
+        if (e.typed !== undefined && (e.typed !== true || !e.simultaneous)) return false;
+        if (e.extra !== undefined && (e.type !== "preserve" || !e.typed || ![1, 2].includes(e.extra))) return false;
+        if (e.late !== undefined && (e.late !== true || !e.typed)) return false;
+        if (e.move !== undefined && (e.move !== true || e.type !== "preserve")) return false;
+        if (e.seen !== undefined && (e.seen !== true || e.type !== "preserve" || !e.simultaneous || e.typed)) return false;
         remote = true;
         break;
       case "receive":
@@ -133,7 +199,10 @@ export function valid(events) {
         if (!jumped) return false;
         jumped = false;
         break;
-      case "lock": case "purge": case "offline": case "online": case "restart": case "sameBytes": case "reorder":
+      case "purge":
+        if (e.keep !== undefined && ![1, 2].includes(e.keep)) return false;
+        break;
+      case "lock": case "offline": case "online": case "restart": case "sameBytes": case "reorder":
         break;
       default: return false;
     }
@@ -170,6 +239,15 @@ export async function reduce(events, reproduces) {
       if (e.type === "suspend") for (const minutes of SUSPEND_MINUTES) if (minutes < e.minutes) simpler.push({ ...e, minutes });
       if (e.type === "jump" && e.down > 1) simpler.push({ ...e, down: 1 });
       if (e.type === "plan" && e.copies > 1) simpler.push({ ...e, copies: 1 });
+      if (e.extra > 1) simpler.push({ ...e, extra: 1 });
+      if (e.extra) { const { extra: _, ...oneInsertion } = e; simpler.push(oneInsertion); }
+      if (e.late) { const { late: _, ...onTime } = e; simpler.push(onTime); }
+      if (e.move) { const { move: _, ...inPlace } = e; simpler.push(inPlace); }
+      if (e.keep > 1) simpler.push({ ...e, keep: 1 });
+      if (e.skewMs > 1) simpler.push({ ...e, skewMs: 1 });
+      if (e.typed) { const { typed: _t, noAnnotation: _n, ...untyped } = e; simpler.push(untyped); }
+      if (e.seen) { const { seen: _, ...unseen } = e; simpler.push(unseen); }
+      if (e.simultaneous && !e.typed) { const { simultaneous: _s, skewMs: _skew, seen: _seen, ...apart } = e; simpler.push(apart); }
       for (const s of simpler) {
         const candidate = current.map((x, j) => j === i ? s : x);
         if (await attempt(candidate)) { current = candidate; changed = true; break; }
