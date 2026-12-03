@@ -199,25 +199,90 @@ vault-relative paths and extracted link text.
 ## Optional direct note reads
 
 Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
-`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
-from the local filesystem. They work before the shared cache is ready. This
-setting leaves search, Tasks and Bases on their existing backends.
+`obsidian_read_note`, `obsidian_get_frontmatter` and `obsidian_list_notes` read
+from the local filesystem before the shared cache is ready.
 
 Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
 case-sensitive path first, then accept a unique case-insensitive match. Multiple
 matches return a conflict asking for the exact path. The shared cache silently
-uses the first matching entry in its index. Directory lists include empty
-folders and omit symbolic links, hidden entries and exclusions.
-`omittedAmbiguousEntries` counts entries omitted for normalization collisions
-across the directories visited, before response filters and pagination.
+uses the first matching entry in its index. Local REST lists paths from
+`Vault.getFiles()`, including attachments of any extension and files without
+an extension. Folder entries come from descendant file paths, so a folder
+without a file at any depth is omitted, even at depth zero. Direct listings
+apply the same rule. Dot-prefixed entries, including `.obsidian`, are hidden on
+both routes.
 
-Direct reads, listings and runtime status report `headlessRead.source` as
+A direct listing is served only for a folder path written exactly as Desktop's
+file index keys it: no empty, `.` or `..` segment, no space or dot at the start
+or end of a segment, no control character, `:` or `\`, and the exact case and
+Unicode form of the folder (NFC, NBSP as a space). One trailing slash is
+accepted, and the root is `""` or `"/"`. Any other spelling, such as
+`" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"`, returns
+`listing_requires_obsidian`: the live route lists descendants from the raw
+request, so only a canonical path lists the same folders on both routes. A
+canonical path absent from the disk returns `NOT_FOUND`, the error for Local
+REST's HTTP 404; the live MCP route turns that 404 into an empty listing.
+
+The direct listing refuses the whole listing with `listing_requires_obsidian`,
+whatever the filters, when the requested scope, down to the requested depth,
+holds an entry it cannot show as Desktop does:
+
+- a symbolic link or junction;
+- a name containing `:`, `\` or a control character (U+0000 to U+001F,
+  U+007F to U+009F);
+- a path covered by a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`;
+- two names that differ only by letter case (compared lower-cased, so `ẞ`
+  and `ß` too), NFC/NFD form or NBSP, in one listed folder or along the
+  requested path: Desktop may index only one of them;
+- a folder, in the scope or just below it, in which the reader finds no file
+  at any depth but finds such entries: Desktop may or may not list it.
+
+Names matched by the built-in MCP exclusions (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` and the other default patterns)
+are listed, as Local REST lists them. A listing reads names only. The patterns
+the user adds keep the refusal, since they can express a privacy expectation.
+Dot-prefixed entries stay hidden on both routes.
+
+To decide whether Desktop lists a folder below the requested depth, the reader
+looks for a file under it. This check has a budget of 65,536 directory entries
+per request. Every directory read counts, including the reads that resolve a
+folder from the vault root. A folder is read whole before its entries count, so
+the last read can pass the budget by the size of that folder; the listing then
+returns `listing_requires_obsidian`. Folders within the requested depth are
+listed rather than probed and do not count.
+
+Obsidian's **Excluded files** and **Show all file types** settings affect its UI
+and search features. Local REST does not apply those settings to its listing.
+
+`obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
+`obsidian_get_frontmatter` returns the Desktop key-read shape from Markdown.
+The requested path is first prepared by the same code as the Local REST
+request: surrounding whitespace and slashes are removed, and `.` and `..`
+segments are resolved. Local REST then looks the path up exactly in Desktop's
+file index, so the direct read answers only for the indexed spelling: same
+case, NFC, NBSP and narrow NBSP as spaces, `/` separators. Other spellings and
+absent files are not found, as on Desktop. An existing file Desktop indexes
+but the direct reader does not serve (another extension, an excluded path, a
+name with `:`, a file behind a link out of the vault) returns
+`frontmatter_requires_obsidian`, as do folders. So does a YAML block over
+8 KiB, or one past the structural limits checked by the YAML lexer before any
+parsing: 128 map keys, 512 collection entries, 16 nested flow collections,
+16 aliases, 32 anchors and tags, 1,024 tokens. These limits bound the cost of
+the parse, which runs twice and grows quadratically with the keys of a map.
+Plain YAML dates stay strings, and explicit or implicit null values stay null.
+An absent frontmatter or key yields a success response with no `value` field.
+The key input must be nonempty and `position` is reserved by Local REST.
+Malformed or unsupported YAML, unclosed frontmatter, and syntax for which the
+text and Desktop cache interpretations differ return `frontmatter_requires_obsidian`.
+Desktop can report `metadataCacheStale` when its cache lags the file. A disk-only
+read has no observation of that cache.
+
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported

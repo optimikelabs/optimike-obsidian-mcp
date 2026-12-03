@@ -93,6 +93,11 @@ for (const profile of ["full", "standard"]) {
 
       const list = await client.callTool(listRequest);
       assert.equal(list.isError, true, "direct calls to excluded tools must be refused");
+      const property = await client.callTool({
+        name: "obsidian_get_frontmatter",
+        arguments: { filePath: "Fixture.md", key: "status" },
+      });
+      assert.equal(property.isError, true, "the new direct read must respect the same allowlist");
     });
   });
 
@@ -100,7 +105,7 @@ for (const profile of ["full", "standard"]) {
     const expected = compileToolProfileNames({
       profile,
       registrationMode: "headless-readonly",
-      availableStaticRequirements: [],
+      availableStaticRequirements: ["direct-vault-read"],
     });
     for (const allowlist of [undefined, ""]) {
       await withClient(profile, allowlist, async (client) => {

@@ -214,21 +214,69 @@ liens extraits.
 ## Lecture directe facultative des notes
 
 Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
-que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
-les dossiers sur le disque, même avant que le cache partagé soit prêt. La
-recherche, Tasks et Bases gardent leurs sources actuelles.
+que `obsidian_read_note`, `obsidian_get_frontmatter` et `obsidian_list_notes`
+lisent sur le disque, même avant que le cache partagé soit prêt.
 
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
 ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
 puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
 un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
 partagé choisit silencieusement la première correspondance dans son index.
-Les listes incluent les dossiers vides et ignorent les liens symboliques,
-les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
-collision de normalisation dans les dossiers parcourus, avant les filtres de
-réponse et la pagination.
+Local REST liste les chemins renvoyés par `Vault.getFiles()`, pièces jointes de
+toute extension et fichiers sans extension compris. Les dossiers de la liste
+viennent des chemins de leurs fichiers : un dossier sans fichier, à quelque
+profondeur que ce soit, est écarté, même à la profondeur zéro. La liste directe
+applique la même règle. Les entrées dont le nom commence par un point, dont
+`.obsidian`, sont cachées des deux côtés.
 
-Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+La liste directe n'est servie que pour un chemin de dossier écrit exactement
+comme la clé de l'index de fichiers de Desktop : aucun segment vide, `.` ou
+`..`, pas d'espace ni de point en tête ou en fin de segment, aucun caractère de
+contrôle, `:` ou `\`, et la casse et la forme Unicode exactes du dossier (NFC,
+NBSP ramené à l'espace). Une barre oblique finale est acceptée, et la racine
+s'écrit `""` ou `"/"`. Toute autre écriture, comme `" Space"`, `"Space "`,
+`"/Space"`, `"Scope/."` ou `"../vault"`, renvoie `listing_requires_obsidian` :
+la voie live liste les descendants à partir de la saisie brute, et seul un
+chemin canonique liste les mêmes dossiers des deux côtés. Un chemin canonique
+absent du disque renvoie `NOT_FOUND`, l'erreur qui correspond au 404 HTTP de
+Local REST ; la voie MCP live transforme ce 404 en liste vide.
+
+La liste directe refuse la liste entière avec `listing_requires_obsidian`,
+quels que soient les filtres, quand la portée demandée, jusqu'à la profondeur
+demandée, contient une entrée qu'elle ne sait pas montrer comme Desktop :
+
+- un lien symbolique ou une jonction ;
+- un nom contenant `:`, `\` ou un caractère de contrôle (U+0000 à U+001F,
+  U+007F à U+009F) ;
+- un chemin visé par un motif ajouté dans `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` ;
+- deux noms qui ne diffèrent que par la casse (comparés en minuscules, donc
+  `ẞ` et `ß` aussi), la forme NFC/NFD ou un NBSP, dans un dossier listé ou le
+  long du chemin demandé : Desktop peut n'en indexer qu'un ;
+- un dossier, dans la portée ou juste en dessous, où le lecteur ne trouve
+  aucun fichier, à aucune profondeur, mais trouve de telles entrées : Desktop
+  peut le lister ou non.
+
+Les noms visés par les exclusions MCP par défaut (`tmp`, `dist`, `build`,
+`*screenshots*`, `*.log`, `*.db`, `*.sqlite` et les autres motifs par défaut)
+sont listés, comme Local REST les liste. Une liste ne lit que des noms. Les
+motifs ajoutés par l'utilisateur gardent le refus, car ils peuvent exprimer
+une attente de confidentialité. Les entrées dont le nom commence par un point
+restent cachées des deux côtés.
+
+Pour savoir si Desktop liste un dossier situé sous la profondeur demandée, le
+lecteur y cherche un fichier. Cette vérification dispose d'un budget de
+65 536 entrées de dossier par requête. Chaque lecture de dossier compte, y
+compris celles qui résolvent un dossier depuis la racine du coffre. Un dossier
+est lu en entier avant que ses entrées comptent : la dernière lecture peut donc
+dépasser le budget de la taille de ce dossier, et la liste renvoie alors
+`listing_requires_obsidian`. Les dossiers situés dans la profondeur demandée
+sont listés, pas sondés, et ne comptent pas.
+
+Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+types de fichiers** concernent l'interface et la recherche. Local REST ne les
+applique pas à sa liste.
+
+`obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
@@ -236,7 +284,33 @@ dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 
 La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
-qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
+qui ont plusieurs liens physiques.
+`obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
+dans une note Markdown. Le chemin demandé est d'abord préparé par le même code
+que la requête Local REST : les espaces et les barres obliques qui l'entourent
+sont retirés, et les segments `.` et `..` sont résolus. Local REST cherche
+ensuite ce chemin tel quel dans l'index de Desktop : la lecture directe ne
+répond donc que pour l'écriture indexée, avec la même casse, en NFC, NBSP et
+NNBSP ramenés à l'espace, et des séparateurs `/`. Les autres écritures et les
+fichiers absents sont introuvables, comme dans Desktop. Un fichier existant
+que Desktop indexe mais que le lecteur direct ne sert pas (une autre
+extension, un chemin exclu, un nom avec `:`, un fichier derrière un lien qui
+sort du coffre) renvoie `frontmatter_requires_obsidian`, de même qu'un dossier.
+C'est aussi le cas d'un bloc YAML de plus de 8 Kio, ou qui dépasse les limites
+de structure vérifiées par l'analyseur lexical YAML avant toute analyse :
+128 clés, 512 éléments de collection, 16 collections en ligne imbriquées,
+16 alias, 32 ancres et étiquettes, 1 024 jetons. Ces limites bornent le coût
+de l'analyse, faite deux fois et qui croît comme le carré du nombre de clés
+d'un dictionnaire. Les dates YAML simples restent des chaînes et les
+valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
+la clé manque, la lecture réussit et la réponse omet le champ `value`.
+La clé passée en entrée doit être non vide et Local REST réserve `position`.
+Le YAML invalide ou non pris en charge, le frontmatter non fermé et les cas où
+le texte et le cache Desktop interprètent le YAML différemment renvoient
+`frontmatter_requires_obsidian`. Desktop peut signaler un retard de son cache
+avec `metadataCacheStale`. La lecture sur disque ne peut pas observer ce cache.
+
+Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
 avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés

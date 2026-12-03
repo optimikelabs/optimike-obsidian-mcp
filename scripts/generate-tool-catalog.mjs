@@ -12,7 +12,7 @@ const registry = await import("../dist/mcp-server/toolSurfaceRegistry.js");
 const profiles = await import("../dist/mcp-server/toolProfiles.js");
 
 // Catalogue lists potential configured surfaces, not default tool exposure.
-const STATIC_REQUIREMENTS = ["vault-cache", "asset-policy"];
+const STATIC_REQUIREMENTS = ["vault-cache", "asset-policy", "direct-vault-read"];
 
 // These are compatibility routes, not aliases: the old names remain distinct
 // public tools and are retained only so callers can migrate safely.
