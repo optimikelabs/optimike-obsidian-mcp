@@ -109,6 +109,9 @@ export const ALERT_NOTE_STABLE_MS = 30 * 60_000;
 const OBSERVED_STEP_MAX_MS = 3_600_000;
 /** A difference between the wall and monotonic elapsed times above this is a jump of the wall clock. */
 const CLOCK_JUMP_MIN_MS = 5_000;
+
+class HistoryAccessError extends Error {}
+
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 /**
@@ -188,18 +191,21 @@ export class SyncReconciler {
   }
 
   /**
-   * The alerts of a note follow its open proposal: each alert finding is one alert, by its stable identifier. A check
-   * that could not run and cites no line is grouped into the vault's incident (one note per outage, not one per note).
+   * The alerts of a note follow its open proposal and the most recent check failure. A failed history read with no
+   * lines or operation is grouped into the vault's incident.
    */
-  private refreshAlerts(notePath: string, now: number): void {
+  private refreshAlerts(notePath: string, now: number, failedCheck?: Finding): void {
     const open = this.options.ledger.openProposal(notePath);
+    const findings = open?.findings ?? [];
+    // An already unverified proposal is kept on failure. Keep its findings and reflect the current failed check.
+    const current = failedCheck ? [...findings.filter(f => !f.checkFailure), failedCheck] : findings;
     const byId = new Map<string, Finding>();
-    for (const finding of alertFindings(open?.findings ?? [])) {
+    for (const finding of alertFindings(current)) {
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
     this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding, grouped: groupedInIncident(finding) })), now);
-    this.options.ledger.syncIncident(now, startedAtMs => incidentIdentity(this.vaultKey, startedAtMs));
+    this.options.ledger.syncIncident(now, (startedAtMs, collision) => incidentIdentity(this.vaultKey, startedAtMs, collision));
   }
 
   /**
@@ -317,7 +323,8 @@ export class SyncReconciler {
   }
 
   proposals(state: ProposalRow["state"] | undefined = "open"): ProposalRow[] {
-    return this.options.ledger.proposals(state ? { state } : {});
+    return this.options.ledger.proposals(state ? { state } : {})
+      .map(row => ({ ...row, findings: publicFindings(row.findings) }));
   }
 
   /** Proposals that triggered a notification (at most one per note and per day). */
@@ -493,6 +500,14 @@ export class SyncReconciler {
     return texts;
   }
 
+  private async readHistory(notePath: string, since: number) {
+    try {
+      return await this.options.history.list(notePath, since);
+    } catch (error) {
+      throw new HistoryAccessError(String((error as Error)?.message ?? error), { cause: error });
+    }
+  }
+
   private async conflictCopies(notePath: string, since: number) {
     const directory = path.posix.dirname(notePath);
     const stem = path.posix.basename(notePath, ".md");
@@ -504,7 +519,7 @@ export class SyncReconciler {
       if (!name.startsWith(`${stem} (Conflicted copy `) || !isSyncConflictPath(relative)) continue;
       let localText: string | null = null;
       try { localText = await readFile(path.join(this.options.vaultRoot, relative), "utf8"); } catch { /* removed meanwhile */ }
-      const { versions } = await this.options.history.list(relative, since);
+      const { versions } = await this.readHistory(relative, since);
       copies.push({ path: relative, versions, localText });
     }
     return copies;
@@ -513,8 +528,8 @@ export class SyncReconciler {
   /** Run detection for one path, record its proposal and operation states, then its alerts. */
   async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
     const outcome = await this.checkPath(row, stamp);
-    this.refreshAlerts(row.path, this.now());
-    return outcome;
+    this.refreshAlerts(row.path, this.now(), outcome.findings.find(f => f.checkFailure));
+    return { ...outcome, findings: publicFindings(outcome.findings) };
   }
 
   private async checkPath(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
@@ -533,10 +548,10 @@ export class SyncReconciler {
       const wallCommit = new Map(this.options.ledger.writesFor(row.path).map(w => [w.operationId, w.committedAtMs]));
       // The ledger is in publication order, not clock order: the earliest commit time bounds the history read.
       let since = (inscribed.length ? Math.min(...inscribed.map(w => w.committedAtMs)) : syncNow) - this.marginMs;
-      let listed = await this.options.history.list(row.path, since);
+      let listed = await this.readHistory(row.path, since);
       const local = await this.localCopy(row.path);
       let full: { versions: HistoryVersion[]; complete: boolean } | undefined;
-      const fullHistory = async () => (full ??= await this.options.history.list(row.path, 0));
+      const fullHistory = async () => (full ??= await this.readHistory(row.path, 0));
       // The whole history is read when Sync shows nothing since the writes although the note changed after the last one,
       // or when a write past its grace has no upload in what was read: this server's clock may be ahead of Sync's (a jump
       // it did not see). The writes are then dated by Sync: moved back to the newest change when everything is older,
@@ -682,7 +697,7 @@ export class SyncReconciler {
         nextCheckMs: now + Math.min(this.schedule[failStep], FAILED_CHECK_RETRY_MAX_MS) });
       // A check that cannot judge is visible as an unverified proposal, never silent.
       const finding: Finding = { kind: "check_unverified", path: row.path, missingLines: [], revivedLines: [], certainty: "unknown",
-        severity: "alert", reason: message };
+        severity: "alert", reason: message, checkFailure: error instanceof HistoryAccessError ? "history" : "other" };
       const open = this.options.ledger.openProposal(row.path);
       if (!open || open.status !== "unverified") {
         if (open) this.options.ledger.settleProposals(row.path, "superseded", now);
@@ -807,7 +822,7 @@ export class SyncReconciler {
     for (let hop = 0; hop < RENAME_HOPS; hop++) {
       if (seen.has(current)) return { relatedReason: "rename_chain_loop" };
       seen.add(current);
-      const { versions, complete } = await this.options.history.list(current, since);
+      const { versions, complete } = await this.readHistory(current, since);
       // An incomplete history may hide the destination's real head: not verifiable.
       if (!complete) return { relatedReason: "related_history_incomplete" };
       const head = [...versions].sort((a, b) => a.uid - b.uid).at(-1);
@@ -922,9 +937,14 @@ function provenLoss(f: Finding): boolean {
   return !UNCERTAIN_REASONS.has(f.reason ?? "");
 }
 
+/** The failed stage is internal alert metadata; the check and proposal API already exposes the reason. */
+function publicFindings(findings: Finding[]): Finding[] {
+  return findings.map(({ checkFailure: _, ...finding }) => finding);
+}
+
 function sameFindings(left: Finding[], right: Finding[]): boolean {
   // Reason, severity and certainty are part of a finding: a loss that becomes proven is a new finding.
-  const key = (items: Finding[]) => items.map(f => `${f.kind}:${f.path}:${f.lostUid}:${f.overwriterUid}:${f.operationId}:${f.reason ?? ""}:${f.severity ?? "alert"}:${f.certainty ?? ""}:${[...f.missingLines].sort().join("\n")}:${[...f.revivedLines].sort().join("\n")}`).sort().join("\u0001");
+  const key = (items: Finding[]) => items.map(f => `${f.kind}:${f.path}:${f.lostUid}:${f.overwriterUid}:${f.operationId}:${f.reason ?? ""}:${f.checkFailure ?? ""}:${f.severity ?? "alert"}:${f.certainty ?? ""}:${[...f.missingLines].sort().join("\n")}:${[...f.revivedLines].sort().join("\n")}`).sort().join("\u0001");
   return key(left) === key(right);
 }
 

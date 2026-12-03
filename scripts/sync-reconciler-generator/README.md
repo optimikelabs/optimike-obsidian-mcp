@@ -69,6 +69,11 @@ budget reaches them; their shapes follow production.
 - **I6** Each alert note (written by an in-memory writer keyed like the
   governed path, kept across restarts) is created once and bears the
   identifier of an alert the ledger lists, with that note's path.
+- **I7** At the end of the scenario, no alert eligible for note creation or state
+  update is awaiting delivery.
+
+Set `SYNC_RECONCILER_ALERT_NOTES=0` to run the same scenarios without an alert
+writer, for comparison with builds that predate alert notes.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it

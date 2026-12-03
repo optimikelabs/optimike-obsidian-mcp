@@ -52,7 +52,7 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     alertId: alert.alertId,
     state: alert.state,
     ...(alert.grouping === 2 ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
-    // Grouped: a check that could not run, citing no line; the vault's incident note covers it.
+    // Grouped: a failed history read with no cited lines or operation; the incident note covers it.
     ...(alert.grouping === 1 ? { groupedIn: alert.state === "open" ? incident : null } : {}),
     kind: alert.kind,
     ...(alert.finding.reason ? { reason: alert.finding.reason } : {}),

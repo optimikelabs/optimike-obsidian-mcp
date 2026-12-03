@@ -71,6 +71,7 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, sql: stri
   }
 }
 
+const ALERT_REOPEN_GRACE_MS = 30 * 60_000;
 const LEDGER_BUSY_TIMEOUT_MS = 5_000;
 const LEDGER_OPEN_RETRY_MS = 15_000;
 
@@ -189,7 +190,7 @@ export class SyncReconcilerLedger {
     ) STRICT`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_reconciler_alerts_path ON sync_reconciler_alerts(path, state)`);
     for (const [column, ddl] of [
-      ["grouping", "INTEGER NOT NULL DEFAULT 0"], ["note_receipt", "TEXT"], ["note_failures", "INTEGER NOT NULL DEFAULT 0"],
+      ["grouping", "INTEGER NOT NULL DEFAULT 0"], ["closed_observed_ms", "INTEGER"], ["note_receipt", "TEXT"], ["note_failures", "INTEGER NOT NULL DEFAULT 0"],
       ["note_key_seq", "INTEGER NOT NULL DEFAULT 0"], ["note_next_attempt_observed_ms", "INTEGER NOT NULL DEFAULT 0"],
     ] as const) ensureColumn(this.db, "sync_reconciler_alerts", column, `ALTER TABLE sync_reconciler_alerts ADD COLUMN ${column} ${ddl}`);
     // Paging keys: `open_seq` grows each time an alert opens (or reopens), `closed_seq` each time one closes. A walk by
@@ -209,13 +210,14 @@ export class SyncReconcilerLedger {
    * The alerts a note has now (from its open proposal). A new identifier is inserted open; a closed one seen again is
    * reopened (one revision more); an open alert of the note no longer seen is closed. The delay before a note follows
    * the loss episode, not the identifier: an alert that replaces, in the same pass, an alert of the note sharing its
-   * governed operation or some of its lost lines (a part of the lines restored) keeps that alert's start. A reopened
-   * alert whose note a person deleted gets a new note (a new episode). Returns the identifiers opened.
+   * governed operation or some of its lost lines (a part of the lines restored) keeps that alert's start. So does
+   * an unwritten individual alert that reopens within 30 observed minutes. A reopened alert whose note a person
+   * deleted gets a new note (a new episode). Returns the identifiers opened.
    */
   syncAlerts(notePath: string, alerts: { alertId: string; finding: Finding; grouped?: boolean }[], nowMs: number): string[] {
-    const observed = this.observedNow();
     const opened: string[] = [];
     this.transaction(() => {
+      const observed = this.observedNow();
       const keepIds = new Set(alerts.map(a => a.alertId));
       // Alerts of the note that this pass closes: an alert continuing one of them keeps its episode's start.
       const closing = this.db.prepare(`SELECT alert_id, finding_json, opened_observed_ms FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`)
@@ -229,38 +231,48 @@ export class SyncReconcilerLedger {
       };
       for (const { alertId, finding, grouped } of alerts) {
         const start = episodeStart(finding);
-        const row = this.db.prepare(`SELECT state, note_state FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
+        const row = this.db.prepare(`SELECT state, note_state, opened_observed_ms, closed_observed_ms, grouping
+          FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
+        const grouping = grouped ? 1 : 0;
+        if (row && row.grouping !== grouping) {
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?,
+            finding_json = CASE WHEN note_attempts = 0 THEN ? ELSE finding_json END WHERE alert_id = ?`)
+            .run(grouping, JSON.stringify(finding), alertId);
+        }
         if (!row) {
           this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, open_seq)
-            VALUES (?, ?, ?, ?, 'open', ?, ?, ?, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouped ? 1 : 0);
+            VALUES (?, ?, ?, ?, 'open', ?, ?, ?, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping);
           opened.push(alertId);
         } else if (row.state === "closed") {
           // A note a person deleted counted as handled; the loss is back: a new note, under a new key (the old one committed).
           const renew = row.note_state === "gone";
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL, opened_observed_ms = ?,
+          const resumes = !grouped && row.note_state === "none" && row.closed_observed_ms != null &&
+            observed - Number(row.closed_observed_ms) < ALERT_REOPEN_GRACE_MS;
+          const reopenedAt = resumes ? Math.min(start, Number(row.opened_observed_ms)) : start;
+          this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
+            closed_observed_ms = NULL, opened_observed_ms = ?,
             open_seq = (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts)
             ${renew ? ", note_state = 'none', note_revision = -1, note_path = NULL, note_key_seq = note_key_seq + 1, note_failures = 0, note_next_attempt_observed_ms = 0" : ""}
-            WHERE alert_id = ?`).run(start, alertId);
+            WHERE alert_id = ?`).run(reopenedAt, alertId);
           opened.push(alertId);
         }
       }
       for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
         if (keepIds.has(String(row.alert_id))) continue;
-        this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?,
-          closed_seq = (SELECT COALESCE(MAX(closed_seq), 0) + 1 FROM sync_reconciler_alerts) WHERE alert_id = ?`).run(nowMs, row.alert_id);
+        this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?, closed_observed_ms = ?,
+          closed_seq = (SELECT COALESCE(MAX(closed_seq), 0) + 1 FROM sync_reconciler_alerts) WHERE alert_id = ?`).run(nowMs, observed, row.alert_id);
       }
     });
     return opened;
   }
 
   /**
-   * The vault's incident: open while at least one grouped alert (a check that could not run, citing no line) is open,
-   * from the earliest of their episodes; closed when the last one closes. Its list of notes is kept up to date until its
-   * note is first attempted (then frozen, so a retry renders the same bytes). Returns the open incident, if any.
+   * The vault's incident starts when the first failed history read is recorded and ends when the last one clears.
+   * Its list of notes is kept up to date until the first write attempt, so a retry renders the same bytes.
    */
-  syncIncident(nowMs: number, identify: (startedAtMs: number) => string): AlertRow | undefined {
+  syncIncident(nowMs: number, identify: (startedAtMs: number, collision: number) => string): AlertRow | undefined {
     return this.transaction(() => {
-      const members = this.db.prepare(`SELECT path, opened_observed_ms, created_at_ms FROM sync_reconciler_alerts WHERE grouping = 1 AND state = 'open'
+      const members = this.db.prepare(`SELECT path FROM sync_reconciler_alerts WHERE grouping = 1 AND state = 'open'
         ORDER BY path`).all();
       const open = this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = 2 AND state = 'open'`).get();
       if (!members.length) {
@@ -272,11 +284,14 @@ export class SyncReconcilerLedger {
       const finding = { kind: "check_unverified", path: "", missingLines: [], revivedLines: [], certainty: "unknown", severity: "alert",
         reason: "history_unreachable", affected };
       if (!open) {
-        const startedAtMs = Math.min(...members.map(m => Number(m.created_at_ms)));
-        const alertId = identify(startedAtMs);
-        this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, open_seq)
-          VALUES (?, '', 'check_unverified', ?, 'open', ?, ?, 2, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(alertId, JSON.stringify(finding), startedAtMs,
-          Math.min(...members.map(m => Number(m.opened_observed_ms))));
+        // A wall-clock correction can repeat the opening time of a past incident.
+        let collision = 0;
+        let alertId = identify(nowMs, collision);
+        const exists = this.db.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE alert_id = ?`);
+        while (exists.get(alertId)) alertId = identify(nowMs, ++collision);
+        this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, open_seq)
+          VALUES (?, '', 'check_unverified', ?, 'open', ?, ?, 2, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(
+          alertId, JSON.stringify(finding), nowMs, this.observedNow());
         return this.alert(alertId);
       }
       if (open.note_state === "none" && Number(open.note_attempts) === 0) {

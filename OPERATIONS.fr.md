@@ -990,11 +990,14 @@ après coup. Il n'applique jamais de réparation.
   que des notes d'alerte : le réconciliateur n'ignore que ses propres notes
   d'alerte (nommées par un identifiant et le portant dans leur frontmatter) ;
   toute autre note de ce dossier reste surveillée, et `/statusz` les compte
-  dans `alertNotes.otherEntries`. Les contrôles impossibles qui ne citent
-  aucune ligne (l'historique injoignable) partagent une seule note d'incident
-  par coffre et par coupure, qui liste les notes concernées, écrite après le
-  même délai et fermée quand l'historique répond de nouveau ; les pertes qui
-  citent des lignes gardent leur propre note. `/statusz` donne `openAlerts`,
+  dans `alertNotes.otherEntries`. Les échecs de lecture de l'historique sans
+  ligne citée ni opération partagent une note d'incident par coffre et par
+  coupure. Elle liste les notes concernées, est datée à l'ouverture de
+  l'incident, est écrite après le même délai de stabilité et se ferme au
+  retour de l'accès. Les historiques incomplets ou trop volumineux et les
+  pertes qui citent des lignes ont leurs propres notes. Une alerte individuelle dont la
+  note reste à écrire garde le début de son épisode si elle se rouvre dans les
+  30 minutes observées. `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

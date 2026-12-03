@@ -960,10 +960,13 @@ detects both cases after the fact. It never applies a repair.
   the reconciler skips only its own alert notes (named by an identifier and
   bearing it in their frontmatter); any other note of that folder stays
   watched, and `/statusz` reports them as `alertNotes.otherEntries`.
-  Checks that could not run and cite no line (the history unreachable) share
-  one incident note per vault and outage, listing the notes concerned, written
-  after the same delay and closed when the history answers again; losses that
-  cite lines keep their own note. `/statusz` reports `openAlerts`,
+  Failed history reads with no cited lines or operation share one incident
+  note per vault and outage. The note lists the affected paths, is dated when
+  the incident opens, is written after the same stability delay, and closes
+  when history access returns. Incomplete or oversized histories and losses
+  with cited lines have individual notes. An individual alert without a written
+  note keeps its episode start if it reopens within 30 observed minutes.
+  `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without
   knowing who changed a line, the server cannot tell a wanted change from a

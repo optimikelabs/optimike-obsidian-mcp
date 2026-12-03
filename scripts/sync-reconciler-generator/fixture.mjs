@@ -26,6 +26,7 @@ async function build(directory = process.env.SYNC_RECONCILER_DIST) {
 }
 await build();
 
+const alertNotesEnabled = process.env.SYNC_RECONCILER_ALERT_NOTES !== "0";
 const MINUTE = 60_000, HOUR = 60 * MINUTE, WEEK = 7 * 24 * HOUR;
 const base = "Project inventory.\n";
 const lineFor = id => ["", "Reserve the training room.", "Review the delivery schedule.", "Collect the signed forms."][id];
@@ -103,7 +104,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
-      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], alertWriter,
+      vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], ...(alertNotesEnabled ? { alertWriter } : {}),
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {
         async list(p, since) {
@@ -289,11 +290,15 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         check("I5", 0, false, "watched for a week of real time", `closed without a jump after ${Math.round((watch.unwatchedAt - watch.since) / MINUTE)} min`);
       }
       // I6: each alert note is created once, and bears the identifier of an alert MCP lists.
-      const alertRows = new Map(ledger.alerts().map(a => [a.alertId, a]));
+      const alertRows = new Map((ledger.alerts?.() ?? []).map(a => [a.alertId, a]));
       for (const [notePath, { content, created }] of alertNotes) {
         const alertId = /sync_alert_id: (sra-[0-9a-f]+)/u.exec(content)?.[1];
         check("I6", alertId ?? notePath, created === 1 && !!alertId && alertRows.get(alertId)?.notePath === notePath,
           "one note per alert, listed with its identifier", `created ${created}, listed ${alertId ? alertRows.has(alertId) : "no id"}`);
+      }
+      if (alertNotesEnabled) {
+        const due = ledger.alertsDueForNote(30 * MINUTE);
+        check("I7", note, due.length === 0, "every eligible alert note delivered", due.map(a => a.alertId));
       }
       // Cost of the rule that bytes never confirm: notified proposals citing a loss whose publication is unconfirmed.
       const notices = ledger.notifiedProposals();

@@ -810,6 +810,15 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
+// Incident and alert episode regressions, also exercised on platforms without native exchange.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const child = spawnSync(process.execPath, ["--test", fileURLToPath(new URL("./test-support/sync-reconciler-alert-episodes.mjs", import.meta.url))],
+    { encoding: "utf8", timeout: 30_000 });
+  assert.equal(child.status, 0, `alert episodes: ${child.stdout} ${child.stderr}`);
+}
+
 // Alert notes through the real governed path (headless-guarded): one note per real loss, the same identifier as MCP,
 // no second note after a crash between the governed commit and the ledger or after a restart, closing keeps edits.
 {

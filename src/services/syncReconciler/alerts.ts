@@ -85,6 +85,7 @@ export function alertIdentity(scope: string | null, finding: Finding): string {
     kind: finding.kind,
     operationId: finding.operationId ?? null,
     ...(VERSIONED_KINDS.has(finding.kind) ? { lostUid: finding.lostUid ?? null, overwriterUid: finding.overwriterUid ?? null } : {}),
+    ...(finding.checkFailure === "history" ? { historyAccessFailure: true } : {}),
     missing: lines(finding.missingLines),
     revived: lines(finding.revivedLines),
   };
@@ -92,8 +93,9 @@ export function alertIdentity(scope: string | null, finding: Finding): string {
 }
 
 /** Identifier of the vault's incident note for a period when the history could not be read. */
-export function incidentIdentity(scope: string | null, startedAtMs: number): string {
-  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), incident: "history_unreachable", startedAtMs })).slice(0, 24);
+export function incidentIdentity(scope: string | null, startedAtMs: number, collision = 0): string {
+  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), incident: "history_unreachable", startedAtMs,
+    ...(collision ? { collision } : {}) })).slice(0, 24);
 }
 
 /** The alert findings of a proposal: digests are summaries, not alerts. */
@@ -101,9 +103,10 @@ export function alertFindings(findings: readonly Finding[]): Finding[] {
   return findings.filter(f => f.severity !== "digest");
 }
 
-/** A check that could not run, citing no line and no operation: one incident note per vault covers them all. */
+/** A failed history read with no cited lines or operation belongs to the vault's incident. */
 export function groupedInIncident(finding: Finding): boolean {
-  return finding.kind === "check_unverified" && finding.missingLines.length === 0 && !finding.operationId;
+  return finding.kind === "check_unverified" && finding.checkFailure === "history" &&
+    finding.missingLines.length === 0 && finding.revivedLines.length === 0 && !finding.operationId;
 }
 
 function folderOf(folder: string): string {
