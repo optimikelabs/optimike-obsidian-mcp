@@ -125,20 +125,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
             };
           },
         });
-      try {
-        this.nativeCapture = this.installCapture();
-      } catch {
-        // A non-writable or incompatible adapter still supports Vault events.
-      }
-      if (!this.nativeCapture) this.useEventsOnly();
       for (const event of observeVault(vault, TFile, capture, {
         duringEvent: (...args) => this.nativeCapture?.duringEvent(...args),
       })) this.registerEvent(event);
 
       const { remote, ipcRenderer } = window.require("electron");
       const config = { root: localRoot(), vault: adapter.getBasePath(), configDir: vault.configDir };
-      this.launch = (onMessage, onExit) => connectWorker(remote, ipcRenderer, path.join(pluginDir, "worker.cjs"),
-        { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit);
+      this.launch = (onMessage, onExit, onConnected) => connectWorker(remote, ipcRenderer, path.join(pluginDir, "worker.cjs"),
+        { ...config, reconcile: !this.startedOnce, maintenance: true, rendererFences: true }, onMessage, onExit, onConnected);
       this.startWorker();
       this.registerInterval(window.setInterval(() => this.checkCaptureHooks(), HOOK_CHECK_MS));
       this.registerInterval(window.setInterval(() => {
@@ -149,6 +143,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.releaseInitialCheck();
       this.failed("Journal worker unavailable. " + error.message);
     }
+  }
+
+  activateCapture() {
+    if (this.closing || this.captureActivated) return;
+    this.captureActivated = true;
+    try {
+      this.nativeCapture = this.installCapture();
+    } catch { /* An incompatible adapter can still use Vault events. */ }
+    if (!this.nativeCapture) this.useEventsOnly();
+    this.receipts.dispatchEvent(new CustomEvent("capture-activated"));
   }
 
   recordNativeWait(elapsed, budget) {
@@ -202,6 +206,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
           generation.resolve();
           this.workerStopped(generation, error ?? generation.startupError);
         },
+        () => { if (this.generation === generation) this.activateCapture(); },
       );
       this.watchWorker(generation, "Journal worker did not become ready");
     } catch (error) {
@@ -950,7 +955,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
   }
 };
 
-function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit) {
+function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit, onConnected) {
   const channel = "optimike-save-journal:" + randomUUID();
   let port;
   let active = true;
@@ -1010,11 +1015,13 @@ function connectWorker(remote, ipcRenderer, filename, config, onMessage, onExit)
     };
     port.onmessageerror = () => close("Could not decode a message from the save journal worker.");
     port.onclose = () => close("The save journal worker connection closed.");
+    // Finish Electron Remote setup before arming native writes. The Vault
+    // observer is already active. The worker starts scanning after arming.
+    onConnected();
     port.postMessage({ type: "transport-start", config });
   }
   async function bootstrap() {
-    // Capture hooks are installed before we reach Remote. Keep module
-    // loading and connection setup in separate renderer turns.
+    // Keep cold module loading and connection setup in separate turns.
     await yieldTurn();
     if (!active) return;
     const connect = remote.require(filename);

@@ -859,6 +859,7 @@ test("plugin persists real bytes outside the vault without launching any executa
   const receipts = [];
   plugin.onload();
   try {
+    await once(plugin.receipts, "capture-activated");
     assert.match(plugin.modeNotice?.noticeEl?.textContent ?? "", /after-the-fact events.*Fast overwrites can escape/);
     assert.ok(plugin.modeNotice.noticeEl.isConnected);
     plugin.receipts.addEventListener("durable", ({ detail }) => receipts.push(detail));
