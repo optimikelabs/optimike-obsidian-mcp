@@ -151,22 +151,26 @@ async function train() {
       return await retention({ root, vault, histories, offline, version, observer, ledger, call, start: t,
         setTime(wall, mono) { now = wall; monoOverride = mono; } });
     }
-    if (process.argv.includes("--calibrate-only")) {
+    if (process.argv.some(arg => ["--qualification", "--calibrate-only"].includes(arg))) {
+      const calibrating = process.argv.includes("--calibrate-only");
+      if (!calibrating) console.log(child(["scripts/test-e1-lab.mjs", "--calibrate-only"]).trim());
       await connect();
-      await calibrate(vault, async () => { await disconnect(); await connect(); });
-      return true;
-    }
-    if (process.argv.includes("--qualification")) {
-      // A separate process gives calibration its own vault, receipts, state and alert ledger.
-      console.log(child(["scripts/test-e1-lab.mjs", "--calibrate-only"]).trim());
-      await connect();
-      return await qualification({ root, vault, call, restart: async () => { await disconnect(); await connect(); },
-        check: async () => { now += 90000; await observer.checkAll(); await observer.tick(); },
-        observe(name, i, before, saved, after) {
-          const uid = 100000 + 3*i;
-          histories.set(name, [version(uid, now-40000, "desktop", before), version(uid+1, now, "desktop", saved),
-            { ...version(uid+2, now+600, i % 8 === 0 && Math.floor(i / 8) % 8 === 6 ? "server" : "phone", after ?? ""), deleted: after === undefined }]);
-        } });
+      const transport = { root, vault, call, restart: async () => { await disconnect(); await connect(); },
+        check: async () => { await observer.checkAll(); await observer.tick(); },
+        observe(s, bytes, event) {
+          if (event === "save") {
+            histories.set(s.name, [version(s.uid, now-1, s.peer, s.base), version(s.uid+1, now, s.writer, s.saved)]);
+            now += s.delayMs;
+          } else if (event === "peer-read") {
+            assert.equal(sha(bytes), histories.get(s.name).at(-1).sha256);
+            now += 1;
+          } else {
+            const device = s.family === "restart" && s.inject ? "server" : s.peer;
+            histories.get(s.name).push({ ...version(s.uid+2, now, device, bytes?.toString("utf8") ?? ""), deleted: !bytes });
+          }
+        } };
+      if (calibrating) { await calibrate(transport); return true; }
+      return await qualification(transport);
     }
     journal = openJournal(journalOptions);
     append(journal, relative, base, "external", t - 1000);

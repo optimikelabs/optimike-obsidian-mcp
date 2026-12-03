@@ -69,6 +69,10 @@ export async function retention({ root, vault, histories, offline, version, obse
     for (const c of serverCases.filter(c => c.mode !== "unknown")) {
       c.alert = alerts.find(a => a.path === c.note && a.lostVersion?.uid === 102 && a.overwriterVersion?.uid === 103);
       assert.ok(c.alert?.alertId.startsWith("sra-"), "missing versioned retention fixture alert: " + JSON.stringify(alerts));
+      // Remote history is not a permanent archive. Age it out after the detector
+      // saw the two versions and the real MCP client read the open loss.
+      histories.delete(c.note);
+      offline.add(c.note);
     }
     const waiting = serverCases.at(-1);
     const pending = () => ledger.watched().some(w => w.path === waiting.note && w.lastError !== null);
@@ -82,6 +86,7 @@ export async function retention({ root, vault, histories, offline, version, obse
     for (const v of ["Later one.\n", "Later two.\n"]) capture(queuedNote, v);
     advance(30*day-1);
     const beforeExpiry = holds(old);
+    assert.ok(serverCases.every(c => holds(c.saved)), "protected device bytes still present before ordinary expiry");
     advance(2);
     findings.A1 = { beforeExpiry, purgedAfter: !holds(old), pass: beforeExpiry && !holds(old) };
     const seconds = [];
@@ -95,10 +100,13 @@ export async function retention({ root, vault, histories, offline, version, obse
       assert.ok(alertOpen);
       const localOpen = journal.openDisappearances().some(f => f.seq === l.seq && f.triggerSeq === l.trigger);
       const localHeld = localOpen && holds(l.save) && holds(l.after);
-      const serverHeld = holds(c.saved);
+      const deviceBytes = holds(c.saved);
+      const serverBytes = ledger.writesFor(c.note).some(w => [w.beforeText, w.afterText].includes(c.saved)) ||
+        observer.proposals("open").some(p => p.path === c.note && p.text === c.saved);
+      const serverHeld = deviceBytes || serverBytes;
       journal.resolveDisappearance(l.seq, l.trigger, "ignored");
       const handled = journal.closedDisappearances().some(f => f.seq === l.seq && f.resolution === "ignored");
-      seconds.push({ jump, localHeld, handled, serverAlert: c.alert.alertId, alertOpen, serverHeld });
+      seconds.push({ jump, localHeld, handled, serverAlert: c.alert.alertId, alertOpen, deviceBytes, serverBytes, serverHeld });
     }
     findings.A3 = { cases: seconds, pass: seconds.every(x => x.localHeld && x.handled && x.serverHeld) };
     advance(90*day);

@@ -8,7 +8,7 @@ import { lostSave } from "./e1-loss-judge.mjs";
 import { openJournal } from "../plugins/optimike-save-journal/store.cjs";
 import { openReader } from "../plugins/optimike-save-journal/reader.cjs";
 
-const families = ["sync", "order", "extension", "folder", "rename", "offline", "restart", "clock"];
+import { families, scenarios, coverage } from "./e1-scenarios.mjs";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 export async function memoryGate() {
   if (process.platform !== "darwin") return;
@@ -24,16 +24,6 @@ export async function memoryGate() {
     await new Promise(resolve => setTimeout(resolve, 15000));
   }
 }
-function spec(i, family) {
-  const dir = "Allowed/case-" + i;
-  const name = dir + "/note.md";
-  const names = [name];
-  if (family === "rename") names.push(dir + "/from-phone.md", dir + "/from-desktop.md");
-  const lines = ["B-" + i, "A-" + i];
-  const base = ["Title", lines[1], lines[0], ""].join("\n");
-  const saved = ["Title", ...lines, ""].join("\n");
-  return { name, names, lines, base, saved, dir };
-}
 function read(root, name) {
   try { return readFileSync(path.join(root, name)); } catch (e) { if (e.code !== "ENOENT") throw e; }
 }
@@ -45,7 +35,7 @@ async function disturb(root, family, s, inject, i, restart, jump, calibrating = 
   switch (family) {
     case "sync": writeFileSync(f + ".remote", inject ? extra : retained); renameSync(f + ".remote", f); break;
     case "order": writeFileSync(f, (inject ? s.base : s.saved) + extra); break;
-    case "extension": writeFileSync(f, inject ? s.saved.replace(s.lines[0] + "\n", "") : extra + s.saved); break;
+    case "extension": writeFileSync(f, inject ? s.saved.replace(s.lines[s.shape === "duplicate" ? 1 : 0] + "\n", "") : extra + s.saved); break;
     case "folder":
       if (inject) rmSync(path.dirname(f), { recursive: true });
       else { writeFileSync(f + ".scratch", extra); rmSync(f + ".scratch"); }
@@ -69,88 +59,110 @@ async function disturb(root, family, s, inject, i, restart, jump, calibrating = 
       } else writeFileSync(f, retained);
       break;
     case "clock":
-      const jumped = jump(45 * 86400000);
+      const jumped = jump((s.localId % 3 === 0 ? 90 : 45) * 86400000);
       writeFileSync(f, inject ? extra : retained);
       utimesSync(f, jumped / 1000, jumped / 1000);
       break;
   }
 }
-export async function calibrate(vault, restart) {
-  const report = [];
-  for (const family of families) {
-    await memoryGate();
-    let caught = 0, falseAlarms = 0;
-    for (let i = 0; i < 60; i++) {
-      const seed = i % 2 === 0;
-      const s = spec(i, family);
-      mkdirSync(path.join(vault, s.dir), { recursive: true });
-      writeFileSync(path.join(vault, s.name), s.saved);
-      let clock = 0;
-      await disturb(vault, family, s, seed, i, restart, ms => (clock += ms), true);
-      if (family === "clock") assert.equal(clock, 45 * 86400000);
-      const lost = lostSave(s, name => read(vault, name));
-      if (lost && seed) caught++;
-      if (lost && !seed) falseAlarms++;
-      rmSync(path.join(vault, s.dir), { recursive: true, force: true });
-    }
-    report.push({ family, seeded: 30, detected: caught, missed: 30 - caught, controls: 30, falseAlarms });
+async function beforeFault(s, vault, journalState, transport) {
+  const snapshot = read(vault, s.name);
+  // Device order and delay are visible in the history consumed by the reconciler.
+  transport.observe(s, undefined, "save");
+  journalState.advance(s.delayMs);
+  switch (s.phase) {
+    case "after-peer-read":
+      assert.deepEqual(snapshot, Buffer.from(s.saved));
+      transport.observe(s, snapshot, "peer-read");
+      break;
+    case "after-client-reopen": journalState.reopen(); break;
+    case "after-reconciliation-poll":
+      journalState.journal.checkDisappearances(); await transport.check(); break;
   }
-  console.log("CALIBRATION", JSON.stringify(report));
-  assert.ok(report.every(r => r.missed === 0 && r.falseAlarms === 0), "calibration gate");
 }
-export async function qualification({ root, vault, call, restart, check, observe }) {
-
+function deviceJournal(root, vault) {
   let wall = Date.now(), mono = 0;
   const options = { root: path.join(root, "lab-client"), vault, syncRoots: [], now: () => wall, monotonicNow: () => mono };
   let journal = openJournal(options);
-  const reader = openReader(journal.directory);
+  return {
+    get journal() { return journal; },
+    capture(s, body, origin, event = "modify") { return journal.append({ path: s.name, event, origin, bytes: body, observedMs: ++wall }); },
+    advance(ms) { wall += ms; mono += ms; }, jump(ms) { return wall += ms; },
+    reopen() { journal.close(); journal = openJournal(options); }, close() { journal.close(); },
+  };
+}
+
+export async function calibrate({ root, vault, check, restart, observe }) {
+  const cases = scenarios(true), stats = {};
+  const positives = coverage(cases.filter(s => s.inject)), controls = coverage(cases.filter(s => !s.inject));
+  console.log("CALIBRATION_COVERAGE", JSON.stringify({ positives, controls, all: coverage(cases) }));
+  const device = deviceJournal(root, vault);
+  try {
+    for (const [index, s] of cases.entries()) {
+      if (index%30 === 0) await memoryGate();
+      const f = path.join(vault, s.name);
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, s.saved);
+      const ack = device.capture(s, readFileSync(f), "editor-save");
+      assert.equal(ack.sha256, sha(s.saved));
+      await beforeFault(s, vault, device, { observe, check });
+      await disturb(vault, s.family, s, s.inject, s.localId, restart, device.jump, true);
+      observe(s, read(vault, s.name), "effect");
+      const lost = lostSave(s, name => read(vault, name));
+      const row = stats[s.family] ??= { family: s.family, seeded: 0, detected: 0, missed: 0, controls: 0, falseAlarms: 0 };
+      if (s.inject) { row.seeded++; if (lost) row.detected++; else row.missed++; }
+      else { row.controls++; if (lost) row.falseAlarms++; }
+      rmSync(path.dirname(f), { recursive: true, force: true });
+    }
+  } finally { device.close(); }
+  console.log("CALIBRATION", JSON.stringify(Object.values(stats)));
+  assert.ok(Object.values(stats).every(r => r.detected === 30 && r.controls === 30 && r.falseAlarms === 0), "calibration gate");
+}
+
+export async function qualification({ root, vault, call, restart, check, observe }) {
+  const cases = scenarios();
+  const cover = coverage(cases);
+  console.log("LAB_COVERAGE", JSON.stringify(cover));
+  const device = deviceJournal(root, vault), reader = openReader(device.journal.directory);
   const losses = [];
   let acknowledged = 0, recovered = 0;
   try {
-    for (let batch = 0; batch < 10; batch++) {
-      await memoryGate();
-      for (let j = 0; j < 300; j++) {
-        const i = batch * 300 + j;
-        const family = families[Math.floor(i / 8) % 8], inject = i % 8 === 0;
-        const s = spec(i, family), f = path.join(vault, s.name);
-        mkdirSync(path.dirname(f), { recursive: true });
-        function capture(body, origin, event = "modify") {
-          return journal.append({ path: s.name, event, origin, bytes: body, observedMs: ++wall });
-        }
-        writeFileSync(f, s.base);
-        capture(readFileSync(f), "external");
-        writeFileSync(f, s.saved);
-        const receipt = capture(readFileSync(f), "editor-save");
-        assert.equal(receipt.sha256, sha(s.saved));
-        acknowledged++;
-        
-        await disturb(vault, family, s, inject, i, async () => {
-          journal.close(); journal = openJournal(options); await restart();
-        }, ms => (wall += ms));
-        const observed = read(vault, s.name);
-        observe(s.name, i, s.base, s.saved, observed?.toString("utf8"));
-        if (observed) capture(observed, "external");
-        else capture(null, "external", "delete");
-        if (lostSave(s, name => read(vault, name))) losses.push({ path: s.name, seq: receipt.seq, hash: sha(s.saved), remoteUid: 100001 + 3*i, family });
-        if (reader.restore(sha(s.saved))?.equals(Buffer.from(s.saved))) recovered++;
-        mono += 10;
+    for (const [i, s] of cases.entries()) {
+      if (i%30 === 0) await memoryGate();
+      const f = path.join(vault, s.name);
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, s.base);
+      device.capture(s, readFileSync(f), "external");
+      writeFileSync(f, s.saved);
+      const receipt = device.capture(s, readFileSync(f), "editor-save");
+      assert.equal(receipt.sha256, sha(s.saved));
+      acknowledged++;
+      await beforeFault(s, vault, device, { observe, check });
+      await disturb(vault, s.family, s, s.inject, i, async () => { device.reopen(); await restart(); }, device.jump);
+      const observed = read(vault, s.name);
+      observe(s, observed, "effect");
+      device.capture(s, observed ?? null, "external", observed ? "modify" : "delete");
+      if (lostSave(s, name => read(vault, name))) losses.push({ path: s.name, seq: receipt.seq,
+        hash: sha(s.saved), remoteUid: s.uid+1, family: s.family });
+      if (reader.restore(sha(s.saved))?.equals(Buffer.from(s.saved))) recovered++;
+      if ((i+1)%300 === 0) {
+        device.journal.checkDisappearances(); await check();
+        console.log("batch", (i+1)/300, "acknowledged", acknowledged, "observed losses", losses.length);
       }
-      journal.checkDisappearances();
-      await check();
-      console.log("batch", batch + 1, "acknowledged", acknowledged, "observed losses", losses.length);
     }
-    const local = [...reader.disappearances()];
-    const alerts = [];
+    const local = [...reader.disappearances()], alerts = [], cursors = new Set();
     let cursor;
     do {
       const page = await call("obsidian_sync_alerts", { state: "all", limit: 200, ...(cursor && { cursor }) });
       alerts.push(...page.alerts); cursor = page.nextCursor;
+      if (cursor) { assert.ok(!cursors.has(cursor)); cursors.add(cursor); }
     } while (cursor);
-    const silent = losses.filter(loss => !alerts.some(a => a.path === loss.path && (a.lostVersion?.sha256 === loss.hash || a.lostVersion?.uid === loss.remoteUid)));
+    const silent = losses.filter(loss => !alerts.some(a => a.path === loss.path &&
+      (a.lostVersion?.sha256 === loss.hash || a.lostVersion?.uid === loss.remoteUid)));
     const report = { acknowledged, recoveredAfterDisturbance: recovered, losses: losses.length,
       localReportsMatched: losses.filter(loss => local.some(f => f.path === loss.path && f.seq === loss.seq && f.sha256 === loss.hash)).length,
       clientReadAlerts: alerts.length, silent: silent.length, perFamily: Object.fromEntries(families.map(f => [f, losses.filter(l => l.family === f).length])) };
     console.log("QUALIFICATION", JSON.stringify(report));
-    return acknowledged === 3000 && recovered === acknowledged && silent.length === 0;
-  } finally { reader.close(); journal.close(); }
+    return acknowledged === cases.length && recovered === acknowledged && silent.length === 0;
+  } finally { reader.close(); device.close(); }
 }
