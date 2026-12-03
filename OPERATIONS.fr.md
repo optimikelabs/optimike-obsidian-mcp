@@ -1126,6 +1126,9 @@ l'historique Sync et sa propre copie.
   Cela peut arriver après une veille, quand Sync tourne en arrière-plan ou
   quand il est lent. Le contrôle considère que l'envoi tardif avait reçu la
   ligne. Un exemplaire fusionné peut donc passer sans alerte.
+- L'envoi de la personne peut contenir exactement les mêmes octets que celui
+  du serveur. Sans autre modification ni exemplaire supplémentaire, le
+  contrôle peut rester silencieux même si Sync a fusionné les deux insertions.
 - Si la version de la personne contient deux exemplaires identiques séparés
   par une autre ligne au point d'insertion (`R / Note. / R`), le contrôle
   reste silencieux. Les mêmes octets peuvent aussi venir d'une personne qui a
@@ -1134,7 +1137,8 @@ l'historique Sync et sa propre copie.
   déclencher une fausse alerte, avec ou sans annotation distincte. Sans envoi
   intermédiaire prouvant la réception, un banc synthétique a produit cinq
   notifications pour 50 modifications dans chaque variante à 8 secondes,
-  et zéro à 30 secondes.
+  et zéro à 30 secondes. Ajouter une autre ligne à côté d'une ligne tout
+  juste reçue peut aussi déclencher une fausse alerte.
 - Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
 - Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre

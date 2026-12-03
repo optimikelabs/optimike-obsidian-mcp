@@ -1077,6 +1077,9 @@ and its own copy:
   This can happen after sleep, while Sync runs in the background, or when it
   is slow. The later upload is treated as having received the line, so a
   collapsed copy can go unreported.
+- The person's upload may contain exactly the same bytes as the server's.
+  Without another change or an extra copy, this history can be silent even
+  when Sync collapsed the two insertions.
 - When the person's version contains two identical copies separated by another
   line at the insertion site (`R / Note. / R`), this check stays quiet. The
   same bytes can also come from someone who received the server's line and
@@ -1085,7 +1088,8 @@ and its own copy:
   produce a false alert, with or without a separate annotation. In a
   synthetic run with no intermediate upload to establish receipt, these two
   variants each produced five notifications per 50 edits at 8 seconds and
-  zero at 30 seconds.
+  zero at 30 seconds. Adding a different line next to one just received can
+  also trigger a false alert.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
 - A deliberate deletion of a person's line within the window after receiving
