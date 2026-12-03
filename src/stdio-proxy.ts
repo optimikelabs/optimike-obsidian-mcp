@@ -71,6 +71,7 @@ import {
 import {
   resolveToolAllowlist,
   resolveToolProfile,
+  TOOL_ALLOWLIST_ACTIVE_META,
   TOOL_ALLOWLIST_PROFILES_META,
 } from "./mcp-server/toolProfileRuntime.js";
 import {
@@ -1291,7 +1292,9 @@ async function filteredBackendTools(
   toolMetadataGeneration = resultGeneration;
   return {
     ...catalogue,
-    ...(_meta && (memberships === undefined || Object.keys(publicMeta).length > 0) ? { _meta: publicMeta } : {}),
+    ...(toolAllowlist || backendEnforcesToolAllowlist
+      ? { _meta: { ...publicMeta, [TOOL_ALLOWLIST_ACTIVE_META]: true } }
+      : _meta ? { _meta: publicMeta } : {}),
     tools: result.tools.filter((tool) => selected.has(tool.name)).map((tool) =>
       toolAllowlist || backendEnforcesToolAllowlist ? projectToolDescriptions(tool, selected) : tool,
     ),
@@ -1467,13 +1470,7 @@ async function start() {
     );
     installLegacyToolCatalog(proxyServer);
     const skills = await configuredSkillRegistry(
-      externalRootsService, toolProfile, servingContext, async () => {
-        await filteredBackendTools();
-        return allowedToolNames && {
-          names: allowedToolNames,
-          requireInspectable: Boolean(toolAllowlist || backendEnforcesToolAllowlist),
-        };
-      },
+      externalRootsService, toolProfile, servingContext, currentRestrictedProxyTools,
     );
     if (skills) installSkillsExtension(proxyServer, skills);
 

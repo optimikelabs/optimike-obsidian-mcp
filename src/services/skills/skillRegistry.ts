@@ -3,7 +3,6 @@ import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod/v3";
 import type { ExternalRootsService } from "../externalRootsService.js";
-import { mentionsHiddenTool } from "../../mcp-server/toolExposureGuidance.js";
 import { TOOL_PROFILE_IDS, type ToolProfileId } from "../../mcp-server/toolProfiles.js";
 import { SkillDirectoryError, type SkillSourceSnapshot } from "./skillSourceSnapshot.js";
 import { SkillValidationError, skillUtf8, validateSkillFrontmatter, validateSkillReferences,
@@ -19,6 +18,7 @@ const PublicationSchema = z.object({
   path: relativeDirectory,
   profiles: z.array(z.enum(PROFILE_IDS)).min(1).max(PROFILE_IDS.length).default(["full"]),
   listed: z.boolean().default(true),
+  requiredTools: z.array(z.string().max(128).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u)).max(128).optional(),
 }).strict();
 export const SkillsPublicationConfigSchema = z.object({
   version: z.literal(1),
@@ -27,8 +27,7 @@ export const SkillsPublicationConfigSchema = z.object({
 }).strict();
 type Publication = z.infer<typeof PublicationSchema>;
 type PublicationConfig = z.infer<typeof SkillsPublicationConfigSchema>;
-export type SkillToolSurface = { names: ReadonlySet<string>; requireInspectable: boolean };
-export type SkillToolSurfaceProvider = () => SkillToolSurface | undefined | Promise<SkillToolSurface | undefined>;
+export type SkillToolSurfaceProvider = () => ReadonlySet<string> | undefined | Promise<ReadonlySet<string> | undefined>;
 export type SkillEntry = {
   uri: string;
   frontmatter: SkillFrontmatter;
@@ -118,7 +117,7 @@ export class SkillRegistry {
   }
 
   private async load(
-    pub: Publication, surface?: SkillToolSurface,
+    pub: Publication, surface?: ReadonlySet<string>,
   ): Promise<{ entry: SkillEntry; snapshot: SkillSourceSnapshot }> {
     try {
       const snapshot = await this.roots.readSkillDirectorySnapshot(pub.rootId, pub.path);
@@ -126,23 +125,8 @@ export class SkillRegistry {
       if (!skill) return reject("frontmatter_invalid");
       const frontmatter = validateSkillFrontmatter(skill.bytes, pub.path.split("/").at(-1)!);
       validateSkillReferences(snapshot.files);
-      if (surface) {
-        // Publish the whole validated snapshot or withhold it. An explicit
-        // allowlist also requires every resource to be inspectable as text.
-        const { names, requireInspectable } = surface;
-        const compatible = snapshot.files.every(({ path, bytes }) => {
-          if (mentionsHiddenTool(path, names)) return false;
-          if (bytes.includes(0)) return !requireInspectable;
-          try {
-            return !mentionsHiddenTool(skillUtf8(bytes), names);
-          } catch {
-            return !requireInspectable;
-          }
-        });
-        if (!compatible || mentionsHiddenTool(rootUri(pub), names) ||
-            mentionsHiddenTool(JSON.stringify(frontmatter), names)) {
-          return reject("tool_surface_mismatch");
-        }
+      if (surface && pub.requiredTools?.some((name) => !surface.has(name))) {
+        return reject("tool_surface_mismatch");
       }
       return { snapshot, entry: {
         uri: fileUri(pub, "SKILL.md"), frontmatter,

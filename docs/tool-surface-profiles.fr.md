@@ -155,12 +155,15 @@ de coffre sont imposées et que leur outil de lecture est masqué, les
 écritures qui requièrent ces consignes ne peuvent pas être planifiées sur
 cette surface.
 
-En protocole moderne, le serveur ou le proxy masque une Skill entière si
-son texte ou ses métadonnées citent un outil Optimike connu hors du catalogue
-effectif. Avec une liste explicite, toutes les ressources de la Skill doivent
-aussi être vérifiables comme texte. Ces règles s’appliquent au listage, aux
-métadonnées et à la lecture des ressources. Choisissez des outils dont vous avez qualifié le
-comportement dans votre environnement d’exécution.
+Avec une liste blanche active, une publication Skills en protocole moderne
+est masquée si un nom de son tableau facultatif `requiredTools` est absent du
+catalogue effectif. Le contrôle s’applique au listage, aux métadonnées et à
+la lecture des ressources. Déclarez dans la configuration de publication
+les outils indispensables à l’exécution de la Skill. Les mentions
+historiques et les options proposées dans son texte restent libres. Une
+liste absente ou vide conserve la politique de publication par profil.
+Choisissez des outils dont vous avez qualifié le comportement dans votre
+environnement d’exécution.
 
 ## Contrat serveur, optimisation client
 

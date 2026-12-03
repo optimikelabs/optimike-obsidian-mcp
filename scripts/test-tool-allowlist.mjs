@@ -488,7 +488,7 @@ test("the two-tool pilot exposes only compatible Skills and guidance", async () 
     await mkdir(directory, { recursive: true });
     await writeFile(path.join(directory, "SKILL.md"),
       `---\nname: ${name}\ndescription: Use ${tool} for the vault\n---\nCall ${tool}.\n`, "utf8");
-    publications.push({ rootId: "fixture", path: name, profiles: ["full", "standard"] });
+    publications.push({ rootId: "fixture", path: name, profiles: ["full", "standard"], requiredTools: [tool] });
   }
   await writeFile(rootsFile, JSON.stringify({
     version: 1, roots: [{ id: "fixture", path: roots, capabilities: ["visible", "readable"] }],
@@ -526,8 +526,9 @@ test("the two-tool pilot exposes only compatible Skills and guidance", async () 
         const exposed = await listNames(standard);
         assert.ok(!exposed.includes("external_read"));
         const listed = await standard.request("skills/list");
-        assertExposedReferences(listed, exposed, "unrestricted standard Skills");
-        assert.deepEqual(listed.skills.map(({ uri }) => uri), [skillUri("hidden"), skillUri("visible")]);
+        assert.deepEqual(listed.skills.map(({ uri }) => uri), [
+          skillUri("hidden"), skillUri("profile-hidden"), skillUri("visible"),
+        ]);
       }
       await withClient("full", backendRestricted ? undefined : allowedNames.join(","), check, {
         entry: proxyEntrypoint, env: { ...env, ...proxyEnv(runtime, bearer) }, modern: true,
@@ -536,4 +537,36 @@ test("the two-tool pilot exposes only compatible Skills and guidance", async () 
       await runtime.close();
     }
   }
+});
+
+test("operational retains a full Skill that only mentions a hidden historical tool", async () => {
+  const roots = path.join(isolatedStateDirectory, "historical-skills");
+  const directory = path.join(roots, "notice");
+  const rootsFile = path.join(isolatedStateDirectory, "historical-roots.json");
+  const skillsFile = path.join(isolatedStateDirectory, "historical-skills.json");
+  const uri = "skill://fixture/notice/SKILL.md";
+  const content = "---\nname: notice\ndescription: Read a note\n---\nRead with obsidian_read_note. Historical reference: obsidian_manage_frontmatter.\n";
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, "SKILL.md"), content, "utf8");
+  await writeFile(rootsFile, JSON.stringify({
+    version: 1, roots: [{ id: "fixture", path: roots, capabilities: ["visible", "readable"] }],
+  }), "utf8");
+  const publication = { rootId: "fixture", path: "notice", profiles: ["full"] };
+  await withMockRest(async (live) => {
+    const env = {
+      ...live, MCP_EXTERNAL_ROOTS_FILE: rootsFile, MCP_SKILLS_CONFIG_FILE: skillsFile, MCP_PROTOCOL_MODE: "dual",
+    };
+    for (const allowlist of [undefined, "", allowedNames.join(",")]) {
+      const configured = allowlist ? { ...publication, requiredTools: [allowedNames[0]] } : publication;
+      await writeFile(skillsFile, JSON.stringify({ version: 1, skills: [configured] }), "utf8");
+      await withClient("operational", allowlist, async (client) => {
+        const tools = await listNames(client);
+        assert.ok(tools.includes(allowedNames[0]));
+        assert.ok(!tools.includes("obsidian_manage_frontmatter"));
+        const listed = await client.request({ method: "skills/list", params: {} }, ListSkillsClientResultSchema);
+        assert.deepEqual(listed.skills.map((skill) => skill.uri), [uri]);
+        assert.equal((await client.readResource({ uri })).contents[0].text, content);
+      }, { env, modern: true });
+    }
+  });
 });

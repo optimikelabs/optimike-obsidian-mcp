@@ -55,7 +55,13 @@ node scripts/smoke-mcp-skills-local.mjs
 if ($LASTEXITCODE) { throw 'Skills local canary failed; keep receipt, do not promote' }
 ```
 
-The canary requires a clean exact-SHA checkout, independently reads configured local sources, then checks real modern/legacy clients, runtime revision/live mode, extension capability, catalog parity, full get/list manifests and every raw file digest/size. It rejects an empty eligible publication set and any explicitly required URI that was refused. Other refused configured skills are recorded as logical URI/reason pairs, not silently repaired.
+The canary requires a clean exact-SHA checkout, independently reads configured local sources, then checks real modern/legacy clients, runtime revision/live mode, extension capability, catalog parity, full get/list manifests and every raw file digest/size. It uses the served tool catalogue and its active-allowlist marker to calculate
+expected publication from the local configuration. A Skill whose declared
+requirement is absent is recorded as `tool_surface_mismatch`, and the canary
+checks that lookup and resource reads both refuse it. A missing eligible
+publication or any refused URI named in `MCP_SMOKE_EXPECT_SKILLS` still fails.
+An entirely masked configuration can succeed with zero verified Skills.
+Other source refusals are recorded as logical URI/reason pairs.
 
 It compares manifests before/after, verifies the private configuration hashes stayed unchanged, and snapshots Markdown/.base/.canvas source content before/after. That bounded projection excludes `.obsidian`, `.smart-env`, `.trash`, `.git` and `node_modules`; it does not certify plugin caches, binary attachments or concurrent external edits. Limits are 40,000 scanned entries, 20,000 document files, 16 MiB per file and 512 MiB total. A concurrent source edit fails the canary. The script calls no mutation tool and writes only a new, explicitly selected JSON receipt. Candidate startup can create isolated caches/journals in the proof directory.
 

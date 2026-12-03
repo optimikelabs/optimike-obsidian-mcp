@@ -161,12 +161,14 @@ and vault-instruction refusals refer only to tools in the effective
 catalogue. With enforced vault instructions and the required reader hidden,
 writes that require those instructions cannot be planned on this surface.
 
-For modern Skills publication, the server or proxy withholds a whole Skill
-if its text or metadata names a known Optimike tool outside the effective
-catalogue. An explicit allowlist also requires all Skill resources to be
-inspectable as text. The same rules apply to listing, metadata lookup and
-resource reads.
-Choose names whose behavior you have qualified for your runtime.
+With an active allowlist, a modern Skills publication is withheld when a
+name in its optional `requiredTools` array is absent from the effective
+catalogue. The same check applies to listing, metadata lookup and resource
+reads. Declare the tools the Skill needs to run in the publication config.
+Historical mentions and optional alternatives in the Skill text do not
+count as requirements. An unset or empty allowlist retains the usual
+profile-based publication policy. Choose names whose behavior you have
+qualified for your runtime.
 
 ## Server-owned, client-assisted
 

@@ -17,18 +17,11 @@ import {
 // Restricted full-profile backends send the already-selected membership of
 // each profile. The proxy consumes it on the backend hop only.
 export const TOOL_ALLOWLIST_PROFILES_META = "optimike.net/toolAllowlistProfiles";
-const toolVisibility = new WeakMap<McpServer, {
-  exposedTools: () => ReadonlySet<string>;
-  restricted: boolean;
-}>();
-
-export function exposedToolNames(server: McpServer): ReadonlySet<string> | undefined {
-  return toolVisibility.get(server)?.exposedTools();
-}
+export const TOOL_ALLOWLIST_ACTIVE_META = "optimike.net/toolAllowlistActive";
+const restrictedToolVisibility = new WeakMap<McpServer, () => ReadonlySet<string>>();
 
 export function restrictedToolNames(server: McpServer): ReadonlySet<string> | undefined {
-  const visibility = toolVisibility.get(server);
-  return visibility?.restricted ? visibility.exposedTools() : undefined;
+  return restrictedToolVisibility.get(server)?.();
 }
 
 export function resolveToolProfile(raw?: string): ToolProfileId {
@@ -65,6 +58,8 @@ export function installToolProfileRegistrationGate(
   planningOnlyFamilies: readonly string[] = [],
 ): void {
   const allowlist = resolveToolAllowlist();
+  if (profile === "full" && !allowlist) return;
+
   let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
   const originalRegisterTool = server.registerTool.bind(server) as (
@@ -80,12 +75,12 @@ export function installToolProfileRegistrationGate(
       planningOnlyFamilies,
     });
 
-  const exposedTools = () => new Set(
-    [...handles].filter(([, handle]) => handle.enabled).map(([name]) => name),
-  );
-  toolVisibility.set(server, { exposedTools, restricted: Boolean(allowlist) });
-
   if (allowlist) {
+    const exposedTools = () => new Set(
+      [...handles].filter(([, handle]) => handle.enabled).map(([name]) => name),
+    );
+    restrictedToolVisibility.set(server, exposedTools);
+
     const register = server.server.setRequestHandler.bind(server.server);
     server.server.setRequestHandler = ((method: string, ...args: unknown[]) => {
       if (method !== "tools/list") return Reflect.apply(register, undefined, [method, ...args]);
@@ -97,21 +92,21 @@ export function installToolProfileRegistrationGate(
         const result = await handler(request, context);
         const exposed = exposedTools();
         const tools = result.tools.map((tool) => projectToolDescriptions(tool, exposed));
-        if (profile !== "full") return { ...result, tools };
+        const meta = { ...result._meta, [TOOL_ALLOWLIST_ACTIVE_META]: true };
+        if (profile !== "full") return { ...result, tools, _meta: meta };
         const memberships = Object.fromEntries(TOOL_PROFILE_IDS.map((id) => [
           id, select(id).filter((name) => exposed.has(name)),
         ]));
         return {
           ...result,
           tools,
-          _meta: { ...result._meta, [TOOL_ALLOWLIST_PROFILES_META]: memberships },
+          _meta: { ...meta, [TOOL_ALLOWLIST_PROFILES_META]: memberships },
         };
       });
     }) as typeof server.server.setRequestHandler;
   }
 
   const reconcile = () => {
-    if (profile === "full" && !allowlist) return;
     const allowed = new Set(select(profile));
 
     for (const [name, handle] of handles) {
