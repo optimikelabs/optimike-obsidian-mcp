@@ -431,7 +431,7 @@ class HeadlessJournalTransaction {
 
   recordDisplacement(id: string, observedPath?: string) {
     this.db.prepare(`UPDATE headless_markdown_publications SET reason = 'publication_displacement_unresolved',
-      observed_path = COALESCE(?, observed_path), updated_at = ? WHERE operation_id = ? AND state = 'intent'`)
+      observed_path = ?, updated_at = ? WHERE operation_id = ? AND state = 'intent'`)
       .run(observedPath ?? null, new Date().toISOString(), id);
   }
 
