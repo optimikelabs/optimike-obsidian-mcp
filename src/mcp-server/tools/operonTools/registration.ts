@@ -208,7 +208,7 @@ export async function registerOperonTools(server: McpServer, cache?: VaultCacheS
     "operon_query_saved_filter",
     {
       description: filesystem
-        ? "Evaluate a saved filter from the local Operon settings by exact ID. Unsupported conditions and sorts are refused."
+        ? "Saved Operon filters require the live Obsidian Desktop Bridge. Without it, this tool always refuses with operon_filesystem_desktop_required; use operon_query_tasks for local reads."
         : "Evaluate one saved Operon filter through Operon's native filter engine. filterSetId must be an exact ID obtained from Operon's UI/configuration or an operator workflow; Operon 3.2 can execute a filter but does not expose the saved-filter catalog through its official Developer API. optional scopePath limits results to one note or folder. This capability is live-only because headless snapshots cannot reproduce plugin filter semantics.",
       inputSchema: filesystem
         ? filesystemReadInput(FilesystemOperonFilterQuerySchema.shape)

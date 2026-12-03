@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { withOperonClient, callOperon, runParity, compareTasks, compareConfigurations, groupSavedFilterTasks, parityHasUnexpectedDifferences } from "./operon-headless-parity.mjs";
+import { withOperonClient, callOperon, runParity, compareTasks, compareConfigurations, parityHasUnexpectedDifferences } from "./operon-headless-parity.mjs";
 import { OperonCapabilitiesSchema } from "../dist/services/operon/contract.js";
 import { filesystemTaskForRead } from "../dist/services/operon/filesystemFormat.js";
 
@@ -39,8 +39,7 @@ const pipeline = { id: "pipeline_cn", name: "CN", description: null, statuses };
 const dueFilter = {
   id: "fixture-open", name: "Open Tasks", icon: null,
   rootGroup: { logic: "all", children: [
-    // Only logic, conditions and sorts proven against native captures are
-    // served without Desktop: one root group "all", no nested group.
+    // Without Desktop every saved filter is refused, whatever it contains.
     { fieldType: "checkbox", field: "checkbox", operator: "isOpen" },
     { fieldType: "text", field: "description", operator: "notContains", value: "sTart" },
   ] },
@@ -279,8 +278,8 @@ try {
           operon_get_configuration: { equal: 0, different: 0, unavailable: 0, known: 1 },
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_get_relationships: { equal: 2, different: 0, unavailable: 0 },
-          operon_query_saved_filter: { equal: 3, different: 0, unavailable: 4 },
-          operon_query_saved_filter_determinism: { equal: 3, different: 0, unavailable: 4 },
+          operon_query_saved_filter: { equal: 0, different: 0, unavailable: 7 },
+          operon_query_saved_filter_determinism: { equal: 0, different: 0, unavailable: 7 },
         });
         for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
           for (const [selector, ids] of [
@@ -328,32 +327,33 @@ try {
         assert.deepEqual(rootContext.priority, { id: priority.id, label: priority.label });
         assert.equal(rootContext.sourceRevision.contentDigest,
           createHash("sha256").update("\ufeff" + notes).digest("hex"));
-        const saved = await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath: notesPath });
-        assert.deepEqual(saved.tasks.map(task => task.operonId), ["child01"]);
-        const firstSaved = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1 });
-        assert.deepEqual(firstSaved.tasks.map(task => task.operonId), ["root001"]);
-        const lastSaved = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1, cursor: firstSaved.nextCursor });
-        assert.deepEqual(lastSaved.tasks.map(task => task.operonId), ["child01"]);
-        // No native capture covers matchesTree: the whole filter is refused.
-        const tree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id }, true);
-        assert.equal(tree.error?.details?.reasonCode, "operon_filesystem_desktop_required");
-        const scopedTree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id, scopePath: notesPath }, true);
-        assert.equal(scopedTree.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
-        const grouped = await read("query_saved_filter", { filterSetId: groupedFilter.id, scopePath: notesPath });
-        assert.deepEqual(grouped.tasks.map(task => task.operonId), ["child01"]);
+        // Native Operon pages saved filters itself and its order among tied
+        // tasks is unknown: without Desktop every saved filter is refused.
+        const savedFilterRefused = (result, label) => {
+          assert.equal(result.source, "filesystem", label);
+          assert.equal(result.error?.code, "SERVICE_UNAVAILABLE", label);
+          assert.equal(result.error?.details?.reasonCode, "operon_filesystem_desktop_required", label);
+          assert.equal(result.error?.details?.retryable, false, label);
+        };
+        for (const args of [
+          { filterSetId: dueFilter.id }, { filterSetId: dueFilter.id, scopePath: notesPath },
+          { filterSetId: dueFilter.id, limit: 1 }, { filterSetId: dueFilter.id, limit: 1, cursor: "filesystem:000000000000000000000000:1" },
+          { filterSetId: dueFilter.id, forceRefresh: true }, { filterSetId: indexOrderFilter.id },
+          { filterSetId: projectTreeFilter.id }, { filterSetId: projectTreeFilter.id, scopePath: notesPath },
+          { filterSetId: groupedFilter.id, scopePath: notesPath }, { filterSetId: dynamicFilter.id },
+          { filterSetId: unknownFieldFilter.id }, { filterSetId: runtimeFilter.id }, { filterSetId: "absent-filter" },
+        ]) {
+          savedFilterRefused(await read("query_saved_filter", args, true), JSON.stringify(args));
+        }
+        // Malformed arguments keep their validation error.
+        const malformedFilter = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 0 }, true);
+        assert.equal(malformedFilter.error?.code, "VALIDATION_ERROR");
         const scopedSearch = await read("query_tasks", { search: "deliver", pathIncludes: [notesPath.toLowerCase()] });
         assert.deepEqual(scopedSearch.tasks.map(task => task.operonId), ["child01"]);
         const excludedSearch = await read("query_tasks", { search: "deliver", pathExcludes: [filePath] });
         assert.deepEqual(excludedSearch.tasks.map(task => task.operonId), ["child01"]);
         const broadSearch = await read("query_tasks", { search: "2020" }, true);
         assert.equal(broadSearch.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
-        for (const filter of [dynamicFilter, unknownFieldFilter]) {
-          const refusedFilter = await read("query_saved_filter", { filterSetId: filter.id }, true);
-          assert.equal(refusedFilter.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
-        }
-        const refused = await read("query_saved_filter", { filterSetId: runtimeFilter.id }, true);
-        assert.equal(refused.source, "filesystem");
-        assert.match(JSON.stringify(refused), /operon_filesystem_filter_unsupported/u);
         const localStatus = await callOperon(fs, "obsidian_runtime_status");
         const localCapability = localStatus.capabilityManifest.capabilities.find(row => row.id === "operon-read");
         assert.equal(localCapability.available, true);
@@ -364,29 +364,21 @@ try {
         const update = await read("list_tasks", { forceRefresh: true });
         assert.equal(update.tasks.find(task => task.operonId === "child01").description, "Deliver revised");
         assert.equal(update.tasks.find(task => task.operonId === "child02").revision, siblingRevision);
-        const staleFilterCursor = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1, cursor: firstSaved.nextCursor }, true);
-        assert.equal(staleFilterCursor.error?.code, "VALIDATION_ERROR");
         await writeFile(configurationFile, JSON.stringify({
           ...pluginData,
           views: { filters: { filterIds: [...filters.map(f => f.id), pinnedFilter.id, relativeFilter.id, fileDateFilter.id],
             itemsById: Object.fromEntries([...filters, pinnedFilter, relativeFilter, fileDateFilter].map(f => [f.id, f])) } },
         }), "utf8");
-        // No native capture covers isPinned: the whole filter is refused.
-        const pinnedRefusal = await read("query_saved_filter", { filterSetId: pinnedFilter.id }, true);
-        assert.equal(pinnedRefusal.error?.details?.reasonCode, "operon_filesystem_desktop_required");
-        const cached = await read("query_saved_filter", { filterSetId: dueFilter.id });
-        assert.deepEqual(cached.tasks.map(task => task.operonId), ["root001", "child01"]);
-        assert.equal(cached.stale, true);
-        assert.equal(cached.freshness, "uncertain");
+        for (const filter of [pinnedFilter, relativeFilter, fileDateFilter]) {
+          savedFilterRefused(await read("query_saved_filter", { filterSetId: filter.id }, true), filter.id);
+        }
         await writeFile(path.join(vault, notesPath), "\ufeff" + notes.replace("Deliver #sample", "Newest #sample"), "utf8");
         const cachedTask = await read("get_task", { operonId: "child01" });
         assert.equal(cachedTask.stale, true);
         assert.equal(cachedTask.freshness, "uncertain");
-        const fresh = await read("query_saved_filter", { filterSetId: dueFilter.id, forceRefresh: true });
+        const fresh = await read("list_tasks", { forceRefresh: true });
         assert.equal(fresh.stale, false);
         assert.equal(fresh.tasks.find(task => task.operonId === "child01").description, "Newest");
-        const refusedFileDate = await read("query_saved_filter", { filterSetId: fileDateFilter.id }, true);
-        assert.equal(refusedFileDate.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
         const storedCreation = await read("query_tasks", { dates: [{ field: "created", on: "2099-01-01" }] });
         assert.deepEqual(storedCreation.tasks.map(task => task.operonId), ["root001"]);
         const unstoredDates = path.join(vault, "No stored dates.md");
@@ -397,9 +389,6 @@ try {
           assert.equal(refusal.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
         }
         await rm(unstoredDates);
-        const relative = await read("query_saved_filter", { filterSetId: relativeFilter.id }, true);
-        if (!timeZone) assert.equal(relative.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
-        else assert.equal(relative.ok, true);
         const invalidStatus = path.join(vault, "Invalid.md");
         await writeFile(invalidStatus, "- [ ] Invalid status {{operonId:: wrong01}} {{status:: Open}} {{parentTask:: missing}}", "utf8");
         const invalid = await read("validate", { forceRefresh: true });
@@ -411,11 +400,12 @@ try {
         assert.equal((await read("list_tasks", { forceRefresh: true })).total, 1);
         await writeFile(path.join(vault, "Duplicate.md"), "- [ ] Duplicate {{operonId:: root001}}", "utf8");
         assert.equal((await read("validate", { forceRefresh: true })).summary.P0, 1);
-        for (const [tool, args] of [["get_task", { operonId: "root001" }],
-          ["list_tasks", {}], ["query_saved_filter", { filterSetId: dueFilter.id }]]) {
+        for (const [tool, args] of [["get_task", { operonId: "root001" }], ["list_tasks", {}]]) {
           const duplicate = await read(tool, args, true);
           assert.equal(duplicate.error?.details?.reasonCode, "operon_filesystem_duplicate_id", tool);
         }
+        // The saved-filter refusal comes before any inventory check.
+        savedFilterRefused(await read("query_saved_filter", { filterSetId: dueFilter.id }, true), "duplicate");
         await rm(path.join(vault, "Duplicate.md"));
         await writeFile(configurationFile, JSON.stringify({ language: "en", pipelines: [
           { ...pipeline, statuses: statuses.map(status => ({ ...status, id: "legacy-" + status.id })) },
@@ -430,14 +420,10 @@ try {
         await writeFile(configurationFile, JSON.stringify(appointmentSettings));
         const appointment = await read("get_task", { operonId: "app0001", forceRefresh: true });
         assert.equal(appointment.task.dates.datetimeStart, "2026-02-30T12:30:00");
-        for (const [tool, args] of [
-          ["query_saved_filter", { filterSetId: appointmentFilter.id }],
-          ["query_tasks", { dates: [{ field: "datetimeStart", on: "2026-02-28" }] }],
-        ]) {
-          const refusal = await read(tool, args, true);
-          assert.equal(refusal.source, "filesystem");
-          assert.equal(refusal.error?.details?.reasonCode, "operon_filesystem_stored_schedule_unsupported");
-        }
+        const scheduleRefusal = await read("query_tasks", { dates: [{ field: "datetimeStart", on: "2026-02-28" }] }, true);
+        assert.equal(scheduleRefusal.source, "filesystem");
+        assert.equal(scheduleRefusal.error?.details?.reasonCode, "operon_filesystem_stored_schedule_unsupported");
+        savedFilterRefused(await read("query_saved_filter", { filterSetId: appointmentFilter.id }, true), "appointment");
         assert.equal(await readFile(appointmentFile, "utf8"), invalidAppointment);
         await rm(appointmentFile);
         const ambiguousMarkdown = path.join(vault, "Ambiguous Markdown.md");
@@ -449,10 +435,7 @@ try {
           assert.equal(inventory.error?.details?.affectedNoteCount, 1);
           assert.equal(inventory.partial, true);
           assert.equal(inventory.freshness, "uncertain");
-          const partialFilter = await read("query_saved_filter", { filterSetId: dueFilter.id }, true);
-          assert.equal(partialFilter.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
-          assert.equal(partialFilter.error?.details?.retryable, false);
-          assert.equal(partialFilter.partial, true);
+          savedFilterRefused(await read("query_saved_filter", { filterSetId: dueFilter.id }, true), "incomplete inventory");
           const scopedWithoutAmbiguous = await read("query_tasks", { pathExcludes: ["Ambiguous Markdown.md"] });
           assert.equal(scopedWithoutAmbiguous.partial, false);
           const validatedAmbiguous = await read("validate");
@@ -506,22 +489,21 @@ try {
           assert.equal(scoped.partial, false);
           assert.deepEqual(scoped.tasks.map(task => task.operonId).sort(),
             ["child01", "child02", "child03", "child04", "root001"]);
-          const scopedFilter = await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath: notesPath });
-          assert.deepEqual(scopedFilter.tasks.map(task => task.operonId), ["child01"]);
           const fileTasks = await read("list_tasks", { sources: ["file"] });
           assert.ok(fileTasks.tasks.some(task => task.operonId === "root001"));
           assert.equal((await read("get_configuration")).ok, true);
           for (const [tool, args] of [
             ["get_task", { operonId: "link003" }],
             ["query_tasks", { pathIncludes: [anglePath] }],
-            ["query_saved_filter", { filterSetId: dueFilter.id }],
-            ["query_saved_filter", { filterSetId: dueFilter.id, scopePath: anglePath }],
             ["get_relationships", { operonId: "child01" }],
             ["status", {}],
             ["validate", {}],
           ]) {
             const refusal = await read(tool, args, true);
             assert.equal(refusal.error?.details?.reasonCode, "operon_filesystem_task_link_unsupported", tool);
+          }
+          for (const scopePath of [undefined, anglePath]) {
+            savedFilterRefused(await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath }, true), "link " + scopePath);
           }
         } finally {
           await rm(angleFile);
@@ -761,100 +743,6 @@ try {
     assert.equal(projectFilesystemTask(decoded[0], "Retained.md", { mtime: recentMtime }, cfg, "Europe/Paris").dates.modified, null);
     assert.equal(projectFilesystemTask(rawFile, "Clock.md", { mtime: 1 }, cfg).dates.created, null);
     assert.equal(clock.plainCheckboxProgress, undefined);
-    const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder, savedFilterHeadlessProven } = await import("../dist/services/operon/filesystemFilters.js");
-    const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
-    assert.throws(() => compileSavedFilter(filterSpec({ field: "progress", fieldType: "number", operator: "gt", value: "25" }),
-      new Set(), cfg, new Date()), /unsupported field/);
-    assert.throws(() => compileSavedFilterOrder({ sorts: [{ field: "directSubtaskCount", order: "asc" }] },
-      cfg), /unsupported sorting/);
-    const creationDate = compileSavedFilter(filterSpec({
-      field: "datetimeCreated", fieldType: "datetime", operator: "dateIs", value: "2026-03-01",
-    }), null, cfg, new Date());
-    assert.deepEqual([yamlTask, inlineTask].filter(creationDate.predicate).map(task => task.operonId), ["edge001"]);
-
-    const graph = [
-      ["root001", "A Project", null], ["leaf001", "Child", " root001 "],
-      ["leaf002", "Grandchild", "leaf001"], ["orphan1", "Orphan", "absent0"],
-      ["cycle01", "A Project cycle", "cycle02"], ["cycle02", "Cycle link", "cycle01"],
-      ["leaf003", "Case-sensitive parent ID", "ROOT001"],
-    ].map(([operonId, description, parentTask]) => ({ ...clock, operonId, description, parentTask }));
-    for (const [value, ids] of [
-      ["  A PROJECT ", ["root001", "leaf001", "leaf002", "cycle01", "cycle02"]],
-      ["oot001", ["root001", "leaf001", "leaf002"]], ["absent0", []], ["", []],
-    ]) {
-      const spec = filterSpec({ fieldType: "projectTree", field: "projectTree", operator: "matchesTree", value });
-      const { predicate } = compileSavedFilter(spec, null, cfg, new Date(), undefined, graph);
-      assert.deepEqual(graph.filter(predicate).map(task => task.operonId), ids);
-      assert.throws(() => compileSavedFilter(spec, null, cfg, new Date()), /unsupported field/);
-    }
-    const folders = compileSavedFilter(filterSpec(
-      { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "\\Program\\ACTIVE\\" },
-      [{ field: "folders", order: "asc" }, { field: "description", order: "asc" }]), null, cfg, new Date());
-    const alpha = { ...clock, description: "Zulu", path: "Team/Program/Active/Alpha/Task.md" };
-    const beta = { ...clock, description: "Alpha", path: "Team/Program/Active/Beta/Task.md" };
-    assert.deepEqual([alpha, { ...clock, path: "Team/Program/Inactive/Task.md" }, beta]
-      .filter(folders.predicate).sort(folders.compare), [beta, alpha]);
-    const noFolderOrder = compileSavedFilter(filterSpec(
-      { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "Active" },
-      [{ field: "folders", order: "asc" }]), null, cfg, new Date());
-    assert.deepEqual([beta, alpha].sort(noFolderOrder.compare), [beta, alpha]);
-
-    const statusTask = status => ({ ...clock, fields: { status } });
-    const emptyStatus = statusTask(" ");
-    const unconfigured10 = statusTask("Other.10");
-    const unconfigured2 = statusTask("Other.2");
-    const openStatus = statusTask("CN.Open");
-    const activeStatus = statusTask("CN.Active");
-    const statusTasks = [emptyStatus, unconfigured10, activeStatus, unconfigured2, openStatus];
-    const byStatus = order => compileSavedFilter({
-      rootGroup: { logic: "all", children: [] }, sorts: [{ field: "status", order }],
-    }, null, cfg, new Date()).compare;
-    assert.deepEqual([...statusTasks].sort(byStatus("asc")), [openStatus, activeStatus, unconfigured2, unconfigured10, emptyStatus]);
-    assert.deepEqual([...statusTasks].sort(byStatus("desc")), [activeStatus, openStatus, unconfigured10, unconfigured2, emptyStatus]);
-    const compareDue = compileSavedFilterOrder(dueFilter, cfg);
-    const groups = groupSavedFilterTasks(desktopIndexOrder, compareDue);
-    assert.deepEqual(groups, [["child02", "child03", "child04", "root001"], ["child01"]]);
-    assert.notDeepEqual(groupSavedFilterTasks([expected[0], ...desktopIndexOrder.slice(0, -1)], compareDue), groups);
-    assert.notDeepEqual(groupSavedFilterTasks(desktopIndexOrder.slice(1), compareDue), groups);
-    const compareFullOrder = (a, b) => compareDue(a, b) || compareSavedFilterIdentity(a, b);
-    for (const line of [null, 4]) {
-      const nfc = { ...clock, path: "Caf\u00e9.md", line, operonId: "dup0001" };
-      const nfd = { ...nfc, path: "Cafe\u0301.md" };
-      for (const tasks of [[nfc, nfd], [nfd, nfc]]) {
-        assert.deepEqual(tasks.sort(compareFullOrder).map(task => task.path), [nfd.path, nfc.path]);
-      }
-    }
-    // The raw spelling only participates after the Operon ID.
-    const sameLine = { ...clock, line: 6, path: "e\u0301.md", operonId: "ident02" };
-    const anotherId = { ...sameLine, path: "\u00e9.md", operonId: "ident01" };
-    assert.equal(compareSavedFilterIdentity(sameLine, anotherId), 1);
-    assert.equal(compareSavedFilterIdentity(anotherId, sameLine), -1);
-
-    const witnessPaths = ["a.md", "B.md", "\u00e9.md", "e\u0301x.md", "z.md"];
-    const witness = Array.from({ length: 60 }, (_, i) => ({
-      ...clock, path: witnessPaths[i % witnessPaths.length], line: i % 3 ? 1 + (i % 7) : null,
-      operonId: "id" + i, fields: { dateDue: i % 4 ? "2099-01-0" + (i % 2 + 1) : "" },
-    }));
-    const ordered = [...witness].sort(compareFullOrder);
-    const orderedIds = ordered.map(task => task.operonId);
-    assert.deepEqual([...new Set(ordered.map(task => task.fields.dateDue))], ["", "2099-01-01", "2099-01-02"]);
-    let seed = 260;
-    for (let permutation = 0; permutation < 200; permutation++) {
-      const shuffled = [...witness];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        const j = Math.floor(seed / 0x100000000 * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-      }
-      assert.deepEqual(shuffled.sort(compareFullOrder).map(task => task.operonId), orderedIds);
-    }
-    const week = filterSpec({ fieldType: "date", field: "dateDue", operator: "thisWeek" });
-    const midnight = new Date("2026-01-04T23:30:00Z");
-    const monday = { ...clock, fields: { dateDue: "2026-01-05" } };
-    const sunday = { ...clock, fields: { dateDue: "2026-01-04" } };
-    const inWeek = zone => compileSavedFilter(week, null, cfg, midnight, zone).predicate;
-    assert.deepEqual([sunday, monday].map(inWeek("Europe/Paris")), [false, true]);
-    assert.deepEqual([sunday, monday].map(inWeek("UTC")), [true, false]);
 
     if (runs("format")) {
       const { assertOracleReadFixtures } = await import("./compare-operon-read-oracle.mjs");
@@ -862,7 +750,7 @@ try {
       const fixture = JSON.parse(await readFile(new URL(
         "./native-oracle/fixtures/operon-read-filters.json", import.meta.url), "utf8"));
       const configuration = projectFilesystemConfiguration({ pipelines: fixture.pipelines, priorities: fixture.priorities });
-      // operon_query_saved_filter evaluates conditions on the tasks as operon_query_tasks returns them.
+      // The tasks as operon_query_tasks returns them.
       const projected = Object.entries(fixture.files).flatMap(([file, content]) =>
         parseOperonMarkdown(content, file, configuration).tasks
           .map(raw => filesystemTaskForRead(projectFilesystemTask(raw, file, { mtime: 1 }, configuration, fixture.timeZone))));
@@ -875,101 +763,7 @@ try {
           [native.description, native.checkbox, native.tags, native.path], native.operonId);
       }
       assert.deepEqual(byId.get("t000001").fields.assignees, ["Dupont, Jean", "Claude"]);
-      let fullMatches = 0;
-      const internalRefusals = [];
-      const unproven = [];
-      for (const { definition, ids } of fixture.cases) {
-        if (!savedFilterHeadlessProven(definition)) unproven.push(definition.id);
-        // Internal stored keys are absent from the projection: such a condition is refused, never answered.
-        if (definition.conditions?.some(condition => condition.field === "repeatOccurrenceDate")) {
-          assert.throws(() => compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone),
-            /unsupported field/u, definition.id);
-          internalRefusals.push(definition.id);
-          continue;
-        }
-        const compiled = compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone);
-        const dependsOnFileDate = compiled.dateTimeFields.has("datetimeModified");
-        // The MCP refuses these two across file tasks. Compare their inline scope too.
-        const scope = task => !dependsOnFileDate || task.source === "inline";
-        const actual = projected.filter(scope).filter(compiled.predicate).sort(compiled.compare);
-        const expected = ids.map(id => byId.get(id)).filter(scope);
-        assert.deepEqual(groupSavedFilterTasks(actual, compiled.compare),
-          groupSavedFilterTasks(expected, compiled.compare), definition.id);
-        if (!dependsOnFileDate) fullMatches++;
-      }
-      assert.deepEqual(internalRefusals, ["S10-occurrence-date"]);
-      // The 19 identical captures stay served. The other three were never
-      // identical across the vault, so their conditions are not proven.
-      assert.deepEqual(unproven, ["S07-modified-today", "S08-modified-after-today", "S10-occurrence-date"]);
-      for (const { filter } of JSON.parse(await readFile(new URL(
-        "./native-oracle/fixtures/operon-read-relative-filters.json", import.meta.url), "utf8"))) {
-        assert.equal(savedFilterHeadlessProven(filter), true, JSON.stringify(filter));
-      }
-      // Legacy definitions follow the same logic and sort rules.
-      const legacy = { matchLogic: "all", conditions: [{ fieldType: "checkbox", field: "checkbox", operator: "isOpen" }] };
-      assert.equal(savedFilterHeadlessProven(legacy), true);
-      assert.equal(savedFilterHeadlessProven({ ...legacy, matchLogic: "any" }), false);
-      assert.equal(savedFilterHeadlessProven({ ...legacy, sortBy: "dateScheduled", sortOrder: "asc" }), false);
-      assert.equal(savedFilterHeadlessProven({ ...legacy, sortBy: "dateDue", sortOrder: "asc" }), true);
-      assert.equal(savedFilterHeadlessProven({ ...legacy, sorts: [{ field: "dateDue", order: "desc" }] }), false);
-      console.log("Operon oracle: " + fullMatches + "/" + fixture.cases.length +
-        " full-vault matches on projected tasks, 2 inline-scope matches for filters refused across file tasks, " +
-        internalRefusals.length + " refused on an internal stored key.");
-    }
-
-    let nativeMatches = 0;
-    let nativeRefusals = 0;
-    if (runs("format")) for (const zone of ["utc", "paris", "review-utc", "review-europe-paris", "seed-1729", "seed-2718"]) {
-      const { operon: native } = JSON.parse(await readFile(new URL(
-        "./native-oracle/fixtures/operon-scheduling-" + zone + ".json", import.meta.url), "utf8"));
-      const configuration = projectFilesystemConfiguration({
-        pipelines: native.pipelines, priorities: native.priorities,
-      });
-      const files = [["Blank.md", "- [ ] Blank {{operonId:: blank01}} {{status:: Project.Planned}}"]];
-      if (native.create) files.push(["Create.md", native.create.after]);
-      for (const [index, item] of (native.creates ?? []).entries()) files.push(["Create" + index + ".md", item.after]);
-      for (const item of native.cases) {
-        files.push([item.name + ".md", item.after]);
-        if (item.destination) files.push(["Move-" + item.name + ".md", item.destination]);
-      }
-      for (const item of native.periodic ?? []) {
-        for (const source of item.sources) files.push([source.path, source.after]);
-      }
-      const decoded = files.flatMap(([file, content]) => parseOperonMarkdown(content, file, configuration).tasks
-        .map(raw => ({
-          task: filesystemTaskForRead(projectFilesystemTask(raw, file, { mtime: 1 }, configuration, native.timeZone)),
-          unsupported: raw.unsupportedScheduleFields,
-        })));
-      const tasks = decoded.map(row => row.task);
-      const specs = [
-        { sorts: [{ field: "datetimeStart", order: "asc" }] },
-        { sorts: [{ field: "datetimeEnd", order: "desc" }] },
-        ...[
-          ["dateIs", "2026-03-29T01:30:00"], ["dateIs", "2026-03-29"],
-          ["before", "2026-03-29T03:00:00"], ["after", "2026-03-29T03:00:00"],
-          ["hasAnyValue"], ["hasNoValue"],
-        ].map(([operator, value]) => ({ conditions: [{ field: "datetimeStart", fieldType: "datetime", operator, value }] })),
-      ];
-      const byId = new Map(tasks.map(task => [task.operonId, task]));
-      for (const [index, captured] of native.filters.entries()) {
-        assert.equal(captured.ok, true, captured.id);
-        assert.equal(savedFilterHeadlessProven({ matchLogic: "all", conditions: [], ...specs[index] }), true, captured.id);
-        const compiled = compileSavedFilter({ matchLogic: "all", conditions: [], ...specs[index] }, null, configuration, new Date(native.instant), native.timeZone);
-        if (decoded.some(row => [...row.unsupported].some(field => compiled.dateTimeFields.has(field)))) {
-          assert.equal(zone.startsWith("review-"), true, captured.id + "/" + zone);
-          nativeRefusals++;
-          continue;
-        }
-        const actual = tasks.filter(compiled.predicate).sort(compiled.compare);
-        const expected = captured.ids.map(id => byId.get(id));
-        assert.ok(expected.every(Boolean), captured.id + "/" + zone);
-        assert.deepEqual(groupSavedFilterTasks(actual, compiled.compare), groupSavedFilterTasks(expected, compiled.compare), captured.id + "/" + zone);
-        nativeMatches++;
-      }
-    }
-    if (runs("format")) {
-      assert.equal(nativeMatches + nativeRefusals, 48);
-      console.log("Native captures: " + nativeMatches + " matches, " + nativeRefusals + " refused.");
+      console.log("Operon oracle: " + byId.size + " native tasks match their disk projection.");
     }
 
     if (runs("ties")) {
@@ -1166,8 +960,8 @@ try {
         assert.deepEqual(p1.tasks.map(t => t.operonId), ["aaaa004", "bbbb003"]);
         assert.deepEqual(p2.tasks.map(t => t.operonId), ["cccc002", "zzzz001"]);
       }
-      // The same tied group crosses pages with both cold cache insertion orders
-      // and after SQLite reloads the metadata in path order.
+      // operon_query_tasks: the same tied group crosses pages with both cold
+      // cache insertion orders and after SQLite reloads the metadata in path order.
       const tieFilter = { ...dueFilter, id: "fixture-ties",
         rootGroup: { logic: "all", children: [
           { fieldType: "folders", field: "folders", operator: "isInFolderTree", value: "Ties" },
@@ -1195,13 +989,14 @@ try {
         obsidianCacheConcurrency: config.obsidianCacheConcurrency,
       };
       Object.assign(config, { obsidianCacheSource: "filesystem", obsidianCacheConcurrency: 8 });
-      const expectedPages = [["tearly1", "tfile01"], ["tline06", "tline12"], ["tlatin1", "tdecomp"]];
+      // Desktop sorts the whole inventory, breaks ties by operonId.localeCompare, then cuts the page.
+      const expectedPages = [["tearly1", "tdecomp"], ["tfile01", "tlatin1"], ["tline06", "tline12"]];
       const readPages = async cache => {
         const service = new FilesystemOperonService(cache);
         const pages = [];
         let cursor;
         do {
-          const page = await service.querySavedFilter({ filterSetId: tieFilter.id, limit: 2, cursor });
+          const page = await service.query({ pathIncludes: ["Ties/"], sort: [{ field: "due", direction: "asc" }], limit: 2, cursor });
           assert.equal(page.total, 6);
           pages.push(page.tasks.map(task => task.operonId));
           assert.ok(pages.length <= 3);
@@ -1255,39 +1050,45 @@ try {
         }
         assert.deepEqual(runs, [expectedPages, expectedPages, expectedPages]);
 
-        // A saved filter is served without Desktop only when its logic, every
-        // condition and every sort were proven against native captures. Otherwise the whole
-        // filter is refused with a fixed message.
-        const endsWith = { fieldType: "text", field: "description", operator: "endsWith", value: "ture" };
-        const unprovenFilter = { ...tieFilter, id: "fixture-unproven", rootGroup: { logic: "all", children: [endsWith] } };
-        const mixedFilter = { ...tieFilter, id: "fixture-mixed", rootGroup: { logic: "all", children: [
-          ...tieFilter.rootGroup.children, { logic: "any", children: [endsWith] },
+        // Without Desktop a saved filter is refused before any compilation or
+        // cache read: proven, unproven, unknown operator or sort, unknown ID,
+        // other Operon version, all give the same refusal.
+        const unknownOperator = { ...tieFilter, id: "fixture-unknown-operator", rootGroup: { logic: "all", children: [
+          { fieldType: "text", field: "description", operator: "matchesRegex", value: "ture" },
         ] } };
-        // Group logic and sorts follow the same rule: captures only prove one
-        // root group "all" and the sort keys listed in filesystemFilters.ts.
-        const proven = tieFilter.rootGroup.children;
-        const refusedFilters = [unprovenFilter, mixedFilter,
-          { ...tieFilter, id: "fixture-any", rootGroup: { logic: "any", children: proven } },
-          { ...tieFilter, id: "fixture-none", rootGroup: { logic: "none", children: proven } },
-          { ...tieFilter, id: "fixture-nested", rootGroup: { logic: "all", children: [{ logic: "all", children: proven }] } },
-          ...[["datetimeModified", "desc"], ["dateScheduled", "asc"], ["folders", "asc"], ["priority", "desc"]].map(([field, order]) =>
-            ({ ...tieFilter, id: "fixture-sort-" + field, sorts: [{ field, order }] })),
+        const unknownSort = { ...tieFilter, id: "fixture-unknown-sort", sorts: [{ field: "directSubtaskCount", order: "asc" }] };
+        const otherFilters = [unknownOperator, unknownSort,
+          { ...tieFilter, id: "fixture-any", rootGroup: { logic: "any", children: tieFilter.rootGroup.children } },
+          { ...tieFilter, id: "fixture-sort-priority", sorts: [{ field: "priority", order: "desc" }] },
         ];
         await writeFile(configurationFile, JSON.stringify({ ...pluginData, views: { filters: {
-          filterIds: [tieFilter.id, ...refusedFilters.map(filter => filter.id)],
-          itemsById: Object.fromEntries([tieFilter, ...refusedFilters].map(filter => [filter.id, filter])),
+          filterIds: [tieFilter.id, ...otherFilters.map(filter => filter.id)],
+          itemsById: Object.fromEntries([tieFilter, ...otherFilters].map(filter => [filter.id, filter])),
         } } }));
+        const desktopRequired = label => error =>
+          error.code === "SERVICE_UNAVAILABLE" &&
+          error.details.reasonCode === "operon_filesystem_desktop_required" && error.details.retryable === false &&
+          error.message === "This Operon operation requires the live Obsidian Desktop Bridge." || assert.fail(label);
         const gateCache = new VaultCacheService();
         try {
           const service = new FilesystemOperonService(gateCache);
-          assert.equal((await service.querySavedFilter({ filterSetId: tieFilter.id, forceRefresh: true })).total, 6);
-          for (const filter of refusedFilters) {
-            await assert.rejects(service.querySavedFilter({ filterSetId: filter.id }), error =>
-              error.details.reasonCode === "operon_filesystem_desktop_required" && error.details.retryable === false &&
-              error.message === "This Operon operation requires the live Obsidian Desktop Bridge.", filter.id);
+          for (const filterSetId of [tieFilter.id, ...otherFilters.map(filter => filter.id), "absent-filter"]) {
+            await assert.rejects(service.querySavedFilter({ filterSetId, forceRefresh: true }), desktopRequired(filterSetId));
           }
         } finally {
           await gateCache.close();
+        }
+        // The refusal never reads the cache.
+        const untouched = () => assert.fail("querySavedFilter must not read the cache");
+        const sealed = new FilesystemOperonService({
+          getStats: untouched, isReady: untouched, getEntriesByPrefix: untouched, getEntry: untouched,
+          getLastRefreshFailedPaths: untouched,
+        });
+        await assert.rejects(sealed.querySavedFilter({ filterSetId: unknownOperator.id, limit: 1, cursor: "0" }),
+          desktopRequired("sealed cache"));
+        // Malformed arguments keep their validation error.
+        for (const input of [{}, { filterSetId: " " }, { filterSetId: tieFilter.id, limit: 0 }, { filterSetId: tieFilter.id, unknown: true }]) {
+          await assert.rejects(sealed.querySavedFilter(input), error => error.code === "VALIDATION_ERROR", JSON.stringify(input));
         }
 
         const manifest = path.join(statePath, "manifest.json");
@@ -1296,8 +1097,7 @@ try {
           const cache = new VaultCacheService();
           try {
             const service = new FilesystemOperonService(cache);
-            await assert.rejects(service.querySavedFilter({ filterSetId: tieFilter.id }), error =>
-              error.details.reasonCode === "operon_filesystem_filter_unsupported" && /4\.6\.0/u.test(error.message));
+            await assert.rejects(service.querySavedFilter({ filterSetId: tieFilter.id }), desktopRequired("4.6.1"));
           } finally {
             await cache.close();
           }

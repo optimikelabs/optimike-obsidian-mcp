@@ -186,6 +186,40 @@ for (const [name, text] of withDryRun) {
   }
 }
 
+// With local Operon reads on, saved filters are still refused: native Operon
+// cuts their pages itself, so a disk page could differ from Desktop.
+{
+  const { config } = await import("../dist/config/index.js");
+  const saved = {
+    mode: config.obsidianRuntimeMode, reads: config.operonHeadlessReads, source: config.obsidianCacheSource,
+  };
+  Object.assign(config, { obsidianRuntimeMode: "headless-readonly", operonHeadlessReads: true, obsidianCacheSource: "filesystem" });
+  try {
+    const handlers = new Map();
+    await registerOperonTools({
+      registerTool: (name, _definition, handler) => handlers.set(name, handler),
+    });
+    for (const args of [
+      { filterSetId: "fs_test" }, { filterSetId: "fs_test", forceRefresh: true },
+      { filterSetId: "fs_test", scopePath: "Notes", limit: 5, cursor: "filesystem:000000000000000000000000:5" },
+    ]) {
+      const result = await handlers.get("operon_query_saved_filter")(args);
+      const payload = JSON.parse(result.content[0].text);
+      assert.equal(result.isError, true, JSON.stringify(args));
+      assert.equal(payload.source, "filesystem");
+      assert.equal(payload.error.code, "SERVICE_UNAVAILABLE");
+      assert.equal(payload.error.details.reasonCode, "operon_filesystem_desktop_required");
+      assert.equal(payload.error.details.retryable, false);
+      assert.match(payload.error.message, /requires the live Obsidian Desktop Bridge/u);
+      assert.doesNotMatch(payload.error.message, /retry/iu);
+    }
+    const malformed = await handlers.get("operon_query_saved_filter")({ filterSetId: "fs_test", limit: 0 });
+    assert.equal(JSON.parse(malformed.content[0].text).error.code, "VALIDATION_ERROR");
+  } finally {
+    Object.assign(config, { obsidianRuntimeMode: saved.mode, operonHeadlessReads: saved.reads, obsidianCacheSource: saved.source });
+  }
+}
+
 console.log("PASS Operon refusal codes reach the client with an action message (#152)");
 
 const pendingPin = publicPayload(

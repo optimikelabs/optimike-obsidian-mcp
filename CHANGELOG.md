@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
+- Headless Operon reads (`OBSIDIAN_HEADLESS_OPERON_READS=true`) answer like Desktop or refuse. Task lists and queries break ties by `operonId`, hide internal stored keys and refuse incomplete inventories with `operon_filesystem_inventory_incomplete` or `operon_filesystem_note_unreadable`. `operon_query_saved_filter` now always refuses without Obsidian Desktop with `operon_filesystem_desktop_required` (`retryable: false`), before any cache read: Operon cuts saved-filter pages itself and its order among tied tasks is unknown, so a page read from disk could differ from the Desktop page. Use `operon_query_tasks` for local reads. (PR #353)
 
 ## [3.23.4] - 2026-11-30
 

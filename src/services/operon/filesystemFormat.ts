@@ -175,8 +175,6 @@ const nonPublicTaskFields = new Set([
 ]);
 
 export const internalStoredFields = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
-// Keep stored values for the native filter contract without exposing them as DTO fields.
-export const storedPriorities = new WeakMap<OperonTask["fields"], string>();
 export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
 const projectedTasks = new WeakMap<OperonTask, OperonTask>();
 
@@ -192,7 +190,7 @@ export function filesystemTaskForRead(task: OperonTask): OperonTask {
     Object.entries(task.fields).filter(([key, value]) =>
       (hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)) && !emptyFieldValue(value)),
   );
-  for (const map of [storedPriorities, filesystemDateSources, internalStoredFields] as const) {
+  for (const map of [filesystemDateSources, internalStoredFields] as const) {
     const value = map.get(task.fields);
     if (value !== undefined) (map as WeakMap<OperonTask["fields"], unknown>).set(fields, value);
   }
@@ -569,7 +567,6 @@ export function projectFilesystemTask(
   const rawTags = source === "file" ? stored.tags : [...new Set(stored.tags)];
   if (rawTags.length) fields.tags = rawTags;
   const storedPriority = scalar(fields.priority);
-  if (typeof fields.priority === "string") storedPriorities.set(fields, fields.priority);
   const priority = resolveOperonPriorityStableId(fields.priority, configuration.priorities.items) ?? storedPriority;
   if (priority) fields.priority = priority;
   if (source === "file") {

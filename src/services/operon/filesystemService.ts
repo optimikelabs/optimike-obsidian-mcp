@@ -17,7 +17,6 @@ import {
   digest, filesystemDateSources, filesystemTaskForRead, object, parseOperonMarkdown, projectFilesystemConfiguration,
   projectFilesystemTask, splitOperonList, supportsFilesystemField, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
-import { compareSavedFilterIdentity, compileSavedFilter, localDate, savedFilterHeadlessProven } from "./filesystemFilters.js";
 import type { ScheduleValueField } from "./filesystemScheduleValues.js";
 import { OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES, type OperonRefusalCode } from "./refusalCodes.js";
 
@@ -517,68 +516,12 @@ export class FilesystemOperonService {
       ] : configurationDifferences };
   }
 
-  async querySavedFilter(input: unknown) {
-    const query = parseToolInput(FilesystemOperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
-    const view = await this.view(query.forceRefresh);
-    const { snapshot, provenance, configuration, pinned, unsupportedSchedules, unsupportedLinkTasks } = view;
-    const filter = configuration.views.filters.find(item => item.id === query.filterSetId);
-    if (!snapshot.capabilities.configuration) return unavailable("operon_filesystem_configuration_missing", "Operon data.json is absent from this vault copy.");
-    if (view.transientCachePartial) {
-      return this.unavailableWithProvenance(
-        "operon_filesystem_cache_partial",
-        OPERON_REFUSAL_MESSAGES.operon_filesystem_cache_partial,
-        provenance,
-        { retryable: true },
-      );
-    }
-    if (snapshot.operonVersion !== "4.6.0") {
-      return unavailable("operon_filesystem_filter_unsupported", "The filesystem saved-filter evaluator is qualified for Operon 4.6.0. Use the Desktop Bridge for this version.");
-    }
-    if (!filter) throw new McpError(BaseErrorCode.NOT_FOUND, "No saved Operon filter has this ID in the synchronized settings.");
-    const scope = query.scopePath?.replace(/\\/gu, "/").replace(/\/+$/u, "");
-    this.refuseIncompleteScope(view, path => !scope || matchesPath(path, scope));
-    this.refuseUnsupportedLinks(unsupportedLinkTasks.some(task => !scope || matchesPath(task.path, scope)));
-    const now = new Date();
-    let compiled: ReturnType<typeof compileSavedFilter>;
-    // A scoped native query can use a different ancestor universe.
-    // Qualify tree predicates only against a complete, unscoped inventory.
-    this.checkDuplicates(snapshot.tasks);
-    // As in operon_query_tasks, conditions are evaluated on the projected
-    // tasks. A condition on an internal stored key is refused.
-    try { compiled = compileSavedFilter(filter.definition, pinned, configuration, now,
-      validTimeZone(config.operonTimeZone), query.scopePath ? undefined : snapshot.tasks.map(filesystemTaskForRead)); }
-    catch { return unavailable("operon_filesystem_filter_unsupported", "This saved filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge."); }
-    // Serve only the logic, conditions and sorts whose local result matched native Operon captures.
-    if (!savedFilterHeadlessProven(filter.definition)) {
-      unavailable("operon_filesystem_desktop_required", OPERON_REFUSAL_MESSAGES.operon_filesystem_desktop_required, { retryable: false });
-    }
-    const candidates = scope ? snapshot.tasks.filter(task => matchesPath(task.path, scope)) : snapshot.tasks;
-    this.checkFileDates(candidates, compiled.dateTimeFields);
-    if (compiled.dateTimeFields.size && candidates.some(task =>
-      [...(unsupportedSchedules.get(task) ?? [])].some(field => compiled.dateTimeFields.has(field)))) {
-      return unavailable(OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES[OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED]);
-    }
-    const tasks = candidates.map(filesystemTaskForRead).filter(compiled.predicate)
-      .sort((a, b) => compiled.compare(a, b) || compareSavedFilterIdentity(a, b));
-    const binding = digest(JSON.stringify([this.sessionId, snapshot.generation, snapshot.settingsSignature,
-      query.filterSetId, query.scopePath, query.includeProperties, query.limit, localDate(now, provenance.timeZone), [...(pinned ?? [])].sort(),
-    ])).slice(0, 24);
-    const match = query.cursor && /^filesystem:([0-9a-f]{24}):(\d+)$/u.exec(query.cursor);
-    if (query.cursor && (!match || match[1] !== binding || !Number.isSafeInteger(Number(match[2])))) {
-      throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Use a saved-filter cursor from the same filesystem query and cache generation.");
-    }
-    const offset = match ? Number(match[2]) : 0;
-    const page = tasks.slice(offset, offset + query.limit);
-    const next = offset + page.length;
-    const { tasks: _full, source: _source, ...metadata } = snapshot;
-    return {
-      ok: true, ...metadata, ...provenance,
-      partial: false, stale: !query.forceRefresh,
-      freshness: query.forceRefresh ? view.baseFreshness : "uncertain",
-      total: tasks.length, count: page.length, cursor: String(offset),
-      hasMore: next < tasks.length, ...(next < tasks.length ? { nextCursor: "filesystem:" + binding + ":" + next } : {}),
-      tasks: query.includeProperties ? page : page.map(stripOperonTaskProperties),
-    };
+  async querySavedFilter(input: unknown): Promise<never> {
+    parseToolInput(FilesystemOperonFilterQuerySchema, input, OPERON_PUBLIC_INPUT_MESSAGES);
+    // Native Operon pages a saved filter itself, and its order among tasks
+    // that tie on every sort key is not known. A page read from disk could
+    // differ from Desktop, so the filter is refused before any cache read.
+    unavailable("operon_filesystem_desktop_required", OPERON_REFUSAL_MESSAGES.operon_filesystem_desktop_required, { retryable: false });
   }
 
   async validate(forceRefresh = false) {
