@@ -208,9 +208,15 @@ hidden. The direct reader also omits symbolic links, names containing `:`,
 `\` or control characters, and paths covered by
 `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` or the built-in MCP exclusions. Desktop can
 list these entries: it follows a link whose target is outside the vault.
-`omittedUnsupportedEntries` counts them in each listed directory, along with
-folders that hold no other visible file. Links into the vault, which Desktop
-skips too, are not counted. A nonzero count marks the listing as partial.
+`omittedUnsupportedEntries` counts, in each listed directory, those that give
+Local REST's listing an entry: a file, or a folder holding a file Desktop
+indexes (folders are only listed for their files). Links into the vault, links
+to folders without such a file and empty excluded folders add nothing, as on
+Desktop. Entries the response filters would drop from Desktop's listing too
+are not counted. A nonzero count marks the listing as partial. Deciding this
+for an omitted folder reads at most 4,096 entries over 32 levels per listed
+directory; beyond that, the listing returns `listing_requires_obsidian`
+instead of guessing.
 Obsidian's **Excluded files** and **Show all file types** settings affect its UI
 and search features. Local REST does not apply those settings to its listing.
 `omittedAmbiguousEntries` counts entries omitted for normalization collisions
@@ -224,12 +230,19 @@ pull. With no valid evidence, `upstreamSync` is `unknown`.
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
 `obsidian_get_frontmatter` returns the Desktop key-read shape from Markdown.
-Local REST looks the path up exactly in Desktop's file index, so the direct read
-answers only for the indexed spelling: same case, NFC, NBSP and narrow NBSP as
-spaces, `/` separators. Other spellings are not found, as on Desktop. An
-existing file with another extension, an excluded path or a symbolic link returns
-`frontmatter_requires_obsidian`. So does a YAML block over 8 KiB, before any
-parsing: the double parse of a dense block grows quadratically with its keys.
+The requested path is first prepared by the same code as the Local REST
+request: surrounding whitespace and slashes are removed, and `.` and `..`
+segments are resolved. Local REST then looks the path up exactly in Desktop's
+file index, so the direct read answers only for the indexed spelling: same
+case, NFC, NBSP and narrow NBSP as spaces, `/` separators. Other spellings and
+absent files are not found, as on Desktop. An existing file Desktop indexes
+but the direct reader does not serve (another extension, an excluded path, a
+name with `:`, a file behind a link out of the vault) returns
+`frontmatter_requires_obsidian`, as do folders. So does a YAML block over
+8 KiB, or one past the structural limits checked by the YAML lexer before any
+parsing: 128 map keys, 512 collection entries, 16 nested flow collections,
+16 aliases, 32 anchors and tags, 1,024 tokens. These limits bound the cost of
+the parse, which runs twice and grows quadratically with the keys of a map.
 Plain YAML dates stay strings, and explicit or implicit null values stay null.
 An absent frontmatter or key yields a success response with no `value` field.
 The key input must be nonempty and `position` is reserved by Local REST.

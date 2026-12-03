@@ -226,10 +226,16 @@ périmètre visible. Les entrées dont le nom commence par un point, dont
 les noms contenant `:`, `\` ou un caractère de contrôle, les chemins visés par
 `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` et les exclusions MCP par défaut. Desktop
 peut lister ces entrées : il suit un lien dont la cible est hors du coffre.
-`omittedUnsupportedEntries` les compte dans chaque dossier listé, ainsi que les
-dossiers qui ne contiennent aucun autre fichier visible. Les liens vers
-l'intérieur du coffre, que Desktop ignore aussi, ne sont pas comptés. Un
-compte non nul marque la liste comme partielle. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+`omittedUnsupportedEntries` compte, dans chaque dossier listé, celles qui
+donnent une entrée à la liste de Local REST : un fichier, ou un dossier qui
+contient un fichier indexé par Desktop (un dossier n'y figure que pour ses
+fichiers). Les liens vers l'intérieur du coffre, les liens vers un dossier sans
+tel fichier et les dossiers exclus vides n'ajoutent rien, comme dans Desktop.
+Les entrées que les filtres de réponse retireraient aussi de la liste de
+Desktop ne sont pas comptées. Un compte non nul marque la liste comme
+partielle. Pour un dossier écarté, cette vérification lit au plus 4 096
+entrées sur 32 niveaux par dossier listé ; au-delà, la liste renvoie
+`listing_requires_obsidian` au lieu de deviner. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
 types de fichiers** concernent l'interface et la recherche. Local REST ne les
 applique pas à sa liste.
 `omittedAmbiguousEntries` compte les entrées écartées pour
@@ -246,14 +252,22 @@ La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
 qui ont plusieurs liens physiques.
 `obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
-dans une note Markdown. Local REST cherche le chemin tel quel dans l'index de
-Desktop : la lecture directe ne répond donc que pour l'écriture indexée, avec
-la même casse, en NFC, NBSP et NNBSP ramenés à l'espace, et des séparateurs `/`.
-Les autres écritures sont introuvables, comme dans Desktop. Un fichier existant
-d'une autre extension, un chemin exclu ou un lien symbolique renvoie
-`frontmatter_requires_obsidian`. C'est aussi le cas d'un bloc YAML de plus de
-8 Kio, avant toute analyse : la double analyse d'un bloc dense croît comme le
-carré du nombre de clés. Les dates YAML simples restent des chaînes et les
+dans une note Markdown. Le chemin demandé est d'abord préparé par le même code
+que la requête Local REST : les espaces et les barres obliques qui l'entourent
+sont retirés, et les segments `.` et `..` sont résolus. Local REST cherche
+ensuite ce chemin tel quel dans l'index de Desktop : la lecture directe ne
+répond donc que pour l'écriture indexée, avec la même casse, en NFC, NBSP et
+NNBSP ramenés à l'espace, et des séparateurs `/`. Les autres écritures et les
+fichiers absents sont introuvables, comme dans Desktop. Un fichier existant
+que Desktop indexe mais que le lecteur direct ne sert pas (une autre
+extension, un chemin exclu, un nom avec `:`, un fichier derrière un lien qui
+sort du coffre) renvoie `frontmatter_requires_obsidian`, de même qu'un dossier.
+C'est aussi le cas d'un bloc YAML de plus de 8 Kio, ou qui dépasse les limites
+de structure vérifiées par l'analyseur lexical YAML avant toute analyse :
+128 clés, 512 éléments de collection, 16 collections en ligne imbriquées,
+16 alias, 32 ancres et étiquettes, 1 024 jetons. Ces limites bornent le coût
+de l'analyse, faite deux fois et qui croît comme le carré du nombre de clés
+d'un dictionnaire. Les dates YAML simples restent des chaînes et les
 valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
 la clé manque, la lecture réussit et la réponse omet le champ `value`.
 La clé passée en entrée doit être non vide et Local REST réserve `position`.

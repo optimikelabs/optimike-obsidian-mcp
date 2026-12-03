@@ -304,6 +304,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
   "frontmatter_requires_obsidian",
+  "listing_requires_obsidian",
   "headless_note_too_large",
   "headless_note_unsupported_encoding",
   "note_json_requires_obsidian",
@@ -820,6 +821,8 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
     return "The JSON note format is not served without Obsidian yet. Read the note with format \"markdown\", or use Obsidian.";
   if (reasonCode === "frontmatter_requires_obsidian")
     return "The Markdown does not establish a matching frontmatter result. Use Obsidian Desktop to read its metadata cache.";
+  if (reasonCode === "listing_requires_obsidian")
+    return "Comparing this listing with Obsidian Desktop's file index would read too much outside the listed entries. Use Obsidian Desktop for this listing.";
   if (reasonCode === "base_query_requires_obsidian")
     return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")

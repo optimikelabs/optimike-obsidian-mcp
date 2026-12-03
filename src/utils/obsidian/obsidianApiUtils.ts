@@ -5,6 +5,15 @@
  */
 
 /**
+ * The path every Local REST vault request starts from: surrounding
+ * whitespace (String.prototype.trim) and then leading and trailing slashes
+ * removed. Shared with the direct reader, which must look up the same path.
+ */
+export function prepareVaultPath(filePath: string): string {
+  return filePath.trim().replace(/^\/+|\/+$/g, "");
+}
+
+/**
  * Encodes a vault-relative file path correctly for API URLs.
  * Ensures path separators '/' are not encoded, but individual components are.
  * Handles leading slashes correctly.
@@ -14,7 +23,7 @@
  */
 export function encodeVaultPath(filePath: string): string {
   // 1. Trim whitespace and remove any leading/trailing slashes for consistent processing.
-  const trimmedPath = filePath.trim().replace(/^\/+|\/+$/g, "");
+  const trimmedPath = prepareVaultPath(filePath);
 
   // 2. If the original path was just '/' or empty, return an empty string (represents root for files).
   if (trimmedPath === "") {
@@ -30,4 +39,19 @@ export function encodeVaultPath(filePath: string): string {
 
   // 4. Prepend the leading slash.
   return `/${encodedPath}`;
+}
+
+/**
+ * The decoded vault path Local REST looks up for a file request to
+ * `/vault${encodeVaultPath(filePath)}`. encodeURIComponent keeps "." and "..",
+ * so the HTTP client's URL parser resolves those segments; Local REST then
+ * decodes each segment and drops one trailing slash. Returns "" for the vault
+ * root (Local REST answers with a listing), and undefined for a request that
+ * no longer reaches the `/vault/` route.
+ */
+export function localRestVaultLookupPath(filePath: string): string | undefined {
+  const { pathname } = new URL(`/vault${encodeVaultPath(filePath)}`, "http://127.0.0.1");
+  if (!pathname.startsWith("/vault/")) return undefined;
+  const relative = pathname.slice("/vault/".length).split("/").map(decodeURIComponent).join("/");
+  return relative.endsWith("/") ? relative.slice(0, -1) : relative;
 }

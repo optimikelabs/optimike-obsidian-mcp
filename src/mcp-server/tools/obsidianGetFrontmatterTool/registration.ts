@@ -7,10 +7,17 @@ import { requestContextService, ErrorHandler } from "../../../utils/index.js";
 import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import { normalizeVaultPathIdentity } from "../../../services/vaultPathIdentity.js";
+import { localRestVaultLookupPath } from "../../../utils/obsidian/obsidianApiUtils.js";
 import { parseHeadlessFrontmatter } from "../../../services/obsidianRestAPI/readFrontmatter.js";
 import {
   frontmatterKeyResponse, processObsidianManageFrontmatter,
 } from "../obsidianManageFrontmatterTool/logic.js";
+
+// Refusals of a note the reader found, which Desktop's index holds as well.
+const NOTE_REFUSALS = new Set([
+  "headless_note_hard_link", "headless_note_too_large",
+  "headless_note_unsupported_encoding", "headless_entry_changed",
+]);
 
 const Input = z.object({
   filePath: z.string().min(1).describe("Vault-relative path of the note."),
@@ -38,22 +45,31 @@ export function registerObsidianGetFrontmatterTool(
           "This frontmatter requires Obsidian Desktop's metadata cache.", {
             reasonCode: "frontmatter_requires_obsidian",
           });
+        const notFound = () => new McpError(BaseErrorCode.NOT_FOUND, "The requested vault entry is unavailable.");
+        // The exact path Local REST looks up in Desktop's file index, prepared
+        // by the same code as the live request (trim, slashes, dot segments).
+        const lookup = localRestVaultLookupPath(parsed.filePath);
+        if (lookup === undefined) throw notFound();
+        // Local REST answers the vault root with a listing.
+        if (lookup === "") throw requiresObsidian();
+        // Desktop serves an indexed path that this reader does not: another
+        // extension, an MCP exclusion, a name the reader refuses, a link or
+        // a folder. Its answer for an absent path is NOT_FOUND. When the index
+        // cannot be read with certainty, refuse rather than guess.
+        const desktopAnswer = async () =>
+          await reader.desktopIndexEntry(lookup) === "absent" ? notFound() : requiresObsidian();
         let note;
         try {
-          note = await reader.readNote(parsed.filePath);
+          note = await reader.readNote(lookup);
         } catch (error) {
-          // A file Desktop indexes but this reader does not serve: another
-          // extension, an MCP exclusion or a symbolic link.
-          if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND &&
-              await reader.hasDesktopVaultFile(parsed.filePath)) throw requiresObsidian();
-          throw error;
+          // A note found but refused for its own content keeps that reason.
+          if (!(error instanceof McpError) || NOTE_REFUSALS.has(String(error.details?.reasonCode))) throw error;
+          throw await desktopAnswer();
         }
         // Local REST looks the path up exactly in Desktop's file index, whose
         // keys fold NBSP and use NFC. The note reader also accepts another
         // case, another normalization or backslashes: Desktop does not.
-        if (normalizeVaultPathIdentity(note.path.slice(1)) !== parsed.filePath.replace(/^\/+|\/+$/gu, "")) {
-          throw new McpError(BaseErrorCode.NOT_FOUND, "The requested vault entry is unavailable.");
-        }
+        if (normalizeVaultPathIdentity(note.path.slice(1)) !== lookup) throw await desktopAnswer();
         const frontmatter = parseHeadlessFrontmatter(note.content);
         // Desktop can use or report a difference with its metadata cache.
         if (!frontmatter) throw requiresObsidian();

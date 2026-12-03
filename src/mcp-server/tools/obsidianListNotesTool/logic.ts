@@ -211,6 +211,15 @@ function flattenTree(
   return entries;
 }
 
+/** Whether the name and extension filters keep a file with this name. */
+function keptByFileFilters(
+  name: string,
+  { fileExtensionFilter, nameRegexFilter }: ObsidianListNotesInput,
+): boolean {
+  if (nameRegexFilter && nameRegexFilter.trim() !== "" && !new RegExp(nameRegexFilter).test(name)) return false;
+  return !fileExtensionFilter?.length || fileExtensionFilter.includes(path.posix.extname(name));
+}
+
 /**
  * Recursively builds a file tree by fetching directory contents from the Obsidian API.
  *
@@ -227,10 +236,10 @@ async function buildFileTree(
   currentDepth: number,
   params: ObsidianListNotesInput,
   context: RequestContext,
-  listDirectory: (path: string, context: RequestContext) => Promise<string[]>,
+  listDirectory: (path: string, context: RequestContext, depth: number) => Promise<string[]>,
   skipMissingDirectories = true,
 ): Promise<FileTreeNode[]> {
-  const { recursionDepth, fileExtensionFilter, nameRegexFilter } = params;
+  const { recursionDepth, nameRegexFilter } = params;
 
   // Stop recursion if max depth is reached (and it's not infinite)
   if (recursionDepth !== -1 && currentDepth > recursionDepth) {
@@ -239,7 +248,7 @@ async function buildFileTree(
 
   let fileNames;
   try {
-    fileNames = await listDirectory(dirPath, context);
+    fileNames = await listDirectory(dirPath, context, currentDepth);
   } catch (error) {
     if (skipMissingDirectories && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
@@ -264,14 +273,8 @@ async function buildFileTree(
     const cleanName = isDirectory ? name.slice(0, -1) : name;
 
     // Apply filters
-    if (!isDirectory && regex && !regex.test(cleanName)) {
+    if (!isDirectory && !keptByFileFilters(cleanName, params)) {
       continue;
-    }
-    if (!isDirectory && fileExtensionFilter && fileExtensionFilter.length > 0) {
-      const extension = path.posix.extname(name);
-      if (!fileExtensionFilter.includes(extension)) {
-        continue;
-      }
     }
 
     const node: FileTreeNode = {
@@ -368,12 +371,15 @@ export const processObsidianListNotes = async (
           observed.set(directory, listing);
           return listing;
         };
-        // "unknown": no visible file, but an omitted entry that Desktop may list.
+        // An omitted unsupported entry is counted only when Desktop lists a
+        // file under it, so Desktop lists this folder too: show it.
+        // "unknown": no visible file, but a name collision that Desktop may list.
         const visibility = async (directory: string): Promise<Visibility> => {
           const listing = await observeDirectory(directory);
           if (listing.visibility) return listing.visibility;
-          let result: Visibility = listing.entries.some(name => !name.endsWith("/")) ? "file"
-            : listing.omittedAmbiguousEntries || listing.omittedUnsupportedEntries ? "unknown" : "none";
+          let result: Visibility =
+            listing.entries.some(name => !name.endsWith("/")) || listing.omittedUnsupported.length ? "file"
+            : listing.omittedAmbiguousEntries ? "unknown" : "none";
           for (const name of listing.entries) {
             if (result === "file") break;
             const child = await visibility(path.posix.join(directory, name));
@@ -383,10 +389,23 @@ export const processObsidianListNotes = async (
           return result;
         };
         fileTree = await buildFileTree(
-          effectiveDirPath, 0, params, buildTreeContext, async directory => {
+          effectiveDirPath, 0, params, buildTreeContext, async (directory, _context, depth) => {
             const listing = await observeDirectory(directory);
             omittedAmbiguousEntries += listing.omittedAmbiguousEntries;
-            omittedUnsupportedEntries += listing.omittedUnsupportedEntries;
+            // An entry the response filters drop from Desktop's listing too is no omission.
+            // The extension filter keeps every folder; the name filter keeps a
+            // folder that matches or holds a kept entry within the listed levels.
+            const nameFilter = params.nameRegexFilter?.trim() ? new RegExp(params.nameRegexFilter) : undefined;
+            for (const entry of listing.omittedUnsupported) {
+              const kept = !entry.directory ? keptByFileFilters(entry.name, params)
+                : !nameFilter || nameFilter.test(entry.name) ||
+                  await directReader.desktopKeepsOmittedFolder(directory, entry.diskName, {
+                    file: name => keptByFileFilters(name, params),
+                    folder: name => nameFilter.test(name),
+                    levels: params.recursionDepth === -1 ? Infinity : params.recursionDepth - depth,
+                  });
+              if (kept) omittedUnsupportedEntries++;
+            }
             const entries = [];
             for (const name of listing.entries) {
               const shown = name.endsWith("/") ? await visibility(path.posix.join(directory, name)) : "file";

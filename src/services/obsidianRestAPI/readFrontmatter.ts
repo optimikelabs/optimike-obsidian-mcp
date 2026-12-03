@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isMap, parseDocument } from "yaml";
+import { isMap, Lexer, parseDocument } from "yaml";
 import type { NoteJson } from "./types.js";
 
 export interface FrontmatterReadSignal {
@@ -45,12 +45,87 @@ function parseYamlFrontmatter(yaml: string, filesystem = false): NoteJson["front
 
 /**
  * Largest YAML block, in UTF-16 code units, that the direct reader parses.
- * The YAML library's duplicate-key check is quadratic in the keys of one map
- * and the block is parsed twice. The densest 8 KiB block (about 2,400 short
- * keys in one flow map) took 40 ms; 16 KiB took 130 ms and 160 KiB 8 s.
  * Larger blocks are left to Obsidian, whose metadata worker parses them faster.
  */
 export const MAX_HEADLESS_FRONTMATTER_LENGTH = 8 * 1024;
+
+/**
+ * Structural limits checked with the YAML lexer, in linear time, before the
+ * direct reader parses a block (twice). The length limit alone admits blocks
+ * whose parse takes tens of milliseconds: the duplicate-key check is quadratic
+ * in the keys of one map, and every token, comment and error has a cost.
+ * Ordinary frontmatter (a few dozen keys, short lists) stays far below them.
+ */
+export const HEADLESS_FRONTMATTER_LIMITS = {
+  /** Map keys: ":" and "?" indicators, plus the entries of flow maps. */
+  keys: 128,
+  /** Collection entries of any kind, keys included. */
+  entries: 512,
+  /** Nested flow collections. */
+  flowDepth: 16,
+  /** Aliases, each of which can copy a whole collection. */
+  aliases: 16,
+  /** Anchors and tags. */
+  properties: 32,
+  /** Lexer tokens (scalars, spaces, line breaks, comments) and escapes in double-quoted scalars. */
+  tokens: 1024,
+} as const;
+
+// Escapes YAML 1.2 defines in double-quoted scalars; any other one is an error.
+const INVALID_ESCAPE = /\\[^0abt\tnvfre "/\\N_LPxuU\r\n]/u;
+
+function withinHeadlessFrontmatterLimits(yaml: string): boolean {
+  const limits = HEADLESS_FRONTMATTER_LIMITS;
+  let keys = 0, entries = 0, aliases = 0, properties = 0, tokens = 0;
+  const flows: string[] = [];
+  let scalarText = false;
+  for (const token of new Lexer().lex(yaml)) {
+    if (++tokens > limits.tokens) return false;
+    // The token after a scalar marker is the scalar's text, never an indicator.
+    if (scalarText) {
+      scalarText = false;
+      continue;
+    }
+    switch (token) {
+      case "\u001f":
+        scalarText = true;
+        continue;
+      case ":":
+      case "?":
+        keys++;
+        entries++;
+        break;
+      case ",":
+        entries++;
+        if (flows.at(-1) === "{") keys++;
+        break;
+      case "-":
+        entries++;
+        break;
+      case "{":
+      case "[":
+        flows.push(token);
+        entries++;
+        if (flows.length > limits.flowDepth) return false;
+        break;
+      case "}":
+      case "]":
+        // An unmatched closer is an error: refuse before the parser reports each one.
+        if (flows.pop() !== (token === "}" ? "{" : "[")) return false;
+        break;
+      default:
+        if (token.startsWith("*")) aliases++;
+        else if (token.startsWith("&") || token.startsWith("!")) properties++;
+        else if (token.startsWith('"')) {
+          if (INVALID_ESCAPE.test(token.replaceAll("\\\\", ""))) return false;
+          tokens += token.split("\\").length - 1;
+        }
+    }
+    if (keys > limits.keys || entries > limits.entries || aliases > limits.aliases ||
+        properties > limits.properties || tokens > limits.tokens) return false;
+  }
+  return true;
+}
 
 export function parseHeadlessFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
   // Vault.read (and the metadata worker's UTF-8 decoder) removes one BOM.
@@ -67,10 +142,15 @@ export function parseHeadlessFrontmatter(content: string): NoteJson["frontmatter
   const strictOpening = OPENING_FENCE.exec(restContent);
   const strictClosing = strictOpening ? CLOSING_FENCE.exec(restContent.slice(strictOpening[0].length)) : null;
   if (Math.max(closing?.index ?? 0, strictClosing?.index ?? 0) > MAX_HEADLESS_FRONTMATTER_LENGTH) return undefined;
+  // Bound the cost of the parse, not only the size of the block.
+  const cachedYaml = closing ? body.slice(0, closing.index).replace(/\r\n?/gu, "\n") : "";
+  const strictYaml = strictOpening && strictClosing
+    ? restContent.slice(strictOpening[0].length, strictOpening[0].length + strictClosing.index) : "";
+  if (!withinHeadlessFrontmatterLimits(cachedYaml) || !withinHeadlessFrontmatterLimits(strictYaml)) return undefined;
 
   const frontmatter = parseContentFrontmatter(restContent);
   if (!frontmatter) return undefined;
-  const cached = closing ? parseYamlFrontmatter(body.slice(0, closing.index).replace(/\r\n?/gu, "\n")) : {};
+  const cached = closing ? parseYamlFrontmatter(cachedYaml) : {};
   return isDeepStrictEqual(frontmatter, cached) ? frontmatter : undefined;
 }
 

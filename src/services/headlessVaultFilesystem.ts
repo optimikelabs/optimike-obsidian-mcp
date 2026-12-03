@@ -2,7 +2,7 @@ import {
   constants, lstatSync, readdirSync,
   realpathSync, type BigIntStats, type Dirent,
 } from "node:fs";
-import { lstat, open, opendir, readdir, realpath } from "node:fs/promises";
+import { lstat, open, opendir, readdir, realpath, stat as followStat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../types-global/errors.js";
@@ -205,6 +205,83 @@ async function desktopFollowsLink(root: string, link: string): Promise<boolean> 
 }
 export type VaultFileObservation = VaultEntry & { version: BigIntStats };
 
+/** Entries read, per listed directory, to find a file Desktop lists under an omitted entry. */
+export const DESKTOP_LISTING_PROBE_LIMITS = { entries: 4096, depth: 32 } as const;
+
+function listingRequiresObsidian(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "Comparing this listing with Obsidian Desktop's file index would read too much outside the listed entries.", {
+      reasonCode: "listing_requires_obsidian",
+    });
+}
+
+function absentEntry(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/**
+ * How Local REST lists this entry: as a file, as a folder (only for a file
+ * Desktop's index holds under it), or not at all. Obsidian skips dot-prefixed
+ * names and follows links by the rule of desktopFollowsLink. The walk stops at
+ * the first file. Past its budget, or on an unreadable folder, it refuses
+ * instead of guessing.
+ */
+async function desktopListedEntry(
+  root: string, entry: string, budget: { entries: number },
+): Promise<"file" | "directory" | undefined> {
+  const visited = new Set<string>();
+  const search = async (current: string, depth: number): Promise<"file" | "directory" | undefined> => {
+    let stat;
+    try {
+      stat = await lstat(current);
+      if (stat.isSymbolicLink()) {
+        if (!(await desktopFollowsLink(root, current))) return undefined;
+        stat = await followStat(current);
+      }
+    } catch (error) {
+      if (absentEntry(error)) return undefined;
+      throw listingRequiresObsidian();
+    }
+    if (stat.isFile()) return "file";
+    if (!stat.isDirectory()) return undefined;
+    if (depth >= DESKTOP_LISTING_PROBE_LIMITS.depth) throw listingRequiresObsidian();
+    let names: string[];
+    try {
+      const real = await realpath(current);
+      // A cycle of links adds no file that its first visit did not find.
+      if (visited.has(real)) return undefined;
+      visited.add(real);
+      names = await readdir(current);
+    } catch (error) {
+      if (absentEntry(error)) return undefined;
+      throw listingRequiresObsidian();
+    }
+    budget.entries -= names.length;
+    if (budget.entries < 0) throw listingRequiresObsidian();
+    for (const name of names) {
+      if (!name.startsWith(".") && await search(path.join(current, name), depth + 1)) return "directory";
+    }
+    return undefined;
+  };
+  return search(entry, 0);
+}
+
+/** The name filters of a listing, applied to entries under an omitted folder. */
+export type DesktopListingFilter = {
+  file(name: string): boolean;
+  folder(name: string): boolean;
+  /** Folder levels listed below the omitted folder; Infinity for a full recursion. */
+  levels: number;
+};
+
+/**
+ * What Desktop's file index holds at an exact lookup path. "beyond-file": a
+ * file followed by more segments, which Local REST can read as a target.
+ * "unknown": names that only differ before normalization, or an unreadable entry.
+ */
+export type DesktopIndexEntry = "file" | "directory" | "beyond-file" | "absent" | "unknown";
+
 export class HeadlessVaultReader {
   private canonicalRoot: Promise<string> | undefined;
   private readonly exclusions: ReturnType<typeof createVaultExclusionMatcher>;
@@ -279,22 +356,39 @@ export class HeadlessVaultReader {
   }
 
   /**
-   * Whether Desktop's vault index can hold this exact path although the
-   * direct note reader does not serve it: another extension, an MCP exclusion
-   * or a symbolic link. Dot-prefixed paths are outside Desktop's index too.
+   * Look up a path as Desktop's file index keys it (NFC, NBSP folded, exact
+   * case), following links as Desktop does. For a path the direct note reader
+   * does not serve: another extension, an MCP exclusion, a name it refuses or
+   * a symbolic link. Dot-prefixed names are outside Desktop's index.
    */
-  async hasDesktopVaultFile(requested: string): Promise<boolean> {
-    const relative = requested.replace(/^\/+|\/+$/gu, "");
-    if (!relative || relative.split("/").some(part => invalidSegment(part) || part.startsWith("."))) return false;
-    try {
-      const root = await this.root();
-      const entry = await resolveUniqueVaultDiskPath(root, relative);
-      const diskPath = path.relative(root, entry).split(path.sep).join("/");
-      return normalizeVaultPathIdentity(diskPath) === relative && (await lstat(entry)).isFile();
-    } catch (error) {
-      // Desktop follows a link that leaves the vault; the reader never does.
-      return error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN;
+  async desktopIndexEntry(relative: string): Promise<DesktopIndexEntry> {
+    const parts = relative.split("/");
+    if (parts.some(part => !part || part.startsWith("."))) return "absent";
+    const root = await this.root();
+    let current = root;
+    for (const [index, part] of parts.entries()) {
+      let matches: string[];
+      try {
+        matches = (await readdir(current)).filter(name => normalizeVaultPathIdentity(name) === part);
+      } catch (error) {
+        return absentEntry(error) ? "absent" : "unknown";
+      }
+      if (matches.length !== 1) return matches.length ? "unknown" : "absent";
+      current = path.join(current, matches[0]!);
+      let stat;
+      try {
+        stat = await lstat(current);
+        if (stat.isSymbolicLink()) {
+          if (!(await desktopFollowsLink(root, current))) return "absent";
+          stat = await followStat(current);
+        }
+      } catch (error) {
+        return absentEntry(error) ? "absent" : "unknown";
+      }
+      if (stat.isFile()) return index === parts.length - 1 ? "file" : "beyond-file";
+      if (!stat.isDirectory()) return "absent";
     }
+    return "directory";
   }
 
   // "base" keeps the exact spelling the Bases selector reads from its inventory.
@@ -382,7 +476,13 @@ export class HeadlessVaultReader {
   }
 
   listDirectory(requested: string): Promise<{
-    entries: string[]; omittedAmbiguousEntries: number; omittedUnsupportedEntries: number;
+    entries: string[];
+    omittedAmbiguousEntries: number;
+    /**
+     * Entries Local REST lists but this reader does not: the name as Desktop
+     * keys it, the name on disk, and whether Local REST lists a folder.
+     */
+    omittedUnsupported: Array<{ name: string; diskName: string; directory: boolean }>;
   }> {
     return retryChangedEntry(async () => {
       const { root, entry, diskPath } = await this.target(requested, true);
@@ -401,18 +501,62 @@ export class HeadlessVaultReader {
         observed.delete(child.name);
       }
       const listing = this.visibleChildren({ root, entry, diskPath }, children, "all");
-      let omittedUnsupportedEntries = 0;
+      // Keep only the omitted entries that give Local REST's listing a file:
+      // it shows a folder only for a visible file under it.
+      const omittedUnsupported = [];
+      const budget = { entries: DESKTOP_LISTING_PROBE_LIMITS.entries };
       for (const child of listing.unsupported) {
-        if (!child.isSymbolicLink() || await desktopFollowsLink(root, path.join(entry, child.name))) {
-          omittedUnsupportedEntries++;
+        const listed = await desktopListedEntry(root, path.join(entry, child.name), budget);
+        if (listed) {
+          omittedUnsupported.push({
+            name: normalizeVaultPathIdentity(child.name), diskName: child.name, directory: listed === "directory",
+          });
         }
       }
       return {
         entries: listing.children.map(child =>
           normalizeVaultPathIdentity(path.basename(child.entry)) + (child.directory ? "/" : "")),
         omittedAmbiguousEntries: listing.omittedAmbiguousEntries,
-        omittedUnsupportedEntries,
+        omittedUnsupported,
       };
+    });
+  }
+
+  /**
+   * Whether a listing filtered by name keeps a folder that listDirectory
+   * reported as omitted: Local REST's listing keeps a folder whose name the
+   * filter accepts, or a kept file or folder found within the listed levels.
+   */
+  desktopKeepsOmittedFolder(
+    requested: string, diskName: string, filter: DesktopListingFilter,
+  ): Promise<boolean> {
+    return observe(async () => {
+      const { root, entry } = await this.target(requested, true);
+      const budget = { entries: DESKTOP_LISTING_PROBE_LIMITS.entries };
+      const keepsContent = async (folder: string, levels: number, depth: number): Promise<boolean> => {
+        if (levels <= 0) return false;
+        if (depth >= DESKTOP_LISTING_PROBE_LIMITS.depth) throw listingRequiresObsidian();
+        let names: string[];
+        try {
+          names = await readdir(folder);
+        } catch (error) {
+          if (absentEntry(error)) return false;
+          throw listingRequiresObsidian();
+        }
+        budget.entries -= names.length;
+        if (budget.entries < 0) throw listingRequiresObsidian();
+        for (const name of names) {
+          if (name.startsWith(".")) continue;
+          const child = path.join(folder, name);
+          const listed = await desktopListedEntry(root, child, budget);
+          const key = normalizeVaultPathIdentity(name);
+          if (listed === "file" && filter.file(key)) return true;
+          if (listed === "directory" &&
+              (filter.folder(key) || await keepsContent(child, levels - 1, depth + 1))) return true;
+        }
+        return false;
+      };
+      return keepsContent(path.join(entry, diskName), filter.levels, 0);
     });
   }
 
