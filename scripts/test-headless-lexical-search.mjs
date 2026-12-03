@@ -52,9 +52,13 @@ before(async () => {
     if (request.url?.startsWith("/search/simple/")) {
       return reply([{ filename: "Desktop.md", matches: [{ context: "sourceword" }] }]);
     }
+    if (request.url === "/vault/") {
+      return reply({ files: ["Desktop.md"] });
+    }
     if (request.url === "/vault/Desktop.md") {
-      return reply({ content: "sourceword from simulated Desktop", frontmatter: {}, path: "Desktop.md",
-        stat: { ctime: 1735689600000, mtime: 1735689600000, size: 33 }, tags: [] });
+      const content = "sourceword\nMarker\nend";
+      return reply({ content, frontmatter: {}, path: "Desktop.md",
+        stat: { ctime: 1735689600000, mtime: 1735689600000, size: Buffer.byteLength(content) }, tags: [] });
     }
     if (request.url === "/search-worker-exited") {
       rest.emit("search-worker-exited");
@@ -206,6 +210,22 @@ test("cache search preserves requested semantics through MCP dispatch", async t 
       "VALIDATION_ERROR", "headless_search_invalid_input"));
   }, options);
 });
+
+test("live REST search preserves regex anchors and unparseable dates", t => withClient(async client => {
+  await t.test("anchors match note boundaries", async () => {
+    const result = await good(client, { query: "^Marker$", useRegex: true });
+    assert.equal(result.success, true);
+    assert.match(result.message, /API search successful, returned 1 potential files/);
+    assert.equal(result.totalMatchesFound, 0);
+    assert.deepEqual(result.results, []);
+  });
+  await t.test("an unparseable date leaves results unfiltered", async () => {
+    const result = await good(client, { query: "sourceword", modified_since: "invalid-date-abcd" });
+    assert.equal(result.success, true);
+    assert.equal(result.totalMatchesFound, 1);
+    assert.deepEqual(result.results.map(hit => hit.path), ["Desktop.md"]);
+  });
+}, { mode: "live", enabled: false }));
 
 test("regex anchors match each line and explicit patterns can span lines", () => withClient(async client => {
   const options = { searchInPath: "Regex", useRegex: true, responseMode: "detailed", maxMatchesPerFile: 1 };

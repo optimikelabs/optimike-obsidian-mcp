@@ -181,13 +181,14 @@ function findMatchesInContent(
   caseSensitive: boolean,
   contextLength: number,
   context: RequestContext,
+  { multiline = false } = {},
 ): MatchContext[] {
   const matches: MatchContext[] = [];
   let regex: RegExp;
   const operation = "findMatchesInContent";
   const opContext = { ...context, operation };
   try {
-    const flags = `g${useRegex ? "m" : ""}${caseSensitive ? "" : "i"}`;
+    const flags = `g${useRegex && multiline ? "m" : ""}${caseSensitive ? "" : "i"}`;
     regex = useRegex
       ? new RegExp(query, flags)
       : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
@@ -264,7 +265,10 @@ export const processObsidianGlobalSearch = async (
     : ""; // Empty string means search entire vault
 
   // 1. Parse Date Filters
-  if ((params.modified_since?.length ?? 0) > 200 || (params.modified_until?.length ?? 0) > 200) {
+  const usesRestFirst = !local && obsidianService !== undefined;
+  const dateFilterTooLong = (params.modified_since?.length ?? 0) > 200 ||
+    (params.modified_until?.length ?? 0) > 200;
+  if (!usesRestFirst && dateFilterTooLong) {
     throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
   }
   const dateParseContext = { ...opContext, subOperation: "parseDates" };
@@ -280,15 +284,24 @@ export const processObsidianGlobalSearch = async (
         dateParseContext,
       );
   } catch {
-    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+    if (!usesRestFirst) throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+    const errMsg = "Invalid date format provided";
+    logger.error(errMsg, dateParseContext);
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, errMsg, dateParseContext);
   }
-  if ((params.modified_since !== undefined && !sinceDate) ||
-      (params.modified_until !== undefined && !untilDate) ||
-      (sinceDate && untilDate && sinceDate > untilDate)) {
-    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+
+  // REST search historically accepts unparseable dates as absent filters.
+  function validateCacheOrHeadlessDates(): void {
+    if (dateFilterTooLong ||
+        (params.modified_since !== undefined && !sinceDate) ||
+        (params.modified_until !== undefined && !untilDate) ||
+        (sinceDate && untilDate && sinceDate > untilDate)) {
+      throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+    }
   }
 
   if (local) {
+    validateCacheOrHeadlessDates();
     return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
 
@@ -455,6 +468,7 @@ export const processObsidianGlobalSearch = async (
 
   // 3. Fallback to Cache if API Failed/Timed Out
   if (apiFailedOrTimedOut) {
+    validateCacheOrHeadlessDates();
     if (vaultCacheService && !vaultCacheService.isReady()) {
       await vaultCacheService.buildVaultCache();
       await vaultCacheService.waitUntilReady();
@@ -501,6 +515,7 @@ export const processObsidianGlobalSearch = async (
             params.caseSensitive!,
             params.contextLength!,
             cacheSearchContext,
+            { multiline: true },
           );
 
           // Apply match limit per file
