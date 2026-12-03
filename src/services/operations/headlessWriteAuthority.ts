@@ -202,7 +202,12 @@ export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDir
   const journal = filesystemJournalPath(root, path.join(sharedStateDirectory, binding + ".sqlite"));
   const pathParts = path.dirname(journal).split(path.sep);
   const knownRoots = [process.env.OneDrive, process.env.OneDriveCommercial, process.env.OneDriveConsumer];
-  if (pathParts.some(part => /^(?:onedrive(?: - .+)?|dropbox(?: \(.+\))?|google drive|icloud drive|iclouddrive)$/iu.test(part))
+  const macSyncRoot = pathParts.some((part, i) => part.toLowerCase() === "library" && (
+    pathParts[i + 1]?.toLowerCase() === "mobile documents" ||
+    (pathParts[i + 1]?.toLowerCase() === "cloudstorage" &&
+      /^(?:onedrive|googledrive|dropbox)(?:-|$)/iu.test(pathParts[i + 2] ?? ""))
+  ));
+  if (macSyncRoot || pathParts.some(part => /^(?:onedrive(?: - .+)?|dropbox(?: \(.+\))?|google drive|icloud drive|iclouddrive)$/iu.test(part))
     || knownRoots.some(folder => {
       if (!folder || !path.isAbsolute(folder)) return false;
       const relative = path.relative(resolveStatePath(folder), journal);

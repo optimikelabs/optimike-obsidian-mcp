@@ -76,7 +76,8 @@ async function testAuthority(scratch) {
   const note = path.join(root, "Original.md");
   await writeFile(note, "# Original\n");
   const authority = createFilesystemWriteAuthority(root);
-  for (const component of ["Dropbox", "Google Drive", "iCloudDrive"]) {
+  for (const component of ["Dropbox", "Google Drive", "iCloudDrive", "Library/Mobile Documents/com~apple~CloudDocs",
+    "Library/CloudStorage/OneDrive-Fixture", "Library/CloudStorage/GoogleDrive-fixture@example.invalid"]) {
     assert.throws(() => createFilesystemWriteAuthority(root, path.join(scratch, component, "private")),
       /outside known synchronization roots/u, "known provider root must be rejected");
   }
