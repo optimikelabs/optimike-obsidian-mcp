@@ -389,7 +389,11 @@ try {
         assert.equal(probe.status, 1);
         assert.match(probe.stderr, /headless_publish_prefix_invalid/u);
       });
-    } finally { await locked.close(); }
+    } finally {
+      await locked.close();
+      // A later probe copies the vault tree; this junction belongs only to this witness.
+      await unlink(path.join(vault, directory, "Link"));
+    }
   }
 
   if (section("inert")) {
