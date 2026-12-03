@@ -343,7 +343,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci --silent
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-headless-markdown-publish.mjs --trials=1
 
