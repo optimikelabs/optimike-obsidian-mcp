@@ -131,7 +131,6 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
         origin TEXT NOT NULL CHECK (origin IN ('editor-save','external')),
         event TEXT NOT NULL CHECK (event IN ('modify','create','rename','delete'))
       );
-      CREATE INDEX IF NOT EXISTS entries_path_time ON entries(path, capturedMs);
       CREATE INDEX IF NOT EXISTS entries_path_seq ON entries(path, seq);
       CREATE INDEX IF NOT EXISTS entries_from_seq ON entries(fromPath, seq) WHERE fromPath IS NOT NULL;
       CREATE TABLE IF NOT EXISTS disappearance_checks (
@@ -188,6 +187,10 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       }
 
       db.exec("DROP INDEX IF EXISTS entries_expiration");
+      // Path lookups use entries_path_seq (or entries_from_seq). Release the
+      // old path/time index before adding the case-key table, so the existing
+      // minimum-capacity configuration still has enough schema pages.
+      db.exec("DROP INDEX IF EXISTS entries_path_time");
       db.exec("CREATE INDEX IF NOT EXISTS entries_replacement_age ON entries(replacedRetentionMs) WHERE replacedMs IS NOT NULL");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_capture ON entries(captureId) WHERE captureId IS NOT NULL");
       db.exec("CREATE INDEX IF NOT EXISTS disappearances_trigger ON disappearances(triggerSeq)");
