@@ -385,7 +385,7 @@ async function search(
         matchCount,
         returnedMatchCount: snippets.length,
         modifiedTime: inPage ? formatVaultTimestamp(document.mtime) : "",
-        createdTime: inPage ? formatVaultTimestamp(document.ctime) : "",
+        createdTime: inPage ? formatVaultTimestamp(document.directCtimeObservation.milliseconds) : "",
         numericMtime: document.mtime,
         ...(score !== undefined && { score }),
       };

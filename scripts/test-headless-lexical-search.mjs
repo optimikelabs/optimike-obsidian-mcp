@@ -396,6 +396,58 @@ const stableClock = `
   Date.now = () => now() + 10_000;
 `;
 
+test("search reports the same filesystem creation time as a direct note read", async t => {
+  const { formatVaultTimestamp } = await import("../dist/utils/obsidian/timestampFormat.js");
+  const file = path.join(vault, "Path", "Note.md");
+  const birthtime = Date.UTC(2020, 0, 2, 12);
+  const ctime = (await lstat(file, { bigint: true })).ctimeNs;
+  const cases = [
+    { name: "reported birthtime", birthtime, expected: birthtime },
+    {
+      name: process.platform === "win32" ? "Windows epoch birthtime" : "missing birthtime",
+      birthtime: 0,
+      expected: process.platform === "win32" ? 0 : Math.round(Number(ctime) / 1e6),
+    },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.name, async () => {
+      const preload = await preloadScript("creation-stat", `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const open = fs.promises.open;
+        fs.promises.open = async (entry, ...args) => {
+          const handle = await open(entry, ...args);
+          if (entry === ${JSON.stringify(file)}) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = async options => {
+              const result = await stat(options);
+              if (options?.bigint) result.birthtimeNs = ${BigInt(fixture.birthtime) * 1_000_000n}n;
+              return result;
+            };
+          }
+          return handle;
+        };
+        syncBuiltinESMExports();
+      `);
+      await withClient(async client => {
+        const direct = await client.callTool({
+          name: "obsidian_read_note",
+          arguments: { filePath: "Path/Note.md", format: "markdown", includeStat: true },
+        });
+        assert.equal(Boolean(direct.isError), false, "direct note read");
+        const { stats } = JSON.parse(direct.content[0].text);
+        assert.equal(stats.createdTime, formatVaultTimestamp(fixture.expected), "fixture creation time");
+        const result = await good(client, { query: "scopeword", searchInPath: "Path", responseMode: "detailed" });
+        assert.deepEqual(result.results.map(hit => hit.path), ["Path/Note.md"]);
+        assert.equal(result.results[0].createdTime, stats.createdTime, "search creation time");
+      }, { preload, env: {
+        OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+        OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "false",
+      } });
+    });
+  }
+});
+
 test("warm ranked and exact search observe edits, replacements and new names", () => withScope("Changes", async directory => {
   const file = path.join(directory, "Version.md");
   const fixedTime = new Date("2025-01-01");
