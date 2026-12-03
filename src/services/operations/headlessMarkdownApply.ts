@@ -1,4 +1,5 @@
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
+import { REMOVAL_RACE_DETECTION_UNAVAILABLE } from "./filesystemAtomicExchange.js";
 import { HEADLESS_TRANSIENT_FILESYSTEM_ERROR, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
 import {
   ObsidianNoteReplaceConcurrencyError, type ObsidianNoteReplaceJournal, type ObsidianNoteReplacePlan,
@@ -83,6 +84,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       message: "A filesystem error (access, or a reader that does not share deletion) interrupted the cleanup. No other writer is involved. The operation stays open: send recover, or status, again once the error is gone.",
       mutationMayHaveApplied: true,
       retryable: true,
+    };
+  }
+  if (plan.headlessMarkdown && plan.status === "rejected" && plan.failure === REMOVAL_RACE_DETECTION_UNAVAILABLE) {
+    return {
+      reasonCode: REMOVAL_RACE_DETECTION_UNAVAILABLE,
+      message: "This server cannot detect a file renamed onto a name the publication removes (macOS, or the optional native runtime is missing), so it does not publish without Obsidian. The note was not changed. Run the server on Linux or Windows with the native runtime installed (`npm install` keeps the optional `koffi` dependency), or apply the change through Obsidian Desktop.",
+      mutationMayHaveApplied: false,
+      retryable: false,
     };
   }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;

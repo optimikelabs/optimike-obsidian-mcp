@@ -473,9 +473,13 @@ la lit juste après la suppression ; le noyau met l'événement en file pendant 
 renommage lui-même. La suppression ne compte que si le seul changement de ce nom
 est la suppression ; tout autre changement de ce nom (un renommage dessus, une
 création), un dossier déplacé ou supprimé, ou un événement perdu signifie que la
-suppression a pu toucher un autre fichier. La publication se règle alors en
-`conflict` avec `removal_raced_external_change`, jamais en `committed`, que la
-suppression ait eu lieu à l'application ou au statut. Le fichier écrit par notre
+suppression a pu toucher un autre fichier. La publication se termine alors en
+`failed` avec `removal_raced_external_change` et `mutationMayHaveApplied: true`,
+jamais en `committed`, que la suppression ait eu lieu à l'application ou au
+statut, et même quand la note elle-même n'a jamais été publiée. Le déplacement
+de secours contrôlé (plus bas) supprime aussi des noms : l'annulation de son
+lien et la remise d'un fichier hors de la quarantaine signalent une course de
+la même façon. Le fichier écrit par notre
 publication est en place ; le fichier étranger peut être perdu. Un renommage
 arrivé juste après la suppression est signalé de la même façon, sans perte.
 Contrôler le nombre de liens de notre propre fichier ne le verrait pas : le
@@ -484,8 +488,14 @@ renommage étranger retire ce lien exactement comme la suppression.
 `headlessMarkdownPlans.removalRaceDetection` (`windows_exclusive_hold`,
 `linux_inotify`, ou `available: false` avec un motif). inotify ne voit que les
 changements faits par ce noyau, pas ceux qu'une autre machine fait sur un
-système de fichiers réseau ; macOS, et Linux sans le runtime FFI, n'ont pas de
-détection, et une telle perte peut alors encore être annoncée `committed`. Une
+système de fichiers réseau. macOS, et Linux ou Windows sans le runtime FFI,
+n'ont pas de détection : la publication y est donc refusée avant toute
+intention, en `rejected` avec `headless_removal_race_detection_unavailable`,
+`mutationMayHaveApplied: false`, sans nouvel essai possible. La note n'est pas
+modifiée. Pour publier sans Obsidian, lancez le serveur sous Linux ou Windows
+avec la dépendance optionnelle `koffi` installée (`obsidian_runtime_status`
+indique alors `removalRaceDetection.available: true`), ou appliquez la
+modification par Obsidian Desktop. Une
 surveillance impossible à armer (par exemple quand la limite d'instances inotify
 est atteinte) est une erreur comme une autre : `outcome_unknown` avec
 `headless_transient_filesystem_error`, et le statut réessaie. Un fichier qui ne
@@ -494,10 +504,15 @@ nom de quarantaine, et signalé par `displaced_external_change` ; une telle
 publication n'est jamais `committed`. Un fichier impossible à déplacer est
 gardé. Le statut juge aussi, avec les mêmes règles, un fichier laissé
 sous le nom de quarantaine par une interruption. Tout autre fichier trouvé sous
-le nom du fichier temporaire est gardé et signalé de la même façon. Sous macOS,
-et sans module FFI, ni prise ni bail : le même contrôle synchrone suivi de la suppression
-reste, et un écrivain qui tenait déjà le fichier ouvert perd ce qu'il écrit
-après le contrôle. Sur un système de fichiers Linux qui refuse les baux (par
+le nom du fichier temporaire est gardé et signalé de la même façon. Quand le
+processus s'arrête avant son échange ou son lien (par exemple parce que la note
+a changé au dernier contrôle) et qu'une erreur interrompt la suppression de son
+fichier temporaire, la même règle s'applique : `outcome_unknown` avec
+`headless_transient_filesystem_error`, puis le statut suivant supprime le
+fichier temporaire et règle la publication comme non publiée, avec le motif
+d'origine et `mutationMayHaveApplied: false`. Il en va de même pour une erreur
+pendant qu'un échange annulé supprime le fichier préparé : le statut le
+supprime. Sur un système de fichiers Linux qui refuse les baux (par
 exemple un montage réseau ou 9p), le cas de l'écrivain reste ouvert de la même
 façon. Sans le renommage natif (pas de module FFI, ou un système de fichiers
 qui ne le permet pas), le processus relève l'identité du fichier, crée un lien
