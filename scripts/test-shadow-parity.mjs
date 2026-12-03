@@ -1654,6 +1654,19 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   const { ShadowRunner, state } = await runnerFixture(t, rest.vault);
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 });
   t.after(() => runner.close());
+  const measurements = [];
+  const measure = runner.measure;
+  t.mock.method(runner, "measure", async function (job, ...args) {
+    const result = await measure.call(this, job, ...args);
+    measurements.push({
+      call: measurements.length + 1,
+      injected: parseToolResult(job.live).data.results.length > 0,
+      startedAt: job.startedAt, deliveredAt: job.deliveredAt,
+      scanStartedAt: parseToolResult(job.live).data.scanStartedAt,
+      categories: result.categories, reason: result.reason, revisionIssue: result.revisionIssue,
+    });
+    return result;
+  });
   const filesystem = await filesystemStdio(t, rest);
   const params = { ...search, arguments: { ...search.arguments, pageSize: 2, freshRead: true } };
   for (let i = 0; i < 100; i++) {
@@ -1669,6 +1682,7 @@ test("fifty missing results in one hundred searches count as fifty disagreements
     await runner.waitForIdle();
   }
   const { totals } = (await shadowReport(state)).campaign;
+  t.diagnostic(JSON.stringify({ platform: process.platform, totals, measurements }));
   assert.equal(totals.engine, 50);
   assert.equal(totals.exact, 50);
   assert.equal(totals.agreementRateAmongComparable, 0.5);
