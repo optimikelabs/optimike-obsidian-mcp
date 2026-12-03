@@ -17,6 +17,8 @@ const policy = operations + "headlessMarkdownPlanPolicy.js";
 const journal = operations + "headlessOperationJournal.js";
 const authority = operations + "headlessWriteAuthority.js";
 const exchange = operations + "filesystemAtomicExchange.js";
+const observation = operations + "filesystemWriteObservation.js";
+const vaultIdentity = operations + "filesystemVaultIdentity.js";
 const receipt = "dist/services/upstreamSyncReceipt.js";
 const windows = process.platform === "win32";
 const intentLate = `await pauseAt("after_exchange");
@@ -30,20 +32,27 @@ const cases = [
   ["read-revoked-sealed-path", "status", publication, "|| !grants.some(grant => within(directory, grant))", "", "status-read-scope"],
   ["read-sealed-displacement-outside-grants", "status", publication,
     "if (inside(sealedParent) && await matchesDisplacedNote", "if (await matchesDisplacedNote", "status-read-scope"],
+  // Reads the bytes of a file outside the write grants, as a content check would.
   ["read-outside-write-grants", "status", publication,
     "if (!granted && matchesDisplacedIdentity(root, filename, identity))",
-    "if (!granted && await matchesDisplacedNote(root, filename, identity, afterSha256))", "status-read-scope"],
+    "if (!granted && await (async () => { const file = await (await import(\"node:fs/promises\")).open(filename); try { await file.read(Buffer.alloc(64), 0, 64, 0); } finally { await file.close(); } return matchesDisplacedIdentity(root, filename, identity); })())",
+    "status-read-scope"],
   ["restart-displacement-scan", "status", journal, "cursor ?? null, id, cursor ?? null",
     "null, id, null", "status-search-resumes"],
-  ["split-publication-observation", "status", publication,
-    ["observe(filename, relative, entry, parentUnchanged)", "identity: filesystemIdentity(state.version)"],
-    ["observe(filename, relative, undefined, parentUnchanged)", "identity: filesystemIdentity(entry)"], "commit-observation-identity"],
+  // The version takes its identity from the path lookup, the rest from the descriptor.
+  ["split-publication-observation", "status", [observation, vaultIdentity],
+    ["        return version;\n", "`${filesystemIdentity(stat)}:${stat.size}:${stat.mtimeNs}`"],
+    ["        return Object.assign(version, { splitIdentity: `${entry.dev}:${entry.ino}:${entry.birthtimeNs}` });\n",
+      "`${stat.splitIdentity ?? filesystemIdentity(stat)}:${stat.size}:${stat.mtimeNs}`"], "commit-observation-identity", { posix: true }],
   ["skip-publication-commit-recheck", "status", publication, "if (confirm && !confirm())",
     "if (false)", "commit-path-recheck"],
   ["skip-status-commit-recheck", "status", publication, "if (confirm && !confirm())",
     "if (false)", "status-path-recheck"],
   ["rename-same-basename-only", "status", publication, "(name === basename || granted)", "(name === basename)", "return-renamed"],
-  ["ignore-displacement-digest", "status", publication, "digest(bytes.subarray(0, offset)) !== afterSha256", "false", "return-renamed"],
+  ["ignore-displacement-version", "status", [publication, publication],
+    ["if (!entry.isFile() || filesystemVersion(entry) !== version)", "if (!observed || filesystemVersion(observed) !== version)"],
+    ["if (!entry.isFile())", "if (!observed)"], "return-renamed"],
+  ["displacement-descriptor-ignored", "fix", publication, "if (!observed || filesystemVersion(observed) !== version)", "if (!observed)", "displacement-swap"],
   ["rename-outside-grants", "status", publication, "(name === basename || granted)", "true", "return-renamed"],
   ["sealed-path-as-displaced", "status", publication, "reason: AT_SEALED_PATH, actual",
     "reason: AT_DISPLACED_PATH, actual", "return-sealed"],
@@ -60,6 +69,8 @@ const cases = [
   ["private-stage-not-retained", "review", publication, "if (!birthIdentityAvailable(created)) {", "if (!birthIdentityAvailable(created)) { unlinkSync(stage);", "functional", { posix: true }],
   ["old-quarantine-doc", "review", "docs/headless-server-profile.md", "private staging file’s sibling quarantine name", ".optimike-<uuid>.quarantine", "quarantine-docs"],
   ["commit-window-omitted", "review", "docs/headless-server-profile.fr.md", "avant la validation de la transaction du journal", "pendant la publication", "window-docs"],
+  ["content-read-doc", "fix", "docs/headless-server-profile.md", "Apply and status never read a note in the vault.",
+    "During a content check, the worker verifies the directory and filename before reading through an already checked file descriptor.", "window-docs"],
   ["mac-cloud-root-accepted", "review", authority, "if (macSyncRoot || pathParts.some", "if (pathParts.some", "cloud-roots"],
   ["prefix-comma-only", "publication-scope", "dist/config/index.js", "raw.split(/[\\r\\n,]+/u)", 'raw.split(",")', "prefix-delimiter"],
   ["prefix-case-sensitive", "publication-scope", scope, "resolveUniqueVaultDiskPath(root, prefix, true)",
@@ -95,7 +106,7 @@ const cases = [
   ["never-published-after-rollback", "author", publication, '"unconfirmed", "headless_exchange_rolled_back"',
     '"not_published", "headless_exchange_rolled_back"', "lastminute", { posix: true }],
   ["committed-without-readback", "author", publication,
-    "if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {", "if (false) {", "lastminute"],
+    "if (!published || published.nlink !== 1n || filesystemVersion(published) !== stagedVersion) {", "if (false) {", "lastminute,same-size-rewrite"],
   ["unconfirmed-reported-committed", "author", planner, 'return { status: "failed", reason: publication === "published"',
     'return { status: "committed", reason: publication === "published"', "crashes,lastminute"],
   ["seal-refusal-ignored", "author", planner, '        if ("refusal" in checked)\n            return checked;\n        const seal', "        const seal", "refusals"],
@@ -123,8 +134,8 @@ const cases = [
   ["skip-status-recovery", "review", publication, 'if (row.phase === "applying" && pending === row.id)', "if (false)", "crashes"],
   ["recover-marks-untouched-published", "review", publication, 'untouched ? "abandoned" : "conflict", "unconfirmed"',
     'untouched ? "abandoned" : "conflict", "published"', "crashes"],
-  ["recover-accepts-any-present-note", "review", publication, "current?.nlink === 1n && current.digest === publication.afterSha256",
-    "current?.nlink === 1n", "attribution"],
+  ["recover-accepts-any-present-note", "review", publication, "current?.nlink === 1n && filesystemVersion(current.version) === publication.stageVersion",
+    "current?.nlink === 1n", "attribution,same-size-rewrite"],
   ["skip-date-policy-under-lock", "review", publication, "if (await datePolicyDigest(context.root) !== command.datePolicyDigest) {", "if (false) {", "lastminute"],
   ["native-exchange-advertised-on-windows", "review", exchange, /if \(process\.platform !== "linux" && process\.platform !== "darwin"\)\s*return undefined;/u,
     'if (process.platform === "win32") { exchange = () => {}; return exchange; }', "activation", { windows: true }],
@@ -139,7 +150,8 @@ const cases = [
   ["stage-chmod-removed", "review", publication, "await file.chmod(image.mode);", "", "functional", { posix: true }],
   ["stage-fsync-removed", "review", publication, "            await file.sync();\n", "", "functional"],
   ["displaced-check-skipped", "review", publication, "if (!displaced || displaced.digest !== command.expectedBefore) {", "if (false) {", "lastminute", { posix: true }],
-  ["readback-identity-ignored", "review", publication, "published.identity !== ownStage || ", "", "lastminute"],
+  ["readback-identity-ignored", "review", publication, "filesystemVersion(published) !== stagedVersion",
+    'filesystemVersion(published).split(":").slice(-2).join(":") !== stagedVersion.split(":").slice(-2).join(":")', "commit-observation-identity", { posix: true }],
   ["recovery-deletes-foreign-stage", "review", publication,
     'if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear", stageParentUnchanged) === "kept") {',
     'if (!expected ? await rm(stage).then(() => false) : await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear", stageParentUnchanged) === "kept") {',
@@ -162,7 +174,14 @@ const cases = [
   ["planner-requires-same-receipt", "sync-rule", planner, "if (!syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal)))",
     "if (syncReceiptAdmitsSeal(await this.requireFreshSync(), sealedSyncReceipt(seal)) !== \"same\")", "renewal"],
 
-  ["matching-bytes-attributed", "fix", publication, "return ownStage !== null && current.identity === ownStage", "return true", "attribution"],
+  // Status reads only metadata: a file under the note name other than the
+  // recorded stage version is an external change, never the MCP's publication.
+  ["recovery-version-ignored", "fix", publication, "current?.nlink === 1n && filesystemVersion(current.version) === publication.stageVersion",
+    "current?.nlink === 1n && current.identity === ownStage", "same-size-rewrite"],
+  ["commit-version-ignored", "fix", publication, "filesystemVersion(published) !== stagedVersion", "filesystemIdentity(published) !== stagedIdentity", "same-size-rewrite"],
+  ["status-reads-note", "fix", observation, "        const version = await file.stat({ bigint: true });\n",
+    "        await file.read(Buffer.alloc(64), 0, 64, 0);\n        const version = await file.stat({ bigint: true });\n", "status-read-race"],
+  ["stage-clock-ignored", "fix", publication, "        if (passed)\n            return version;", "        return version;", "stage-clock", { posix: true }],
   ["own-stage-left-in-vault", "fix", publication, ": observed => observed.nlink === 1n && prefixOf(observed.bytes, after);",
     ": undefined;", "crashes"],
   ["unrecorded-nonempty-stage-removed", "review-2", publication,

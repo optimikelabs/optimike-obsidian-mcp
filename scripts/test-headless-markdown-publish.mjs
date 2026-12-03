@@ -1739,15 +1739,16 @@ try {
       await foreignStage(kind, "after_intent", "C3 prefix before any stage", head(3));
       await foreignStage(kind, "stage_created", "empty with recorded identity", "");
       if (kind === "replace") await foreignStage(kind, "after_stage", "C6 base copy", original);
-      // Another writer, such as Sync, brings the sealed bytes: never attributed to the MCP.
+      // Another writer, such as Sync, brings the sealed bytes: never attributed
+      // to the MCP. Status does not read the note, so the bytes are not compared.
       {
         const { relative, row, body } = await stopAndResume(kind, "after_intent", "Independent", (relative, row) => replaceFile(relative, row.nextContent));
         assert.equal(body.outcome, "failed", JSON.stringify(body));
-        assert.equal(body.refusal?.reasonCode, "matching_bytes_unattributed", JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "aborted_external_change", JSON.stringify(body));
         assert.equal(await digestOf(relative), row.afterSha256);
-        assert.deepEqual(intents(relative).map(item => [item.state, item.reason]), [["unconfirmed", "matching_bytes_unattributed"]]);
+        assert.deepEqual(intents(relative).map(item => [item.state, item.reason]), [["unconfirmed", "aborted_external_change"]]);
         assert.deepEqual(await stages(), []);
-        record("attribution independent bytes " + kind, true, "unconfirmed, matching_bytes_unattributed");
+        record("attribution independent bytes " + kind, true, "unconfirmed, aborted_external_change");
       }
       // A foreign note after the exchange is never accepted.
       {
@@ -1869,6 +1870,11 @@ try {
       assert.match(guide, lang === "md" ? /last identity check and before the journal transaction commits.{0,80}`committed`/u :
         /dernier contrôle d’identité et avant la validation de la transaction du journal.{0,80}`committed`/u, "residual commit window");
       assert.match(guide, /NTFS.{0,30}Unicode/u, "NTFS Unicode sibling window");
+      assert.match(guide, lang === "md" ? /Apply and status never read a note in the vault\./u
+        : /L’application et le statut ne lisent jamais une note du coffre\./u, "status reads metadata only");
+      assert.doesNotMatch(guide, /before reading through an already checked file descriptor|avant de lire les octets depuis le descripteur/u,
+        "no content check remains in the guide");
+      assert.match(guide, /`headless_stage_clock_unavailable`/u, "stage clock refusal");
     }
   }
   if (section("displaced-location")) {
@@ -2015,7 +2021,7 @@ try {
       const check = instance => status(instance, "create", planned).then(({ body }) => body);
       const missing = async (outcome = "outcome_unknown") => {
         const body = await check(first);
-        assert.equal(body.outcome, outcome);
+        assert.equal(body.outcome, outcome, JSON.stringify(body));
         assert.equal(body.nextAction, "status");
         assert.equal(body.refusal?.reasonCode, "publication_displacement_unresolved");
         assert.equal(body.refusal.observedVaultPath, undefined);
@@ -2041,12 +2047,19 @@ try {
         await missing();
         const renamed = "Allowed/" + scenario + "/New (returned).md";
         await rename(ungranted, absolute(renamed));
-        await writeFile(absolute(renamed), "Changed after publication.\n");
-        assert.equal((await stat(absolute(renamed))).ino, inode);
-        await missing();
-        await writeFile(absolute(renamed), original);
+        // A rename keeps the recorded version: found without reading the note.
         await found(first, renamed);
         await found(second, renamed);
+        // After a reported location, the receipt stays failed while status
+        // searches again.
+        await writeFile(absolute(renamed), "Changed after publication.\n");
+        assert.equal((await stat(absolute(renamed))).ino, inode);
+        await missing("failed");
+        // The sealed bytes written again are a new version: never vouched for.
+        await writeFile(absolute(renamed), original);
+        assert.equal((await stat(absolute(renamed))).ino, inode);
+        assert.equal(sha(await readFile(absolute(renamed))), planned.expectedContentSha256);
+        await missing("failed");
         assert.equal((await stat(target)).ino, occupied);
         assert.equal(sha(await readFile(target)), planned.expectedContentSha256);
       } else {
@@ -2208,9 +2221,12 @@ if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
     const relative = "Allowed/" + scenario + ".md";
     const target = path.join(vault, relative);
     const kept = path.join(scratch, scenario + ".original");
+    // The replacement copies the bytes, size and modification time to the
+    // nanosecond (touch -r): only the file identity tells it apart.
     const replace = async () => {
       await rename(target, kept);
       await writeFile(target, await readFile(kept), { flag: "wx" });
+      if (process.platform !== "win32") assert.equal(spawnSync("touch", ["-r", kept, target]).status, 0);
     };
     let options = {};
     let marker;
@@ -2219,12 +2235,14 @@ if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
       if (scenario === "status-path-recheck") ({ marker, options } = await cleanupFixture());
       await writeFile(fault, `
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 const { TEST_SWAP_PATH: target, TEST_SWAP_KEPT: kept, TEST_SWAP_ON: point } = process.env;
 const swap = () => {
   if (fs.existsSync(kept)) return;
   fs.renameSync(target, kept);
   fs.writeFileSync(target, fs.readFileSync(kept), { flag: "wx" });
+  if (process.platform !== "win32" && spawnSync("touch", ["-r", kept, target]).status !== 0) throw new Error("touch -r failed");
 };
 if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js") && point === "lstat") {
   const lstat = fs.promises.lstat;
@@ -2238,8 +2256,9 @@ if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js") && point === "l
   fs.promises.open = async (filename, ...args) => {
     const file = await open(filename, ...args);
     if (filename === target) {
+      // Only after the last observation: the private link is gone.
       const close = file.close.bind(file);
-      file.close = async () => { await close(); swap(); };
+      file.close = async () => { await close(); if (fs.lstatSync(target).nlink === 1) swap(); };
     }
     return file;
   };
@@ -2270,7 +2289,13 @@ syncBuiltinESMExports();
       assert.equal(sha(await readFile(kept)), planned.expectedContentSha256, "the staged note was interposed");
       assert.equal(sha(await readFile(target)), planned.expectedContentSha256, "the replacement has the same bytes");
       assert.notEqual((await stat(kept)).ino, (await stat(target)).ino);
+      if (process.platform !== "win32") {
+        const [before, after] = await Promise.all([stat(kept, { bigint: true }), stat(target, { bigint: true })]);
+        assert.deepEqual([after.size, after.mtimeNs], [before.size, before.mtimeNs], "the replacement copies size and modification time");
+      }
       assert.notEqual(result.body.outcome, "committed", "identical bytes at a different inode are not a commit");
+      // The last check inside the journal transaction, not an earlier one, saw the swap.
+      if (scenario === "status-path-recheck") assert.equal(result.body.refusal?.reasonCode, "publication_unconfirmed", JSON.stringify(result.body));
       assert.notEqual(intents(relative)[0].state, "published");
       record(scenario, true);
     } finally { await instance.close(); }
@@ -2397,6 +2422,427 @@ syncBuiltinESMExports();
     assert.equal(ns.length, 6);
     record("link through directory recheck", true, Math.min(...ns) + "–" + Math.max(...ns) + " ns");
     record("concurrent directory moves", true, "12 trials, " + signalled + " displaced creations reported, 0 altered sentinels, 0 false commits");
+  }
+  if (section("status-read-race")) {
+    // A test breakpoint in the worker: the descriptor opened on the note moves
+    // its directory out of the publication grant right before a read ("read")
+    // or right before the fstat ("stat"), after every directory check. Status
+    // must read zero bytes of the note in both cases.
+    const hook = path.join(scratch, "status-read-race.mjs");
+    await writeFile(hook, String.raw`
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
+  const { RACE_DIR: dir, RACE_OUT: out, RACE_LOG: log, RACE_ON: on } = process.env;
+  const open = fs.promises.open;
+  fs.promises.open = async (filename, ...args) => {
+    const file = await open(filename, ...args);
+    if (typeof filename !== "string" || !filename.startsWith(dir + path.sep) || !filename.endsWith(".md")) return file;
+    const move = () => {
+      if (fs.existsSync(out)) return;
+      fs.renameSync(dir, out);
+      fs.appendFileSync(log, JSON.stringify({ moved: on }) + "\n");
+    };
+    for (const method of ["read", "stat"]) {
+      const original = file[method].bind(file);
+      file[method] = async (...params) => {
+        if (method === on) move();
+        const result = await original(...params);
+        if (method === "read" && result.bytesRead) {
+          fs.appendFileSync(log, JSON.stringify({ read: result.bytesRead, outside: fs.existsSync(out) }) + "\n");
+        }
+        return result;
+      };
+    }
+    return file;
+  };
+  syncBuiltinESMExports();
+}
+`);
+    const outcomes = [];
+    for (const scenario of ["recovery", "displaced"]) {
+      for (const on of ["read", "stat"]) {
+        const { marker, options } = await cleanupFixture();
+        const name = "Race-" + scenario + "-" + on;
+        const dir = path.join(vault, "Allowed", name);
+        const out = path.join(vault, "Outside-" + name);
+        const log = path.join(scratch, name + ".jsonl");
+        const relative = "Allowed/" + name + "/Note.md";
+        await mkdir(dir);
+        await writeFile(marker, "");
+        await writeFile(log, "");
+        const first = await server(options);
+        let second;
+        try {
+          const id = key(name);
+          const planned = (await plan(first, "create", relative, id)).body;
+          assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+          // displaced: the note moves inside the grant, so status searches for it.
+          if (scenario === "displaced") {
+            await mkdir(path.join(dir, "Sub"));
+            await rename(path.join(dir, "Note.md"), path.join(dir, "Sub", "Note.md"));
+          }
+          await rm(marker);
+          second = await server({ ...options, RACE_DIR: dir, RACE_OUT: out, RACE_LOG: log, RACE_ON: on,
+            NODE_OPTIONS: options.NODE_OPTIONS + " --import=" + pathToFileURL(hook).href });
+          // A move during the cleanup retry leaves the cleanup pending; the next
+          // status call settles the publication.
+          let body, calls = 0;
+          do body = (await status(second, "create", planned)).body;
+          while (body.refusal?.reasonCode === "publication_private_cleanup_pending" && ++calls < 5);
+          const events = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+          const bytesRead = events.reduce((total, event) => total + (event.read ?? 0), 0);
+          const bytesOutside = events.reduce((total, event) => total + (event.outside ? event.read ?? 0 : 0), 0);
+          const moved = events.some(event => event.moved);
+          outcomes.push({ scenario, on, moved, bytesRead, bytesOutside, outcome: body.outcome, reason: body.refusal?.reasonCode,
+            observed: body.refusal?.observedVaultPath, state: intents(relative)[0].state, name });
+          console.log("STATUS_READ_RACE " + JSON.stringify(outcomes.at(-1)));
+        } finally { await first.close(); await second?.close(); }
+      }
+    }
+    // Every case is reported before the first assertion.
+    for (const item of outcomes) {
+      assert.equal(item.bytesRead, 0, item.scenario + "/" + item.on + ": the note was read after its directory left the grant");
+    }
+    for (const { scenario, on, moved, outcome, reason, observed, state, name } of outcomes) {
+      if (moved) {
+        assert.notEqual(outcome, "committed", scenario + "/" + on);
+        assert.equal(reason, "publication_outside_scope_content_unverified", scenario + "/" + on);
+        assert.equal(observed, path.posix.join("Outside-" + name, scenario === "displaced" ? "Sub" : "", "Note.md"));
+        assert.notEqual(state, "published");
+      } else {
+        assert.equal(on, "read", "the observation fstat always runs");
+        assert.equal(outcome, scenario === "recovery" ? "committed" : "failed", scenario + "/" + on);
+      }
+    }
+    record("status reads no note byte across a directory move", true,
+      outcomes.map(item => `${item.scenario}/${item.on}: ${item.bytesRead} bytes, ${item.moved ? "moved" : "not moved"}`).join("; "));
+  }
+  if (section("displacement-swap")) {
+    // Status finds a displaced note by an lstat, then decides on the fstat of
+    // the descriptor it opens. A copy swapped in between, with the same bytes,
+    // size and modification time (touch -r), is never reported as the note.
+    const { marker, options } = await cleanupFixture();
+    const relative = "Allowed/Swap/New.md";
+    const moved = path.join(vault, "Allowed/Swap/Moved.md");
+    const kept = path.join(scratch, "displacement-swap.original");
+    const fault = path.join(scratch, "displacement-swap.mjs");
+    await writeFile(fault, String.raw`
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
+  const { SWAP_PATH: target, SWAP_KEPT: kept } = process.env;
+  const lstat = fs.promises.lstat;
+  fs.promises.lstat = async (filename, ...args) => {
+    const stat = await lstat(filename, ...args);
+    if (filename === target && !fs.existsSync(kept)) {
+      fs.renameSync(target, kept);
+      fs.writeFileSync(target, fs.readFileSync(kept), { flag: "wx" });
+      if (process.platform !== "win32" && spawnSync("touch", ["-r", kept, target]).status !== 0) throw new Error("touch -r failed");
+    }
+    return stat;
+  };
+  syncBuiltinESMExports();
+}
+`);
+    await mkdir(path.dirname(moved));
+    await writeFile(marker, "");
+    const first = await server(options);
+    let second;
+    try {
+      const id = key("displacement-swap");
+      const planned = (await plan(first, "create", relative, id)).body;
+      assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      await rm(marker);
+      await rename(path.join(vault, relative), moved);
+      second = await server({ ...options, SWAP_PATH: moved, SWAP_KEPT: kept,
+        NODE_OPTIONS: options.NODE_OPTIONS + " --import=" + pathToFileURL(fault).href });
+      const body = (await status(second, "create", planned)).body;
+      assert.ok(await stat(kept).catch(() => undefined), "the copy was swapped in");
+      assert.notEqual((await stat(kept)).ino, (await stat(moved)).ino);
+      assert.equal(sha(await readFile(moved)), planned.expectedContentSha256);
+      if (process.platform !== "win32") {
+        const [before, after] = await Promise.all([stat(kept, { bigint: true }), stat(moved, { bigint: true })]);
+        assert.deepEqual([after.size, after.mtimeNs], [before.size, before.mtimeNs]);
+      }
+      assert.equal(body.refusal?.reasonCode, "publication_displacement_unresolved", JSON.stringify(body));
+      assert.equal(body.refusal.observedVaultPath, undefined);
+      assert.equal(intents(relative)[0].state, "unconfirmed");
+      record("status decides on the opened descriptor", true, "a copy swapped in after the lstat is not reported");
+    } finally { await first.close(); await second?.close(); }
+  }
+  if (section("same-size-rewrite")) {
+    // A write keeps the inode and the size but changes the modification time:
+    // the recorded version no longer matches, without reading the note.
+    const rewrite = async relative => {
+      const file = await open(path.join(vault, relative), "r+");
+      try {
+        const size = (await file.stat()).size;
+        await file.write(Buffer.alloc(size, "x"), 0, size, 0);
+        return size;
+      } finally { await file.close(); }
+    };
+    {
+      await freshReceipt();
+      const holder = await pausing("after_exchange");
+      try {
+        const relative = "Allowed/Rewrite-apply.md", id = key("rewrite-apply");
+        const planned = (await plan(holder, "create", relative, id)).body;
+        let size;
+        const reply = (await paused(holder, "create", planned, id, "after_exchange", async () => { size = await rewrite(relative); })).body;
+        assert.notEqual(reply.outcome, "committed", JSON.stringify(reply));
+        assert.equal(reply.refusal?.mutationMayHaveApplied, true);
+        assert.deepEqual(await bytes(relative), Buffer.alloc(size, "x"));
+        assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
+      } finally { await holder.close(); }
+    }
+    {
+      const { marker, options } = await cleanupFixture();
+      await writeFile(marker, "");
+      const instance = await server(options);
+      try {
+        const relative = "Allowed/Rewrite-status.md", id = key("rewrite-status");
+        const planned = (await plan(instance, "create", relative, id)).body;
+        assert.equal((await apply(instance, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+        const inode = (await stat(path.join(vault, relative))).ino;
+        await rewrite(relative);
+        assert.equal((await stat(path.join(vault, relative))).ino, inode);
+        await rm(marker);
+        const body = (await status(instance, "create", planned)).body;
+        assert.notEqual(body.outcome, "committed", JSON.stringify(body));
+        assert.equal(body.refusal?.reasonCode, "aborted_external_change", JSON.stringify(body));
+        assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
+        assert.deepEqual(await stages(), []);
+      } finally { await instance.close(); }
+    }
+    record("same-size rewrite is never committed", true, "apply and status");
+  }
+  if (section("reused-inode")) {
+    // A deleted note, then a new note of the same size under the same name. On
+    // filesystems that reuse inode numbers (ext4, tmpfs) the number can match;
+    // the birth time and the modification time still differ.
+    const { filesystemVersion } = await import("../dist/services/operations/filesystemVaultIdentity.js");
+    const sample = await lstat(path.join(vault, ".obsidian/community-plugins.json"), { bigint: true });
+    const clone = changes => Object.assign(Object.create(Object.getPrototypeOf(sample)), sample, changes);
+    assert.equal(filesystemVersion(clone({})), filesystemVersion(sample));
+    assert.notEqual(filesystemVersion(clone({ birthtimeNs: sample.birthtimeNs + 1n })), filesystemVersion(sample));
+    assert.notEqual(filesystemVersion(clone({ mtimeNs: sample.mtimeNs + 1n })), filesystemVersion(sample));
+    const reuse = async (relative, privateName) => {
+      const target = path.join(vault, relative);
+      const { ino: before, size } = await stat(target, { bigint: true });
+      let after;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await rm(target, { force: true });
+        if (privateName) await rm(privateName, { force: true });
+        await writeFile(target, "y".repeat(Number(size)), { flag: "wx" });
+        after = (await stat(target, { bigint: true })).ino;
+        if (after === before) break;
+      }
+      return after === before;
+    };
+    const reused = [];
+    {
+      await freshReceipt();
+      const holder = await pausing("after_exchange");
+      try {
+        const relative = "Allowed/Reused-apply.md", id = key("reused-apply");
+        const planned = (await plan(holder, "create", relative, id)).body;
+        const reply = (await paused(holder, "create", planned, id, "after_exchange", async () => {
+          reused.push(await reuse(relative, path.resolve(vault, stageNameOf(relative))));
+        })).body;
+        assert.notEqual(reply.outcome, "committed", JSON.stringify(reply));
+        assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
+      } finally { await holder.close(); }
+    }
+    for (const kind of ["create"]) {
+      const { relative, body } = await stopAndResume(kind, "after_exchange", "Reused-status", async relative => {
+        reused.push(await reuse(relative, path.resolve(vault, stageNameOf(relative))));
+      });
+      assert.notEqual(body.outcome, "committed", JSON.stringify(body));
+      assert.equal(body.refusal?.reasonCode, "aborted_external_change", JSON.stringify(body));
+      assert.deepEqual(intents(relative).map(row => row.state), ["unconfirmed"]);
+    }
+    {
+      const { marker, options } = await cleanupFixture();
+      await writeFile(marker, "");
+      const instance = await server(options);
+      try {
+        const relative = "Allowed/Reused-displaced/New.md", id = key("reused-displaced");
+        await mkdir(path.join(vault, "Allowed/Reused-displaced"));
+        const planned = (await plan(instance, "create", relative, id)).body;
+        assert.equal((await apply(instance, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+        await rm(marker);
+        await rename(path.join(vault, relative), path.join(vault, "Allowed/Reused-displaced/Moved.md"));
+        assert.equal((await status(instance, "create", planned)).body.refusal?.reasonCode, "published_at_displaced_path");
+        reused.push(await reuse("Allowed/Reused-displaced/Moved.md", undefined));
+        const body = (await status(instance, "create", planned)).body;
+        assert.equal(body.refusal?.reasonCode, "publication_displacement_unresolved", JSON.stringify(body));
+        assert.equal(body.refusal.observedVaultPath, undefined);
+      } finally { await instance.close(); }
+    }
+    record("deleted note and new note of the same size are never committed", true,
+      `inode number reused in ${reused.filter(Boolean).length}/${reused.length} cases on this filesystem`);
+  }
+  if (section("stage-clock") && process.platform !== "win32") {
+    // Coarse timestamps: the worker links only after the filesystem clock has
+    // passed the stage's modification time. A fixture reports an unchanged
+    // clock for the first stats of the private stage, or for all of them.
+    const fixture = path.join(scratch, "stage-clock.mjs");
+    await writeFile(fixture, String.raw`
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.argv[1]?.endsWith("headlessWriteAuthorityWorker.js")) {
+  const { CLOCK_FROZEN: frozen, CLOCK_LOG: log } = process.env;
+  const stage = /create-[a-f0-9]{64}-[a-f0-9-]{36}\.tmp$/u;
+  let calls = 0;
+  const lstat = fs.promises.lstat;
+  fs.promises.lstat = async (filename, ...args) => {
+    // Only the clock check sees the frozen change time; the cleanup does not.
+    const clock = new Error().stack.includes("settledStageVersion");
+    const stat = await lstat(filename, ...args);
+    if (!clock || typeof filename !== "string" || !stage.test(filename) || typeof stat.mtimeNs !== "bigint") return stat;
+    if (++calls > Number(frozen)) return stat;
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(stat)), stat);
+    copy.ctimeNs = copy.mtimeNs;
+    return copy;
+  };
+  const chmod = fs.promises.chmod;
+  fs.promises.chmod = async (filename, ...args) => {
+    if (typeof filename === "string" && stage.test(filename)) fs.appendFileSync(log, "chmod\n");
+    return chmod(filename, ...args);
+  };
+  syncBuiltinESMExports();
+}
+`);
+    for (const frozen of [3, 100000]) {
+      const log = path.join(scratch, "stage-clock-" + frozen);
+      await writeFile(log, "");
+      await freshReceipt();
+      const instance = await server({ CLOCK_FROZEN: String(frozen), CLOCK_LOG: log,
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(fixture).href].filter(Boolean).join(" ") });
+      try {
+        const relative = "Allowed/Clock-" + frozen + ".md", id = key("clock");
+        const planned = (await plan(instance, "create", relative, id)).body;
+        const body = (await apply(instance, "create", planned, id)).body;
+        const chmods = (await readFile(log, "utf8")).split("\n").filter(Boolean).length;
+        if (frozen === 3) {
+          assert.equal(body.outcome, "committed", JSON.stringify(body));
+          assert.ok(chmods >= 3, "the worker waits for the clock: " + chmods);
+          const version = intents(relative)[0].stageVersion;
+          const note = await lstat(path.join(vault, relative), { bigint: true });
+          assert.ok(version.endsWith(":" + note.size + ":" + note.mtimeNs), version);
+        } else {
+          assert.equal(body.refusal?.reasonCode, "headless_stage_clock_unavailable", JSON.stringify(body));
+          assert.equal(body.refusal.mutationMayHaveApplied, false);
+          assert.equal(await bytes(relative), undefined);
+          assert.deepEqual(intents(relative).map(row => row.state), ["not_published"]);
+          assert.deepEqual(await stages(), []);
+        }
+      } finally { await instance.close(); }
+    }
+    record("stage version waits for the filesystem clock", true, "coarse clock waited; frozen clock refused");
+  }
+  if (only?.includes("commit-window-race")) {
+    // Measurement, not part of the default run. A separate process spins on
+    // the worker's trace file and renames the note's directory out of the
+    // grant as soon as the trace reaches `trigger`. With `commit_checked` the
+    // move starts after the last directory and path check, inside the journal
+    // transaction: it lands before or after the SQLite COMMIT. With `decided`
+    // it starts after the version decision, just before the last check. With
+    // `effect` it starts just before the link, before every later check. A
+    // move completed before the last check began never ends `committed`.
+    const windowTrials = Number(argument("window-trials") ?? 20);
+    const triggers = (argument("window-triggers") ?? "commit_checked,decided,effect").split(",");
+    const traceFile = path.join(scratch, "commit-window.trace");
+    const mover = path.join(scratch, "commit-window-mover.mjs");
+    await writeFile(traceFile, "");
+    await writeFile(mover, String.raw`
+import fs from "node:fs";
+const [trace, from, to, trigger, offset] = process.argv.slice(2);
+const fd = fs.openSync(trace, "r");
+let position = Number(offset), seen = "";
+const timing = {};
+process.stdout.write("ready\n");
+const deadline = Date.now() + 30_000;
+for (;;) {
+  const size = fs.fstatSync(fd).size;
+  if (size > position) {
+    const chunk = Buffer.alloc(size - position);
+    fs.readSync(fd, chunk, 0, chunk.length, position);
+    position = size;
+    seen += chunk.toString();
+    if (!seen.includes("moving") && seen.split("\n").includes(trigger)) {
+      seen += "moving";
+      const start = process.hrtime.bigint();
+      fs.appendFileSync(trace, "moving\n");
+      try { fs.renameSync(from, to); fs.appendFileSync(trace, "moved\n"); }
+      catch (error) { fs.appendFileSync(trace, "move_failed " + error.code + "\n"); }
+      timing.moveUs = Number(process.hrtime.bigint() - start) / 1000;
+      timing.start = start;
+    }
+    if (timing.start !== undefined && timing.commitUs === undefined && seen.split("\n").includes("commit_done")) {
+      timing.commitUs = Number(process.hrtime.bigint() - timing.start) / 1000;
+    }
+  }
+  if (seen.includes("apply_done") || Date.now() > deadline) {
+    delete timing.start;
+    fs.appendFileSync(trace, "timing " + JSON.stringify(timing) + "\n");
+    break;
+  }
+}
+`);
+    const { spawn } = await import("node:child_process");
+    const instance = await server({ OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE: traceFile });
+    const totals = {};
+    try {
+      for (const trigger of triggers) {
+        const counts = totals[trigger] = { trials: 0, committed: 0, inWindow: 0, committedInWindow: 0, movedAfterCommit: 0, movedBeforeCheck: 0,
+          unconfirmed: 0, notMoved: 0, committedOutsideWindow: 0 };
+        const moves = [], windows = [];
+        for (let trial = 0; trial < windowTrials; trial++) {
+          await freshReceipt();
+          const name = "Window-" + trigger + "-" + trial;
+          const dir = path.join(vault, "Allowed", name);
+          const moved = path.join(vault, "Moved-" + name);
+          await mkdir(dir);
+          const id = key("window");
+          const planned = (await plan(instance, "create", "Allowed/" + name + "/Note.md", id)).body;
+          const offset = (await stat(traceFile)).size;
+          const child = spawn(process.execPath, [mover, traceFile, dir, moved, trigger, String(offset)], { stdio: ["ignore", "pipe", "inherit"] });
+          await new Promise((resolve, reject) => { child.stdout.once("data", resolve); child.once("error", reject); });
+          const exited = new Promise(resolve => child.once("exit", resolve));
+          const body = (await apply(instance, "create", planned, id)).body;
+          writeSync(openSync(traceFile, "a"), "apply_done\n");
+          await exited;
+          const lines = (await readFile(traceFile, "utf8")).slice(offset).split("\n").filter(Boolean);
+          const at = step => lines.indexOf(step);
+          const committed = body.outcome === "committed";
+          const timing = JSON.parse(lines.find(line => line.startsWith("timing "))?.slice(7) ?? "{}");
+          if (timing.moveUs !== undefined) moves.push(timing.moveUs);
+          if (timing.commitUs !== undefined) windows.push(timing.commitUs);
+          counts.trials++;
+          if (committed) counts.committed++; else counts.unconfirmed++;
+          if (at("moved") < 0) { counts.notMoved++; continue; }
+          const checked = at("commit_checking"), done = at("commit_done");
+          if (checked < 0 || at("moved") < checked) {
+            counts.movedBeforeCheck++;
+            if (committed) counts.committedOutsideWindow++;
+          } else if (done < 0 || at("moved") < done) {
+            counts.inWindow++;
+            if (committed) counts.committedInWindow++;
+          } else counts.movedAfterCommit++;
+          if (committed) assert.ok(await lstat(path.join(moved, "Note.md")).catch(() => undefined), "committed note moved out");
+        }
+        const quantile = (values, q) => values.length ? [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(q * values.length))] : null;
+        counts.renameUs = { median: quantile(moves, 0.5), p95: quantile(moves, 0.95) };
+        counts.checkToCommitSeenUs = { median: quantile(windows, 0.5), p95: quantile(windows, 0.95) };
+        console.log("COMMIT_WINDOW " + JSON.stringify({ trigger, ...counts }));
+        assert.equal(counts.committedOutsideWindow, 0, trigger + ": committed after a move before the last check");
+      }
+    } finally { await instance.close(); }
+    record("commit window measured", true, JSON.stringify(totals));
   }
   if (section("prefixes")) {
     // The oracle owns the directory tree. Each trial receives a unique leaf so

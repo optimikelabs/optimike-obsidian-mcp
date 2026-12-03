@@ -8,6 +8,12 @@ export const FILESYSTEM_AUTHORITY = "headless-filesystem" as const;
 export const filesystemIdentity = (stat: BigIntStats) => process.platform === "win32"
   ? `${stat.dev}:${stat.ino}` : `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 
+/** Identity, size and modification time in nanoseconds: the version of a file
+ * as metadata alone. A write or truncation changes the modification time; a
+ * link, rename or unlink changes only the change time, so a moved note keeps
+ * this version. */
+export const filesystemVersion = (stat: BigIntStats) => `${filesystemIdentity(stat)}:${stat.size}:${stat.mtimeNs}`;
+
 export function vaultIdentity(root: string) {
   const stat = lstatSync(root, { bigint: true });
   if (!stat.isDirectory()) throw new Error("The vault root must be a directory.");

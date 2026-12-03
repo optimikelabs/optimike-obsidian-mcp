@@ -29,7 +29,35 @@ export function pathStillObserved(target: string, version: BigIntStats) {
   } catch { return false; }
 }
 
-export async function observe(target: string, relative: string, expected?: BigIntStats, parentUnchanged?: () => boolean) {
+/**
+ * The metadata of the file a name designates, from one fstat of a descriptor
+ * opened without following links. Nothing is read from the file: a decision
+ * based on this observation cannot read bytes, even if a concurrent rename has
+ * already moved the file elsewhere. `undefined` when the name is absent.
+ */
+export async function observeVersion(target: string, relative: string): Promise<BigIntStats | undefined> {
+  const absent = (error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  };
+  const entry = await lstat(target, { bigint: true }).catch(absent);
+  if (!entry) return undefined;
+  if (!entry.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+  const file = await open(target, READ_FLAGS).catch(absent);
+  if (!file) return undefined;
+  try {
+    const version = await file.stat({ bigint: true });
+    if (!version.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
+    return version;
+  } finally {
+    await file.close();
+  }
+}
+
+/** Read a file the caller may read: the worker's private stage, or a note for
+ * a direct filesystem writer. Headless publication status never calls it on a
+ * vault name; it uses `observeVersion`. */
+export async function observe(target: string, relative: string, expected?: BigIntStats) {
   const stat = expected ?? await lstat(target, { bigint: true });
   if (!stat.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
   if (stat.nlink !== 1n) throw blockedFile(relative, "Remove the extra hard link or replace this entry with an independent file.");
@@ -42,7 +70,6 @@ export async function observe(target: string, relative: string, expected?: BigIn
     const hash = createHash("sha256");
     let bytesRead = 0;
     for (;;) {
-      if (parentUnchanged && (!parentUnchanged() || !pathStillObserved(target, entry))) throw changed();
       const offset = keep ? bytesRead : 0;
       const available = keep ? buffer.length - offset : buffer.length;
       const result = await file.read(buffer, offset, available, bytesRead);
@@ -52,8 +79,7 @@ export async function observe(target: string, relative: string, expected?: BigIn
       hash.update(buffer.subarray(offset, offset + result.bytesRead));
     }
     const after = await file.stat({ bigint: true });
-    if (BigInt(bytesRead) !== entry.size || !sameVersion(entry, after)
-      || (parentUnchanged && (!parentUnchanged() || !pathStillObserved(target, after)))) throw changed();
+    if (BigInt(bytesRead) !== entry.size || !sameVersion(entry, after)) throw changed();
     return { bytes: keep ? buffer.subarray(0, bytesRead) : undefined, digest: hash.digest("hex"),
       mode: Number(entry.mode & 0o777n), version: after };
   } finally {

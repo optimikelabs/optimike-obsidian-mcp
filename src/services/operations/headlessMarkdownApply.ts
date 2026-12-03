@@ -119,7 +119,7 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
     message: plan.failure === OUTSIDE_PUBLICATION_SCOPE
       ? "The note's inode was found outside the publication scope. Its content was not verified. The publication remains unconfirmed."
       : plan.failure === AT_SEALED_PATH
-      ? "The note was found at the sealed path with the sealed bytes. The interrupted publication remains unconfirmed."
+      ? "The note was found at the sealed path as the staged file, at the version recorded before publication. Its content was not read. The interrupted publication remains unconfirmed."
       : plan.failure === "headless_markdown_seal_publish_path_forbidden" ? PUBLICATION_SCOPE_MESSAGE : mutationMayHaveApplied
       ? "The publication could not be confirmed. The note may hold the sealed bytes. Read it before planning again."
       : "The sealed plan was not published. This plan did not change the note.",

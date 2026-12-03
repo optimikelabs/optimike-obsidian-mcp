@@ -414,12 +414,41 @@ Le processus vérifie la chaîne de dossiers et la version du fichier de façon
 synchrone dans la transaction du journal, juste avant d’inscrire la
 confirmation. Un renommage concurrent peut encore se produire après le
 dernier contrôle d’identité et avant la validation de la transaction du journal.
-Le reçu peut alors indiquer `committed` pour une note déplacée. Pour vérifier
-le contenu, le processus contrôle le dossier et le chemin avant de lire les
-octets depuis le descripteur déjà vérifié. Node ne peut pas réunir ce contrôle
-et la lecture dans une seule opération du système de fichiers. Un déplacement
-concurrent dans cet intervalle peut déplacer le même inode pendant la lecture.
-Le processus contrôle de nouveau le dossier et le fichier après la lecture.
+Le reçu peut alors indiquer `committed` pour une note déplacée. C’est la seule
+fenêtre dans laquelle l’application ou le statut peut confirmer une note sortie
+du périmètre de publication. Sur APFS sous macOS, un processus qui renommait le
+dossier de la note hors du périmètre dès que le processus de publication
+passait son dernier contrôle a obtenu `committed` dans 500 essais sur 500 ; il
+voyait la validation en 2,1 ms médianes (13,7 ms au 95e centile) après ce
+contrôle. Sur 1 000 essais qui lançaient le déplacement plus tôt, les 988
+déplacements achevés avant le début du dernier contrôle sont tous restés non
+confirmés. Les 12 autres sont tombés dans la fenêtre, et 5 d’entre eux ont
+donné `committed`.
+
+L’application et le statut ne lisent jamais une note du coffre. Chaque décision
+repose sur un seul `fstat` d’un descripteur ouvert sans suivre les liens,
+comparé à la version que le processus a inscrite pour son fichier temporaire
+avant le lien. Un dossier sorti du périmètre entre un contrôle de dossier et ce
+`fstat` n’expose donc aucun octet de la note. La version réunit l’appareil,
+l’inode et la date de création du fichier temporaire (appareil et inode sous
+Windows), sa taille et sa date de modification en nanosecondes. Un lien, un
+renommage ou une suppression de nom ne modifie que la date de changement : une
+note déplacée avec son dossier garde sa version. Toute écriture fixe une
+nouvelle date de modification, même si elle rétablit les mêmes octets. Avant
+le lien, le processus attend que l’horloge du système de fichiers ait dépassé
+la date de modification du fichier temporaire, pour qu’une écriture ultérieure
+ne puisse pas la reprendre là où les dates sont grossières. Sous Linux et
+macOS, il réapplique les droits du fichier jusqu’à ce que la date de changement
+dépasse la date de modification. Sous Windows, il attend 32 ms au-delà sur
+l’horloge du système. Un système de fichiers dont l’horloge n’avance pas en
+200 essais environ refuse la publication avec
+`headless_stage_clock_unavailable`, avant toute modification du coffre. Les
+métadonnées ne distinguent pas le fichier du MCP d’une réécriture sur place de
+même taille dont l’auteur rétablit ensuite la date de modification exacte, par
+exemple avec `touch -r`. Cette falsification des dates suppose un processus
+local hostile, hors du modèle. Sous Windows, tout processus qui écrit peut
+régler les dates, et l’identité ne comprend pas de date de création.
+
 Sur NTFS, une variante Unicode distincte pour le système de fichiers peut
 aussi apparaître après le contrôle des noms voisins. Ces fenêtres sont
 acceptées pour le laboratoire. La protection par le système de fichiers sera
@@ -427,12 +456,17 @@ acceptées pour le laboratoire. La protection par le système de fichiers sera
 
 Sync peut appliquer le déplacement d’un dossier effectué sur un autre appareil.
 Il ne crée pas de liens symboliques. Un déplacement détecté laisse l’opération
-non confirmée. Le statut vérifie d’abord le chemin scellé, puis cherche le même
-inode et le SHA-256 scellé dans les dossiers actuellement autorisés pour la
-publication, y compris sous un autre nom. Ailleurs dans le coffre, il recherche
-le nom d’origine en vérifiant uniquement les noms et l’identité du fichier.
-Toutes les recherches respectent les exclusions de lecture headless, notamment
-les dossiers cachés, `.obsidian` et les exclusions configurées.
+non confirmée. Le statut vérifie d’abord le chemin scellé, puis cherche le
+fichier préparé, à sa version inscrite, dans les dossiers actuellement
+autorisés pour la publication, y compris sous un autre nom. Ailleurs dans le
+coffre, il recherche le nom d’origine en vérifiant uniquement les noms et
+l’identité du fichier. Toutes les recherches respectent les exclusions de
+lecture headless, notamment les dossiers cachés, `.obsidian` et les exclusions
+configurées. Une note réécrite après la publication, même avec les mêmes
+octets, n’a plus cette version et n’est pas retrouvée dans le périmètre. Une
+intention inscrite par une version antérieure n’a pas de version : le statut
+ne la confirme jamais et ne la retrouve pas dans le périmètre ; elle reste non
+confirmée.
 
 Un emplacement vérifié dans le périmètre donne `observedVaultPath` et le
 motif `published_at_sealed_path` ou `published_at_displaced_path`. Un inode
@@ -460,16 +494,23 @@ du modèle. Sur le serveur, limitez les droits du compte aux dossiers agents
 et à son état privé.
 
 Le statut règle une publication interrompue à partir du journal et des
-fichiers, sans réécrire. Pour confirmer une publication, le processus relève
-l’identité et le SHA-256 sur le même fichier ouvert et vérifie que le chemin
-désigne toujours cette version de l’inode préparé. Une note qui porte les octets scellés
-dans un autre fichier se termine en `failed` avec le motif
-`matching_bytes_unattributed` : un autre processus, Sync par exemple, les a
-apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
-octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
-temporaire du processus, même partiel, reconnu à son identité inscrite. Le
-processus conserve le fichier temporaire privé si son identité manque, même s’il est vide. Les plans de remplacement et de patch sont
-indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Si la permission est retirée avant le renommage, le fichier privé `.tmp` reste en place. Après le renommage, le lien restant porte le nom de quarantaine. Avant de supprimer un fichier, le processus le déplace sous le nom de
+fichiers, sans réécrire et sans lire la note. Pour confirmer une publication,
+le processus relève l’identité et la version par un seul `fstat` de la note
+ouverte, les compare à la version inscrite du fichier temporaire et vérifie,
+dans la transaction du journal, que le chemin désigne toujours cette version de
+l’inode préparé. Tout autre fichier ou toute autre version sous le nom de la
+note se termine en `failed` avec le motif `aborted_external_change`, même s’il
+porte les octets scellés : un autre processus, Sync par exemple, les a
+apportés, ou le MCP a publié puis un autre processus a réécrit la note. Traitez
+ce cas comme peut-être publié. Les versions antérieures signalaient les octets
+scellés dans un autre fichier par `matching_bytes_unattributed`. Le statut
+retire le fichier temporaire du processus, même partiel, reconnu à son identité
+inscrite. Ce fichier privé, hors du coffre, est le seul dont le statut lit le
+contenu. Le processus conserve le fichier temporaire privé si son identité
+manque, même s’il est vide. Les plans de remplacement et de patch sont
+indisponibles en session de publication. L’implémentation conservée du
+remplacement compare encore les octets de la note à l’application ; sa
+réouverture exige une décision du mainteneur. Si la permission est retirée avant le renommage, le fichier privé `.tmp` reste en place. Après le renommage, le lien restant porte le nom de quarantaine. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine situé à côté du fichier temporaire privé par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,
 `MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING` sous Windows, avec des chemins

@@ -3,12 +3,11 @@ import {
   appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { link, lstat, open, readdir, readFile, realpath } from "node:fs/promises";
+import { chmod, link, lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BaseErrorCode, McpError } from "../../types-global/errors.js";
 import { DEFAULT_VAULT_EXCLUDE_PATTERNS, vaultReadVisibility } from "../vaultExclusions.js";
-import { sameVersion } from "../headlessVaultFilesystem.js";
 import { assertNoFoldedSibling } from "../noteNameMcp.js";
 import { readHeadlessSyncWriteVerdict, syncReceiptAdmitsSeal } from "../upstreamSyncReceipt.js";
 import { withinPublicationDirectories, PUBLICATION_SCOPE, PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
@@ -18,8 +17,8 @@ import {
   ATOMIC_EXCHANGE_UNAVAILABLE, atomicExchangeUnavailable, nativeFilesystemExchange, nativeRemovalPin, nativeRenameNoReplace, nativeWriterLease,
 } from "./filesystemAtomicExchange.js";
 import { readFilesystemDatePolicy } from "./filesystemDatePolicy.js";
-import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { blockedFile, digest, observe, pathStillObserved } from "./filesystemWriteObservation.js";
+import { assertVaultBinding, filesystemIdentity, filesystemVersion } from "./filesystemVaultIdentity.js";
+import { blockedFile, digest, observe, observeVersion, pathStillObserved } from "./filesystemWriteObservation.js";
 import {
   MAX_RECOVERY_NOTE_BYTES, type BeforeWrite, type HeadlessOperationJournal, type HeadlessPublicationState, type HeadlessRow,
 } from "./headlessOperationJournal.js";
@@ -32,14 +31,11 @@ type Publish = Extract<FilesystemWriteCommand, { kind: "publish" }>;
 type Settled = Exclude<HeadlessPublicationState, "intent">;
 export const PUBLICATION_INTENT_UNAVAILABLE = "headless_publication_intent_unavailable";
 export const PUBLICATION_UNCONFIRMED = "publication_unconfirmed";
-/** The note holds the sealed bytes but is not the file this worker staged:
- * the MCP may have published and another writer rewritten the same bytes, or
- * another writer brought them. Treat it as possibly published. */
-export const MATCHING_BYTES_UNATTRIBUTED = "matching_bytes_unattributed";
 /** Sync was running when the worker checked it, before any intent: the plan
  * stays applicable and the same apply can be sent again. */
 export const SYNC_RUNNING_RETRY = "headless_markdown_sync_running_retry";
 export const STAGE_IDENTITY_UNAVAILABLE = "headless_stage_identity_unavailable";
+export const STAGE_CLOCK_UNAVAILABLE = "headless_stage_clock_unavailable";
 const STAGE = /^\.optimike-[0-9a-f-]{36}\.tmp$/u;
 
 const PRIVATE_STAGE = /^create-([a-f0-9]{64})-[a-f0-9-]{36}\.tmp$/u;
@@ -92,31 +88,21 @@ async function publicationDirectories(context: FilesystemWriteWorkerContext, vis
   return { grants, resolveDirectory };
 }
 
-/** A matching inode can have more than one name. Verify the bytes through a
- * bounded handle read, then check that the name still refers to that file. */
-async function matchesDisplacedNote(root: string, filename: string, identity: string, afterSha256: string) {
+/** A matching inode can have more than one name. Compare one fstat of the
+ * file with the stage version recorded before the link, without reading the
+ * file, then check that the name and its directories still designate it. An
+ * lstat first skips every other file without opening it. */
+async function matchesDisplacedNote(root: string, filename: string, version: string | null) {
   try {
+    if (!version) return false;
     const entry = await lstat(filename, { bigint: true });
-    if (!entry.isFile() || filesystemIdentity(entry) !== identity || entry.size > MAX_RECOVERY_NOTE_BYTES) return false;
+    if (!entry.isFile() || filesystemVersion(entry) !== version) return false;
     const directory = path.dirname(filename);
     const chain = directoryChain(root, directory);
     if (!chain) return false;
-    const same = (stat: BigIntStats) => stat.isFile() && sameVersion(entry, stat) && filesystemIdentity(stat) === identity;
-    const file = await open(filename, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0));
-    try {
-      if (!same(await file.stat({ bigint: true }))) return false;
-      const bytes = Buffer.alloc(Number(entry.size) + 1);
-      let offset = 0;
-      while (offset < bytes.length) {
-        if (directoryChain(root, directory) !== chain || !same(lstatSync(filename, { bigint: true }))) return false;
-        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-        if (!bytesRead) break;
-        offset += bytesRead;
-      }
-      if (offset !== Number(entry.size) || digest(bytes.subarray(0, offset)) !== afterSha256
-        || !same(await file.stat({ bigint: true }))) return false;
-    } finally { await file.close(); }
-    return same(lstatSync(filename, { bigint: true })) && directoryChain(root, directory) === chain;
+    const observed = await observeVersion(filename, vaultRelative(root, filename));
+    if (!observed || filesystemVersion(observed) !== version) return false;
+    return pathStillObserved(filename, observed) && directoryChain(root, directory) === chain;
   } catch { return false; }
 }
 
@@ -143,9 +129,10 @@ function precedesCursor(relative: string, cursor: string[]) {
 
 type Displacement = { reason: string; actual?: string; cursor?: string };
 
-/** Check the sealed name before each scan. Search granted directories for a
- * verified note, then visible ungranted directories for the original basename. */
-async function displacedNote(context: FilesystemWriteWorkerContext, relative: string, identity: string, afterSha256: string,
+/** Check the sealed name before each scan. Search granted directories for the
+ * recorded stage version, then visible ungranted directories for the original
+ * basename by identity alone. No file is read. */
+async function displacedNote(context: FilesystemWriteWorkerContext, relative: string, identity: string, version: string | null,
   previousCursor?: string): Promise<Displacement> {
   const { root } = context;
   const basename = path.posix.basename(relative);
@@ -162,7 +149,7 @@ async function displacedNote(context: FilesystemWriteWorkerContext, relative: st
       catch { return false; }
     };
     if (visible(actual, false) && await hasSealedName()) {
-      if (inside(sealedParent) && await matchesDisplacedNote(root, filename, identity, afterSha256)) {
+      if (inside(sealedParent) && await matchesDisplacedNote(root, filename, version)) {
         return { reason: AT_SEALED_PATH, actual };
       }
       if (!inside(sealedParent) && matchesDisplacedIdentity(root, filename, identity)) {
@@ -202,7 +189,7 @@ async function displacedNote(context: FilesystemWriteWorkerContext, relative: st
         } else if (!visited && entry.isFile() && (name === basename || granted) && (granted || zone === "outside")
             && /\.md$/iu.test(name) && visible(actual, false)) {
           const filename = path.join(directory, name);
-          if (granted && await matchesDisplacedNote(root, filename, identity, afterSha256)) {
+          if (granted && await matchesDisplacedNote(root, filename, version)) {
             const reason = directory === sealedParent && name === basename ? AT_SEALED_PATH : AT_DISPLACED_PATH;
             return { reason, actual };
           }
@@ -239,7 +226,7 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
   }
   assertVaultBinding(context.root, context.binding);
   const { actual, reason, cursor }: Displacement = identity && publication
-    ? await displacedNote(context, relative, identity, publication.afterSha256, publication.displacementCursor)
+    ? await displacedNote(context, relative, identity, publication.stageVersion, publication.displacementCursor)
     : { reason: DIRECTORY_CHANGED };
   assertVaultBinding(context.root, context.binding);
   if (identity) journal.transaction(tx => {
@@ -273,8 +260,9 @@ async function pauseAt(point: string) {
   }
 }
 
-/** Test seam: mark the effect in a trace file, so a test spy can check that the
- * stage was synced before it. Inert unless NODE_ENV=test sets the variable. */
+/** Test seam: mark steps in a trace file, so a test spy can check that the
+ * stage was synced before the effect, and a test can time a move against the
+ * journal COMMIT. Inert unless NODE_ENV=test sets the variable. */
 function trace(step: string) {
   const file = process.env.NODE_ENV === "test" ? process.env.OPTIMIKE_TEST_HEADLESS_PUBLISH_TRACE : undefined;
   if (file) appendFileSync(file, step + "\n");
@@ -358,20 +346,28 @@ async function datePolicyDigest(root: string) {
 }
 
 type Observed = {
-  bytes: Uint8Array | undefined; digest: string; mode: number; identity: string; nlink: bigint; version: BigIntStats;
+  bytes: Uint8Array | undefined; digest: string | undefined; mode: number; identity: string; nlink: bigint; version: BigIntStats;
 };
 
-async function inspect(filename: string, relative: string, parentUnchanged?: () => boolean): Promise<Observed | undefined> {
-  if (parentUnchanged && !parentUnchanged()) return undefined;
+/** A file under a stage or quarantine name. The worker reads only its private
+ * files. `vaultLocal` marks a name inside the vault, whose directory must be
+ * unchanged: that file is observed by metadata alone, never read. */
+async function inspect(filename: string, relative: string, vaultLocal?: () => boolean): Promise<Observed | undefined> {
+  if (vaultLocal) {
+    if (!vaultLocal()) return undefined;
+    const version = await observeVersion(filename, relative);
+    return version && { bytes: undefined, digest: undefined, mode: Number(version.mode & 0o777n),
+      identity: filesystemIdentity(version), nlink: version.nlink, version };
+  }
   let entry: BigIntStats;
   try { entry = await lstat(filename, { bigint: true }); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
   if (!entry.isFile()) throw blockedFile(relative, "Move the directory or special entry aside and restore an ordinary file.");
-  if (entry.nlink !== 1n) return { bytes: undefined, digest: "", mode: 0, identity: filesystemIdentity(entry), nlink: entry.nlink, version: entry };
+  if (entry.nlink !== 1n) return { bytes: undefined, digest: undefined, mode: 0, identity: filesystemIdentity(entry), nlink: entry.nlink, version: entry };
   try {
-    const state = await observe(filename, relative, entry, parentUnchanged);
+    const state = await observe(filename, relative, entry);
     return { ...state, identity: filesystemIdentity(state.version), nlink: state.version.nlink };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -591,6 +587,32 @@ function changedStage() {
   return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
 }
 
+const WINDOWS_TIMESTAMP_MARGIN_NS = 32_000_000n;
+
+/**
+ * The version of the closed, synced stage, returned once the filesystem clock
+ * has passed its modification time. Any later write to the note then sets a
+ * later modification time, even where timestamps are coarse, so the recorded
+ * version changes with every write. On POSIX a chmod marks the change time,
+ * which overtakes the modification time once the clock has advanced. On
+ * Windows a chmod restores the file times, so the worker waits on the system
+ * clock, beyond the 15.6 ms timer resolution.
+ */
+async function settledStageVersion(stage: string, mode: number) {
+  for (let attempt = 0; ; attempt++) {
+    const version = await lstat(stage, { bigint: true });
+    const passed = process.platform === "win32"
+      ? BigInt(Date.now()) * 1_000_000n > version.mtimeNs + WINDOWS_TIMESTAMP_MARGIN_NS
+      : version.ctimeNs > version.mtimeNs;
+    if (passed) return version;
+    if (attempt === 200) {
+      throw refused(STAGE_CLOCK_UNAVAILABLE, "The filesystem clock did not advance past the stage's modification time.");
+    }
+    await delay(1);
+    if (process.platform !== "win32") await chmod(stage, mode);
+  }
+}
+
 function privateLinkPending(stage: string, identity: string) {
   return [stage, quarantineName(stage)].some(name => {
     try {
@@ -608,15 +630,17 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
     const identity = tx.publication(row.id)?.stageIdentity;
     if (image && identity && PRIVATE_STAGE.test(image.stageName) &&
         privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity)) return false;
+    if (confirm) trace("commit_checking");
     if (confirm && !confirm()) {
       phase = "conflict";
       publication = "unconfirmed";
       reason = PUBLICATION_UNCONFIRMED;
-    }
+    } else if (confirm) trace("commit_checked");
     tx.finishWrite(row, phase, reason);
     tx.setPublicationState(row.id, publication, reason, observedPath);
     return true;
   }, true);
+  if (confirm) trace("commit_done");
   if (!finished) return { operationId: row.id, phase: "idle", reason: CLEANUP_PENDING };
   return { operationId: row.id, phase, ...(reason ? { reason } : {}), publication };
 }
@@ -682,6 +706,7 @@ export async function publishMarkdown(
 
   // Until the exchange or link succeeds in this run, nothing was published.
   let stagedIdentity: string | undefined;
+  let stagedVersion: string | undefined;
   let linkStarted: bigint | undefined;
   try {
     const file = await open(stage, "wx", image.mode);
@@ -704,6 +729,11 @@ export async function publishMarkdown(
       if (filesystemIdentity(await file.stat({ bigint: true })) !== stagedIdentity) throw changedStage();
     } finally { await file.close(); }
     await syncDirectory(path.dirname(stage));
+    // The version every later decision compares, durable before the effect.
+    const written = await settledStageVersion(stage, image.mode);
+    if (filesystemIdentity(written) !== stagedIdentity || written.size !== BigInt(command.bytes.byteLength)) throw changedStage();
+    stagedVersion = filesystemVersion(written);
+    journal.transaction(tx => tx.recordPublicationVersion(row.id, stagedVersion!));
     await pauseAt("after_stage");
     // The last admission before the effect: root, Sync receipt, date policy,
     // identity and CAS again. The admitted receipt is recorded durably.
@@ -777,11 +807,13 @@ export async function publishMarkdown(
     }
   }
   if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
+  // One fstat of the note, compared with the recorded stage version: the note
+  // is never read, so a directory moved out of scope meanwhile leaks no byte.
   let published;
   try {
     await syncDirectory(admitted.directory);
     const parentUnchanged = chain ? () => directoryChain(context.root, admitted.directory) === chain : undefined;
-    published = await inspect(admitted.target, command.relativePath, parentUnchanged);
+    published = parentUnchanged && !parentUnchanged() ? undefined : await observeVersion(admitted.target, command.relativePath);
     assertVaultBinding(context.root, context.binding);
   } catch (error) {
     if (chain && directoryChain(context.root, admitted.directory) !== chain)
@@ -791,12 +823,13 @@ export async function publishMarkdown(
   await pauseAt("after_check");
   if (chain && directoryChain(context.root, admitted.directory) !== chain)
     return directoryAlert(journal, applying, context, command.relativePath, ownStage);
-  if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
+  if (!published || published.nlink !== 1n || filesystemVersion(published) !== stagedVersion) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
   const verified = published;
+  trace("decided");
   const result = settle(journal, applying, "committed", "published", undefined, undefined, () =>
-    (!chain || directoryChain(context.root, admitted.directory) === chain) && pathStillObserved(admitted.target, verified.version));
+    (!chain || directoryChain(context.root, admitted.directory) === chain) && pathStillObserved(admitted.target, verified));
   await pauseAt("after_receipt");
   return result;
 }
@@ -823,8 +856,9 @@ async function rollbackExchange(
   return settle(journal, row, "conflict", "unconfirmed", "headless_exchange_rolled_back");
 }
 
-/** Settle an interrupted publication from the observed names only. A proof of
- * the published bytes confirms it. Anything else stays unconfirmed. */
+/** Settle an interrupted publication from the observed names only. The note is
+ * never read: it confirms the publication only as the staged file at the
+ * version recorded before the link. Anything else stays unconfirmed. */
 export async function resolvePublication(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, control: Control,
 ): Promise<FilesystemWriteResult> {
@@ -861,9 +895,12 @@ export async function resolvePublication(
   }
   const parentUnchanged = () => directoryChain(context.root, directory) === recoveredChain;
   const stage = path.join(chain ? path.dirname(journal.recoveryPath()) : directory, image.stageName);
+  // A private stage can be read; a vault-local stage (an earlier replacement)
+  // is observed by metadata only, like the note.
   const stageParentUnchanged = chain ? undefined : parentUnchanged;
   control.prepared();
   const ownStage = usableIdentity(publication.stageIdentity) ? publication.stageIdentity : null;
+  // Metadata only: `inspect` never reads a name inside the vault.
   let current = await inspect(target, image.relativePath, parentUnchanged);
   // The directory can be unchanged while Sync moves the note itself.
   if (chain && ownStage && current?.identity !== ownStage && privateLinkPending(stage, ownStage))
@@ -925,15 +962,16 @@ export async function resolvePublication(
     current = await inspect(target, image.relativePath, parentUnchanged);
   }
   if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
-  if (current?.nlink === 1n && current.digest === publication.afterSha256) {
+  // Only the file this worker staged, still at the version it recorded before
+  // the link, is attributed to the MCP. Another file or another version under
+  // the note's name cannot be compared with the sealed bytes without reading.
+  if (ownStage !== null && current?.nlink === 1n && filesystemVersion(current.version) === publication.stageVersion) {
     const version = current.version;
-    // Matching bytes are attributed to the MCP only when the note is the file it staged.
-    return ownStage !== null && current.identity === ownStage
-      ? settle(journal, row, "committed", "published", undefined, undefined, () =>
-        parentUnchanged() && pathStillObserved(target, version))
-      : settle(journal, row, "conflict", "unconfirmed", MATCHING_BYTES_UNATTRIBUTED);
+    return settle(journal, row, "committed", "published", undefined, undefined, () =>
+      parentUnchanged() && pathStillObserved(target, version));
   }
-  const untouched = publication.kind === "create" ? !current : current?.digest === publication.beforeSha256;
+  const untouched = publication.kind === "create" ? !current
+    : current !== undefined && usableIdentity(publication.baseIdentity) && current.identity === publication.baseIdentity;
   return settle(journal, row, untouched ? "abandoned" : "conflict", "unconfirmed",
     untouched ? PUBLICATION_UNCONFIRMED : "aborted_external_change");
 }
@@ -959,7 +997,7 @@ export async function reconcilePublication(
   // location was reported, since that name may have moved again.
   if (row.phase === "conflict" && isPublicationDisplacement(row.reason) && publication?.stageIdentity) {
     const { actual, reason, cursor } = await displacedNote(context, publication.path, publication.stageIdentity,
-      publication.afterSha256, publication.displacementCursor);
+      publication.stageVersion, publication.displacementCursor);
     assertVaultBinding(context.root, context.binding);
     journal.transaction(tx => {
       tx.locateDisplacedPublication(row.id, reason, actual);

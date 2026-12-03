@@ -380,11 +380,36 @@ The worker checks the directory chain and the file version synchronously
 inside the journal transaction, immediately before recording a commit.
 A concurrent rename can still land after the last identity check and before
 the journal transaction commits. A `committed` receipt is then possible for a
-displaced note. During a content check, the worker verifies the directory and
-filename before reading through an already checked file descriptor. Node
-cannot make the directory check and the read one filesystem operation. A
-concurrent directory move in that gap can move the same inode while a read is
-in progress. The worker checks the directory and file again after reading.
+displaced note. This is the only window in which apply or status can confirm a
+note that has left the publication scope. On macOS APFS, a process that
+renamed the note's directory out of scope as soon as the worker passed its last
+check obtained `committed` in 500 of 500 trials; it saw the COMMIT a median of
+2.1 ms (95th percentile 13.7 ms) after that check. In 1,000 trials that started
+the move earlier, the 988 moves completed before the last check began all
+ended unconfirmed. The other 12 landed inside the window, and 5 of them ended
+`committed`.
+
+Apply and status never read a note in the vault. Each decision rests on one
+`fstat` of a descriptor opened without following links, compared with the
+version the worker recorded for its stage before the link. A directory moved
+out of scope between a directory check and that `fstat` therefore exposes no
+byte of the note. The version is the stage's device, inode and birth time
+(device and inode on Windows), its size and its modification time in
+nanoseconds. A link, a rename or an unlink changes only the change time, so a
+note displaced by a directory move keeps its version. Any write sets a new
+modification time, even when it restores the same bytes. Before the link, the
+worker waits until the filesystem clock has passed the stage's modification
+time, so that a later write cannot reuse it where timestamps are coarse. On
+Linux and macOS it resets the stage's mode until the change time overtakes
+the modification time. On Windows it waits 32 ms past it on the system clock.
+A filesystem whose clock does not advance within about 200 attempts refuses
+the publication with `headless_stage_clock_unavailable` before any change to
+the vault. Metadata cannot distinguish the MCP's file from an in-place rewrite
+of the same size whose writer then restores the exact modification time, for
+example with `touch -r`. Such timestamp forgery requires a hostile local
+process, which is outside this model. On Windows, file times can be set by any
+writer and the identity has no birth time.
+
 On NTFS, a Unicode spelling distinct to the filesystem can also appear after
 the sibling-name check. These residual windows are accepted for the laboratory.
 Filesystem-enforced confinement needs separate evaluation before use on a
@@ -392,11 +417,15 @@ personal vault.
 
 Sync can apply a directory move made on another device. It does not create
 symlinks. A detected move leaves the operation unconfirmed. Status checks the
-sealed path first, then looks for the same inode and sealed SHA-256 throughout
-the currently granted publication directories, including under a different
-filename. For the original filename elsewhere in the vault, it checks names
-and file identity only. All lookups respect the headless read exclusions,
-including hidden directories, `.obsidian` and configured exclusions.
+sealed path first, then looks for the staged file at its recorded version
+throughout the currently granted publication directories, including under a
+different filename. For the original filename elsewhere in the vault, it checks
+names and file identity only. All lookups respect the headless read exclusions,
+including hidden directories, `.obsidian` and configured exclusions. A note
+rewritten after publication, even with the same bytes, no longer has that
+version and is not located in scope. An intent recorded by an earlier build
+has no version: status never confirms it or locates it in scope, and it stays
+unconfirmed.
 
 A verified location in scope carries `observedVaultPath` and either
 `published_at_sealed_path` or `published_at_displaced_path`. An inode found
@@ -422,15 +451,21 @@ the vault or private state is outside this model. Harden a server by restricting
 its account to the agent directories and its private state.
 
 Status settles an interrupted publication from the journal and the files,
-without writing again. To confirm a publication, the worker gets the identity
-and SHA-256 from the same open file and rechecks that its path still points to
-that version of the staged inode. A note that holds the sealed bytes in another file ends
-as `failed` with reason `matching_bytes_unattributed`: another writer such as
-Sync brought them, or the MCP published and another writer then rewrote the
-same bytes. Treat it as possibly published. Status removes the worker's own
-stage file, even partial, recognized by its recorded identity. The worker
-keeps a private stage when its identity was not recorded, even if it is empty. Replacement and patch plans are unavailable in publication
-sessions. The retained replacement implementation requires a future change in policy. If permission is denied before the rename, the private `.tmp` remains. After the rename, the remaining link has the quarantine name. Before removing a file, the
+without writing again and without reading the note. To confirm a publication,
+the worker takes the identity and version from one `fstat` of the open note,
+compares them with the recorded stage version, and rechecks inside the journal
+transaction that its path still points to that version of the staged inode.
+Any other file or version under the note's name ends as `failed` with reason
+`aborted_external_change`, even when it holds the sealed bytes: another writer
+such as Sync brought them, or the MCP published and another writer then
+rewrote the note. Treat it as possibly published. Earlier builds reported the
+sealed bytes in another file as `matching_bytes_unattributed`. Status removes
+the worker's own stage file, even partial, recognized by its recorded identity.
+That private file, outside the vault, is the only file whose content status
+reads. The worker keeps a private stage when its identity was not recorded,
+even if it is empty. Replacement and patch plans are unavailable in publication
+sessions. The retained replacement implementation still compares the note's
+bytes at apply and requires a future change in policy. If permission is denied before the rename, the private `.tmp` remains. After the rename, the remaining link has the quarantine name. Before removing a file, the
 worker moves it to the private staging file’s sibling quarantine name with one native rename that never replaces an
 existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
 on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, with

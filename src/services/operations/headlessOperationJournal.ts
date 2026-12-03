@@ -24,6 +24,10 @@ export type HeadlessPublicationIntent = {
   /** Identity of the stage file created by the worker, recorded before any byte
    * is written to it. Only a note with this identity is attributed to the MCP. */
   stageIdentity: string | null;
+  /** Version of the written stage (identity, size and modification time in
+   * nanoseconds), recorded before the exchange or link. Status and recovery
+   * compare a note with it instead of reading the note. */
+  stageVersion: string | null;
   observedVaultPath?: string;
   displacementCursor?: string;
   /** The Sync receipt admitted at the last check before the exchange or link. */
@@ -32,10 +36,11 @@ export type HeadlessPublicationIntent = {
   syncReceiptRenewed: boolean;
   /** Identity of the note a replacement displaces (null for a creation). */
   baseIdentity: string | null;
-  /** Why the intent settled as it did. `matching_bytes_unattributed`: the note
-   * holds the sealed bytes but is not the file this worker staged; the MCP may
-   * have published before another writer rewrote the same bytes. Treat it as
-   * possibly published. */
+  /** Why the intent settled as it did. Earlier builds recorded
+   * `matching_bytes_unattributed` when the note held the sealed bytes in a file
+   * this worker did not stage. The worker no longer reads the note, so another
+   * file under its name now settles as `aborted_external_change`. Treat both
+   * as possibly published. */
   reason: string | null;
 };
 export type NewHeadlessPublication = Pick<HeadlessPublicationIntent, "path" | "kind" | "beforeSha256" | "afterSha256" | "baseIdentity">;
@@ -289,6 +294,7 @@ export class HeadlessOperationJournal {
           recorded_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           stage_identity TEXT,
+          stage_version TEXT,
           sync_receipt_fingerprint TEXT,
           sync_receipt_renewed INTEGER NOT NULL DEFAULT 0,
           reason TEXT,
@@ -302,7 +308,8 @@ export class HeadlessOperationJournal {
         const columns = new Set((db.prepare("PRAGMA table_info(headless_markdown_publications)").all() as { name: string }[])
           .map(column => column.name));
         for (const [name, definition] of [["stage_identity", "TEXT"], ["sync_receipt_fingerprint", "TEXT"],
-          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"], ["observed_path", "TEXT"], ["displacement_cursor", "TEXT"]] as const) {
+          ["sync_receipt_renewed", "INTEGER NOT NULL DEFAULT 0"], ["reason", "TEXT"], ["base_identity", "TEXT"], ["observed_path", "TEXT"], ["displacement_cursor", "TEXT"],
+          ["stage_version", "TEXT"]] as const) {
           if (!columns.has(name)) db.exec(`ALTER TABLE headless_markdown_publications ADD COLUMN ${name} ${definition}`);
         }
         if (withRecovery) db.exec(`
@@ -465,6 +472,16 @@ class HeadlessJournalTransaction {
     if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The publication stage could not be recorded.");
   }
 
+  /** Durable before the exchange or link: the version of the written stage,
+   * which must carry the identity recorded before its first byte. */
+  recordPublicationVersion(id: string, stageVersion: string): void {
+    const changes = this.db.prepare(`UPDATE headless_markdown_publications SET stage_version = ?, updated_at = ?
+      WHERE operation_id = ? AND state = 'intent' AND stage_version IS NULL AND stage_identity IS NOT NULL
+      AND substr(?, 1, length(stage_identity) + 1) = stage_identity || ':'`)
+      .run(stageVersion, new Date().toISOString(), id, stageVersion).changes;
+    if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The publication stage version could not be recorded.");
+  }
+
   /** Durable before the exchange or link: the Sync receipt admitted last. */
   recordPublicationSync(id: string, fingerprint: string, renewed: boolean): void {
     if (!DIGEST.test(fingerprint)) throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Invalid Sync receipt fingerprint.");
@@ -538,6 +555,7 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
     ...(typeof row.observed_path === "string" && { observedVaultPath: row.observed_path }),
     ...(typeof row.displacement_cursor === "string" && { displacementCursor: row.displacement_cursor }),
     stageIdentity: row.stage_identity == null ? null : String(row.stage_identity),
+    stageVersion: row.stage_version == null ? null : String(row.stage_version),
     syncReceiptFingerprint: row.sync_receipt_fingerprint == null ? null : String(row.sync_receipt_fingerprint),
     syncReceiptRenewed: Number(row.sync_receipt_renewed) === 1,
     baseIdentity: row.base_identity == null ? null : String(row.base_identity),
@@ -550,11 +568,11 @@ function publicationRow(row: Record<string, unknown>): HeadlessPublicationIntent
  * rank order. Rows are written before any note changes and are never removed by
  * this journal's retention. `intent` with a pending reservation is in flight;
  * `unconfirmed` must be treated as possibly published. `published` means the
- * note was observed as the very file the worker staged (`stageIdentity`). An
- * `unconfirmed` intent with reason `matching_bytes_unattributed` holds the
- * sealed bytes in a file the worker did not stage: either another writer such
- * as Sync brought them, or the MCP published and another writer then rewrote
- * the same bytes. Treat it as possibly published.
+ * note was observed as the very file the worker staged, at the version it
+ * recorded (`stageIdentity`, `stageVersion`); the worker never reads the note
+ * to decide. Earlier builds also recorded `matching_bytes_unattributed`: the
+ * sealed bytes in a file the worker did not stage. Treat both as possibly
+ * published.
  */
 export function readHeadlessPublicationIntents(
   authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, afterRank = 0, limit = 500,
