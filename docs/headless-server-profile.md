@@ -431,8 +431,11 @@ after the unlink; the kernel queues the event inside the rename itself. The
 removal counts only when the one change to that name is the unlink; any other
 change to it (a rename onto it, a creation), a moved or removed folder, or a
 dropped event means the unlink may have removed another file. The publication
-then settles as a `conflict` with `removal_raced_external_change`, never
-`committed`, whether the removal ran on apply or on status. The file our
+then ends as `failed` with `removal_raced_external_change` and
+`mutationMayHaveApplied: true`, never `committed`, whether the removal ran on
+apply or on status, and even when the note itself was never published.
+The checked fallback move (below) removes names too: the undo of its link and
+a move back out of quarantine report a race the same way. The file our
 publication wrote is in place; the foreign file may be lost. A rename that lands
 just after the unlink is reported the same way, without loss. Checking the
 link count of our own file instead would not see it: the foreign rename drops
@@ -440,8 +443,14 @@ that link exactly as the unlink would. `obsidian_runtime_status` reports the
 mechanism under `headlessMarkdownPlans.removalRaceDetection`
 (`windows_exclusive_hold`, `linux_inotify`, or `available: false` with a reason).
 inotify sees only the changes made through this kernel, not those another
-machine makes on a network filesystem; macOS, and Linux without the FFI runtime,
-have no detection, and such a loss there can still be reported as `committed`.
+machine makes on a network filesystem. macOS, and Linux or Windows without the
+FFI runtime, have no detection, so publication refuses there before any intent:
+`rejected` with `headless_removal_race_detection_unavailable`,
+`mutationMayHaveApplied: false`, not retryable. The note is not changed. To
+publish without Obsidian, run the server on Linux or Windows with the optional
+`koffi` dependency installed (`obsidian_runtime_status` then reports
+`removalRaceDetection.available: true`), or apply the change through Obsidian
+Desktop.
 A watch that cannot be armed (for example when the inotify instance limit is
 reached) is an error like any other: `outcome_unknown` with
 `headless_transient_filesystem_error`, and status retries. A file that no longer matches is moved back to its name when
@@ -449,9 +458,13 @@ that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
 that cannot be moved is kept. Status also judges a file left under the
 quarantine name by an interruption, with the same rules. Any other file found
-under the stage name is kept and reported the same way. On macOS, and without
-the FFI runtime, there is no hold or lease: the same synchronous check and removal remain, and a
-writer that already held the file open loses what it writes after the check.
+under the stage name is kept and reported the same way. When the worker stops
+before its exchange or link (for example the note changed at the last check)
+and an error interrupts the removal of its stage, the same rule applies:
+`outcome_unknown` with `headless_transient_filesystem_error`, and the next
+status removes the stage and settles the publication as not published, with
+the original reason and `mutationMayHaveApplied: false`. The same holds for an
+error while a rolled-back exchange removes the staged file: status removes it.
 On a Linux filesystem that refuses leases (for example a network or 9p mount)
 the writer case stays open the same way. Without the native rename (no FFI
 runtime, or a filesystem that lacks it), the worker records the file identity,

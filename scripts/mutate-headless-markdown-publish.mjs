@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // files only, runs the sections that should catch it, and restores the exact
 // original bytes in finally. Usage: node scripts/mutate-headless-markdown-publish.mjs [name...]
 // Origins: "author" (first round), "review" (independent review of #311),
-// "sync-rule" (newer Sync receipt rule), "fix" (review corrections).
+// "sync-rule" (newer Sync receipt rule), "fix" (review corrections), "review-N" (Nth review round).
 const root = fileURLToPath(new URL("../", import.meta.url));
 const operations = "dist/services/operations/";
 const publication = operations + "headlessMarkdownPublication.js";
@@ -151,11 +151,11 @@ const cases = [
   ["quarantine-content-not-rechecked", "review-3", publication, "return Boolean(observed && observed.identity === checked && expected(observed));",
     "return Boolean(observed && observed.identity === checked);", "quarantine"],
   ["quarantine-not-restored", "review-3", publication,
-    "    try {\n        await moveNoReplace(quarantine, stage);\n    }\n    catch { /* The stage name is taken: it stays in quarantine. */ }",
-    "", "quarantine"],
+    "        await moveNoReplace(quarantine, stage);\n        return \"kept\";",
+    "        return \"kept\";", "quarantine"],
   ["quarantine-restore-overwrites", "review-3", publication,
-    "    try {\n        await moveNoReplace(quarantine, stage);\n    }",
-    "    try {\n        await (await import(\"node:fs/promises\")).rename(quarantine, stage);\n    }", "quarantine"],
+    "        await moveNoReplace(quarantine, stage);\n        return \"kept\";",
+    "        await (await import(\"node:fs/promises\")).rename(quarantine, stage);\n        return \"kept\";", "quarantine"],
   ["quarantine-move-overwrites", "review-4", publication, "        await moveNoReplace(stage, quarantine);",
     "        await (await import(\"node:fs/promises\")).rename(stage, quarantine);", "quarantine"],
   ["quarantine-name-random", "review-4", publication, "    return stage.replace(/\\.tmp$/u, \".quarantine\");",
@@ -212,6 +212,23 @@ const cases = [
   ["move-errors-settle-as-kept", "review-8", publication, "    throw transientError(error);\n}", "    return \"kept\";\n}",
     "quarantine", { posix: true }],
   ["birth-time-check-removed", "review-2", publication, "if (!birthIdentityAvailable(created)) {", "if (false) {", "functional", { posix: true }],
+  // review-9: the three survivors of the 8th review, then one mutant per correction of the 9th round.
+  ["overflow-ignored", "review-9", exchange, "if (mask & WATCH_LOST)", "if (mask & WATCH_LOST & ~IN_Q_OVERFLOW)", "quarantine", { posix: true }],
+  ["raced-as-success-on-recovery", "review-9", publication,
+    /        if \((?:removal|linked) === "raced"\)\n            return settle\(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE\);\n/gu,
+    "", "quarantine", { posix: true }],
+  ["eraced-as-removed", "review-9", publication, '    if (code === "ERACED")\n        return "raced";',
+    '    if (code === "ERACED")\n        return "removed";', "quarantine", { posix: true }],
+  ["fallback-undo-race-dropped", "review-9", publication, '        if (undo === "raced")\n            throw raced();\n', "", "quarantine", { posix: true }],
+  ["stage-clear-error-swallowed", "review-9", publication, '            throw transientError(cleanup);\n        }\n        if (cleared && !cleared.removed',
+    '            cleared = undefined;\n        }\n        if (cleared && !cleared.removed', "quarantine"],
+  ["raced-reported-as-plain-conflict", "review-9", planner,
+    '        if (reason === REMOVAL_RACED_EXTERNAL_CHANGE)\n            return { status: "failed", reason, mutationMayHaveApplied: true };\n', "", "quarantine", { posix: true }],
+  ["move-back-race-as-kept", "review-9", publication, 'return code === "ERACED" ? "raced" : "kept";', 'return "kept";', "quarantine", { posix: true }],
+  ["rollback-clear-error-swallowed", "review-9", publication, '"publish_before_clear") === "raced";',
+    '"publish_before_clear").catch(() => "kept") === "raced";', "quarantine", { posix: true }],
+  ["publishes-without-race-detection", "review-9", publication,
+    "        if (!removalRaceDetection().available)\n            throw removalRaceDetectionUnavailable();\n", "", "quarantine"],
 ];
 
 const fromIndex = process.argv.findIndex(value => value.startsWith("--from="));

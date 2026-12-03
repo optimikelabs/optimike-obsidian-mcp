@@ -18,7 +18,7 @@ import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
 import {
-  HEADLESS_TRANSIENT_FILESYSTEM_ERROR, publicationPlanDigest, SYNC_RUNNING_RETRY, usableIdentity,
+  HEADLESS_TRANSIENT_FILESYSTEM_ERROR, publicationPlanDigest, REMOVAL_RACED_EXTERNAL_CHANGE, SYNC_RUNNING_RETRY, usableIdentity,
 } from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
@@ -454,6 +454,9 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
     const publication = result.publication
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;
     const reason = result.reason ?? "publication_not_started";
+    // A raced removal may have removed a foreign file, even when the note itself
+    // was never published: never a plain conflict.
+    if (reason === REMOVAL_RACED_EXTERNAL_CHANGE) return { status: "failed", reason, mutationMayHaveApplied: true };
     if (publication === "unconfirmed" || publication === "intent" || publication === "published") {
       return { status: "failed", reason: publication === "published" ? "publication_unconfirmed" : reason, mutationMayHaveApplied: true };
     }
