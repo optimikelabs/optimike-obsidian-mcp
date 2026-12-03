@@ -809,9 +809,11 @@ detects both cases after the fact. It never applies a repair.
     window after the server's (reception not proven) changed the neighbours of
     the server's line and added a copy there, the finding carries
     `reason: "reception_not_proven"` if some of the expected copies are missing.
-    Even a higher copy count leaves reception unproven when the person's
-    previous version held no copy there. Adding a line or an identical copy
-    next to a line just received can still produce a false alert. The check
+    Even a higher copy count leaves reception unproven when the copies form
+    a single run and the person's previous version held none there. When both
+    uploads have the same timestamp, a repeated insertion can be detected
+    even without a change to the neighbouring lines. Adding a line or an
+    identical copy next to a line just received can still produce a false alert. The check
     also covers a write left unconfirmed (the alert leaves it unconfirmed); a
     person's previous version older than the history read (compared
     with the bytes the server last synced); a write whose upload Sync no longer

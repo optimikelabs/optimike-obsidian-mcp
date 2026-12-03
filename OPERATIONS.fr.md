@@ -825,10 +825,11 @@ après coup. Il n'applique jamais de réparation.
     non prouvée) a changé les voisines de la ligne du serveur et a ajouté un
     exemplaire à cet endroit, le constat porte `reason: "reception_not_proven"`
     s'il manque des exemplaires. Même un nombre supérieur d'exemplaires laisse
-    la réception non prouvée si la version précédente de la personne n'en
-    contenait aucun à cet endroit. Ajouter une ligne ou un exemplaire identique
-    à côté d'une ligne tout juste reçue peut encore déclencher une fausse
-    alerte. Le contrôle couvre aussi une écriture restée non confirmée (le
+    la réception non prouvée s'ils se suivent au même endroit et si la version
+    précédente de la personne n'en contenait aucun à cet endroit. À horodatage
+    égal, les insertions répétées peuvent être détectées même si les lignes
+    voisines restent les mêmes. Ajouter une ligne ou un exemplaire identique
+    à côté d'une ligne tout juste reçue peut encore déclencher une fausse alerte. Le contrôle couvre aussi une écriture restée non confirmée (le
     constat la laisse non confirmée) ; une version précédente de la personne
     plus ancienne que l'historique lu (comparée aux
     octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne

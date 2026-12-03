@@ -962,7 +962,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     // If a person's version changed the neighbours of a place where the server inserted the line, an identical
     // insertion may have collapsed. Its previous version is its own last one before the upload, else any person's,
     // else the bytes the server last synced when the history read shows no prior person's version.
-    const unproven = (pubText: string, pubUid: number, candidates: HistoryVersion[]) => {
+    const unproven = (pubText: string, pubUid: number, candidates: HistoryVersion[], uploadedAt?: number) => {
       for (const v of candidates) {
         const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
           versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? synced;
@@ -970,12 +970,15 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
         // chain it holds while its previous version did not is in doubt, even where its neighbours are unchanged.
         const concurrent = places.some(p => mine(p) > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
         for (const p of places) {
-          if (!concurrent || mine(p) <= 0 || !placeIntact(pubText, p)) continue;
+          if (mine(p) <= 0 || !placeIntact(pubText, p)) continue;
           const previous = count(ownText, p);
           const current = count(v.text!, p);
           const theirs = current - previous;
-          // With no previous copy here, the person may have independently typed more copies than the server.
-          if (theirs <= 0 || (current > count(pubText, p) && previous > 0)) continue;
+          const repeated = current > count(pubText, p);
+          // A single run may be an independent repeated insertion. If an annotation splits the
+          // copies, both runs survived. Exact co-arrival also leaves reception unproven without an annotation.
+          if (!concurrent && !(repeated && v.ts === uploadedAt)) continue;
+          if (theirs <= 0 || (repeated && (previous > 0 || placeCount(v.text!, p, { consecutive: true }) !== current))) continue;
           const want = count(pubText, p) + theirs;
           const have = count(headText, p) + kept(p, headText);
           const lost = Math.min(mine(p), theirs, want - have);
@@ -1007,7 +1010,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       // A person's version right after the server's, from a device that uploaded nothing since: nothing
       // proves it received the server's line.
       unproven(published.text!, published.uid, people.filter(v => v.uid > published.uid && v.ts <= published.ts + deltaMs &&
-        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid)));
+        !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid)), published.ts);
     } else {
       // The write's exact upload is not in what was read. A later server upload holding its places carried its lines:
       // reception is judged from that one. With none (a purged history), nothing can prove that a person's later
@@ -1016,7 +1019,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
         places.every(p => mine(p) <= 0 || count(v.text!, p) >= count(w.afterText!, p)));
       if (carrier) {
         unproven(carrier.text!, carrier.uid, people.filter(v => v.uid > carrier.uid && v.ts <= carrier.ts + deltaMs &&
-          !versions.some(x => x.device === v.device && x.uid > carrier.uid && x.uid < v.uid)));
+          !versions.some(x => x.device === v.device && x.uid > carrier.uid && x.uid < v.uid)), carrier.ts);
       } else {
         const later = people.filter(v => v.ts >= w.committedAtMs).at(-1);
         if (later) unproven(w.afterText!, later.uid, [later]);
@@ -1619,11 +1622,13 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
       const concurrent = places.some(p => count(w.afterText!, p) > count(w.beforeText!, p) && placeIntact(w.afterText!, p) && !placeIntact(v.text!, p));
       for (const p of places) {
         const mine = count(w.afterText, p) - count(w.beforeText, p);
-        if (!concurrent || mine <= 0 || !placeIntact(w.afterText, p)) continue;
+        if (mine <= 0 || !placeIntact(w.afterText, p)) continue;
         const previous = count(ownText, p);
         const current = count(v.text!, p);
         const theirs = current - previous;
-        if (theirs <= 0 || (current > count(w.afterText, p) && previous > 0)) continue;
+        const repeated = current > count(w.afterText, p);
+        if (!concurrent && !(repeated && v.ts === published?.ts)) continue;
+        if (theirs <= 0 || (repeated && (previous > 0 || placeCount(v.text!, p, { consecutive: true }) !== current))) continue;
         const lost = Math.min(mine, theirs, count(w.afterText, p) + theirs - count(head.text!, p));
         for (let n = 0; n < lost; n++) missingLines.push(p.line);
       }
