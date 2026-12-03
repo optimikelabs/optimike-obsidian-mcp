@@ -427,8 +427,8 @@ opt-in in `headless-readonly`. It applies to ranked requests. Configure
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the matching
 query encoder as described in [Semantic index producer](semantic-index-producer.md).
 
-When a headless server searches the shared cache, it refuses `mode: ranked`
-with `headless_search_ranked_unavailable`. Exact lexical search remains available.
+Shared-cache search, including hybrid mode without the API, refuses `mode: ranked`
+with `headless_search_ranked_unavailable`. Use exact mode for lexical results. A disk read requested with `freshRead: true` requires direct filesystem search and otherwise returns `headless_search_fresh_read_unavailable`.
 
 Hybrid ranking fuses the first 100 lexical, note-vector and best-section ranks
 using reciprocal rank fusion, then paginates at most 100 results. On hybrid

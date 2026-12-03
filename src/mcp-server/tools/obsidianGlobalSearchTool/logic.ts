@@ -105,7 +105,7 @@ export const HeadlessGlobalSearchInputSchemaShape = {
   mode: z.enum(["exact", "ranked"]).optional().describe(
     "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode requires direct filesystem search in headless-readonly and cannot combine with useRegex or caseSensitive.",
   ),
-  freshRead: z.boolean().optional().describe("Read all selected note contents from disk for this search instead of reusing cached text."),
+  freshRead: z.boolean().optional().describe("Read all selected notes from disk. Requires direct filesystem search in headless-readonly."),
 };
 
 export type ObsidianGlobalSearchInput = z.infer<typeof ObsidianGlobalSearchInputSchema> & {
@@ -187,7 +187,7 @@ function findMatchesInContent(
   const operation = "findMatchesInContent";
   const opContext = { ...context, operation };
   try {
-    const flags = `g${caseSensitive ? "" : "i"}`;
+    const flags = `g${useRegex ? "m" : ""}${caseSensitive ? "" : "i"}`;
     regex = useRegex
       ? new RegExp(query, flags)
       : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
@@ -240,10 +240,9 @@ export const processObsidianGlobalSearch = async (
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
   const local = headlessSearchEnabled();
-  if (!local && params.mode === "ranked" && config.obsidianRuntimeMode.startsWith("headless-")) {
-    throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
-  }
   if (!local) {
+    if (params.mode === "ranked") throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
+    if (params.freshRead) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "fresh_read_unavailable");
     logger.info("Processing obsidian_global_search request (API-first).", {
       ...opContext,
       params: sanitizeInputForLogging(params),
@@ -265,7 +264,7 @@ export const processObsidianGlobalSearch = async (
     : ""; // Empty string means search entire vault
 
   // 1. Parse Date Filters
-  if (local && ((params.modified_since?.length ?? 0) > 200 || (params.modified_until?.length ?? 0) > 200)) {
+  if ((params.modified_since?.length ?? 0) > 200 || (params.modified_until?.length ?? 0) > 200) {
     throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
   }
   const dateParseContext = { ...opContext, subOperation: "parseDates" };
@@ -280,20 +279,13 @@ export const processObsidianGlobalSearch = async (
         params.modified_until,
         dateParseContext,
       );
-    if (local && ((params.modified_since !== undefined && !sinceDate) ||
-        (params.modified_until !== undefined && !untilDate) ||
-        (sinceDate && untilDate && sinceDate > untilDate))) {
-      throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
-    }
-  } catch (error) {
-    if (local) throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
-    const errMsg = `Invalid date format provided`;
-    logger.error(errMsg, dateParseContext);
-    throw new McpError(
-      BaseErrorCode.VALIDATION_ERROR,
-      errMsg,
-      dateParseContext,
-    );
+  } catch {
+    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+  }
+  if ((params.modified_since !== undefined && !sinceDate) ||
+      (params.modified_until !== undefined && !untilDate) ||
+      (sinceDate && untilDate && sinceDate > untilDate)) {
+    throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
   }
 
   if (local) {

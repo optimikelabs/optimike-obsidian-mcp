@@ -72,9 +72,9 @@ after(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
 
-async function withClient(run, { mode = "headless-readonly", enabled = true, cacheEnabled, preload, env = {}, vaultPath = vault } = {}) {
+async function withClient(run, { mode = "headless-readonly", enabled = true, cacheEnabled, apiAvailable = true, preload, env = {}, vaultPath = vault } = {}) {
   const client = new Client({ name: "headless-search-fixture", version: "1" });
-  const usingRest = mode === "live" || mode === "hybrid";
+  const usingRest = apiAvailable && (mode === "live" || mode === "hybrid");
   const { OBSIDIAN_HEADLESS_SEARCH: _search, OBSIDIAN_HEADLESS_DIRECT_READS: _reader, ...environment } = process.env;
   try {
     await client.connect(new StdioClientTransport({
@@ -136,7 +136,8 @@ test("opt-in is inert by default in five modes and ignored outside headless-read
       return;
     }
     assert.ok(searchTool);
-    assert.equal(searchTool.inputSchema.properties.mode, undefined, mode);
+    if (mode === "live") assert.equal(searchTool.inputSchema.properties.mode, undefined, mode);
+    else assert.deepEqual(searchTool.inputSchema.properties.mode.enum, ["exact", "ranked"]);
     const response = await search(client, { query: "sourceword" });
     assert.equal(response.payload.headlessRead, undefined, mode);
     assert.equal(response.failed, false, JSON.stringify(response));
@@ -173,6 +174,37 @@ test("headless cache refuses ranked search without claiming hybrid results", asy
     }, { mode, enabled: mode !== "headless-readonly", cacheEnabled: true,
       env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true" } }));
   }
+});
+
+test("cache search preserves requested semantics through MCP dispatch", async t => {
+  const options = { mode: "headless-readonly", enabled: false, cacheEnabled: true,
+    env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "false" } };
+  const ranked = { query: "tiephrase", mode: "ranked", searchInPath: "Page", page: 2, pageSize: 1 };
+  for (const mode of ["headless-readonly", "hybrid"]) {
+    await t.test("ranked without hybrid fusion in " + mode, () =>
+      withClient(client => refused(client, ranked, "SERVICE_UNAVAILABLE", "headless_search_ranked_unavailable"),
+        { ...options, mode, apiAvailable: false }));
+  }
+  await withClient(async client => {
+    await t.test("freshRead after replacement", async () => {
+      const file = path.join(vault, "Search.md");
+      assert.ok((await good(client, { query: "sourceword" })).totalFilesFound > 0);
+      try {
+        await writeFile(file, "replacementword");
+        await refused(client, { query: "replacementword", freshRead: true },
+          "SERVICE_UNAVAILABLE", "headless_search_fresh_read_unavailable");
+      } finally {
+        await writeFile(file, fixtures.get("Search.md"));
+      }
+    });
+    await t.test("line anchors", async () => {
+      const result = await good(client, { query: "^Marker$", useRegex: true, searchInPath: "Regex" });
+      assert.equal(result.totalFilesFound, 1);
+      assert.equal(result.totalMatchesFound, 2);
+    });
+    await t.test("invalid date", () => refused(client, { query: "sourceword", modified_since: "not a date" },
+      "VALIDATION_ERROR", "headless_search_invalid_input"));
+  }, options);
 });
 
 test("regex anchors match each line and explicit patterns can span lines", () => withClient(async client => {
