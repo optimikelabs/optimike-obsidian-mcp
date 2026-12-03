@@ -95,10 +95,7 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
       observed.identity === identity && (observed.nlink === 2n || prefixOf(observed.bytes, image.after)),
     "displaced_private_stage").catch(() => "kept");
   }
-  const result: FilesystemWriteResult = reason === "publication_displacement_unresolved"
-    ? { phase: "idle", operationId: row.id, reason: identity && image && PRIVATE_STAGE.test(image.stageName) &&
-      privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity) ? CLEANUP_PENDING : reason }
-    : settle(journal, row, "conflict", "unconfirmed", reason, actual);
+  const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.send?.({ kind: "publication-alert", reason, operationId: row.id });
   return result;
 }
@@ -789,6 +786,16 @@ export async function reconcilePublication(
     return { operationId, phase: "abandoned", reason: "publication_not_started", publication: "not_published" };
   }
   if (row.phase === "applying" && pending === row.id) return resolvePublication(context, journal, row, control);
+  // The private image is gone. Later status calls need only the retained identity.
+  if (row.phase === "conflict" && row.reason === "publication_displacement_unresolved" && publication?.stageIdentity) {
+    let observed = publication.observedVaultPath;
+    if (publication.reason !== "published_at_displaced_path") {
+      observed = await displacedNote(context.root, path.basename(publication.path), publication.stageIdentity);
+      if (observed) journal.transaction(tx => tx.locateDisplacedPublication(row.id, observed!));
+    }
+    return { operationId, phase: "conflict", publication: "unconfirmed",
+      reason: observed ? "published_at_displaced_path" : "publication_displacement_unresolved" };
+  }
   return { operationId, phase: row.phase === "applying" ? "idle" : row.phase as FilesystemWriteResult["phase"],
     ...(row.reason ? { reason: row.reason } : {}),
     ...(publication && publication.state !== "intent" ? { publication: publication.state } : {}) };

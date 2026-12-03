@@ -435,6 +435,12 @@ class HeadlessJournalTransaction {
       .run(observedPath ?? null, new Date().toISOString(), id);
   }
 
+  locateDisplacedPublication(id: string, observedPath: string) {
+    this.db.prepare(`UPDATE headless_markdown_publications SET reason = 'published_at_displaced_path',
+      observed_path = ?, updated_at = ? WHERE operation_id = ? AND state = 'unconfirmed'
+      AND reason = 'publication_displacement_unresolved'`).run(observedPath, new Date().toISOString(), id);
+  }
+
   /** An intent only moves forward. A published intent is never downgraded,
    * and an unconfirmed one can only be confirmed by later proof. */
   setPublicationState(id: string, state: Exclude<HeadlessPublicationState, "intent">, reason?: string, observedPath?: string): void {
