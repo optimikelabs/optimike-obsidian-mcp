@@ -1,14 +1,17 @@
 import {
-  SemanticQueryEncoderError, type ExternalSemanticQueryEncoder,
+  queryEncoderError, SemanticQueryEncoderError, type ExternalSemanticQueryEncoder,
 } from "../../services/externalSemanticQueryEncoder.js";
+import {
+  bitNetQueryPrefix, projectBitNetEncoderProfile, readBitNetHealthProfile,
+} from "../../services/semanticEncoderProfile.js";
 
-/** The bridge serves both identity and encoding from the same configured origin. */
+/** Both the health probe and the encoding request use the same configured origin. */
 export function createBitNetQueryEncoder(
   endpoint: string,
   model: string,
-  { allowInsecureHttp = false } = {},
+  { revision, allowInsecureHttp = false }: { revision?: string; allowInsecureHttp?: boolean } = {},
 ): ExternalSemanticQueryEncoder {
-  if (!URL.canParse(endpoint))
+  if (!URL.canParse(endpoint) || !revision)
     throw new SemanticQueryEncoderError("query_encoder_profile_unknown");
   const origin = new URL(endpoint);
   if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password ||
@@ -19,36 +22,38 @@ export function createBitNetQueryEncoder(
     throw new SemanticQueryEncoderError("query_encoder_profile_unknown");
 
   async function request(route: string, body?: object) {
-    const response = await fetch(new URL(route, origin), {
-      ...(body && {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(125_000),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new SemanticQueryEncoderError(body && response.status === 409
-        ? "query_encoder_profile_mismatch" : "query_encoder_failed");
+    const fallback = body ? "query_encoder_response_invalid" : "query_encoder_profile_unknown";
+    try {
+      const response = await fetch(new URL(route, origin), {
+        ...(body && {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(125_000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status === 429 || response.status === 503)
+          throw new SemanticQueryEncoderError("query_encoder_unavailable", `BitNet returned HTTP ${response.status}`);
+        throw new SemanticQueryEncoderError(fallback, `BitNet returned HTTP ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      throw queryEncoderError(error, fallback);
     }
-    return response.json();
   }
 
   return {
     async readProfile() {
-      const health = await request("/health");
-      return health?.model === model && health.encoder_profile?.model === model
-        ? health.encoder_profile : undefined;
+      const healthProfile = readBitNetHealthProfile(await request("/health"), model, revision);
+      return projectBitNetEncoderProfile(healthProfile);
     },
-    async encodeQuery(input, expectedProfileSha256) {
-      const reply = await request("/bitnet/embed", {
-        model, purpose: "query", input, expected_profile_sha256: expectedProfileSha256,
-      });
-      if (reply?.model !== model || !Array.isArray(reply.results) || reply.results.length !== 1) {
-        throw new SemanticQueryEncoderError("query_encoder_failed");
-      }
+    async encodeQuery(input) {
+      const reply = await request("/bitnet/embed", { model, input: bitNetQueryPrefix + input });
+      if (reply?.model !== model || !Array.isArray(reply.results) || reply.results.length !== 1)
+        throw new SemanticQueryEncoderError("query_encoder_response_invalid");
       return reply.results[0];
     },
   };

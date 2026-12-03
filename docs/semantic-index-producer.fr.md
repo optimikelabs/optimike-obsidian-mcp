@@ -227,6 +227,61 @@ qui ouvrent un dossier fixe.
   restants. Pour un élagage manuel ou un retour arrière de `CURRENT`,
   arrêtez le service et attendez la fin des lectures.
 
+## Contrat interne de l’encodeur de requêtes
+
+Le lecteur dérive `manifest.encoderProfile` des champs `model`, `identity`
+et `chunking` du producteur après vérification de leur sceau SHA-256
+`lockHash`. Chaque rôle contient son périphérique, le nom du runtime, le
+backend et le SHA-256 du binaire. Les rôles CPU utilisent `runtime_sha256`
+et le condensat des poids du modèle. Les rôles CUDA utilisent
+`gpu_worker_sha256` et `gpu_model_sha256`. Le producteur scelle toujours
+`threads` et `computeBatch`. Son client les lit dans les métadonnées de
+santé et ne les utilise ni pour choisir les entrées, ni pour appeler
+l’encodeur, ni pour contrôler les vecteurs. La comparaison à la requête
+les exclut. Le code du client ne démontre pas l’équivalence numérique
+entre différents réglages du serveur. Les notes et sections importées
+conservent leur provenance `sc-hash32`.
+
+Pour chaque requête, appeler
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+avant d’invoquer l’encodeur renvoyé. Configurer l’adaptateur BitNet avec
+l’origine, le modèle et une révision du modèle configurée indépendamment,
+identique à `--revision` côté producteur. L’adaptateur reprend la lecture
+de santé et les constantes du producteur pour le tokenizer, le pooling, la
+normalisation et le préfixe. Il lit `model`, `model_sha256`, `dims`,
+`max_tokens`, `query_context`, `document_device`, `query_device`,
+`gpu_model_sha256`, `gpu_worker_sha256`, `runtime_sha256`, `runtime` et
+`backend` sur `GET /health`. La comparaison porte sur les champs communs
+du modèle et le rôle requête. Les vecteurs de documents sont déjà enregistrés
+dans la génération.
+
+L’adaptateur ajoute le préfixe de requête une seule fois et envoie
+`{ model, input }` à `POST /bitnet/embed`. Le résultat unique doit contenir
+`prefix_applied: false` et `truncated: false`, un nombre de tokens positif
+et inférieur ou égal au contexte de requête, et un vecteur fini de norme L2
+unitaire à `1e-5` près. Le périphérique du résultat doit correspondre au
+rôle requête. Comme dans la voie native CPU du producteur, un périphérique
+omis signifie CPU. Si `input_sha256` est présent, il doit correspondre au
+SHA-256 du texte UTF-8 préfixé exact. La vérification de santé et l’encodage
+sont deux appels distincts au bridge de confiance.
+
+Le condensat du profil de requête est le SHA-256 de `JSON.stringify` en UTF-8,
+dans l’ordre du schéma, sans espaces ni retour à la ligne final. Les clés
+principales suivent l’ordre `version`, `provider`, `model`, `dimensions`,
+`revision`, `modelSha256`, `tokenizer`, `pooling`, `normalization`, `query`.
+Dans `query`, l’ordre est `prefix`, `prefixApplications`, `context`,
+`truncation`, `weightsSha256`, `runtime`. Dans `runtime`, l’ordre est
+`runtime`, `backend`, `device`, `binarySha256`. Les chaînes suivent
+l’échappement de `JSON.stringify`. Si le bridge fournit `profile_sha256`,
+ce condensat facultatif doit suivre cette représentation, y compris pour
+les clés imbriquées. Un écart donne `query_encoder_profile_mismatch`.
+
+Les HTTP 429 et 503, délais dépassés et erreurs d’E/S passagères donnent
+`query_encoder_unavailable` avec `retryable: true`. Les profils inconnus
+ou différents, les réponses mal formées, les vecteurs invalides et la
+troncature donnent des refus non réessayables. Les refus utilisent les mêmes
+champs `reasonCode` et `retryable` que l’acquisition des générations.
+
 ## Lecteur de génération autonome
 
 Le code qui appelle `resolveExternalSemanticGeneration` peut activer le lecteur
@@ -252,28 +307,3 @@ lire de fichier. Il ouvre la génération identifiée, vérifie le manifeste, le
 registre et les sommes de contrôle, puis renvoie les vecteurs validés.
 Le serveur MCP conserve sa configuration de recherche et n’appelle pas ce
 lecteur.
-
-### Contrat interne de l’encodeur de requêtes
-
-Le lecteur déduit `manifest.encoderProfile` des champs `model`, `identity` et
-`chunking` déjà écrits par le producteur après vérification de leur empreinte
-SHA-256 `lockHash`. Le profil couvre la révision du modèle et les empreintes des
-poids, le tokenizer, le pooling, la normalisation, la dimension ainsi que, pour
-chaque rôle, le préfixe, son nombre d’applications, la fenêtre de contexte et la
-politique de troncature. Les rôles CUDA utilisent l’empreinte des poids GPU.
-Les notes et sections importées conservent leur provenance `sc-hash32`.
-
-Pour préparer une requête, appeler
-`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
-puis utiliser la fonction renvoyée pour obtenir un vecteur validé. L’adaptateur
-BitNet exige une déclaration complète `encoder_profile` de version 1 sur
-`GET /health` de l’origine configurée. Une ancienne réponse de santé sans cette
-déclaration ne permet pas de vérifier l’encodeur. La requête de vecteur envoie
-le texte d’origine avec `purpose: "query"` et l’empreinte canonique
-`expected_profile_sha256` à `POST /bitnet/embed`. Le bridge doit renvoyer HTTP
-409 si l’identité a changé avant l’encodage. Le résultat unique doit indiquer
-l’empreinte du profil et `encoded_input_sha256`, calculée sur le texte UTF-8
-exact après application du préfixe, ainsi que `prefix_applied`, `tokens`,
-`truncated` et le vecteur. Le lecteur accepte les vecteurs de norme L2 unitaire
-à `1e-5` près et refuse les entrées tronquées. Utiliser un bridge de confiance,
-capable de déclarer l’encodeur et le texte réellement employés.

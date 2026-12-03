@@ -57,21 +57,20 @@ async function fixture(t, env = {}) {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       assert.equal(req.method, "POST");
       assert.equal(body.model, model);
-      if (body.purpose === "query") {
-        assert.equal(req.url, "/bitnet/embed");
+      if (req.url === "/bitnet/embed" && body.purpose !== "document") {
         queryRequests.push(body);
-        const profileSha256 = hash(JSON.stringify(health.encoder_profile));
-        if (body.expected_profile_sha256 !== profileSha256) {
-          res.statusCode = 409;
-          return res.end(JSON.stringify({ error: "profile mismatch" }));
+        assert.deepEqual(Object.keys(body), ["model", "input"]);
+        if (serviceBusy) {
+          res.statusCode = Number.isInteger(serviceBusy) ? serviceBusy : 503;
+          return res.end(JSON.stringify({ error: "busy" }));
         }
         const row = transformQueryRow({
           vector: [0, 1],
           tokens: 9,
           truncated: false,
-          prefix_applied: true,
-          encoded_input_sha256: hash(fixtureQueryPrefix + body.input),
-          profile_sha256: profileSha256,
+          prefix_applied: false,
+          device: health.query_device,
+          input_sha256: hash(body.input),
         });
         return res.end(JSON.stringify({ model, results: [row] }));
       }
@@ -271,28 +270,10 @@ test("external query encoding requires a matching profile and validates every en
   const { encoderProfile: expected } = (await resolveExternalSemanticGeneration()).manifest;
   const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
   const { verifyExternalSemanticQueryEncoder } = await import("../dist/services/externalSemanticQueryEncoder.js");
-  const encoder = createBitNetQueryEncoder(f.endpoint, model);
-  const declared = {
-    version: 1,
-    provider: "ollama",
-    model,
-    dimensions: 2,
-    revision: "fixture-revision",
-    modelSha256: weights,
-    tokenizer: "GGUF Gemma 3 vocabulary, llama_tokenize with special tokens, BOS and EOS",
-    pooling: "last causal token (EOS)",
-    normalization: "L2",
-    document: {
-      prefix: "", prefixApplications: 0, context: 256, truncation: "reject",
-      weightsSha256: "d".repeat(64),
-    },
-    query: {
-      prefix: fixtureQueryPrefix, prefixApplications: 1, context: 128, truncation: "reject",
-      weightsSha256: weights,
-    },
-  };
-  assert.deepEqual(expected, declared);
-  const refuse = (call, reasonCode) => assert.rejects(call, { name: "SemanticQueryEncoderError", reasonCode });
+  const encoder = createBitNetQueryEncoder(f.endpoint, model, { revision: "fixture-revision" });
+  assert.ok(expected);
+  const refuse = (call, reasonCode, retryable = false) =>
+    assert.rejects(call, { name: "SemanticQueryEncoderError", reasonCode, retryable });
   const manifestFile = path.join(f.generation(id), "generation.json");
   await writeFile(manifestFile, JSON.stringify({
     ...manifest, identity: { ...manifest.identity, queryPrefix: "Altered without updating the seal." },
@@ -309,39 +290,54 @@ test("external query encoding requires a matching profile and validates every en
   const alternate = await resolveExternalSemanticGeneration();
   assert.equal(alternate.manifest.fingerprint, manifest.fingerprint);
   assert.equal(alternate.manifest.encoderProfile.query.prefix, identity.queryPrefix);
+  const cudaIdentity = { ...manifest.identity, queryDevice: "cuda" };
+  await writeFile(manifestFile, JSON.stringify({
+    ...manifest, identity: cudaIdentity, lockHash: hash(JSON.stringify({ model: oldModel, identity: cudaIdentity, chunking })),
+  }));
+  const { encoderProfile: cudaProfile } = (await resolveExternalSemanticGeneration()).manifest;
   await writeFile(manifestFile, JSON.stringify(manifest));
 
-  for (const [profile, reasonCode] of [
-    [undefined, "query_encoder_profile_unknown"],
-    [{ ...declared, modelSha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
-    [{ ...declared, query: { ...declared.query, prefix: "Other query prompt: " } }, "query_encoder_profile_mismatch"],
-    [{ ...declared, query: { ...declared.query, prefixApplications: 2 } }, "query_encoder_profile_mismatch"],
-    [{ ...declared, query: { ...declared.query, prefixApplications: 0 } }, "query_encoder_profile_mismatch"],
+  for (const [patch, reasonCode] of [
+    [{ runtime_sha256: undefined }, "query_encoder_profile_unknown"],
+    [{ model_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ runtime: "new-runtime" }, "query_encoder_profile_mismatch"],
+    [{ backend: "new-backend" }, "query_encoder_profile_mismatch"],
+    [{ runtime_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
   ]) {
-    f.health.encoder_profile = profile;
+    const original = Object.fromEntries(Object.keys(patch).map(key => [key, f.health[key]]));
+    Object.assign(f.health, patch);
     await refuse(() => verifyExternalSemanticQueryEncoder(expected, encoder), reasonCode);
+    Object.assign(f.health, original);
     assert.equal(f.queryRequests.length, 0);
   }
+  await refuse(() => verifyExternalSemanticQueryEncoder(alternate.manifest.encoderProfile, encoder),
+    "query_encoder_profile_mismatch");
+  f.health.query_device = "cuda";
+  await verifyExternalSemanticQueryEncoder(cudaProfile, encoder);
+  const oldWorker = f.health.gpu_worker_sha256;
+  f.health.gpu_worker_sha256 = "f".repeat(64);
+  await refuse(() => verifyExternalSemanticQueryEncoder(cudaProfile, encoder), "query_encoder_profile_mismatch");
+  Object.assign(f.health, { query_device: "cpu", gpu_worker_sha256: oldWorker });
+  const otherRevision = createBitNetQueryEncoder(f.endpoint, model, { revision: "other-revision" });
+  await refuse(() => verifyExternalSemanticQueryEncoder(expected, otherRevision), "query_encoder_profile_mismatch");
+  assert.equal(f.queryRequests.length, 0);
 
-  f.health.encoder_profile = declared;
+  // The documents are already encoded. The live document device and its digests may change.
+  Object.assign(f.health, { document_device: "cpu", gpu_worker_sha256: undefined, gpu_model_sha256: undefined });
   const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
   const query = "Synthetic query";
   assert.deepEqual(await embed(query), [0, 1]);
-  assert.equal(f.queryRequests.length, 1);
-  assert.equal(f.queryRequests[0].input, query);
-  assert.equal(f.queryRequests[0].purpose, "query");
-  assert.match(f.queryRequests[0].expected_profile_sha256, /^[a-f0-9]{64}$/u);
-
-  f.health.encoder_profile = { ...declared, revision: "reloaded-at-same-origin" };
-  await refuse(() => embed(query), "query_encoder_profile_mismatch");
-  f.health.encoder_profile = declared;
+  assert.deepEqual(f.queryRequests, [{ model, input: fixtureQueryPrefix + query }]);
+  f.transformQueryRow(({ input_sha256, ...row }) => row);
+  assert.deepEqual(await embed(query), [0, 1]);
 
   for (const [changes, reasonCode] of [
-    [{ encoded_input_sha256: hash(fixtureQueryPrefix + fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
-    [{ prefix_applied: false, encoded_input_sha256: hash(query) }, "query_encoder_prefix_mismatch"],
-    [{ profile_sha256: "e".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ input_sha256: hash(fixtureQueryPrefix + fixtureQueryPrefix + query) }, "query_encoder_prefix_mismatch"],
+    [{ prefix_applied: true }, "query_encoder_prefix_mismatch"],
     [{ truncated: true }, "query_encoder_truncated"],
     [{ tokens: 129 }, "query_encoder_truncated"],
+    [{ tokens: "9" }, "query_encoder_response_invalid"],
+    [{ device: "cuda" }, "query_encoder_response_invalid"],
     [{ vector: [0, 0] }, "query_vector_invalid"],
     [{ vector: [1] }, "query_vector_invalid"],
     [{ vector: [1, 1] }, "query_vector_invalid"],
@@ -352,6 +348,25 @@ test("external query encoding requires a matching profile and validates every en
     await refuse(() => embed(query), reasonCode);
     assert.equal(f.queryRequests.length, calls + 1);
   }
+  for (const status of [429, 503]) {
+    f.setBusy(status);
+    await refuse(() => embed(query), "query_encoder_unavailable", true);
+  }
+  f.setBusy(false);
+
+  const { document: _document, ...queryProfile } = expected;
+  f.transformQueryRow(row => ({ ...row, profile_sha256: hash(JSON.stringify(queryProfile)) }));
+  assert.deepEqual(await embed(query), [0, 1]);
+  for (const serialized of [
+    JSON.stringify(queryProfile, (_, value) => value && typeof value === "object"
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value),
+    JSON.stringify(queryProfile).replace(/":/g, '": ').replace(/,"/g, ', "'),
+  ]) {
+    f.transformQueryRow(row => ({ ...row, profile_sha256: hash(serialized) }));
+    await assert.rejects(() => embed(query), {
+      reasonCode: "query_encoder_profile_mismatch", retryable: false, message: /JSON.stringify.*schema order/u,
+    });
+  }
 
   f.transformQueryRow(row => row);
   const embedNaN = await verifyExternalSemanticQueryEncoder(expected, {
@@ -361,6 +376,21 @@ test("external query encoding requires a matching profile and validates every en
     },
   });
   await refuse(() => embedNaN(query), "query_vector_invalid");
+});
+
+test("query encoder classifies transient fetch failures during health and encoding", async t => {
+  const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
+  const encoder = createBitNetQueryEncoder("http://127.0.0.1:1", model, { revision: "fixture-revision" });
+  for (const error of [
+    new DOMException("Deadline reached", "TimeoutError"),
+    new TypeError("fetch failed", { cause: Object.assign(new Error("Transient I/O"), { code: "EIO" }) }),
+  ]) {
+    const fetch = t.mock.method(globalThis, "fetch", async () => { throw error; });
+    const retryable = { reasonCode: "query_encoder_unavailable", retryable: true };
+    await assert.rejects(() => encoder.readProfile(), retryable);
+    await assert.rejects(() => encoder.encodeQuery("Synthetic query"), retryable);
+    fetch.mock.restore();
+  }
 });
 
 test("reader rejects missing, stale, partial and foreign generations", async t => {

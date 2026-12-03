@@ -216,6 +216,57 @@ service readers and a separately retained copy for readers fixed to a directory.
   manually after readers drain. Stop the service before changing `CURRENT`
   to roll back.
 
+## Internal query encoder contract
+
+The reader derives `manifest.encoderProfile` from the producer's existing
+`model`, `identity` and `chunking` fields after verifying their SHA-256
+`lockHash`. The two roles record their device, runtime name, backend and
+binary SHA-256. CPU roles use `runtime_sha256` and the model weight digest.
+CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. The producer still
+seals `threads` and `computeBatch`. Its encoding client reads them as health
+metadata, never sends them to the encoder and never uses them to select inputs
+or validate vectors. They are outside the query compatibility check. This
+client code does not establish numerical equivalence across server settings.
+Imported notes and sections keep their `sc-hash32` provenance.
+
+For each query, call
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+before invoking the returned encoder. Configure the BitNet adapter with the
+origin, model and the independently configured model revision, matching the
+producer's `--revision`. The adapter uses the producer's health mapping and
+constants for the tokenizer, pooling, normalization and prefix. It reads
+`model`, `model_sha256`, `dims`, `max_tokens`, `query_context`,
+`document_device`, `query_device`, `gpu_model_sha256`, `gpu_worker_sha256`,
+`runtime_sha256`, `runtime` and `backend` from `GET /health`. Compatibility
+compares the common model fields and the query role. Document encodings
+already exist in the generation.
+
+The adapter prepends the query prefix exactly once and sends `{ model, input }`
+to `POST /bitnet/embed`. Its single result must have `prefix_applied: false`
+and `truncated: false`, with a positive token count no greater than the query
+context and a finite vector with unit L2 norm within `1e-5`. The result's
+device must agree with the query role. As in the producer's native CPU path,
+a missing device means CPU. When present, `input_sha256` must match the SHA-256
+of the exact prefixed UTF-8 input. Health and encoding are separate calls to
+the trusted bridge.
+
+The query profile digest is SHA-256 of UTF-8 `JSON.stringify` in schema order,
+without spaces or a final newline. The top-level order is `version`,
+`provider`, `model`, `dimensions`, `revision`, `modelSha256`, `tokenizer`,
+`pooling`, `normalization`, `query`. Inside `query` the order is `prefix`,
+`prefixApplications`, `context`, `truncation`, `weightsSha256`, `runtime`.
+Inside `runtime` it is `runtime`, `backend`, `device`, `binarySha256`.
+Use the JSON string escapes produced by `JSON.stringify`. A bridge that
+supplies the optional `profile_sha256` must use this representation, including
+the order of the nested keys. A disagreement returns
+`query_encoder_profile_mismatch`.
+
+HTTP 429 and 503, timeouts and transient I/O return
+`query_encoder_unavailable` with `retryable: true`. Unknown and mismatched
+profiles, malformed replies, invalid vectors and truncation are non-retryable.
+All these refusals use the same `reasonCode` and `retryable` fields as
+generation acquisition.
+
 ## Standalone generation reader
 
 Code calling `resolveExternalSemanticGeneration` can opt in by setting
@@ -239,26 +290,3 @@ files. The reader opens the captured generation, checks the manifest, registry
 and vector checksums, and returns validated vectors to its caller. The MCP
 server continues using its existing search configuration and does not call
 this reader.
-
-### Internal query encoder contract
-
-The reader derives `manifest.encoderProfile` from the producer's existing
-`model`, `identity` and `chunking` fields after verifying their SHA-256
-`lockHash`. The profile covers the model revision and weight digests, tokenizer,
-pooling, normalization, dimensions, and each role's prefix, prefix application
-count, context and truncation policy. CUDA roles use the GPU weight digest.
-Imported notes and sections keep their `sc-hash32` provenance.
-
-To prepare a query, call
-`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
-and use the returned function to obtain a validated vector. The BitNet query
-adapter requires a complete version-1 `encoder_profile` declaration at
-`GET /health` on the configured origin. A legacy health response without this
-declaration cannot qualify an encoder. The vector request sends the original
-text with `purpose: "query"` and the canonical `expected_profile_sha256` to
-`POST /bitnet/embed`. The bridge must reject an identity change with HTTP 409
-before encoding. The single result must report the profile SHA-256 and
-`encoded_input_sha256` computed from the exact prefixed UTF-8 input, along with
-`prefix_applied`, `tokens`, `truncated` and the vector. The reader accepts unit
-L2 vectors within `1e-5` and rejects truncated inputs. Use this contract with
-a trusted bridge that reports its actual encoder and input.
