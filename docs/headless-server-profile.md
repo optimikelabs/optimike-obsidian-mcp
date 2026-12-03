@@ -694,7 +694,8 @@ indicates whether formulas were evaluated. A missing or different projected
 field is a value difference. Same-revision differences count as `engine`.
 
 On a difference, the worker checks files referenced by either response on the live
-mount. A missing live file or a live file with an mtime after delivery counts as `temporal`. A nonexistent path claimed only by the replay counts as an engine difference. If every
+mount. For search hits it uses the supplied disk spelling when it resolves to
+the same vault path identity as the display path. A missing live file or a live file with an mtime after delivery counts as `temporal`. A nonexistent path claimed only by the replay counts as an engine difference. If every
 file is regular and its mtime is at or before delivery, the difference counts as
 `engine`, including different bytes with equal mtimes. This is an operational
 mtime check: an edit preserving the timestamp can go undetected.

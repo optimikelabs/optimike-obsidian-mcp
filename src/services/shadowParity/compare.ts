@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
+import { normalizeVaultPathIdentity } from "../vaultPathIdentity.js";
 import type { RevisionIssue, ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
 export type Data = Record<string, unknown>;
@@ -187,7 +188,14 @@ function referencedFiles(tool: string, args: Data, data: Data): unknown[] {
         const resolution = object(object(link).resolution);
         return ["resolved", "attachment"].includes(String(resolution.status)) ? [resolution.targetPath] : [];
       })];
-    case "obsidian_global_search": return array(data.results).map(row => object(row).path);
+    case "obsidian_global_search": return array(data.results).map(row => {
+      const result = object(row);
+      const display = relativePath(result.path);
+      const disk = relativePath(result.diskPath);
+      // Search can return a normalized display path and a separate on-disk spelling.
+      return display && disk && normalizeVaultPathIdentity(display) === normalizeVaultPathIdentity(disk)
+        ? result.diskPath : result.path;
+    });
     case "bases_query": return [args.base_id, ...array(data.rows).map(row => object(object(row).file).path ?? object(row).path)];
     case "operon_find_tasks": return array(object(data.result).rows).map(row => object(object(object(row).task).locator).filePath);
     default: return array(data.tasks).map(task => object(task).path ?? object(object(task).locator).filePath);

@@ -881,6 +881,24 @@ test("revision attribution checks the union of files including unchanged rows", 
   assert.equal((await check(search.name, {}, { results: [{path:"../unsafe"}] }, { results: [] })).revisionIssue, "unsafe-path");
 });
 
+test("search pagination differences are attributed using verified disk spellings", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const old = Date.now() - 10_000;
+  const diskPath = "Fruits\u00a0d’été.md";
+  const file = path.join(vault, diskPath);
+  await writeFile(file, "fixture");
+  await utimes(file, new Date(old), new Date(old));
+  const live = { results: [{ path: "Fruits d’été.md", diskPath }], totalFilesFound: 2, totalMatchesFound: 2,
+    currentPage: 1, pageSize: 1, totalPages: 2, hasMore: true };
+  const replay = { ...live, hasMore: false };
+  assert.deepEqual(compareShadow(search.name, live, replay, {}).categories, ["value"]);
+  const searchJob = { ...job, tool: search.name, args: {}, sameVault: true, deliveredAt: old + 5000 };
+  assert.deepEqual(await attributeDifference(searchJob, live, replay, vault), { sameRevision: true });
+  const unrelated = { results: [{ path: "Different note.md", diskPath }] };
+  assert.equal((await attributeDifference(searchJob, unrelated, unrelated, vault)).reason, "temporal");
+});
+
 test("two hundred search results including one hundred invented paths count as engine", async t => {
   const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
   const { vault, job } = await runnerFixture(t);

@@ -753,7 +753,9 @@ projeté manquant ou différent constitue un écart de valeur. À révision
 identique, cet écart compte dans `engine`.
 
 Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
-l’une ou l’autre réponse. Un fichier cité par le live, absent ou modifié après livraison, donne
+l’une ou l’autre réponse. Pour les résultats de recherche, il utilise le chemin
+physique fourni quand son identité dans le coffre correspond au chemin affiché.
+Un fichier cité par le live, absent ou modifié après livraison, donne
 `temporal`. Un chemin inexistant cité seulement au rejeu compte dans `engine`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
 l’écart compte dans `engine`, y compris si les octets diffèrent à mtime identique.
 Le mtime est un indice opérationnel : un changement qui préserve la date peut
