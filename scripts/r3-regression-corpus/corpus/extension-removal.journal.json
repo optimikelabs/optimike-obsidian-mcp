@@ -61,6 +61,7 @@
     ],
     "reviewerVerdict": "Le relecteur écrit « à arbitrer ».",
     "pendingDecision": "Une extension qui coche une tâche (ligne « - [ ] » remplacée par « - [x] ») retire-t-elle du contenu au sens du 03/12 ? Non tranché.",
+    "pendingTheme": "extension-scope",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "EC\n- [ ] tâche tapée\n",
@@ -101,6 +102,7 @@
     ],
     "reviewerVerdict": "Le relecteur attend 0 alerte (TU1–TU3 : « - [ ] » → « - [x] » ; TU4 : ligne retirée).",
     "pendingDecision": "Une ligne retirée par un script qu'il a lui-même lancé : Lou n'a pas dit si la règle Extensions du 03/12 s'applique (geste volontaire exécuté par une extension).",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "TU4\n- [ ] tâche\n",
       "v1": "TU4\n"
@@ -496,6 +498,7 @@
     ],
     "reviewerVerdict": "1 alerte.",
     "pendingDecision": "Le passage d'un paragraphe « ## texte » à un vrai titre ne retire aucun mot : Lou n'a pas dit si un changement de structure sans perte de mot est une forme exclue ou un retrait.",
+    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "## Pas un titre\n",
       "v1": "## Pas un titre\n"

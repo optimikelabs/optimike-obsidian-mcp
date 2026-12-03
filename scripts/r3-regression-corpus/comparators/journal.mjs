@@ -151,6 +151,7 @@ export function runJournal(mod, witness, workRoot) {
 /** Judge one witness from the journal's view. Returns { status, details }. */
 export function judgeJournal(witness, result) {
   const e = witness.expect;
+  if (!("alert" in e) && !e.recoverable && !("closed" in e)) return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [] };
   const problems = [];
   const notes = [];
   const alerts = result.open;
@@ -171,6 +172,12 @@ export function judgeJournal(witness, result) {
   if (e.closed === false && result.closed.length) problems.push("alerte fermée seule alors que l'identité n'est pas établie");
   if (e.closed === true && !result.closed.length) notes.push("alerte non fermée (la décision autorise la fermeture sans l'exiger)");
   for (const id of e.recoverable ?? []) if (!result.restore(id)) problems.push(`version ${id} non récupérable octet pour octet`);
+  // Distinct alerts over the whole run, open or closed (one per lost save and trigger): a second loss after a handled
+  // first one must raise its own alert.
+  if (e.alertsTotal !== undefined) {
+    const distinct = new Set(alerts.concat(result.closed).map(a => `${a.seq}:${a.triggerSeq}`)).size;
+    if (distinct !== e.alertsTotal) problems.push(`${distinct} alerte(s) distincte(s) au lieu de ${e.alertsTotal}`);
+  }
   const untested = [];
   if (e.timing) untested.push("délai d'alerte");
   if (e.grouping) untested.push("regroupement");

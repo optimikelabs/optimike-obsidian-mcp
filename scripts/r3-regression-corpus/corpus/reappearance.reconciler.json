@@ -15,6 +15,7 @@
       "alerts"
     ],
     "pendingDecision": "By 02/12 an alert closes only when content and identity are established, and its trace stays; here there is no alert and no trace. The user has not said whether identical retyped text proves the reappearance.",
+    "pendingTheme": "reappearance-identity",
     "reviewerVerdict": "Voulu par le code et accepté par le relecteur sur le contenu (« à documenter, pas à corriger ») ; la lignée serveur peut perdre une occurrence sans constat.",
     "versions": {
       "v1": "## C\n",

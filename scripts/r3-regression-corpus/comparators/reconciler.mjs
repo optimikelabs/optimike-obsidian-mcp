@@ -62,6 +62,9 @@ export function runReconciler(mod, witness) {
 
 export function judgeReconciler(witness, result) {
   const e = witness.expect;
+  // One detection can only say whether something alerts. A witness that expects nothing about it (only grouping,
+  // timing or recovery) is not covered here: an empty verdict would read as a pass.
+  if (!("alert" in e)) return { status: "non couvert", problems: [], notes: ["expect ne dit pas s'il faut alerter"], untested: [] };
   const problems = [];
   const notes = [];
   const alerts = result.findings.filter(f => f.severity !== "digest");

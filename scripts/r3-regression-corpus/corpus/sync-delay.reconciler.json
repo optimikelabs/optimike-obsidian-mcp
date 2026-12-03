@@ -15,6 +15,7 @@
       "alerts"
     ],
     "pendingDecision": "PR #285 says 'from the upload' was arbitrated, but that arbitration is not among the user's decisions.",
+    "pendingTheme": "alert-shape",
     "documentary": "8-day horizon",
     "reviewerVerdict": "Conforme à la doc de l'époque, donc non compté ; à arbitrer (fenêtre depuis l'écriture ou depuis l'envoi).",
     "versions": {
@@ -75,6 +76,7 @@
       "alerts"
     ],
     "pendingDecision": "The '30 days at most' arbitration cited by PR #285 is not among the user's decisions; a 30-day window without upload is not measured.",
+    "pendingTheme": "alert-shape",
     "documentary": "8-day horizon",
     "reviewerVerdict": "Pas compté comme perte sans constat (la ligne reste citée pour une raison devenue fausse) ; ne pas fermer tant qu'une écriture confirmée n'a aucun envoi serveur, avec une borne.",
     "versions": {

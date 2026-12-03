@@ -2,6 +2,9 @@
 // identity and Sync delay incidents (src/services/syncReconciler/alerts.ts, present from #331 on). The witness's
 // server writes go through recordWrite, its uploads form the Sync history, its "server" device writes the disk,
 // and time advances by ticks. A fake alert-note writer records when each note would be written.
+// `managedKeys` become the vault's Frontmatter Date Manager settings (the only place the reconciler reads them),
+// `serverWrite.unconfirmed` is inscribed as an unconfirmed write, and `alerts.alertStableMs` sets the time an alert
+// stays open before its note is written (default: the head's own, 30 minutes).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -27,14 +30,35 @@ export async function loadAlerts(checkout, cacheRoot) {
   return { SyncReconcilerLedger: ledger.SyncReconcilerLedger, SyncReconciler: reconciler.SyncReconciler };
 }
 
+// Events this comparator replays. Any other one (a purge, an alert resolved by hand, a rename) would be skipped
+// silently and change what the witness means, so such a witness is not covered.
+const REPLAYED = new Set(["at", "device", "write", "by", "author", "path", "upload", "serverWrite", "restart", "historyOutage", "clockJumpMs"]);
+// Frontmatter Date Manager keeps at most four date keys, in this order (src/services/syncReconciler/reconciler.ts).
+const DATE_MANAGER_KEYS = ["headerCreated", "headerUpdated", "headerLastViewed", "headerUpdateCount"];
+
 export function alertsApplies(witness) {
-  return witness.events.some(e => e.serverWrite) && witness.events.some(e => "upload" in e);
+  return witness.events.some(e => e.serverWrite) && witness.events.some(e => "upload" in e) &&
+    witness.events.every(e => Object.keys(e).every(k => REPLAYED.has(k)) && !("write" in e && e.from)) &&
+    (witness.managedKeys ?? []).length <= DATE_MANAGER_KEYS.length;
+}
+
+/** The Frontmatter Date Manager settings that make the reconciler treat exactly these keys as managed dates. */
+export function dateManagerSettings(keys) {
+  const settings = {};
+  keys.forEach((key, i) => { settings[DATE_MANAGER_KEYS[i]] = key; });
+  if (keys.length > 2) settings.enableLastViewed = true;
+  return settings;
 }
 
 export async function runAlerts(mod, witness, workRoot) {
   const root = mkdtempSync(path.join(workRoot, "alerts-"));
   const vaultRoot = path.join(root, "vault");
   mkdirSync(vaultRoot);
+  if (witness.managedKeys?.length) {
+    const dir = path.join(vaultRoot, ".obsidian", "plugins", "frontmatter-date-manager");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "data.json"), JSON.stringify(dateManagerSettings(witness.managedKeys)), "utf8");
+  }
   const defaultNote = witness.note ?? "Note.md";
   const text = id => (id === null ? null : witness.versions[id]);
   let real = T0, offset = 0, processStart = T0;
@@ -57,7 +81,7 @@ export async function runAlerts(mod, witness, workRoot) {
     ledger = new mod.SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
     service = new mod.SyncReconciler({
       vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], alertWriter: writer,
-      deltaMs: witness.reconciler?.deltaMs, history: {
+      deltaMs: witness.reconciler?.deltaMs, ...(witness.alerts?.alertStableMs ? { alertStableMs: witness.alerts.alertStableMs } : {}), history: {
         async list(p, since) {
           if (offline) throw new Error("offline fixture");
           return { complete: true, versions: versions.filter(v => v.path === p && v.ts >= since && v.ts <= real) };
@@ -74,8 +98,12 @@ export async function runAlerts(mod, witness, workRoot) {
     else writeFileSync(file, value, "utf8");
   };
   const firstSeen = new Map();
+  const lastOpen = new Map();
   const observe = () => {
-    for (const row of service.alerts("all")) if (!firstSeen.has(row.alertId)) firstSeen.set(row.alertId, real - T0);
+    for (const row of service.alerts("all")) {
+      if (!firstSeen.has(row.alertId)) firstSeen.set(row.alertId, real - T0);
+      if (row.state === "open") lastOpen.set(row.alertId, real - T0);
+    }
   };
   const advanceTo = async target => {
     while (real + TICK_MS <= target) { real += TICK_MS; await service.tick(); observe(); }
@@ -95,7 +123,7 @@ export async function runAlerts(mod, witness, workRoot) {
         putDisk(note, after);
         service.recordWrite({ operationId: e.serverWrite.operation ?? `op-${++opIndex}`, path: note,
           beforeSha256: before === null ? "" : sha(before), afterSha256: after === null ? "" : sha(after),
-          beforeText: before, afterText: after, committedAtMs: wall() });
+          beforeText: before, afterText: after, committedAtMs: wall(), ...(e.serverWrite.unconfirmed ? { unconfirmed: true } : {}) });
       } else if ("write" in e && e.device === "server") {
         putDisk(e.path ?? defaultNote, text(e.write));
       } else if (e.restart) {
@@ -115,7 +143,7 @@ export async function runAlerts(mod, witness, workRoot) {
       lines: [...new Set([...(row.finding.missingLines ?? []), ...(row.finding.affected ?? []), ...(row.finding.revivedLines ?? [])])],
       missing: row.finding.missingLines ?? [],
       finding: process.env.R3_CORPUS_DUMP_FINDINGS ? row.finding : undefined,
-      seenAt: firstSeen.get(row.alertId), noteAt: notesWritten.get(row.alertId) ?? null,
+      seenAt: firstSeen.get(row.alertId), lastOpenAt: lastOpen.get(row.alertId) ?? null, noteAt: notesWritten.get(row.alertId) ?? null,
     }));
     const reachable = rows.every(r => service.alert(r.alertId)?.alertId === r.alertId);
     return { rows, reachable, lastEventAt: end };
@@ -128,13 +156,34 @@ export async function runAlerts(mod, witness, workRoot) {
 const INCIDENTS = new Set([2, 4, 6]);
 const MEMBERS = new Set([1, 3]);
 
+/**
+ * Whether a row reached the person: an alert still open at the end, or one whose note was written. A member of an
+ * incident (Sync delay, history outage) has no note of its own: it reached the person when an incident note was
+ * written while it was open. A row closed before any note is a transient the person never saw: it counts neither as
+ * an alert nor as a false alert.
+ */
+export function reachedPerson(row, rows) {
+  if (row.state !== "closed" || row.noteAt !== null) return true;
+  if (!MEMBERS.has(row.grouping)) return false;
+  return rows.some(r => INCIDENTS.has(r.grouping) && r.noteAt !== null && row.seenAt !== undefined && row.lastOpenAt !== null &&
+    r.noteAt >= row.seenAt && r.noteAt <= row.lastOpenAt);
+}
+
+/** What this comparator can check in `expect`; a witness with none of it is not covered here. */
+const JUDGED = ["alert", "timing", "grouping", "alertsTotal", "closed"];
+
 export function judgeAlerts(witness, result) {
   const e = witness.expect;
+  if (!JUDGED.some(k => k in e)) return { status: "non couvert", problems: [], notes: ["rien dans expect que ce comparateur sache juger"], untested: [] };
   const problems = [];
   const notes = [];
-  const incidents = result.rows.filter(r => INCIDENTS.has(r.grouping));
-  const members = result.rows.filter(r => MEMBERS.has(r.grouping));
-  const individual = result.rows.filter(r => !INCIDENTS.has(r.grouping) && !MEMBERS.has(r.grouping));
+  const transient = result.rows.filter(r => !reachedPerson(r, result.rows));
+  if (transient.length) notes.push(`${transient.length} ligne(s) fermée(s) sans note, ignorée(s) : ${JSON.stringify(transient.map(r => ({ kind: r.kind, grouping: r.grouping, lines: r.lines })))}`);
+  // A closed alert keeps its trace: where the witness allows the alert to close by itself, its trace is the signal.
+  const shown = result.rows.filter(r => reachedPerson(r, result.rows) || (e.closed === true && r.state === "closed" && !INCIDENTS.has(r.grouping)));
+  const incidents = shown.filter(r => INCIDENTS.has(r.grouping));
+  const members = shown.filter(r => MEMBERS.has(r.grouping));
+  const individual = shown.filter(r => !INCIDENTS.has(r.grouping) && !MEMBERS.has(r.grouping));
   const signals = individual.concat(members);
   const cites = (r, lines) => !lines.length || lines.some(l => r.lines.includes(l));
   const relevant = signals.filter(r => cites(r, e.lines ?? []));
@@ -142,8 +191,8 @@ export function judgeAlerts(witness, result) {
     if (!signals.length) problems.push("aucune alerte (perte muette)");
     else if (!relevant.length) problems.push(`alertes sans les lignes attendues : ${JSON.stringify(signals.map(r => r.lines))}`);
     for (const line of e.lines ?? []) if (signals.length && !signals.some(r => r.lines.includes(line))) problems.push(`ligne non citée : ${JSON.stringify(line)}`);
-  } else if (e.alert === false && result.rows.length) {
-    problems.push(`fausse alerte : ${JSON.stringify(result.rows.map(r => ({ kind: r.kind, grouping: r.grouping, lines: r.lines })))}`);
+  } else if (e.alert === false && shown.length) {
+    problems.push(`fausse alerte : ${JSON.stringify(shown.map(r => ({ kind: r.kind, grouping: r.grouping, state: r.state, lines: r.lines })))}`);
   }
   if (e.timing === "on-detection") {
     const own = relevant.filter(r => !MEMBERS.has(r.grouping));

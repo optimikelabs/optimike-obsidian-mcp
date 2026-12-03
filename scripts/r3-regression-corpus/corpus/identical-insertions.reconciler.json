@@ -192,6 +192,7 @@
       "alerts"
     ],
     "pendingDecision": "Left to the user in PR #335: alert or not on copies split by another line, at a measured noise cost (5 and 10 notified proposals per 50 at 8 s, 0 at 30 s).",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Silencieux, conforme à la documentation. Alerter sur ce cas est laissé à une décision produit ; un mutant qui alerte ajoute 5 (50) et 10 (50) propositions notifiées à 8 s sur les bancs de bruit, 0 à 30 s.",
     "versions": {
       "v1": "Project inventory.\n",
@@ -249,6 +250,7 @@
       "alerts"
     ],
     "pendingDecision": "The user has not set the acceptable noise for this ambiguous case (received, then a copy typed within 12 s) nor whether it must wait for the confirmation delay.",
+    "pendingTheme": "noise",
     "reviewerVerdict": "Fausses alertes : 5 ouvertes pour 50 éditions actives, identiques sur les deux têtes. C'est le coût documenté de la règle de #285, pas un ajout de #335 (les +30 constats de #335 sont des lignes de plus dans des propositions déjà notifiées).",
     "versions": {
       "v1": "Note Projet 0.\nLigne humaine d'origine.\n",
@@ -441,6 +443,7 @@
       "alerts"
     ],
     "pendingDecision": "The lost copy is silent by the documented rule ('the person's previous version held none there'). The user has not accepted this as a documented limit; 02/12 asks that a residual window be reported with its measurement.",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Gravité faible : la perte est ignorée (previous > 0) même avec annotation, mais c'est conforme à la formulation d'OPERATIONS.md (« the person's previous version held none there »). Non bloquant.",
     "versions": {
       "v1": "Project inventory.\nReserve the training room.\n",
@@ -1001,6 +1004,7 @@
       "alerts"
     ],
     "pendingDecision": "Documented limit (indistinguishable_upload, 25 to 26 times per 512 generator seeds). The user has not accepted it; its frequency in real use is not measured.",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Limite documentée (known limit I8 indistinguishable_upload).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -1062,6 +1066,7 @@
       "alerts"
     ],
     "pendingDecision": "Documented limit (identical_insertion_place_moved). The user has not accepted it.",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Limite documentée identical_insertion_place_moved.",
     "versions": {
       "v1": "Project inventory.\n",
@@ -1186,6 +1191,7 @@
       "alerts"
     ],
     "pendingDecision": "The person's save vanished with no trace in Sync; the user has not said whether the server must report it.",
+    "pendingTheme": "unseen-version",
     "documentary": "the person's lost save never reaches the history; only a journal on the person's device could see it",
     "reviewerVerdict": "v3 : ambigu et silencieux, devait sortir en ambiguous_occurrence. v4 : la perte est humaine (0/22 ambiguës prouvées serveur sur le contenu).",
     "versions": {

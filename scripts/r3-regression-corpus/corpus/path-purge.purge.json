@@ -65,6 +65,7 @@
     "reviewerVerdict": ".bak et ligne supprimés, comme prévu par le code.",
     "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
     "pendingDecision": "La purge ne consulte pas le ledger d'alertes Sync : si la disparition de la note a ouvert une alerte non traitée, la décision 03/12 (version liée récupérable) l'interdit, mais rien ne relie les deux journaux ; à trancher ou à confirmer",
+    "pendingTheme": "retention-purge",
     "versions": {},
     "events": [],
     "expect": {
@@ -114,6 +115,7 @@
     "reviewerVerdict": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals.",
     "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
     "pendingDecision": "« Versions ordinaires gardées 30 jours » : durée minimale ou maximale ? Une conservation illimitée des images avant d'un ancien coffre n'est ni autorisée ni interdite explicitement",
+    "pendingTheme": "retention-purge",
     "versions": {},
     "events": [],
     "expect": {

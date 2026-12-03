@@ -2,6 +2,9 @@
 export const CLASSES = ["line-order", "identical-insertions", "extension-removal", "extension-exclusion", "path-purge",
   "sync-delay", "reappearance", "disappearance", "sync-overwrite", "alert-identity", "confirmation-delay", "retention"];
 export const VIEWS = ["journal", "reconciler", "alerts", "purge"];
+// Themes of the questions left to the owner (README, "Pending decisions").
+export const THEMES = ["own-removal", "order-ambiguous", "form-outside-extensions", "extension-scope", "documented-limit",
+  "reappearance-identity", "retention-purge", "alert-shape", "noise", "unseen-version"];
 const AUTHORS = /^(A|B|server|sync|external|extension:[\w .-]+|obsidian:[\w-]+)$/u;
 
 export function validateCorpus(witnesses, decisions) {
@@ -17,6 +20,8 @@ export function validateCorpus(witnesses, decisions) {
     if (!Array.isArray(w.decisions)) errors.push(`${at}: decisions must be a list`);
     for (const d of w.decisions ?? []) if (!known.has(d)) errors.push(`${at}: unknown decision ${d}`);
     if (!(w.decisions ?? []).length && !w.pendingDecision) errors.push(`${at}: a verdict needs a decision or a pendingDecision`);
+    if (w.pendingDecision !== undefined && (typeof w.pendingDecision !== "string" || !THEMES.includes(w.pendingTheme))) errors.push(`${at}: a pendingDecision needs its question and a pendingTheme (${THEMES.join("|")})`);
+    if (w.pendingTheme !== undefined && w.pendingDecision === undefined) errors.push(`${at}: pendingTheme without pendingDecision`);
     if (!Array.isArray(w.views) || !w.views.length || w.views.some(v => !VIEWS.includes(v))) errors.push(`${at}: views must list ${VIEWS.join("|")}`);
     if (!w.versions || typeof w.versions !== "object") errors.push(`${at}: versions required`);
     if (!w.expect || typeof w.expect !== "object") errors.push(`${at}: expect required`);

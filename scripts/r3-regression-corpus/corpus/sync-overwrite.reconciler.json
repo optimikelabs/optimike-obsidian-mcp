@@ -14,6 +14,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer wants no alert on the transient 130 € and one alert on the final 140 €; the corpus checks only the 140 € alert.",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte sur 130 € (11 sur budget, statut et frontmatter) ; seule la dernière valeur perdue doit alerter, sans conflit.",
     "versions": {
       "v1": "Budget : 120 €\n",
@@ -92,6 +93,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The server replaced its own line.",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
     "versions": {
       "v1": "Ligne S v1.\n",

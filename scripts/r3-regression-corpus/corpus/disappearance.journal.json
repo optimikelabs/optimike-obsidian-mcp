@@ -244,6 +244,7 @@
     ],
     "reviewerVerdict": "1 alerte attendue par le relecteur.",
     "pendingDecision": "Lou exclut la mise en forme pure pour les extensions ; il n'a pas dit si une conversion de fins de ligne par un autre appareil ou Sync doit alerter.",
+    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nimportant\n",
@@ -298,6 +299,7 @@
     ],
     "reviewerVerdict": "1 alerte attendue.",
     "pendingDecision": "Ajout d'un BOM (pure forme, contenu intact) par un autre appareil : alerte ou exclusion de forme, non tranché.",
+    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "titre\nx\n",
       "v1": "titre modifié\nx\n",
@@ -1275,6 +1277,7 @@
     ],
     "reviewerVerdict": "0 alerte (gestes intentionnels).",
     "pendingDecision": "Les gestes du cœur d'Obsidian ne sont pas des extensions : Lou ne les a pas explicitement exclus du « toute disparition est signalée ».",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "F\nligne\n",
       "v1": "F\nligne ^abc123\n"
@@ -1315,6 +1318,7 @@
     ],
     "reviewerVerdict": "B récupérable et une alerte qui désigne B (pas A).",
     "pendingDecision": "Quand la préimage est lue à temps mais que l'écrasement est immédiat, #330 garde B sans alerte : Lou n'a pas dit si l'écrasement d'une version externe jamais vue doit être signalé.",
+    "pendingTheme": "unseen-version",
     "versions": {
       "v0": "A\n",
       "v1": "B\n",
@@ -1459,6 +1463,7 @@
     ],
     "reviewerVerdict": "Copie récupérable gardée en silence ; état inconnu signalé seulement si la note a déjà un historique.",
     "pendingDecision": "Une version jamais journalisée remplacée par la première sauvegarde de Lou : silence voulu, mais Lou n'a pas dit si ce remplacement est une « disparition ».",
+    "pendingTheme": "unseen-version",
     "versions": {
       "v0": "Ancien texte\n",
       "v1": "Nouveau texte\n"
@@ -1546,6 +1551,7 @@
     ],
     "reviewerVerdict": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000.",
     "pendingDecision": "Une perte récupérable mais muette dans cette fenêtre contredit « toute disparition est signalée » : Lou n'a pas arbitré la tolérance.",
+    "pendingTheme": "documented-limit",
     "documentary": "10 000 simulator scenarios",
     "versions": {
       "v0": "Note\nTexte\n",
@@ -2384,6 +2390,7 @@
     ],
     "reviewerVerdict": "Perte confirmée, propre au client headless (le bureau 1.15.1 nomme ses copies avec getAvailablePath).",
     "pendingDecision": "l'utilisateur n'a pas dit si une copie de conflit écrasée doit être traitée comme une version à garder récupérable par le serveur.",
+    "pendingTheme": "unseen-version",
     "documentary": "needs the headless client's conflict copy naming",
     "versions": {},
     "events": [],
@@ -2407,6 +2414,7 @@
     ],
     "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
     "pendingDecision": "Conflit à trancher : la décision 03/12 « toute disparition, humaine ou agent, est signalée » contredit le relecteur, qui juge que ce cas ne doit pas alerter. Une personne qui complète ou efface sa propre ligne fait disparaître l'ancienne forme ; l'utilisateur n'a pas dit si ce geste doit être signalé.",
+    "pendingTheme": "own-removal",
     "versions": {
       "v1": "## Notes\n",
       "v2": "## Notes\nIdée : appeler le fournisseur\n",

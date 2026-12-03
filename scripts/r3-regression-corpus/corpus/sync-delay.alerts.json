@@ -225,6 +225,7 @@
       "reconciler"
     ],
     "pendingDecision": "The reviewer expects a second incident note (Sync late by more than 6 hours). No decision sets a 6-hour bound, nor says whether the single delay incident must then stay the only note.",
+    "pendingTheme": "alert-shape",
     "note": "Notes/D4b.md",
     "alerts": {
       "horizonMs": 23400000

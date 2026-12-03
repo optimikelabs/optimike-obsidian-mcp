@@ -275,6 +275,7 @@
     ],
     "reviewerVerdict": "Alerte distincte « ordre sauvegardé incertain », v1 conservée et récupérable. Variantes w334b : A/B/A sans ajout et X/A/B/A donnent aussi INCERTAIN.",
     "pendingDecision": "Lou n'a pas tranché la forme du signal quand les deux ordres restent lisibles (alerte « incertain » distincte, alerte de perte, ou silence).",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -377,6 +378,7 @@
     ],
     "reviewerVerdict": "1 alerte INCERTAIN (B,A).",
     "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée par Lou.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
       "v1": "B\nA\nB\n",
@@ -735,6 +737,7 @@
     ],
     "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
     "pendingDecision": "Faut-il alerter quand la sauvegarde avait ajouté une copie d'une ligne devant une autre et que l'écriture externe la remet après (le nombre de lignes est conservé, la place voulue par Lou disparaît) ?",
+    "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "A\nB\n",
@@ -780,6 +783,7 @@
     ],
     "reviewerVerdict": "Le relecteur pose la question « perte ? » sans trancher.",
     "pendingDecision": "Faut-il traiter comme ordre perdu (ou comme contenu réapparu et contenu perdu) le cas où l'ordre relatif existait déjà avant la sauvegarde ?",
+    "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "A\nB\nA\n",
@@ -1094,6 +1098,7 @@
     ],
     "reviewerVerdict": "Le relecteur classe le cas parmi les « pertes réelles : doivent alerter » ; l'auteur le signale comme incertain (limite documentée).",
     "pendingDecision": "Rien n'est perdu octet pour octet mais la place du bloc est ambiguë : Lou n'a pas tranché si ce conflit doit alerter, ni sous quelle forme.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1145,6 +1150,7 @@
     ],
     "reviewerVerdict": "Alerte (relecteur : « pertes réelles : doivent alerter »).",
     "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nC\n",
       "v1": "B\nA\nC\n",
@@ -1384,6 +1390,7 @@
     ],
     "reviewerVerdict": "Alerte (incertain accepté).",
     "pendingDecision": "Forme du signal quand les deux ordres restent lisibles non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\n\nB\n",
       "v1": "B\n\nA\n",
@@ -1438,6 +1445,7 @@
     ],
     "reviewerVerdict": "Alerte (« signal ») : l'ordre sauvegardé sous # Travail est perdu.",
     "pendingDecision": "Lou n'a pas tranché si un bloc sauvegardé qui survit sous une autre section compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
       "v1": "# Archive\n# Travail\nB\nA\n",
@@ -1490,6 +1498,7 @@
     ],
     "reviewerVerdict": "Alerte (« signal »).",
     "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Travail\nA\nB\n",
       "v1": "# Archive\n# Travail\nB\nNew\nA\n",
@@ -1542,6 +1551,7 @@
     ],
     "reviewerVerdict": "Alerte (« signal »).",
     "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\r\n# Travail\nA\rB\n",
       "v1": "# Archive\r\n# Travail\nB\nA\r",
@@ -1593,6 +1603,7 @@
     ],
     "reviewerVerdict": "Alerte (« signal »).",
     "pendingDecision": "Bloc survivant sous une autre section : perte d'ordre ou non, non tranché.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Travail\nA\nB\n# Archive\n",
       "v1": "# Travail\nB\nA\n# Archive\n",
@@ -1862,6 +1873,7 @@
     ],
     "reviewerVerdict": "v2 silence, v3 incertain, v4 silence (pas de second signal).",
     "pendingDecision": "Lou n'a pas dit si un état d'ordre incertain doit être signalé une seule fois ou à chaque écriture qui le prolonge.",
+    "pendingTheme": "alert-shape",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -1929,6 +1941,7 @@
     ],
     "reviewerVerdict": "Relecteur : silence à v2, incertain à v3 (l'oracle de la PR juge la paire ambiguë).",
     "pendingDecision": "L'ordre relatif B avant A reste vrai (B C A) : Lou n'a pas tranché si casser le bloc sauvegardé par une insertion compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -2037,6 +2050,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# Archive\n",
       "v1": "# Work\n## Queue\nB\nA\n# Archive\n",
@@ -2088,6 +2102,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n## Queue\nA\nB\n# End\n# Archive\n",
       "v1": "# Work\n## Queue\nB\nA\n# End\n# Archive\n",
@@ -2139,6 +2154,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\n## Queue\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\n## Queue\nB\nA\n# End\n",
@@ -2190,6 +2206,7 @@
     ],
     "reviewerVerdict": "Alerte (la PR promet qu'un titre dupliqué élargit la recherche sans cacher une perte).",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n",
@@ -2241,6 +2258,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n# Work\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n# Work\n",
@@ -2292,6 +2310,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Archive\n# Work\nA\nB\n# End\n",
       "v1": "# Archive\n# Work\nB\nA\n# End\n",
@@ -2343,6 +2362,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# Work\n~~~md\n# literal\n~~~\nA\nB\n# End\n",
       "v1": "# Work\n~~~md\n# literal\n~~~\nB\nA\n# End\n",
@@ -2394,6 +2414,7 @@
     ],
     "reviewerVerdict": "Alerte.",
     "pendingDecision": "Bloc sauvegardé qui survit sous une autre section : Lou n'a pas tranché s'il compte comme ordre perdu.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "---\ntitle: note\n---\n# Archive\n# Work\nA\nB\n# End\n",
       "v1": "---\ntitle: note\n---\n# Archive\n# Work\nB\nA\n# End\n",
@@ -2445,6 +2466,7 @@
     ],
     "reviewerVerdict": "incertain à v2, perdu à v3 (variante split : v3 = « # One|A|B|B|A|# Two|C|D|D|C » → incertain).",
     "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "# One\nA\nB\n# Two\nC\nD\n",
       "v1": "# One\nB\nA\n# Two\nD\nC\n",
@@ -2553,6 +2575,7 @@
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
     "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nB\nB\n",
       "v1": "B\nA\nB\n",
@@ -2604,6 +2627,7 @@
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
     "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "B\nB\nA\n",
       "v1": "B\nA\nB\n",
@@ -2655,6 +2679,7 @@
     ],
     "reviewerVerdict": "1 alerte « incertain ».",
     "pendingDecision": "Forme du signal en cas d'ambiguïté non tranchée.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "A\nC\nB\n",
       "v1": "B\nC\nA\n",
@@ -2859,6 +2884,7 @@
     ],
     "reviewerVerdict": "Limite connue annoncée par l'auteur : la perte d'ordre peut rester muette, la version sauvée reste récupérable.",
     "pendingDecision": "Une ligne déplacée puis éditée avant que l'ordre soit défait : faut-il alerter ? Non tranché ; le silence actuel contredit la lettre de la décision du 02/12.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v0": "[1]A\n[2]B\n",
       "v1": "[2]B\n[1]A\n",
@@ -2962,6 +2988,7 @@
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable. Un tri demandé par Lou via un plugin peut alerter.",
     "pendingDecision": "Geste demandé par Lou mais exécuté par une extension (tri via plugin) : Lou n'a pas dit s'il doit alerter.",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3014,6 +3041,7 @@
     ],
     "reviewerVerdict": "1 alerte « ordre perdu », B/A récupérable.",
     "pendingDecision": "Geste demandé par Lou mais exécuté par une extension (tri via plugin) : Lou n'a pas dit s'il doit alerter.",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "A\nB\n",
       "v1": "B\nA\n",
@@ -3251,6 +3279,7 @@
     ],
     "reviewerVerdict": "L'oracle doit trancher chaque paire (Line 0,Line 1) et (Line 0,Line 2) ; le relecteur relève 3 scénarios non résolus.",
     "pendingDecision": "Verdict attendu quand l'ancien et le nouvel ordre sont tous deux lisibles avec répétitions : non tranché par Lou.",
+    "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "Line 0\nLine 1\nLine 0\nLine 2\n",
@@ -3304,6 +3333,7 @@
     ],
     "reviewerVerdict": "L'oracle de la PR juge la paire (vide, Early paragraph.) ambiguë.",
     "pendingDecision": "Une ligne vide est-elle une ligne dont l'ordre doit être protégé ? Non tranché.",
+    "pendingTheme": "order-ambiguous",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "Early paragraph.\n\n",
@@ -3714,6 +3744,7 @@
     ],
     "reviewerVerdict": "Divergence durable signalée comme défaut du client ; aucune ligne absente.",
     "pendingDecision": "l'utilisateur n'a pas dit si une divergence d'ordre entre copies locales (sans version Sync qui la montre) doit être signalée par le serveur.",
+    "pendingTheme": "order-ambiguous",
     "documentary": "no write on either device shows the divergence",
     "versions": {
       "v1": "Note 3.\nMARK-E-02-3\nMARK-F-02-3\nAncre de course.\n",
@@ -3747,6 +3778,7 @@
     ],
     "reviewerVerdict": "Perte de l'intention de déplacement (doublon silencieux) à détecter.",
     "pendingDecision": "The saved order (## C above Para 1.) survives as a subsequence; only a duplicate undoes the move. No decision says whether an added copy that undoes a move is a lost change of order.",
+    "pendingTheme": "order-ambiguous",
     "versions": {
       "v1": "## A\nPara 1.\n## C\n",
       "v2": "## A\n## C\nPara 1.\n",

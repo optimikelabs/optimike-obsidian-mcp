@@ -16,6 +16,7 @@
       "alerts"
     ],
     "pendingDecision": "The reviewer calls it a realistic silent disappearance and asks only to document the 12 s limit; closing it costs noise. The user has not said whether to close it or accept it as a measured residual window.",
+    "pendingTheme": "documented-limit",
     "reviewerVerdict": "Disparition muette réaliste. Correction minimale demandée : écrire la limite dans OPERATIONS.md (EN et FR) ; la fermer demande une décision de l'utilisateur sur le coût en bruit.",
     "versions": {
       "v1": "Project inventory.\n",
@@ -77,6 +78,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. Here the removal is the server's own governed write.",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
     "versions": {
       "v1": "Project inventory.\n",
@@ -226,6 +228,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer counts only the governed copy (one citation, not two).",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Oracle corrigé : I1 ne compte que les copies ajoutées par des écritures gouvernées (attendu 1 citation, pas 2).",
     "versions": {
       "v1": "Reserve the training room.\nProject inventory.\n",
@@ -395,6 +398,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer calls the 6 alerts at 3 s a known limit (clean at 20 s).",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Relecteur : 6 fausses alertes à 3 s, « limite connue » ; 20 s propre.",
     "versions": {
       "v1": "Note.\n",
@@ -445,6 +449,7 @@
       "alerts"
     ],
     "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The removal is the server's own governed write.",
+    "pendingTheme": "own-removal",
     "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
     "versions": {
       "v1": "Note.\n",

@@ -195,6 +195,7 @@
     ],
     "reviewerVerdict": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés.",
     "pendingDecision": "Après une alerte ignorée sur une note toujours absente, v1 reste la dernière version de la note (02/12 : garder tant qu'aucune sauvegarde plus récente ne la remplace) ; PR #324 la libère après 30 jours. Lou n'a pas dit si « ignorer » vaut remplacement.",
+    "pendingTheme": "retention-purge",
     "documentary": "40 days away, then 'ignore'",
     "versions": {
       "v0": "Base\n",
@@ -366,6 +367,7 @@
     ],
     "reviewerVerdict": "La dernière version expire 30 jours après la suppression.",
     "pendingDecision": "Une suppression n'est pas une « sauvegarde plus récente » : Lou n'a pas dit si la décision du 02/12 garde la dernière version d'une note supprimée au-delà de 30 jours.",
+    "pendingTheme": "retention-purge",
     "documentary": "a deletion by Obsidian then 30 days",
     "versions": {
       "v0": "Note\nTexte de Lou\n"

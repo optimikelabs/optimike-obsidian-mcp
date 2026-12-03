@@ -16,6 +16,7 @@
       "alerts"
     ],
     "pendingDecision": "The 03/12 decision forbids a purge that erases evidence needed by an undetermined reconciliation; the user has not said whether a purge on the Sync side, outside the server's control, falls under it.",
+    "pendingTheme": "retention-purge",
     "reviewerVerdict": "Limite documentée repeated_run_upload_purged.",
     "versions": {
       "v1": "Project inventory.\n",

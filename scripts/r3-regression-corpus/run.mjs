@@ -3,7 +3,7 @@
 // reports, witness by witness: réussite (pass), échec (fail) or non couvert (not covered).
 //
 //   node scripts/r3-regression-corpus/run.mjs --journal <checkout> --reconciler <checkout> [--alerts <checkout>]
-//        [--purge <checkout>] [--work <dir>] [--json <file>] [--only <id or class>] [--label <name>]
+//        [--purge <checkout>] [--work <dir>] [--json <file>] [--only <id, class or "calibration">] [--label <name>]
 //
 // A checkout is any directory with this repository's layout (a worktree of a branch or pull request).
 // The journal needs no build; the reconciler's TypeScript is transpiled into --work (default: the OS temp dir).
@@ -40,7 +40,7 @@ if (args["validate-only"]) {
 const workRoot = path.resolve(args.work && args.work !== true ? args.work : os.tmpdir());
 mkdirSync(workRoot, { recursive: true });
 const scratch = mkdtempSync(path.join(workRoot, "r3-corpus-"));
-const selected = witnesses.filter(w => !args.only || w.id === args.only || w.class === args.only);
+const selected = witnesses.filter(w => !args.only || w.id === args.only || w.class === args.only || (args.only === "calibration" && w.calibration));
 
 const comparators = [];
 async function add(name, checkout, load, applies, run, judge) {
@@ -99,9 +99,12 @@ const totals = Object.fromEntries(names.map(n => [n, rows.reduce((acc, r) => {
   return acc;
 }, {})]));
 console.log("\nTotals: " + JSON.stringify(totals));
+// A calibration loss missed, or one the comparator crashed on, means the comparator cannot be trusted on this head:
+// the run fails, whatever the other witnesses say.
 const calibrationMisses = rows.filter(r => r.calibration).flatMap(r => names
-  .filter(n => r.results[n].status === "échec").map(n => `${r.id} (${n})`));
+  .filter(n => ["échec", "erreur"].includes(r.results[n].status)).map(n => `${r.id} (${n}: ${r.results[n].status})`));
 console.log(`Calibration losses missed: ${calibrationMisses.length ? calibrationMisses.join(", ") : "none"}`);
+if (calibrationMisses.length) process.exitCode = 1;
 if (args.json && args.json !== true) {
   writeFileSync(args.json, JSON.stringify({ label, comparators: comparators.map(c => ({ name: c.name, checkout: c.checkout, present: Boolean(c.mod) })), totals, rows }, null, 2));
 }

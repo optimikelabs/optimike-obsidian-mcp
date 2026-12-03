@@ -149,6 +149,7 @@
     ],
     "reviewerVerdict": "Rattachement à la copie (octets présents ailleurs), pas d'alerte.",
     "pendingDecision": "Une copie identique préexistante, sans lien de filiation, suffit-elle à établir l'identité ? Non tranché.",
+    "pendingTheme": "reappearance-identity",
     "documentary": "a copy at another path by chance (paths not in the extraction)",
     "versions": {
       "v0": "R5\ncontenu\n",
@@ -223,6 +224,7 @@
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger ».",
     "pendingDecision": "Une copie identique écrite par un outil externe après l'alerte établit-elle l'identité ? Non tranché.",
+    "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "L1b\nprécieux\n",
@@ -264,6 +266,7 @@
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger (octets encore dans L2 c) ».",
     "pendingDecision": "Contenu identique déjà présent dans une autre note : suffit-il à fermer ? Non tranché.",
+    "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "L2\nmêmes octets\n",
@@ -359,6 +362,7 @@
     ],
     "reviewerVerdict": "Le relecteur écrit « à juger (contenu générique) ».",
     "pendingDecision": "Un contenu générique (modèle vide) ne prouve pas l'identité : Lou n'a pas fixé le seuil d'identité pour une fermeture automatique.",
+    "pendingTheme": "reappearance-identity",
     "documentary": "the reviewer leaves the verdict open",
     "versions": {
       "v0": "---\ntags: []\n---\n",
@@ -563,6 +567,7 @@
     ],
     "reviewerVerdict": "Fermeture (règle de l'auteur), trace conservée.",
     "pendingDecision": "Mêmes octets sur un autre chemin, sans autre preuve de filiation : Lou n'a pas défini quand l'identité est « suffisamment établie ».",
+    "pendingTheme": "reappearance-identity",
     "versions": {
       "v0": "L0\nprécieux\n",
       "v1": "L0\nprécieux\n"

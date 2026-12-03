@@ -175,6 +175,7 @@
       "m"
     ],
     "pendingDecision": "Le champ `m` n'est pas forcément un champ de date géré : la décision exclut les dates gérées, pas toute valeur de frontmatter changée par un plugin.",
+    "pendingTheme": "extension-scope",
     "documentary": "a rename before the plugin's write",
     "versions": {
       "v0": "---\nm: 1\n---\ntexte\n",
@@ -215,6 +216,7 @@
     ],
     "reviewerVerdict": "0 alerte.",
     "pendingDecision": "La décision Extensions protège les liens contre les extensions ; Lou n'a pas tranché explicitement le cas des gestes du cœur d'Obsidian (mise à jour de liens après renommage).",
+    "pendingTheme": "extension-scope",
     "versions": {
       "v0": "titre\n",
       "v1": "titre\nvoir [[Ancien]]\n",
@@ -773,6 +775,7 @@
       "m"
     ],
     "pendingDecision": "La décision exclut la mise en forme faite par une extension ; ici l'écriture est d'origine externe : l'exclusion s'applique-t-elle aussi aux écritures de Sync ou d'origine inconnue ?",
+    "pendingTheme": "form-outside-extensions",
     "versions": {
       "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-02\nstatus: 'active'\ntags: [one, two]\npriority: 1\n---\n\nCafé important\nAnother line\n[[Destination|link]]",
       "v1": "---\npriority: 1\nstatus: active\ntags:\n  - one\n  - two\ncréation: 2026-12-01\nmodification: 2026-12-02\n---\n\nCafé important\nAnother line\n[[Destination|link]]"
