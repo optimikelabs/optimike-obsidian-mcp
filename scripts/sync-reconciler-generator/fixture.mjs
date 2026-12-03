@@ -107,8 +107,6 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           if (offline) throw Error("offline fixture");
           const available = p === note ? versions.filter(v => v !== stagedUpload) : [];
           if (p === note) {
-            assert.ok(available.every(v => v.uid <= lastVisibleUid || v.ts >= lastReadAt),
-              "A Sync version must not appear with a timestamp before the last history read");
             lastReadAt = real;
             lastVisibleUid = available.at(-1)?.uid ?? lastVisibleUid;
           }
@@ -135,6 +133,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     pendingId = undefined;
   }
   async function tick() {
+    assert.ok(versions.every(v => v === stagedUpload || v.uid <= lastVisibleUid || v.ts >= lastReadAt),
+      "A Sync version must not appear with a timestamp before the last history read");
     await service.tick();
     const notices = ledger.notifiedProposals();
     for (const p of ledger.proposals({})) {
