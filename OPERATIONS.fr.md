@@ -834,14 +834,18 @@ après coup. Il n'applique jamais de réparation.
     serveur a synchronisés en dernier. Si Sync ne montre plus l'envoi de
     l'écriture, le contrôle utilise un envoi serveur ultérieur qui porte ses
     lignes. La version de la personne est alors comparée à cet envoi, à
-    l'endroit où il porte la ligne : une modification ailleurs après l'avoir
-    reçu ne prouve rien. Une place vidée par une écriture gouvernée confirmée
-    ultérieure n'est plus contrôlée, que l'écriture soit confirmée ou non. Une
+    l'endroit où il porte la ligne (avec repli sur la place d'origine de
+    l'écriture pour compter les exemplaires dans les versions antérieures aux
+    deux nouvelles voisines) : une modification ailleurs après l'avoir reçu ne
+    prouve rien. Une place vidée par une écriture gouvernée confirmée
+    ultérieure n'est plus contrôlée, que l'écriture soit confirmée ou non (un
+    retrait partiel conserve le contrôle des exemplaires restants). Une
     version arrivée dans Sync après un envoi du serveur n'est jamais tenue pour
-    fusionnée dans cet envoi, même à horodatage égal. Sans un tel envoi, les lignes voisines doivent avoir changé dans
-    la version la plus récente de la personne après l'écriture. Dans une
-    chaîne d'écritures, un changement de voisines à un endroit met en doute
-    chaque ligne de la chaîne que la personne a dans cette version et
+    fusionnée dans cet envoi, même à horodatage égal. Sans un tel envoi, les
+    lignes voisines doivent avoir changé dans la version la plus récente de la
+    personne après l'écriture. Dans une chaîne d'écritures portée par un même
+    envoi (confirmées ou non), un changement de voisines à un endroit met en
+    doute chaque ligne de la chaîne que la personne a dans cette version et
     qu'elle n'avait pas dans la précédente.
   - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
     propre différence). Une autre valeur pour la même clé, même dans les octets

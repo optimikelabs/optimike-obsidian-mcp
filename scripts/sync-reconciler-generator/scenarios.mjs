@@ -112,15 +112,17 @@ export function generate(seed) {
   if (episode.type === "preserve" && episode.typed && draw(2)) episode.noAnnotation = true;
   events.push({ type: "online" });
   // Drawn last so the earlier draws stay stable: a write whose own upload is not in the history, its lines carried by a
-  // later write's upload, which the person receives and edits elsewhere within the window (family CW).
+  // later write's upload, which the person either received and edited elsewhere (seen, I7) or missed while typing the
+  // same lines concurrently (typed, I8) within the window (family CW).
   if (draw(16) === 0) {
     const close = id => ({ type: draw(3) ? "failAfter" : "confirm", id });
     const first = [{ type: "plan", id: 1, copies: 1 + draw(2) }, { type: "publish", id: 1 }, close(1)];
     const second = [{ type: "plan", id: 2, copies: 1 + draw(2) }, { type: "publish", id: 2 }];
     const closeSecond = close(2), send = { type: "send", id: 2 };
+    const carried = { type: "preserve", device: draw(2) ? "phone" : "tablet", simultaneous: true,
+      ...(draw(2) ? { seen: true } : { typed: true }), skewMs: skew() };
     return [...first, ...second, ...(draw(2) ? [send, closeSecond] : [closeSecond, send]),
-      { type: "preserve", device: draw(2) ? "phone" : "tablet", simultaneous: true, seen: true, skewMs: skew() },
-      ...(draw(2) ? [{ type: "receive" }] : [])];
+      carried, ...(draw(2) ? [{ type: "receive" }] : [])];
   }
   return events;
 }

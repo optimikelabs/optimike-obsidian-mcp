@@ -871,8 +871,120 @@ const detect = (versions, ledger, extra = {}) => {
       `tie, ${skewMs} ms: ${JSON.stringify(detection.findings)}`);
   }
 
-  // End to end through the reconciler: neither A, B nor N2 opens or notifies an alert; the witnesses notify one.
-  for (const [id, sc] of Object.entries(scenarios)) {
+  // F1: confirmed W1 carried by unconfirmed W2 changing a neighbour (below or above R); the person missed W2 and typed R
+  // concurrently anywhere in the 0..12 s window (annotated, retitled or repeated run). Must cite op1 across the full window.
+  for (const skewMs of [0, 1, 5_000, 12_000]) {
+    const w2Below = w1 + S + "\n";
+    const f1Ledger = [write("op1", B, w1, T), { ...write("op2", w1, w2Below, T + 5_000), unconfirmed: true }];
+    for (const [label, person, headText] of [
+      ["annotated", w1 + "Human note.\n", w2Below + "Human note.\n"],
+      ["retitled", retitled(w1), null],
+      ["repeated", w1 + R + "\n", null],
+    ]) {
+      const h = [version(HUMAN, T, B), version(SERVER, T + 10_000, w2Below), version(HUMAN, T + 10_000 + skewMs, person),
+        ...(headText ? [version(SERVER, T + 20_000, headText)] : [])];
+      const { detection } = detect(h, f1Ledger);
+      assert.equal(citedBy(detection.findings), 1, `F1 ${label}, ${skewMs} ms: ${JSON.stringify(detection.findings)}`);
+    }
+    const baseWrap = "Title: Plan\n\nAlpha.\nBeta.\n";
+    const w1Wrap = "Title: Plan\n\nAlpha.\n" + R + "\nBeta.\n";
+    const w2Above = "Title: Plan\n\nAlpha.\n" + S + "\n" + R + "\nBeta.\n";
+    const hAbove = [version(HUMAN, T, baseWrap), version(SERVER, T + 10_000, w2Above),
+      version(HUMAN, T + 10_000 + skewMs, "Title: Plan (v2)\n\nAlpha.\n" + R + "\nBeta.\n")];
+    const { detection: detAbove } = detect(hAbove, [write("op1", baseWrap, w1Wrap, T), { ...write("op2", w1Wrap, w2Above, T + 5_000), unconfirmed: true }]);
+    assert.equal(citedBy(detAbove.findings), 1, `F1 above, ${skewMs} ms: ${JSON.stringify(detAbove.findings)}`);
+  }
+
+  // F2: a later confirmed write removing only part of a place (2->1 or 3->2) does not release it; only emptying it (to 0) does.
+  {
+    const w1Two = plain + R + "\n" + R + "\n";
+    const personTwoAnn = w1Two + "Human note.\n";
+    const w2OneAnn = plain + R + "\nHuman note.\n";
+    const w2ZeroAnn = plain + "Human note.\n";
+    const abBase = "Alpha.\nBeta.\n";
+    const abTwo = "Alpha.\n" + R + "\n" + R + "\nBeta.\n";
+    const abThree = "Alpha.\n" + R + "\n" + R + "\n" + R + "\nBeta.\n";
+    for (const unconfirmed of [true, false]) {
+      const partialAnn = detect(
+        [version(HUMAN, T, plain), version(SERVER, T + 1_000, w1Two), version(HUMAN, T + 4_000, personTwoAnn), version(SERVER, T + 64_000, w2OneAnn)],
+        [{ ...write("op1", plain, w1Two, T), ...(unconfirmed ? { unconfirmed } : {}) }, write("op2", personTwoAnn, w2OneAnn, T + 63_000)],
+      );
+      assert.equal(citedBy(partialAnn.detection.findings), 2, `F2 partial annotated (${unconfirmed}): ${JSON.stringify(partialAnn.detection.findings)}`);
+
+      const partialRun = detect(
+        [version(HUMAN, T, abBase), version(SERVER, T + 1_000, abTwo), version(HUMAN, T + 4_000, abThree), version(SERVER, T + 64_000, abTwo)],
+        [{ ...write("op1", abBase, abTwo, T), ...(unconfirmed ? { unconfirmed } : {}) }, write("op2", abThree, abTwo, T + 63_000)],
+      );
+      assert.equal(citedBy(partialRun.detection.findings), 2, `F2 partial repeated (${unconfirmed}): ${JSON.stringify(partialRun.detection.findings)}`);
+
+      const emptiedTwo = detect(
+        [version(HUMAN, T, plain), version(SERVER, T + 1_000, w1Two), version(HUMAN, T + 4_000, personTwoAnn), version(SERVER, T + 64_000, w2ZeroAnn)],
+        [{ ...write("op1", plain, w1Two, T), ...(unconfirmed ? { unconfirmed } : {}) }, write("op2", personTwoAnn, w2ZeroAnn, T + 63_000)],
+      );
+      assert.equal(citedBy(emptiedTwo.detection.findings), 0, `F2 emptied (${unconfirmed}): ${JSON.stringify(emptiedTwo.detection.findings)}`);
+    }
+  }
+
+  // F3: a carrier that wraps R on both sides (S1 above, S2 below) still detects concurrent typing of R on the base,
+  // while staying quiet when the person received the carrier and edited elsewhere or never typed a new copy of R.
+  {
+    const S1 = "Intro line before room.";
+    const S2 = "Outro line after room.";
+    const abBase = "Title: Plan\n\nAlpha.\nBeta.\n";
+    const abW1 = "Title: Plan\n\nAlpha.\n" + R + "\nBeta.\n";
+    const abWrap = "Title: Plan\n\nAlpha.\n" + S1 + "\n" + R + "\n" + S2 + "\nBeta.\n";
+    const abSeen = "Title: Plan (v2)\n\nAlpha.\n" + S1 + "\n" + R + "\n" + S2 + "\nBeta.\n";
+    for (const unconfirmed of [true, false]) {
+      const ledger = [{ ...write("op1", abBase, abW1, T), ...(unconfirmed ? { unconfirmed } : {}) }, write("op2", abW1, abWrap, T + 5_000)];
+      const ann = detect([version(HUMAN, T, abBase), version(SERVER, T + 10_000, abWrap),
+        version(HUMAN, T + 15_000, "Title: Plan\n\nAlpha.\n" + R + "\nHuman note.\nBeta.\n"),
+        version(SERVER, T + 25_000, "Title: Plan\n\nAlpha.\n" + S1 + "\n" + R + "\nHuman note.\n" + S2 + "\nBeta.\n")], ledger);
+      assert.equal(citedBy(ann.detection.findings), 1, `F3 annotated (${unconfirmed}): ${JSON.stringify(ann.detection.findings)}`);
+
+      const rep = detect([version(HUMAN, T, abBase), version(SERVER, T + 10_000, abWrap),
+        version(HUMAN, T + 15_000, "Title: Plan\n\nAlpha.\n" + R + "\n" + R + "\nBeta.\n"),
+        version(SERVER, T + 25_000, "Title: Plan\n\nAlpha.\n" + S1 + "\n" + R + "\n" + R + "\n" + S2 + "\nBeta.\n")], ledger);
+      assert.equal(citedBy(rep.detection.findings), 1, `F3 repeated (${unconfirmed}): ${JSON.stringify(rep.detection.findings)}`);
+
+      const seen = detect([version(HUMAN, T, abBase), version(SERVER, T + 10_000, abWrap), version(HUMAN, T + 15_000, abSeen)], ledger);
+      assert.equal(citedBy(seen.detection.findings), 0, `F3 seen quiet (${unconfirmed}): ${JSON.stringify(seen.detection.findings)}`);
+
+      // Base already held 1 copy of R; W1 added a 2nd copy and W2 wrapped both; person only retitled base (0 copies added).
+      const preBase = "Title: Plan\n\nAlpha.\n" + R + "\nBeta.\n";
+      const preW1 = "Title: Plan\n\nAlpha.\n" + R + "\n" + R + "\nBeta.\n";
+      const preWrap = "Title: Plan\n\nAlpha.\n" + S1 + "\n" + R + "\n" + R + "\n" + S2 + "\nBeta.\n";
+      const preRetitled = "Title: Plan (v2)\n\nAlpha.\n" + R + "\nBeta.\n";
+      const noAdd = detect([version(HUMAN, T, preBase), version(SERVER, T + 10_000, preWrap), version(HUMAN, T + 15_000, preRetitled)],
+        [{ ...write("op1", preBase, preW1, T), ...(unconfirmed ? { unconfirmed } : {}) }, write("op2", preW1, preWrap, T + 5_000)]);
+      assert.equal(citedBy(noAdd.detection.findings), 0, `F3 pre-existing R no add (${unconfirmed}): ${JSON.stringify(noAdd.detection.findings)}`);
+    }
+  }
+
+  // End to end through the reconciler: neither A, B nor N2 opens or notifies an alert; the witnesses (including F1/F2/F3) notify.
+  const e2eScenarios = {
+    ...scenarios,
+    F1_confW1_unconfW2_skew0: {
+      history: [[HUMAN, T, B], [SERVER, T + 10_000, w1 + S + "\n"], [HUMAN, T + 10_000, w1 + "Human note.\n"],
+        [SERVER, T + 20_000, w1 + S + "\nHuman note.\n"]],
+      writes: [["op1", B, w1, T, false], ["op2", w1, w1 + S + "\n", T + 5_000, true]], cited: 1,
+    },
+    F2_partialRemoval: {
+      history: [[HUMAN, T, plain], [SERVER, T + 1_000, plain + R + "\n" + R + "\n"], [HUMAN, T + 4_000, plain + R + "\n" + R + "\nHuman note.\n"],
+        [SERVER, T + 64_000, plain + R + "\nHuman note.\n"]],
+      writes: [["op1", plain, plain + R + "\n" + R + "\n", T, true], ["op2", plain + R + "\n" + R + "\nHuman note.\n", plain + R + "\nHuman note.\n", T + 63_000, false]],
+      cited: 2,
+    },
+    F3_wrapS1S2: {
+      history: [[HUMAN, T, "Title: Plan\n\nAlpha.\nBeta.\n"],
+        [SERVER, T + 10_000, "Title: Plan\n\nAlpha.\nIntro.\n" + R + "\nOutro.\nBeta.\n"],
+        [HUMAN, T + 15_000, "Title: Plan\n\nAlpha.\n" + R + "\nHuman note.\nBeta.\n"],
+        [SERVER, T + 25_000, "Title: Plan\n\nAlpha.\nIntro.\n" + R + "\nHuman note.\nOutro.\nBeta.\n"]],
+      writes: [["op1", "Title: Plan\n\nAlpha.\nBeta.\n", "Title: Plan\n\nAlpha.\n" + R + "\nBeta.\n", T, true],
+        ["op2", "Title: Plan\n\nAlpha.\n" + R + "\nBeta.\n", "Title: Plan\n\nAlpha.\nIntro.\n" + R + "\nOutro.\nBeta.\n", T + 5_000, false]],
+      cited: 1,
+    },
+  };
+  for (const [id, sc] of Object.entries(e2eScenarios)) {
     const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "optimike-carrier-")));
     try {
       const vault = path.join(root, "vault");
@@ -883,9 +995,12 @@ const detect = (versions, ledger, extra = {}) => {
       const ledger = new SyncReconcilerLedger(path.join(root, "state", "reconciler.sqlite"));
       const reconciler = new SyncReconciler({ vaultRoot: vault, ledger, serverDevices: [SERVER], now: () => now,
         history: { list: async () => ({ versions: history, complete: true }), state: () => ({ state: "ready" }), close() {} } });
-      sc.writes.forEach(([op, before, after, at], i) => reconciler.recordWrite({ ...write(op, before, after, at), ...(i === 0 ? { unconfirmed: true } : {}) }));
+      sc.writes.forEach(([op, before, after, at, unc], i) => {
+        const unconfirmed = unc ?? (i === 0);
+        reconciler.recordWrite({ ...write(op, before, after, at), ...(unconfirmed ? { unconfirmed: true } : {}) });
+      });
       for (let pass = 0; pass < 3; pass++) { await reconciler.checkAll(); now += 60_000; }
-      assert.equal(ledger.known("op1").unconfirmed, true, id);
+      assert.equal(ledger.known("op1").unconfirmed, sc.writes[0][4] ?? true, id);
       const notices = ledger.notifiedProposals();
       const open = reconciler.proposals().filter(p => p.state === "open");
       const notified = open.filter(p => notices.has(p.id)).map(p => citedBy(p.findings)).reduce((a, b) => a + b, 0);

@@ -817,14 +817,17 @@ detects both cases after the fact. It never applies a repair.
     the bytes the server last synced. If Sync no longer shows the write's
     upload, the check uses a later server upload that holds its lines. The
     person's version is then compared with that upload, at the place where
-    the upload holds the line: an edit elsewhere after receiving it is not
-    evidence. With no such upload, the person's newest version after the
-    write must show changed neighbours. A place emptied by a later confirmed
-    governed write is no longer checked, for an unconfirmed write as for a
-    confirmed one. A person's version that reached Sync after a server
-    upload is never taken as merged into it, even with the same timestamp. In a chain of writes, changed neighbours at one site
-    put every line the person holds from the chain in doubt if their previous
-    version lacked that line.
+    the upload holds the line (falling back to the write's original place to
+    count copies in versions that predate both new neighbours): an edit
+    elsewhere after receiving it is not evidence. With no such upload, the
+    person's newest version after the write must show changed neighbours. A
+    place emptied by a later confirmed governed write is no longer checked,
+    for an unconfirmed write as for a confirmed one (a partial removal keeps
+    checking the remaining copies). A person's version that reached Sync after
+    a server upload is never taken as merged into it, even with the same
+    timestamp. In a chain of writes carried by one upload (confirmed or not),
+    changed neighbours at one site put every line the person holds from the
+    chain in doubt if their previous version lacked that line.
   - A value is superseded only when a governed write removed it (its own
     diff). Another value for the same key, even in the server's later bytes,
     proves nothing: it may be a person's.

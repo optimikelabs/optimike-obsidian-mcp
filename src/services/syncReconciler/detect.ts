@@ -755,7 +755,7 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
   // the result of a write, then the bytes the next write started from (others' changes), and so on to
   // the head. Places of the same run merge.
   type Tracked = { line: string; a: Anchored; place: Place; from: number; inserted: number; expected: number; held: number;
-    deficits: Array<{ writeId: string; n: number }>; released: boolean; writers: string[]; unverifiable?: boolean };
+    deficits: Array<{ writeId: string; n: number }>; released: boolean; emptied?: boolean; writers: string[]; unverifiable?: boolean };
   // A loss belongs to the write that inserted the line there (the latest one when several did): its
   // receipt is the one whose content went missing.
   const tracked: Tracked[] = [];
@@ -798,7 +798,10 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
         continue;
       }
       t.a = next;
+      const beforeWrite = seenAt ? anchoredCount(w.beforeText!, seenAt) : 0;
       t.expected = anchoredCount(w.afterText!, next);
+      if (beforeWrite > 0 && t.expected === 0) t.emptied = true;
+      else if (t.expected > 0) t.emptied = false;
     }
     const places = insertedPlaces(w.beforeText!, w.afterText!, content);
     if (!places) {
@@ -896,10 +899,11 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
       for (let n = 0; n < d.n; n++) f.missingLines.push(line);
     }
   }
-  const lastPlaces = tracked.filter(t => !t.released).map(t => placeOfAnchored(last.afterText!, t.a));
+  const lastPlaces = tracked.filter(t => !t.released && !t.emptied)
+    .map(t => ({ place: placeOfAnchored(last.afterText!, t.a), orig: t.place, anchors: t.a }));
   const reported = new Set(missingOut.map(m => m.line));
-  for (const loss of mergedInsertions(writes, versions, servers, head.text!, copyTexts, input.deltaMs,
-    lastPlaces.filter(p => !reported.has(p.line)), new Set(input.repairShas ?? []))) {
+  for (const loss of mergedInsertions(writes, judgedWrites(input, true), last.afterText!, versions, servers, head.text!, copyTexts,
+    input.deltaMs, lastPlaces.filter(tp => !reported.has(tp.place.line)), content, new Set(input.repairShas ?? []))) {
     const f = finding(loss.writeId, `merged\u0000${loss.reason}`, () => base(loss.writeId, { reason: loss.reason }));
     for (let n = 0; n < loss.count; n++) f.missingLines.push(loss.line);
     missingOut.push({ line: loss.line, place: loss.place, count: loss.count, need: (placeCount(head.text!, loss.place) ?? 0) + loss.count,
@@ -925,8 +929,43 @@ function serverContentWatch(input: DetectionInput, head: HistoryVersion, copies:
  * The lost occurrence may be the person's or the server's (identical text at the same place). When only
  * the person inserted at that place, the shortfall counts unless a later version restored it.
  */
-function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], servers: ReadonlySet<string>, headText: string,
-  copyTexts: readonly string[], deltaMs: number, places: Place[], repairShas: ReadonlySet<string> = new Set(),
+type TrackedPlace = { place: Place; orig: Place; anchors: Anchored };
+
+/** Count occurrences at `p`, falling back to `orig` when a carrier upload changed both neighbours of the line. */
+function placeCountOrOrig(text: string, p: Place, orig: Place, opts?: { consecutive?: boolean }): number {
+  return placeCount(text, p, opts) ?? (orig !== p ? placeCount(text, orig, opts) : undefined) ?? 0;
+}
+
+/**
+ * Places inserted by the unbroken chain of writes (confirmed or unconfirmed) ending at `pubText`.
+ * Used to judge whether a person's version changed the neighbours of any line carried by that upload.
+ */
+function carriedChainPlaces(
+  ordered: readonly LedgerWrite[],
+  fromWrite: LedgerWrite,
+  pubText: string,
+  versions: readonly HistoryVersion[],
+  servers: ReadonlySet<string>,
+  content: (line: string, index: number, lines: readonly string[]) => boolean,
+): Place[] {
+  const from = ordered.indexOf(fromWrite);
+  let end = -1;
+  for (let i = from >= 0 ? from : 0; i < ordered.length; i++) {
+    if (ordered[i].afterText === pubText) { end = i; break; }
+  }
+  if (end < 0) return [];
+  let start = end;
+  while (start > 0 && ordered[start].beforeText === ordered[start - 1].afterText &&
+    !versions.some(v => servers.has(v.device) && v.text!.length === ordered[start - 1].afterText!.length &&
+      v.text === ordered[start - 1].afterText)) start--;
+  const synced = ordered[start].beforeText;
+  if (synced === null) return [];
+  return (insertedPlaces(synced, pubText, content) ?? []).filter(ip => ip.inserted > 0).map(ip => ip.place);
+}
+
+function mergedInsertions(writes: LedgerWrite[], allWrites: readonly LedgerWrite[], lastText: string, versions: HistoryVersion[],
+  servers: ReadonlySet<string>, headText: string, copyTexts: readonly string[], deltaMs: number, places: TrackedPlace[],
+  content: (line: string, index: number, lines: readonly string[]) => boolean, repairShas: ReadonlySet<string> = new Set(),
 ): Array<{ line: string; place: Place; count: number; writeId: string; reason: string }> {
   if (!places.length) return [];
   const uploadedOf = new Map<string, HistoryVersion | undefined>();
@@ -953,58 +992,75 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     let j = k;
     while (j > 0 && writes[j].beforeText === writes[j - 1].afterText && !uploaded(writes[j - 1])) j--;
     const synced = writes[j].beforeText!;
-    const mine = (p: Place) => count(w.afterText!, p) - count(synced, p);
+    const mine = (tp: TrackedPlace) => placeCountOrOrig(w.afterText!, tp.place, tp.orig) - placeCountOrOrig(synced, tp.place, tp.orig);
     // The write of this chain that inserted the line at that place (the latest one), else this write.
-    const writer = (p: Place) => writes.slice(j, k + 1).filter(x => count(x.afterText!, p) > count(x.beforeText!, p)).at(-1)?.operationId ??
-      w.operationId;
+    const writer = (tp: TrackedPlace) => writes.slice(j, k + 1)
+      .filter(x => placeCountOrOrig(x.afterText!, tp.place, tp.orig) > placeCountOrOrig(x.beforeText!, tp.place, tp.orig))
+      .at(-1)?.operationId ?? w.operationId;
     // A person's version the server had not received: it adds occurrences to the synced bytes.
-    const added = (r: HistoryVersion, p: Place) => Math.max(0, count(r.text!, p) - count(synced, p));
+    const added = (r: HistoryVersion, tp: TrackedPlace) =>
+      Math.max(0, placeCountOrOrig(r.text!, tp.place, tp.orig) - placeCountOrOrig(synced, tp.place, tp.orig));
+    // Transpose the tracked places onto the upload a person may have received (the write's own, else a later carrier).
+    const transpose = (pubText: string) => places.map(tp => {
+      const m = mine(tp);
+      if (pubText === lastText) return { p: tp.place, orig: tp.orig, mine: m, tp };
+      const at = mapAnchored(lastText, pubText, tp.anchors, tp.place);
+      const p = at && anchoredCount(pubText, at) > 0 ? placeOfAnchored(pubText, at) : tp.place;
+      return { p, orig: tp.orig, mine: m, tp };
+    });
     // If a person's version changed the neighbours of a place where the server inserted the line, an identical
     // insertion may have collapsed. Its previous version is its own last one before the upload, else any person's,
     // else the bytes the server last synced when the history read shows no prior person's version.
     const unproven = (pubText: string, pubUid: number, candidates: HistoryVersion[], hasUploadInWindow = false) => {
+      if (!candidates.length) return;
+      const active = transpose(pubText);
+      const chainPlaces = carriedChainPlaces(allWrites, w, pubText, versions, servers, content);
       for (const v of candidates) {
         const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
           versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? synced;
         // A version that changed the neighbours of one of the server's places was made concurrently: every place of the
         // chain it holds while its previous version did not is in doubt, even where its neighbours are unchanged.
-        const concurrent = places.some(p => mine(p) > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
-        for (const p of places) {
-          if (mine(p) <= 0 || !placeIntact(pubText, p)) continue;
-          const previous = count(ownText, p);
-          const current = count(v.text!, p);
+        const concurrent = active.some(({ p, mine: m }) => m > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p)) ||
+          chainPlaces.some(p => placeIntact(pubText, p) && !placeIntact(v.text!, p));
+        for (const { p, orig, mine: m, tp } of active) {
+          if (m <= 0 || !placeIntact(pubText, p)) continue;
+          const previous = placeCountOrOrig(ownText, p, orig);
+          const current = placeCountOrOrig(v.text!, p, orig);
           const theirs = current - previous;
           const repeated = current > count(pubText, p);
           // A single run within the window may be an independent repeated insertion, even
           // when there is no annotation. Copies split by another line remain ambiguous.
           if (!concurrent && !(repeated && hasUploadInWindow)) continue;
-          if (theirs <= 0 || (repeated && (previous > 0 || placeCount(v.text!, p, { consecutive: true }) !== current))) continue;
+          if (theirs <= 0 || (repeated && (previous > 0 || placeCountOrOrig(v.text!, p, orig, { consecutive: true }) !== current))) continue;
           const want = count(pubText, p) + theirs;
-          const have = count(headText, p) + kept(p, headText);
-          const lost = Math.min(mine(p), theirs, want - have);
-          if (lost > 0) record(p, lost, writer(p), "reception_not_proven");
+          const headPlace = placeCount(headText, p) !== undefined ? p : orig;
+          const have = count(headText, headPlace) + kept(headPlace, headText);
+          const lost = Math.min(m, theirs, want - have);
+          if (lost > 0) record(headPlace, lost, writer(tp), "reception_not_proven");
         }
       }
     };
-    const lostAt = (p: Place, r: HistoryVersion, result: string) => {
-      const theirs = added(r, p);
-      const lost = Math.min(theirs, count(w.afterText!, p) + theirs - count(result, p) - kept(p, result));
+    const lostAt = (tp: TrackedPlace, r: HistoryVersion, result: string) => {
+      const theirs = added(r, tp);
+      const resultPlace = placeCount(result, tp.place) !== undefined ? tp.place : tp.orig;
+      const lost = Math.min(theirs, placeCountOrOrig(w.afterText!, tp.place, tp.orig) + theirs - count(result, resultPlace) - kept(resultPlace, result));
       if (lost <= 0) return 0;
       // Both inserted the line here: the merge kept one copy, at most the smaller insertion is lost.
-      if (mine(p) > 0) return Math.min(mine(p), lost);
+      const m = mine(tp);
+      if (m > 0) return Math.min(m, lost);
       // Only the person inserted here and the server's result replaced it: lost unless a later version
       // restored it (beyond what later server writes added at that place).
       // A later write that applies a repair this reconciler proposed restores the person's occurrence: it is not the server's own.
       const later = writes.slice(k + 1).filter(x => !repairShas.has(x.afterSha256))
-        .reduce((n, x) => n + Math.max(0, count(x.afterText!, p) - count(x.beforeText!, p)), 0);
-      return count(headText, p) - later >= count(result, p) + theirs ? 0 : lost;
+        .reduce((n, x) => n + Math.max(0, placeCountOrOrig(x.afterText!, tp.place, tp.orig) - placeCountOrOrig(x.beforeText!, tp.place, tp.orig)), 0);
+      return placeCountOrOrig(headText, tp.place, tp.orig) - later >= count(result, resultPlace) + theirs ? 0 : lost;
     };
     if (published) {
       const remote = people.filter(v => v.uid < published.uid && v.ts >= writes[j].committedAtMs).at(-1);
       if (remote) {
-        for (const p of places) {
-          const lost = lostAt(p, remote, published.text!);
-          if (lost > 0) record(p, lost, writer(p));
+        for (const tp of places) {
+          const lost = lostAt(tp, remote, published.text!);
+          if (lost > 0) record(placeCount(headText, tp.place) !== undefined ? tp.place : tp.orig, lost, writer(tp));
         }
       }
       // A person's version right after the server's, from a device that uploaded nothing since: nothing
@@ -1016,7 +1072,7 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       // reception is judged from that one. With none (a purged history), nothing can prove that a person's later
       // version received them: the newest one after the write is judged as if it came right after the upload.
       const carrier = versions.find(v => servers.has(v.device) && v.ts >= w.committedAtMs - deltaMs &&
-        places.every(p => mine(p) <= 0 || count(v.text!, p) >= count(w.afterText!, p)));
+        places.every(tp => mine(tp) <= 0 || placeCountOrOrig(v.text!, tp.place, tp.orig) >= placeCountOrOrig(w.afterText!, tp.place, tp.orig)));
       if (carrier) {
         unproven(carrier.text!, carrier.uid, people.filter(v => v.uid > carrier.uid && v.ts <= carrier.ts + deltaMs &&
           !versions.some(x => x.device === v.device && x.uid > carrier.uid && x.uid < v.uid)), true);
@@ -1036,11 +1092,11 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
     if (!merged) continue;
     const remote = people.filter(v => v.ts <= merged.at && v.ts >= writes[j].committedAtMs && (!published || v.uid < published.uid) &&
       (merged.uid === undefined || v.uid < merged.uid) &&
-      places.every(p => count(v.text!, p) <= count(merged.text, p))).at(-1);
+      places.every(tp => placeCountOrOrig(v.text!, tp.place, tp.orig) <= placeCountOrOrig(merged.text, tp.place, tp.orig))).at(-1);
     if (!remote) continue;
-    for (const p of places) {
-      const lost = lostAt(p, remote, merged.text);
-      if (lost > 0) record(p, lost, writer(p));
+    for (const tp of places) {
+      const lost = lostAt(tp, remote, merged.text);
+      if (lost > 0) record(placeCount(headText, tp.place) !== undefined ? tp.place : tp.orig, lost, writer(tp));
     }
   }
   return [...losses.values()];
@@ -1606,7 +1662,7 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
     !inFrontmatter(lines, index) && !frontmatterDelimiter(lines, index);
   const count = (text: string, p: Place) => placeCount(text, p) ?? 0;
   const ordered = judgedWrites(input, true);
-  // Whether a later confirmed governed write removed occurrences at the place (followed from text to text).
+  // Whether a later confirmed governed write emptied the place (followed from text to text).
   const released = (w: LedgerWrite, start: Anchored, fallback: Place) => {
     let cur = w.afterText!, a = start;
     for (const x of ordered.slice(ordered.indexOf(w) + 1)) {
@@ -1615,7 +1671,7 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
       if (!seenAt) return false;
       const atPlace = anchoredCount(x.beforeText!, seenAt);
       const next = mapAnchored(x.beforeText!, x.afterText!, seenAt, fallback);
-      if (atPlace > 0 && (next ? anchoredCount(x.afterText!, next) < atPlace
+      if (atPlace > 0 && (next ? anchoredCount(x.afterText!, next) === 0
         : totalCount(x.afterText!, a.line) <= totalCount(x.beforeText!, a.line) - atPlace)) return true;
       if (!next) return false;
       cur = x.afterText!;
@@ -1637,29 +1693,32 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
     const pubText = published?.text ?? w.afterText;
     const places = inserted.map(ip => {
       const mine = count(w.afterText!, ip.place) - count(w.beforeText!, ip.place);
-      if (pubText === w.afterText) return { p: ip.place, mine };
+      if (pubText === w.afterText) return { p: ip.place, orig: ip.place, mine };
       const at = mapAnchored(w.afterText!, pubText, ip.anchors, ip.place);
-      return { p: at && anchoredCount(pubText, at) > 0 ? placeOfAnchored(pubText, at) : ip.place, mine };
+      return { p: at && anchoredCount(pubText, at) > 0 ? placeOfAnchored(pubText, at) : ip.place, orig: ip.place, mine };
     });
     const candidates = published
       ? people.filter(v => v.uid > published.uid && v.ts <= published.ts + input.deltaMs &&
         !versions.some(x => x.device === v.device && x.uid > published.uid && x.uid < v.uid))
       : people.filter(v => v.ts >= w.committedAtMs).slice(-1);
+    if (!candidates.length) continue;
+    const chainPlaces = carriedChainPlaces(ordered, w, pubText, versions, servers, content);
     for (const v of candidates) {
       const pubUid = published?.uid ?? v.uid;
       const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
         versions.filter(x => x.uid < pubUid && !servers.has(x.device)).at(-1))?.text ?? w.beforeText;
       const missingLines: string[] = [];
-      const concurrent = places.some(({ p, mine }) => mine > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
-      for (const { p, mine } of places) {
+      const concurrent = places.some(({ p, mine }) => mine > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p)) ||
+        chainPlaces.some(p => placeIntact(pubText, p) && !placeIntact(v.text!, p));
+      for (const { p, orig, mine } of places) {
         if (mine <= 0 || !placeIntact(pubText, p)) continue;
-        const previous = count(ownText, p);
-        const current = count(v.text!, p);
+        const previous = placeCountOrOrig(ownText, p, orig);
+        const current = placeCountOrOrig(v.text!, p, orig);
         const theirs = current - previous;
         const repeated = current > count(pubText, p);
         if (!concurrent && !(repeated && published)) continue;
-        if (theirs <= 0 || (repeated && (previous > 0 || placeCount(v.text!, p, { consecutive: true }) !== current))) continue;
-        const lost = Math.min(mine, theirs, count(pubText, p) + theirs - count(head.text!, p));
+        if (theirs <= 0 || (repeated && (previous > 0 || placeCountOrOrig(v.text!, p, orig, { consecutive: true }) !== current))) continue;
+        const lost = Math.min(mine, theirs, count(pubText, p) + theirs - placeCountOrOrig(head.text!, p, orig));
         for (let n = 0; n < lost; n++) missingLines.push(p.line);
       }
       if (missingLines.length) {

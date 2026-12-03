@@ -25,17 +25,21 @@ const purgedRun = identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: tru
 purgedRun.splice(5, 0, { type: "purge" });
 // CW: the write's own upload is not in the history; a later write's upload carried its lines, and the person received it
 // and edited elsewhere within the window. Nothing is lost, so no alert (I7), whether the first write is confirmed or not.
-const carriedWindow = (close, copies, skewMs) => [
+const carriedWindow = (close, copies, skewMs, secondClose = "confirm", mode = { seen: true }) => [
   { type: "plan", id: 1, copies }, { type: "publish", id: 1 }, { type: close, id: 1 },
-  { type: "plan", id: 2, copies: 1 }, { type: "publish", id: 2 }, { type: "confirm", id: 2 }, { type: "send", id: 2 },
-  { type: "preserve", device: "tablet", simultaneous: true, seen: true, skewMs },
+  { type: "plan", id: 2, copies: 1 }, { type: "publish", id: 2 }, { type: secondClose, id: 2 }, { type: "send", id: 2 },
+  { type: "preserve", device: "tablet", simultaneous: true, ...mode, skewMs },
 ];
 cases.push(
   ["carried-window-unconfirmed", carriedWindow("failAfter", 1, 5_000)],
   ["carried-window-unconfirmed-run", carriedWindow("failAfter", 2, 12_000)],
   ["carried-window-confirmed", carriedWindow("confirm", 1, 5_000)],
   // The confirmed write is carried by an unconfirmed one's upload, and the person's version is stamped at the same time.
-  ["carried-window-tie", carriedWindow("confirm", 1, 0).map(e => e.type === "confirm" && e.id === 2 ? { type: "failAfter", id: 2 } : e)],
+  ["carried-window-tie", carriedWindow("confirm", 1, 0, "failAfter")],
+  // Mirror of CW: the person missed the carrier and typed the same lines concurrently within the window (I8 on both writes).
+  ["carried-mirror-confirmed-skew0", carriedWindow("confirm", 1, 0, "failAfter", { typed: true })],
+  ["carried-mirror-confirmed-skew5000", carriedWindow("confirm", 1, 5_000, "failAfter", { typed: true })],
+  ["carried-mirror-unconfirmed-skew5000", carriedWindow("failAfter", 1, 5_000, "confirm", { typed: true })],
   ["three-insertions", identicalInsertion(1, { extra: 1, skewMs: 1, noAnnotation: true })],
   ["six-insertions", identicalInsertion(2, { extra: 1, skewMs: 12_000, noAnnotation: true })],
   ["unconfirmed-repeated-run", unconfirmed],
