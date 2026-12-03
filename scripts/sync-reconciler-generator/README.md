@@ -51,7 +51,8 @@ budget reaches them; their shapes follow production.
 
 - **I1** Every occurrence the server's last governed text holds and the final
   note lacks is cited by an open finding of its operation (or of a later
-  governed write that put it back).
+  governed write that put it back). Only occurrences that governed writes
+  added count: a line the person already wrote (`seedLine`) is theirs.
 - **I2** What the person's episode removed is notified within 30 minutes of the
   loss or of the history's return. A write whose producer stayed alive and
   never returned is judged by the documented bound, 30 minutes after it was
@@ -62,10 +63,54 @@ budget reaches them; their shapes follow production.
   ledger, whatever bytes a tool or another write later leaves.
 - **I4** A deletion the server's disk received, whose last governed text was
   uploaded after it was written, cites the removed lines in the digest (an
-  alert also counts when the disk had already lost them).
+  alert also counts when the disk had already lost them, or when the deletion
+  arrived at the moment of the server's upload: the person never saw them).
 - **I5** Once a published write is watched, the note stays watched for a week
   of real time. The state is read at every pass, during a jump and after the
   clock comes back.
+- **I7** A line the person's version still holds as often as the server's
+  last governed text is not cited by an alert. Checked when the person keeps
+  the note (`preserve`) without moving a block, keeps the full history, makes
+  only plain appends (no target, revert or restoration), and does not type
+  that line too (I8).
+- **I8** When Sync collapses identical insertions, the alert must cite at least
+  the number of copies lost, in `server_content_missing` findings of the
+  operations that inserted the line. The contract on this branch covers one
+  confirmed and uploaded write, full history, and no wait before the first
+  write. A miss when the person typed more copies than the server is recorded
+  as `multiple_identical_insertions` (#335 addresses it). A miss when the
+  person's upload arrives outside the reception window is recorded as
+  `late_identical_insertion`. A miss when the person's upload has the same
+  bytes as the server's (no annotation, no extra copy) is recorded as
+  `indistinguishable_upload`. These appear in the replay's `knownLimits` and
+  in the run summary.
+
+The dimension `simultaneous` (family `ST`) models a person editing before
+receiving the server's upload. The two arrivals are 1 to 12,000 ms apart,
+with rare exact ties ordered by UID. No history read runs between these
+arrivals in the fixture. With `typed`, the person independently inserts the
+same lines and Sync retains the person's copies. `extra` repeats that insertion,
+`noAnnotation` leaves out the person's separate line, and `late` instead uploads
+the edit after the reception window. The annotation and `extra` are drawn
+independently, so some uploads carry exactly the server's bytes. Other variations move the first line to
+the end (`move`), retain the last `keep` versions on a purge, or start with a
+line the person already wrote (`seedLine`). A quarter of seeds target the
+collision directly. The rest combine it with the other faults. A move that
+takes the stale base's only line from before the inserted run to after it can
+remove the evidence that the insertions share a place. A miss there is recorded
+as `identical_insertion_place_moved`.
+
+For a non-tied arrival with one write and intact history, the summary counts
+scenarios and qualifying `reception_not_proven` findings by publication state
+and by evidence (an annotation or a repeated run alone). This measures the
+two observable paths without coupling the generator to detector line numbers.
+Purged histories, carrier uploads and chains are left out of this count:
+there the bytes no longer force one path.
+The 4,096-scenario CI budget requires inputs for all four combinations and a
+finding for each path supported by this branch. The current detector supports
+the annotated, confirmed path. #335 adds the remaining finding requirements.
+`--require-reception-coverage` also applies this gate to a shorter mutation
+run.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it

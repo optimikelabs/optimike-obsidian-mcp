@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { generate, reduce, valid } from "./scenarios.mjs";
-import { exercise } from "./fixture.mjs";
+import { exercise, requiredReceptionFindings } from "./fixture.mjs";
 
 const { values } = parseArgs({ options: {
   seed: { type: "string", default: "285" }, count: { type: "string", default: "128" },
@@ -10,6 +10,7 @@ const { values } = parseArgs({ options: {
   // Stop once every listed family was found (calibration), e.g. "OR,DF".
   until: { type: "string" },
   // Reduced witnesses kept per family and invariant; later ones are saved unreduced.
+  "require-reception-coverage": { type: "boolean", default: false },
   "reduce-limit": { type: "string", default: "3" },
   // Calibration: a corrected build (its dist directory). A failure counts for its
   // family only when that build passes it ("-persists" otherwise).
@@ -26,9 +27,11 @@ function integer(value, min, max) {
 // The family of a failure, read from the events it needs. On a reduced witness
 // every event is necessary, so the fault it holds names the mechanism:
 // H1 a write targeting an earlier version, H3 a jump with a loss shown in Sync
-// only, DF a wall clock jump, OR a restored earlier version, IF a write left in flight.
+// only, DF a wall clock jump, OR a restored earlier version, IF a write left in flight,
+// ST a person's version arriving at the moment of the server's upload.
 export function family(violation, events) {
   const has = type => events.some(e => e.type === type);
+  if (events.some(e => e.simultaneous) && ["I7", "I8"].includes(violation.invariant)) return "ST";
   if (has("jump") && !has("receive") && violation.invariant !== "I5") return "H3";
   if (events.some(e => e.type === "plan" && e.target !== undefined) && !has("jump")) return "H1";
   if (violation.invariant === "I5" || has("jump")) return "DF";
@@ -49,15 +52,17 @@ if (values.replay) {
     proposals: ledger.proposals({}).map(p => ({ id: p.id, state: p.state, head: p.headUid, seen: createdSeen.get(p.id), notified: notifiedSeen.get(p.id),
       findings: p.findings.map(f => ({ kind: f.kind, op: f.operationId, severity: f.severity, reason: f.reason, missing: f.missingLines })) })),
   }, null, 1)) : undefined;
-  const { violations } = await exercise(events, { tailMinutes: integer(values.tail, 0, 100_000), inspect });
-  console.log(JSON.stringify({ expected: failure, violations }, null, 2));
+  const { violations, checked, knownLimits } = await exercise(events, { tailMinutes: integer(values.tail, 0, 100_000), inspect });
+  console.log(JSON.stringify({ expected: failure, checked, violations, knownLimits }, null, 2));
   process.exitCode = violations.length ? 1 : 0;
 } else {
   const seed = integer(values.seed, 0, 0xffffffff), count = integer(values.count, 1, 10_000_000);
   const reduceLimit = integer(values["reduce-limit"], 0, 1000);
   const wanted = values.until ? new Set(values.until.split(",")) : undefined;
   const started = performance.now(), positions = {}, checks = {}, reducedCount = new Map();
-  const families = {}, first = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 };
+  const families = {}, first = {}, knownLimits = {}, watch = { during: 0, after: 0 }, noise = { notified: 0, unconfirmed: 0, scenariosWithUnconfirmed: 0 };
+  const receptionCoverage = Object.fromEntries(["confirmed", "unconfirmed"].flatMap(state =>
+    ["annotated", "repeated-run"].map(shape => [state + "/" + shape, { scenarios: 0, triggered: 0 }])));
   let executionMs = 0, failedScenarios = 0, groupedEpisodes = 0, ran = 0;
   mkdirSync(values.output, { recursive: true });
   for (let i = 0; i < count; i++) {
@@ -69,6 +74,11 @@ if (values.replay) {
     executionMs += performance.now() - start;
     ran++;
     if (result.violations.length) failedScenarios++;
+    for (const { reason } of result.knownLimits) knownLimits[reason] = (knownLimits[reason] ?? 0) + 1;
+    for (const [clause, { triggered }] of Object.entries(result.receptionCoverage)) {
+      receptionCoverage[clause].scenarios++;
+      if (triggered) receptionCoverage[clause].triggered++;
+    }
     groupedEpisodes += result.groupedEpisodes ?? 0;
     watch.during += result.watch?.during ?? 0;
     watch.after += result.watch?.after ?? 0;
@@ -115,11 +125,19 @@ if (values.replay) {
     }
     if (wanted && [...wanted].every(f => first[f])) break;
   }
+  // The CI budget must exercise each realistic input and produce the findings
+  // supported by this detector. Short replays and cross-build calibration can
+  // still run without the budget for every shape.
+  const requireCoverage = values["require-reception-coverage"] || (ran >= 4096 && !values["fixed-dist"] && !wanted);
+  const coverageFailures = requireCoverage ? Object.entries(receptionCoverage)
+    .filter(([clause, { scenarios, triggered }]) => !scenarios || requiredReceptionFindings.includes(clause) && !triggered)
+    .map(([clause]) => clause) : [];
   const elapsedMs = performance.now() - started;
-  const summary = { seed, count: ran, failedScenarios, familiesByScenario: families, firstFound: first, groupedEpisodes, checks,
+  const summary = { seed, count: ran, failedScenarios, familiesByScenario: families, firstFound: first, groupedEpisodes, checks, knownLimits, receptionCoverage, coverageFailures,
     watchTicks: watch, noise, positions, executionMs: Math.round(executionMs), elapsedMs: Math.round(elapsedMs),
     scenariosPerMinute: Math.round(ran * 60_000 / elapsedMs), dist: process.env.SYNC_RECONCILER_DIST ?? "dist" };
   writeFileSync(path.join(values.output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   console.log(JSON.stringify({ ...summary, positions: Object.keys(positions), firstFound: Object.fromEntries(Object.entries(first).map(([k, v]) => [k, { scenarios: v.scenarios, seed: v.seed, elapsedMs: v.elapsedMs }])) }));
-  if (failedScenarios) process.exitCode = 1;
+  if (coverageFailures.length) console.error("Missing realistic reception coverage: " + coverageFailures.join(", "));
+  if (failedScenarios || coverageFailures.length) process.exitCode = 1;
 }
