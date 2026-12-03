@@ -372,7 +372,7 @@ export class HeadlessVaultReader {
     let entry = root;
     if (relative) {
       try {
-        entry = await observe(() => resolveUniqueVaultDiskPath(root, relative, onRead));
+        entry = await observe(() => resolveUniqueVaultDiskPath(root, relative, onRead, kind === "folder"));
         if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
       } catch (error) {
         if (directory || kind === "base" || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
@@ -519,12 +519,15 @@ export class HeadlessVaultReader {
     // but the reader refuses, symbolic links, and excluded paths.
     let unsupportedEntries = 0;
     let omittedAmbiguousEntries = 0;
-    const collisions = findSiblingPathCollisions(entries.map(child => child.name));
+    // A listing also refuses case variants and every control character
+    // (U+007F to U+009F included): Desktop may index them differently.
+    const listing = files === "all";
+    const collisions = findSiblingPathCollisions(entries.map(child => child.name), listing);
     for (const child of entries) {
       if (child.name.startsWith(".")) continue;
       const directory = child.isDirectory();
       const relative = diskPath ? diskPath + "/" + child.name : child.name;
-      if (invalidSegment(child.name) || child.isSymbolicLink()) {
+      if (invalidSegment(child.name) || (listing && /\p{Cc}/u.test(child.name)) || child.isSymbolicLink()) {
         unsupportedEntries++;
         continue;
       }

@@ -503,6 +503,23 @@ try {
   }
   await mkdir(path.join(vault, "Caf\u00e9"));
   await writeFile(path.join(vault, "Caf\u00e9", "Menu.md"), "Synthetic note");
+  // NTFS and ext4 keep U+1E9E and U+00DF apart; lower-cased, they are one name.
+  const keepsBoth = create => create().then(() => true, error => {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  });
+  await mkdir(path.join(vault, "CaseVariants", "Pair"), { recursive: true });
+  await writeFile(path.join(vault, "CaseVariants", "Pair", "\u00df.md"), "Synthetic note");
+  const caseFiles = await keepsBoth(() =>
+    writeFile(path.join(vault, "CaseVariants", "Pair", "\u1e9e.md"), "Synthetic note", { flag: "wx" }));
+  await mkdir(path.join(vault, "CaseFolders", "\u00df"), { recursive: true });
+  await writeFile(path.join(vault, "CaseFolders", "\u00df", "Inside.md"), "Synthetic note");
+  const caseFolders = await keepsBoth(() => mkdir(path.join(vault, "CaseFolders", "\u1e9e")));
+  if (caseFolders) await writeFile(path.join(vault, "CaseFolders", "\u1e9e", "Inside.md"), "Synthetic note");
+  await mkdir(path.join(vault, "Control", "Dir\u007f"), { recursive: true });
+  await writeFile(path.join(vault, "Control", "Dir\u007f", "File.md"), "Synthetic note");
+  await writeFile(path.join(vault, "Control", "Plain.md"), "Synthetic note");
+  await writeFile(path.join(vault, "Control", "Next\u0085.md"), "Synthetic note");
 
   // The stub supplies the Local REST 5.3.1 response shape, with cache values
   // written independently of the MCP parser and a file-derived directory inventory.
@@ -724,6 +741,27 @@ try {
           await refusedListing({ dirPath: "Collision", recursionDepth: 0, nameRegexFilter: "^Caf" });
           await refusedListing({ dirPath: "Collision", recursionDepth: 0, nameRegexFilter: "^Ordinary" });
           assert.ok(nfdCollision || process.platform === "darwin", "only APFS refuses the NFD spelling");
+        });
+
+        await test("filesystem listing refuses case variants and control characters", async () => {
+          // A pair that differs only by case, in scope or on the requested path,
+          // whatever the filters: Desktop may index it differently.
+          assert.ok((caseFiles && caseFolders) || process.platform === "darwin", "only APFS folds U+1E9E and U+00DF");
+          if (caseFiles) {
+            for (const request of [
+              { dirPath: "CaseVariants/Pair", recursionDepth: 0 },
+              { dirPath: "CaseVariants/Pair", recursionDepth: 0, nameRegexFilter: "^Absent", fileExtensionFilter: [".pdf"] },
+              { dirPath: "CaseVariants", recursionDepth: 1 },
+            ]) await refusedListing(request);
+          }
+          if (caseFolders) {
+            for (const dirPath of ["CaseFolders/ß", "CaseFolders/ẞ"]) {
+              await refusedListing({ dirPath, recursionDepth: 0 });
+            }
+          }
+          // Every control character, U+007F and U+0080 to U+009F included.
+          await refusedListing({ dirPath: "Control", recursionDepth: 1 });
+          await refusedListing({ dirPath: "Control", recursionDepth: 0, nameRegexFilter: "^Plain" });
         });
 
         await test("filesystem listing lists the built-in MCP exclusions as Local REST does", async () => {

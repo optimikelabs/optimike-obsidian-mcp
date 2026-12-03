@@ -214,17 +214,20 @@ accepted, and the root is `""` or `"/"`. Any other spelling, such as
 `" Space"`, `"Space "`, `"/Space"`, `"Scope/."` or `"../vault"`, returns
 `listing_requires_obsidian`: the live route lists descendants from the raw
 request, so only a canonical path lists the same folders on both routes. A
-canonical path absent from the disk returns `NOT_FOUND`, as on Desktop.
+canonical path absent from the disk returns `NOT_FOUND`, the error for Local
+REST's HTTP 404; the live MCP route turns that 404 into an empty listing.
 
 The direct listing refuses the whole listing with `listing_requires_obsidian`,
 whatever the filters, when the requested scope, down to the requested depth,
 holds an entry it cannot show as Desktop does:
 
 - a symbolic link or junction;
-- a name containing `:`, `\` or a control character;
+- a name containing `:`, `\` or a control character (U+0000 to U+001F,
+  U+007F to U+009F);
 - a path covered by a pattern added in `OBSIDIAN_VAULT_EXCLUDE_PATTERNS`;
-- two names that differ only by case, NFC/NFD form or NBSP in one listed
-  folder: Desktop indexes one of them;
+- two names that differ only by letter case (compared lower-cased, so `ẞ`
+  and `ß` too), NFC/NFD form or NBSP, in one listed folder or along the
+  requested path: Desktop may index only one of them;
 - a folder, in the scope or just below it, in which the reader finds no file
   at any depth but finds such entries: Desktop may or may not list it.
 

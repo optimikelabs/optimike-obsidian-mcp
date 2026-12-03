@@ -233,17 +233,20 @@ s'écrit `""` ou `"/"`. Toute autre écriture, comme `" Space"`, `"Space "`,
 `"/Space"`, `"Scope/."` ou `"../vault"`, renvoie `listing_requires_obsidian` :
 la voie live liste les descendants à partir de la saisie brute, et seul un
 chemin canonique liste les mêmes dossiers des deux côtés. Un chemin canonique
-absent du disque renvoie `NOT_FOUND`, comme sur Desktop.
+absent du disque renvoie `NOT_FOUND`, l'erreur qui correspond au 404 HTTP de
+Local REST ; la voie MCP live transforme ce 404 en liste vide.
 
 La liste directe refuse la liste entière avec `listing_requires_obsidian`,
 quels que soient les filtres, quand la portée demandée, jusqu'à la profondeur
 demandée, contient une entrée qu'elle ne sait pas montrer comme Desktop :
 
 - un lien symbolique ou une jonction ;
-- un nom contenant `:`, `\` ou un caractère de contrôle ;
+- un nom contenant `:`, `\` ou un caractère de contrôle (U+0000 à U+001F,
+  U+007F à U+009F) ;
 - un chemin visé par un motif ajouté dans `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` ;
-- deux noms qui ne diffèrent que par la casse, la forme NFC/NFD ou un NBSP
-  dans un dossier listé : Desktop n'en indexe qu'un ;
+- deux noms qui ne diffèrent que par la casse (comparés en minuscules, donc
+  `ẞ` et `ß` aussi), la forme NFC/NFD ou un NBSP, dans un dossier listé ou le
+  long du chemin demandé : Desktop peut n'en indexer qu'un ;
 - un dossier, dans la portée ou juste en dessous, où le lecteur ne trouve
   aucun fichier, à aucune profondeur, mais trouve de telles entrées : Desktop
   peut le lister ou non.
