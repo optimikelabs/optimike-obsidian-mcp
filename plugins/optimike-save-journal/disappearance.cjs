@@ -1,7 +1,8 @@
 const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
 const {
-  BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences, yamlProjection,
+  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isPropertyLine, managedFields,
+  partialOccurrences, yamlProjection,
 } = require("./content.cjs");
 
 const EXCERPT_LINES = 4;
@@ -11,9 +12,14 @@ const EMPTY = Buffer.alloc(0);
 const YAML_LIMIT = "A YAML frontmatter comparison exceeded its resource limit";
 const COLLECTION_LIMIT = "A YAML collection comparison exceeded its resource limit";
 const PROSE_LIMIT = "A Markdown prose comparison exceeded its resource limit";
+const MARKDOWN_LIMIT = "A Markdown structure comparison exceeded its resource limit";
 
 function differentYaml(before, after) {
   return !yamlProjection(before).equals(yamlProjection(after));
+}
+
+function differentBody(before, after) {
+  return !bodyProjection(before).equals(bodyProjection(after));
 }
 
 function lineCounts(bytes) {
@@ -401,11 +407,14 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         saved = bytes(entry.sha256);
         const savedContent = projection(entry.sha256, saved);
         const unknownProperties = [savedContent, old, current].some(incompleteYaml);
+        const unknownBody = [savedContent, old, current].some(incompleteBody);
         if (unknownProperties && differentYaml(old, current)) comparisonWarning = YAML_LIMIT;
+        if (unknownBody && differentBody(old, current)) comparisonWarning ??= MARKDOWN_LIMIT;
         // The rename may have survived a local properties update. Only bytes
         // still shared with that renamed version can disappear now.
         for (const [line, count] of lineCounts(savedContent)) {
           if (unknownProperties && isPropertyLine(line)) continue;
+          if (unknownBody && !isPropertyLine(line)) continue;
           if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
           missing.push(effectExcerpt(line));
           if (missing.length === EXCERPT_LINES) break;
@@ -434,8 +443,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (delta.length && (!beforeHeads || !state.old.equals(state.current))) {
         const { before, after, revived: gained, beforePartial, afterPartial } = state;
         const unknownProperties = [savedContent, priorContentBytes, state.old, state.current].some(incompleteYaml);
+        const unknownBody = [savedContent, priorContentBytes, state.old, state.current].some(incompleteBody);
         if (unknownProperties && differentYaml(priorContentBytes, savedContent) &&
             differentYaml(state.old, state.current)) comparisonWarning = YAML_LIMIT;
+        if (unknownBody && differentBody(priorContentBytes, savedContent) &&
+            differentBody(state.old, state.current)) comparisonWarning ??= MARKDOWN_LIMIT;
         const partial = (compare, line, source) => {
           const count = compare(line, source);
           if (count === null) comparisonWarning ??= isPropertyLine(line) ? COLLECTION_LIMIT : PROSE_LIMIT;
@@ -445,6 +457,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
         // below decide them, including if two different lines hash alike.
         const relevant = delta.filter(([line, direction]) => {
           if (line === BREAK || (unknownProperties && isPropertyLine(line))) return false;
+          if (unknownBody && !isPropertyLine(line)) return false;
           if (direction > 0 || !beforeHeads) return true;
           return !contentOnly && gained.has(fingerprint(line)) &&
             (after.get(line) ?? 0) > (before.get(line) ?? 0);
@@ -463,9 +476,12 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
             if (newCount >= limit) continue;
             const extraAfter = partial(afterPartial, line, savedContent);
             if (extraAfter === null || newCount + extraAfter >= limit) continue;
+            // Compare the saved occurrences that survived just before this
+            // write with those left after it. An earlier write may already
+            // have removed some, and its alert may have been closed since.
             if (beforeHeads && oldCount < limit) {
               const extraBefore = partial(beforePartial, line, savedContent);
-              if (extraBefore === null || oldCount + extraBefore < limit) continue;
+              if (extraBefore === null || newCount + extraAfter >= oldCount + extraBefore) continue;
             }
           } else {
             if (contentOnly || newCount <= limit || oldCount > limit) continue;

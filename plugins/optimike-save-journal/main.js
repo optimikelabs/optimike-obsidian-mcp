@@ -480,6 +480,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       "A YAML frontmatter comparison exceeded its resource limit": "La comparaison du frontmatter YAML a atteint sa limite de ressources.",
       "A YAML collection comparison exceeded its resource limit": "La comparaison d’une collection YAML a atteint sa limite de ressources.",
       "A Markdown prose comparison exceeded its resource limit": "La comparaison du texte Markdown a atteint sa limite de ressources.",
+      "A Markdown structure comparison exceeded its resource limit": "La comparaison de la structure Markdown a atteint sa limite de ressources.",
       "Journal blob failed its SHA-256 check": "La vérification SHA-256 d’une version enregistrée a échoué.",
     })[reason] ?? reason : reason;
     if (finding.kind === "verification-impossible") {

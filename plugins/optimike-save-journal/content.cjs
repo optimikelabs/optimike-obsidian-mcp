@@ -1,13 +1,19 @@
 const { isUtf8 } = require("node:buffer");
 const { sha256 } = require("./paths.cjs");
 const { load, CORE_SCHEMA } = require("./vendor-yaml.cjs");
+const MarkdownIt = require("./vendor-markdown-it.cjs");
 
 const DEFAULT_MANAGED = ["création", "modification"];
 const HEADER_LIMIT = 2 * 1024 * 1024;
 const MARK = "\0";
 const OPAQUE = MARK + "opaque ";
+const OPAQUE_BODY = MARK + "opaque-body ";
 const BREAK = MARK + "break\n";
 const MAX_CONTENT_WORK = 250_000;
+// Block and inline tokens spent on one Markdown body. A 26,000-line note
+// uses about 100,000. Tokens are released block by block, so the limit mainly
+// bounds time: about one second for a 16 MiB version.
+const MAX_MARKDOWN_TOKENS = 2_000_000;
 class ComparisonLimit extends Error {}
 
 function managedFields(fields = DEFAULT_MANAGED) {
@@ -103,152 +109,322 @@ function propertyLines(yaml, managed) {
   return lines.sort().join("");
 }
 
-// Keep link syntax distinct when it occurs in a literal Markdown context.
-const LINK = /!?\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^\n)]*\)|!?\[[^\]\n]+\]\[[^\]\n]*\]/g;
-const INLINE = /`+|%%|<!--|-->/g;
-const BULLET = /^(?:[*+-]|\d+[.)])[ \t]+/;
-const BLOCK = /^(?:#{1,6}[ \t]|>|\||\[\^[^\]]+\]:)/;
-const ESCAPED_LINK = "\u0001";
-const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+// Above the YAML limit, the digest omits a line only when a linear scan proves
+// that it is a top-level managed scalar outside any open quote, flow
+// collection or block scalar, and that no indented line can continue it.
+// Every other difference in an oversized header stays unknown.
+function yamlLineState(line) {
+  if (/^ *\t/.test(line)) return "open";
+  const trimmed = line.trimStart();
+  if (!trimmed || trimmed.startsWith("#")) return "closed";
+  if (/^[?:%]/.test(trimmed)) return "open";
+  let quote = "";
+  let depth = 0;
+  let end = line.length;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === '"') {
+      if (c === "\\") i++;
+      else if (c === '"') quote = "";
+    } else if (quote === "'") {
+      if (c === "'") quote = "";
+    } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      end = i;
+      break;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "{") depth++;
+    else if (c === "]" || c === "}") depth--;
+  }
+  if (quote || depth) return "open";
+  return /(?:^|[\s:-])[|>][0-9+-]*\s*$/.test(line.slice(0, end)) ? "block" : "closed";
+}
 
-function laterBackticks(lines) {
-  const result = new Map();
-  const last = new Map();
+const MANAGED_LINE = /^([^\s"'#:?\-[\]{},&*!|>%@`][^:#]*?|"[^"\\]*"|'[^']*')[ \t]*:[ \t]+(.*?)[ \t]*$/;
+const SAFE_SCALAR = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s\-?:,[\]{}#&*!|>'"%@`]|[-?:](?=[^\s,[\]{}]))(?:[^#:]|:(?=\S))*?)(?:[ \t]+#.*)?$/;
+
+function managedLine(line, managed) {
+  const match = MANAGED_LINE.exec(line);
+  if (!match) return false;
+  const key = (/^["']/.test(match[1]) ? match[1].slice(1, -1) : match[1]).normalize("NFC");
+  return managed.has(key) && SAFE_SCALAR.test(match[2]);
+}
+
+function opaqueHeader(rawHeader, managed) {
+  const lines = rawHeader.split("\n");
+  const nextIndented = new Array(lines.length);
+  let indented = false;
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line || FENCE.test(line) || BULLET.test(line) || BLOCK.test(line)) {
-      last.clear();
+    nextIndented[i] = indented;
+    if (lines[i].trim()) indented = /^[ \t]/.test(lines[i]);
+  }
+  const kept = [];
+  let open = false;
+  let blockIndent = -1;
+  for (const [i, line] of lines.entries()) {
+    if (open) {
+      kept.push(line);
       continue;
     }
-    for (const [run] of line.matchAll(/`+/g)) {
-      if (last.get(run.length) > i) {
-        if (!result.has(i)) result.set(i, new Set());
-        result.get(i).add(run.length);
+    const indent = /^ */.exec(line)[0].length;
+    if (blockIndent >= 0 && (!line.trim() || indent > blockIndent)) {
+      kept.push(line);
+      continue;
+    }
+    blockIndent = -1;
+    if (!nextIndented[i] && managedLine(line, managed)) continue;
+    kept.push(line);
+    const state = yamlLineState(line);
+    if (state === "open") open = true;
+    else if (state === "block") blockIndent = indent;
+  }
+  return OPAQUE + sha256(kept.join("\n")) + "\n";
+}
+
+// The Markdown body is projected from markdown-it tokens. Each projected line
+// is one comparison unit: prose lines keep their words and atomic links,
+// while code lines, code languages, headings, table rows, HTML and rules carry
+// a MARK prefix and compare exactly. An active link or embed is wrapped
+// between ATOM and ATOM_END, so literal link text in code or a comment never
+// matches it. A paragraph that starts a list item or quote begins with a
+// CONTAINER marker and, as before, compares exactly.
+const markdown = MarkdownIt({ html: true, linkify: false, typographer: false });
+// Comparison needs the structure even for links that a renderer would refuse.
+markdown.validateLink = () => true;
+const WIKILINK = /!?\[\[[^\]\n]+\]\]/y;
+markdown.inline.ruler.before("link", "obsidian_wikilink", (state, silent) => {
+  WIKILINK.lastIndex = state.pos;
+  const match = WIKILINK.exec(state.src);
+  if (!match || state.pos + match[0].length > state.posMax) return false;
+  if (!silent) state.push("wikilink", "", 0).content = match[0];
+  state.pos += match[0].length;
+  return true;
+});
+// An Obsidian comment runs to the next %% outside code. If it is not closed in
+// this inline block, it continues across the following blocks.
+markdown.inline.ruler.before("link", "obsidian_comment", (state, silent) => {
+  const start = state.pos;
+  if (state.src.charCodeAt(start) !== 0x25 || state.src.charCodeAt(start + 1) !== 0x25) return false;
+  const close = state.src.indexOf("%%", start + 2);
+  const closed = close !== -1 && close + 2 <= state.posMax;
+  if (!silent) {
+    const token = state.push(closed ? "obsidian_comment" : "obsidian_comment_open", "", 0);
+    token.content = state.src.slice(start + 2, closed ? close : state.posMax);
+  }
+  state.pos = closed ? close + 2 : state.posMax;
+  return true;
+});
+// A link reference definition renders nothing itself: the links that use it
+// carry its destination. Obsidian renders a footnote definition, which
+// CommonMark would read as a reference, so it stays a paragraph.
+const referenceRule = markdown.block.ruler.__rules__.find(rule => rule.name === "reference").fn;
+markdown.block.ruler.at("reference", (state, startLine, endLine, silent) => {
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  if (state.src.startsWith("[^", start)) return false;
+  return referenceRule(state, startLine, endLine, silent);
+});
+
+// Projection consumes the tokens of each block as soon as its rule finishes,
+// so memory holds the open containers rather than the whole note. The list
+// rule later marks tight paragraphs by index: a projection ignores that flag.
+const FLUSH = Symbol("flush");
+for (const rule of [...markdown.block.ruler.__rules__]) {
+  const fn = rule.fn;
+  markdown.block.ruler.at(rule.name, (state, startLine, endLine, silent) => {
+    const matched = fn(state, startLine, endLine, silent);
+    if (matched && !silent) state.env[FLUSH]?.();
+    return matched;
+  }, { alt: rule.alt });
+}
+
+const CONTAINER = "\u0001";
+const ATOM = "\u0002";
+const ATOM_END = "\u0003";
+const ATOMIC = "[" + CONTAINER + ATOM + "][^" + ATOM_END + "]*" + ATOM_END;
+const clean = text => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "\ufffd");
+const prose = text => clean(text).replace(/[ \t\u00a0\u202f]+/g, " ");
+const unit = line => {
+  line = line.trim();
+  return /[^\0-\x7f]/.test(line) ? line.normalize("NFC") : line;
+};
+
+function destination(href, title) {
+  return prose(markdown.normalizeLinkText(href ?? "")) + (title ? ' "' + prose(title) + '"' : "");
+}
+
+function inlineLines(content, context) {
+  const lines = [""];
+  let link = null;
+  const add = text => {
+    if (link) link.text += text;
+    else lines[lines.length - 1] += text;
+  };
+  const literal = text => {
+    const parts = clean(text).split("\n");
+    add(parts[0]);
+    for (const part of parts.slice(1)) {
+      if (link) link.text += " " + part;
+      else lines.push(part);
+    }
+  };
+  const atom = text => add(link ? text : ATOM + text + ATOM_END);
+  let source = content;
+  if (context.comment) {
+    const close = content.indexOf("%%");
+    if (close === -1) {
+      literal(content);
+      return lines;
+    }
+    literal(content.slice(0, close + 2));
+    context.comment = false;
+    source = content.slice(close + 2);
+  }
+  const children = [];
+  markdown.inline.parse(source, markdown, context.env, children);
+  context.spend(children.length);
+  for (const token of children) {
+    switch (token.type) {
+      case "softbreak":
+      case "hardbreak":
+        if (link) link.text += " ";
+        else lines.push("");
+        break;
+      case "code_inline": add("`" + clean(token.content) + "`"); break;
+      case "em_open": case "em_close": add("*"); break;
+      case "strong_open": case "strong_close": add("**"); break;
+      case "s_open": case "s_close": add("~~"); break;
+      case "html_inline": literal(token.content); break;
+      case "link_open":
+        link = { text: "", href: token.attrGet("href"), title: token.attrGet("title") };
+        break;
+      case "link_close": {
+        const { text, href, title } = link;
+        link = null;
+        atom("[" + text + "](" + destination(href, title) + ")");
+        break;
       }
-      last.set(run.length, i);
+      case "image": atom("![" + prose(token.content) + "](" + destination(token.attrGet("src"), token.attrGet("title")) + ")"); break;
+      case "wikilink": atom(clean(token.content)); break;
+      case "obsidian_comment": literal("%%" + token.content + "%%"); break;
+      case "obsidian_comment_open":
+        literal("%%" + token.content);
+        context.comment = true;
+        break;
+      default: add(prose(token.content ?? ""));
     }
   }
-  return result;
+  return lines;
 }
 
-function tableCells(line) {
-  return line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/);
+const BLOCK_ENDS = new Set([
+  "paragraph_close", "heading_close", "blockquote_close", "list_item_close", "table_close",
+  "fence", "code_block", "html_block", "hr",
+]);
+
+function tokenizeBlocks(body, env, spend, project) {
+  const state = new markdown.block.State(body, markdown, env, []);
+  const push = state.push;
+  state.push = function (...args) {
+    spend(1);
+    return push.apply(this, args);
+  };
+  env[FLUSH] = () => {
+    for (const token of state.tokens) project(token);
+    state.tokens.length = 0;
+  };
+  markdown.block.tokenize(state, state.line, state.lineMax);
+  env[FLUSH]();
 }
 
-function tableSeparator(header, row) {
-  if (!header || !row || !header.includes("|") || BLOCK.test(header.trim()) && !header.trim().startsWith("|")) return false;
-  const cells = tableCells(row);
-  return cells.length === tableCells(header).length && cells.every(cell => /^:?-+:?$/.test(cell.trim()));
-}
-
-function* markdownLines(body) {
-  let fence;
-  let fenceIndent;
-  let inTable = false;
-  let comment;
-  let inlineCode = 0;
-  let indentedCode = false;
-  let blockStart = true;
-  let listIndent = 0;
-  const lines = body.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  const futureTicks = body.includes("`") ? laterBackticks(lines) : new Map();
-  for (const [index, raw] of lines.entries()) {
-    const marker = FENCE.exec(raw);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
-        fence = undefined;
-        blockStart = true;
-        yield BREAK;
-      } else {
-        // A fenced block removes up to its opening indent from each line.
-        const spaces = /^ */.exec(raw)[0].length;
-        yield MARK + "code " + raw.slice(Math.min(fenceIndent, spaces)) + "\n";
-      }
-      continue;
-    }
-    const indentation = /^[ \t]*/.exec(raw)[0];
-    const indentWidth = indentation.includes("\t") ? 4 : indentation.length;
-    const trimmed = raw.trim();
-    const list = BULLET.exec(trimmed);
-    if (trimmed && indentWidth < listIndent) listIndent = 0;
-    if (trimmed && !comment && !inlineCode && indentWidth >= listIndent + 4 && (blockStart || indentedCode)) {
-      indentedCode = true;
-      yield MARK + "code " + raw + "\n";
-      continue;
-    }
-    indentedCode &&= !trimmed;
-    if (marker && !comment && !inlineCode) {
-      fence = marker[1];
-      fenceIndent = Math.min(3, indentWidth);
-      inTable = false;
-      yield BREAK;
-      continue;
-    }
-    if (list) listIndent = indentWidth + list[0].length;
-    blockStart = !trimmed;
-    const line = trimmed.normalize("NFC").replace(/^[*+-][ \t]+/, "- ");
-    if (!line) {
-      inlineCode = 0;
-      inTable = false;
-      yield BREAK;
-      continue;
-    }
-    let normalized = "";
-    let start = 0;
-    const separator = !inTable && !comment && !inlineCode && tableSeparator(lines[index - 1], line);
-    const tableHeader = !inTable && !comment && !inlineCode && tableSeparator(line, lines[index + 1]);
-    const table = !comment && !inlineCode && (line.startsWith("|") || separator || tableHeader || inTable && line.includes("|"));
-    inTable = separator || inTable && table;
-    // Process inline delimiters and links in the same pass, so a comment
-    // inside a code span (or a delimiter inside a link) is literal text.
-    const tokens = new RegExp(LINK.source + "|" + INLINE.source, "g");
-    const plain = text => {
-      if (comment || inlineCode) return text;
-      text = text.replace(/[\u00a0\u202f]+(?=[:;!?])/g, " ")
-        .replace(/(?<=\S)[\u00a0\u202f](?=\S)/gu, " ");
-      return table ? text.replace(/[ \t]*\|[ \t]*/g, "|") : text;
+function markdownLines(body) {
+  const env = {};
+  const budget = () => {
+    let remaining = MAX_MARKDOWN_TOKENS;
+    return amount => {
+      remaining -= amount;
+      if (remaining < 0) throw new ComparisonLimit();
     };
-    for (const match of line.matchAll(tokens)) {
-      const token = match[0];
-      normalized += plain(line.slice(start, match.index));
-      let startOfEscape = match.index;
-      while (line[startOfEscape - 1] === "\\") startOfEscape--;
-      const escaped = (match.index - startOfEscape) % 2 !== 0;
-      if (token.includes("[")) {
-        if (escaped || comment || inlineCode) normalized += ESCAPED_LINK;
-      } else if (comment) {
-        if (token === comment) comment = undefined;
-      } else if (inlineCode) {
-        if (token.startsWith("`") && token.length === inlineCode) inlineCode = 0;
-      } else if (!escaped && token === "%%") comment = "%%";
-      else if (!escaped && token === "<!--") comment = "-->";
-      else if (!escaped && token.startsWith("`")) {
-        // An unmatched opener is ordinary text.
-        const end = new RegExp("(^|[^`])`{" + token.length + "}(?!`)");
-        if (end.test(line.slice(match.index + token.length)) || futureTicks.get(index)?.has(token.length)) {
-          inlineCode = token.length;
-        }
+  };
+  // A reference definition also applies to the links above it. Every
+  // definition contains "]:", and a first pass collects them all.
+  if (body.includes("]:")) tokenizeBlocks(body, env, budget(), () => {});
+  const context = { env, comment: false, spend: budget() };
+
+  const lines = [];
+  const containers = [];
+  const lists = [];
+  let heading = 0;
+  let row = null;
+  const emit = line => {
+    if (line) lines.push(line + "\n");
+  };
+  const consume = () => {
+    for (const container of containers) container.pending = false;
+  };
+  const prefix = () => {
+    let result = "";
+    for (const container of containers) {
+      if (container.quote) result += CONTAINER + ">" + ATOM_END + " ";
+      else if (container.pending) result += CONTAINER + container.marker + ATOM_END + " ";
+      container.pending = false;
+    }
+    return result;
+  };
+  const literalBlock = (kind, content) => {
+    if (context.comment && content.includes("%%")) context.comment = false;
+    const rows = content.split("\n");
+    if (rows.at(-1) === "") rows.pop();
+    for (const text of rows) lines.push(MARK + kind + text + "\n");
+  };
+  const project = token => {
+    switch (token.type) {
+      case "blockquote_open": containers.push({ quote: true }); break;
+      case "blockquote_close": containers.pop(); break;
+      case "bullet_list_open": lists.push("-"); break;
+      case "ordered_list_open": lists.push("1."); break;
+      case "bullet_list_close": case "ordered_list_close": lists.pop(); break;
+      case "list_item_open": containers.push({ marker: lists.at(-1), pending: true }); break;
+      case "list_item_close": {
+        const item = containers.pop();
+        if (item.pending) emit(CONTAINER + item.marker + ATOM_END);
+        break;
       }
-      normalized += token;
-      start = match.index + token.length;
+      case "heading_open": consume(); heading = Number(token.tag.slice(1)); break;
+      case "tr_open": row = []; break;
+      case "tr_close": emit(MARK + "row |" + row.join("|") + "|"); row = null; break;
+      case "table_open": consume(); break;
+      case "inline": {
+        const text = inlineLines(token.content, context);
+        if (row) row.push(unit(text.join(" ")).replaceAll("|", "\\|"));
+        else if (heading) emit(MARK + "h" + heading + " " + unit(text.join(" ")));
+        else {
+          const start = prefix();
+          text.forEach((line, i) => emit(unit((i ? "" : start) + line)));
+        }
+        break;
+      }
+      case "fence":
+      case "code_block":
+        consume();
+        if (lines.length && lines.at(-1) !== BREAK) lines.push(BREAK);
+        if (token.type === "fence" && token.info.trim()) emit(MARK + "info " + unit(clean(token.info)));
+        literalBlock("code ", token.content);
+        break;
+      case "html_block":
+        consume();
+        literalBlock("html ", token.content.replace(/[ \t]+$/gm, ""));
+        break;
+      case "hr": consume(); emit(MARK + "hr"); break;
     }
-    normalized += plain(line.slice(start));
-    if (separator || tableHeader || inTable) {
-      if (!normalized.startsWith("|")) normalized = "|" + normalized;
-      if (!normalized.endsWith("|")) normalized += "|";
-    }
-    if (separator) normalized = normalized.replace(/\|(:?)-+(:?)(?=\|)/g, "|$1---$2");
-    yield (normalized.startsWith(MARK) ? MARK : "") + normalized + "\n";
-  }
+    if (BLOCK_ENDS.has(token.type) && lines.at(-1) !== BREAK) lines.push(BREAK);
+    if (token.type === "heading_close") heading = 0;
+  };
+  tokenizeBlocks(body, env, context.spend, project);
+  return lines;
 }
 
 function contentBytes(bytes, managed) {
   if (!bytes.length || !isUtf8(bytes)) return bytes;
-  const text = bytes.toString("utf8");
-  if (bytes.at(-1) === 10 && !text.startsWith("---\n") &&
-      !/[\x00-\x09\x0b-\x1f\x7f-\uffff`~%<|]|(?:^|\n)(?:[ \t\n]|[*+][ \t]|-[ \t]{2})|[ \t]\n/.test(text)) return bytes;
-  let body = text.replace(/\r\n?/g, "\n");
+  let body = bytes.toString("utf8").replace(/\r\n?/g, "\n");
   let properties = "";
   const opener = /^\ufeff?---[ \t]*\n/.exec(body);
   if (opener) {
@@ -262,20 +438,29 @@ function contentBytes(bytes, managed) {
       } catch (error) {
         // A resource limit leaves YAML unknown. Invalid YAML still has
         // literal content that can be compared line by line.
-        properties = error instanceof ComparisonLimit ? OPAQUE + sha256(rawHeader) + "\n" :
+        properties = error instanceof ComparisonLimit ? opaqueHeader(rawHeader, managed) :
           rawHeader.split("\n").map(line => MARK + "YAML " + JSON.stringify(line) + "\n").join("");
       }
       body = remainder.slice(end.index + end[0].length);
     }
   }
-  const lines = [...markdownLines(body)];
+  body = body.replace(/^\ufeff/, "").replaceAll("\0", "\ufffd");
+  let lines;
+  try {
+    lines = markdownLines(body);
+  } catch (error) {
+    if (!(error instanceof ComparisonLimit)) throw error;
+    // The body exceeded the structure budget. Its exact digest still shows
+    // whether it changed, and a changed body is reported as unverifiable.
+    lines = [OPAQUE_BODY + sha256(body) + "\n"];
+  }
   return Buffer.from(properties + lines.join(""));
 }
 
 const PROPERTY = /^\0(\[(?:[^"\]]|"(?:\\.|[^"\\])*")*\]): /u;
 
 function proseTokens(text, spend) {
-  const pattern = new RegExp(ESCAPED_LINK + "?(?:" + LINK.source + ")|[\\p{L}\\p{M}\\p{N}_]+|[^\\s]", "gu");
+  const pattern = new RegExp(ATOMIC + "|[\\p{L}\\p{M}\\p{N}_]+|[^\\s]", "gu");
   const words = [];
   for (const [word] of text.matchAll(pattern)) {
     spend();
@@ -285,7 +470,7 @@ function proseTokens(text, spend) {
 }
 
 function proseLine(text) {
-  return text && !text.startsWith(MARK) && !BULLET.test(text) && !BLOCK.test(text);
+  return Boolean(text) && !text.startsWith(MARK) && !text.startsWith(CONTAINER);
 }
 
 function includesContribution(expected, actual, spend) {
@@ -439,7 +624,8 @@ function partialOccurrences(bytes) {
     const occupied = new Uint8Array(tokenRows.length);
     const usedRows = new Map();
     const usedLines = new Map();
-    const surplus = line => exactProse.get(line) - (saved.get(line) ?? 0);
+    const released = new Map();
+    const surplus = line => exactProse.get(line) - (saved.get(line) ?? 0) + (released.get(line) ?? 0);
     function available(positions) {
       // Only surplus exact lines can lend words. Which copies are used can
       // vary with the reflow, but enough whole copies must remain available.
@@ -548,13 +734,65 @@ function partialOccurrences(bytes) {
       return false;
     }
 
+    // A saved line still present verbatim keeps its copy. A reflow can leave
+    // a short line equal to it while its own words moved into another line:
+    // then the copy may lend its words, if the released line is matched too.
+    function blockers(words) {
+      const groups = new Map();
+      const group = rows => {
+        const lines = new Map();
+        for (const row of new Set(rows)) {
+          if (usedRows.has(row) || (usedLines.get(row.line) ?? 0) < surplus(row.line)) continue;
+          lines.set(row.line, (lines.get(row.line) ?? 0) + 1);
+        }
+        const ok = lines.size && [...lines].every(([line, count]) =>
+          (released.get(line) ?? 0) + count <= Math.min(saved.get(line) ?? 0, exactProse.get(line)));
+        if (ok) groups.set(JSON.stringify([...lines].sort()), lines);
+      };
+      for (const row of tokenIndex.get(words[0]) ?? []) {
+        let next = 0;
+        for (const word of row.words) {
+          spend();
+          if (word === words[next] && ++next === words.length) break;
+        }
+        if (next === words.length) group([row]);
+      }
+      for (const span of wrapIndex.get(words[0]) ?? []) {
+        spend();
+        if (span.offset + words.length <= span.lineEnd || span.offset + words.length > span.words.length) continue;
+        if (!words.every((word, i) => { spend(); return word === span.words[span.offset + i]; })) continue;
+        group(words.map((_, i) => tokenRows[span.base + span.offset + i]));
+      }
+      return groups.values();
+    }
+    function addReleasing(words) {
+      if (add(words)) return true;
+      for (const lines of blockers(words)) {
+        const before = claims.slice();
+        const releasedBefore = new Map(released);
+        for (const [line, count] of lines) released.set(line, (released.get(line) ?? 0) + count);
+        const ok = [...lines].every(([line, count]) => {
+          const own = proseTokens(line, spend);
+          for (let i = 0; i < count; i++) if (!add(own)) return false;
+          return true;
+        });
+        if (ok && add(words)) return true;
+        for (const claim of claims) occupy(claim.positions, -1);
+        claims.splice(0, claims.length, ...before);
+        for (const claim of claims) occupy(claim.positions, 1);
+        released.clear();
+        for (const [line, count] of releasedBefore) released.set(line, count);
+      }
+      return false;
+    }
+
     const counts = new Map();
     for (const [line, count] of saved) {
       const needed = count - (exactProse.get(line) ?? 0);
       if (needed <= 0) continue;
       const words = proseTokens(line, spend);
       let matched = 0;
-      while (matched < needed && add(words)) matched++;
+      while (matched < needed && addReleasing(words)) matched++;
       counts.set(line, matched);
     }
     return counts;
@@ -613,11 +851,25 @@ function yamlProjection(bytes) {
   return bytes.subarray(0, offset);
 }
 
+function bodyProjection(bytes) {
+  return bytes.subarray(yamlProjection(bytes).length);
+}
+
+function incompleteBody(bytes) {
+  return bodyProjection(bytes).subarray(0, OPAQUE_BODY.length).equals(Buffer.from(OPAQUE_BODY));
+}
+
+const LABELS = [
+  [MARK + "code ", ""], [MARK + "html ", ""], [MARK + "row ", ""],
+  [MARK + "info ", "```"], [MARK + "hr", "---"],
+  ...[1, 2, 3, 4, 5, 6].map(level => [MARK + "h" + level + " ", "#".repeat(level) + " "]),
+];
+
 function contentLabel(line) {
-  line = line.replaceAll(ESCAPED_LINK, "");
+  line = line.replace(/[\u0001-\u0003]/g, "");
   if (!line.startsWith(MARK)) return line;
-  if (line.startsWith(MARK + "code ")) return line.slice(6);
-  if (line.startsWith(MARK + MARK) || !line.startsWith(MARK + "[")) return line.slice(1);
+  for (const [prefix, shown] of LABELS) if (line.startsWith(prefix)) return shown + line.slice(prefix.length);
+  if (!line.startsWith(MARK + "[")) return line.slice(1);
   // Path components are JSON strings, so embedded colons or key punctuation
   // cannot make two properties share an identity in the comparison.
   const match = PROPERTY.exec(line);
@@ -630,4 +882,7 @@ function contentLabel(line) {
   }
 }
 
-module.exports = { BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences, yamlProjection };
+module.exports = {
+  BREAK, bodyProjection, contentBytes, contentLabel, incompleteBody, incompleteYaml, isPropertyLine, managedFields,
+  partialOccurrences, yamlProjection,
+};

@@ -1796,7 +1796,7 @@ test("plugin writes report deactivated links and code indentation changes with e
     ["commented-link", "A\n[[Client]]\nZ\n", "A\n%%\n[[Client]]\n%%\nZ\n", "[[Client]]"],
     ["inline-code-link", "Open [[Client]] here\n", "Open `[[Client]]` here\n", "Open [[Client]] here"],
     ["code-indentation", "```python\nif ok:\n    act()\n```\n", "```python\nif ok:\nact()\n```\n", "    act()"],
-    ["indented-code", "    if ok:\n        act()\n", "    if ok:\n    act()\n", "        act()"],
+    ["indented-code", "    if ok:\n        act()\n", "    if ok:\n    act()\n", "    act()"],
     ["distinct-list-items", "---\nitems: [{a: 1}, {b: 2}]\n---\n", "---\nitems: [{a: 1, b: 2}]\n---\n", 'items.[]: {"b":2}'],
   ];
   for (const [label, before, after, missing] of cases) await t.test(label, () => {
@@ -1875,6 +1875,126 @@ for (const [label, before, after, expected] of [
     assert.deepEqual([...read(journal.directory).disappearances()].map(f => f.triggerSeq), [trigger.seq]);
   });
 }
+
+// Round 2: each case names the saved text, the plugin write and the expected
+// excerpt, or null when the write only changes formatting.
+const roundLink = "[Client](cible.md)";
+const roundFence = (indent, body, info = "python") => indent + "~~~" + info + "\n" + body + "\n" + indent + "~~~\n";
+const roundTabs = roundFence("", "if True:\n\tprint(1)\n\tprint(2)");
+const roundHeader = (date, status) => {
+  const start = "modification: " + date + "\nstatut: " + status + "\nbloc: ";
+  return reviewYaml(start + "a".repeat(2 ** 21 + 1 - Buffer.byteLength(start + "\n")));
+};
+// The YAML text between the delimiters, including its final line break, is one byte above the limit.
+assert.equal(Buffer.byteLength(roundHeader("lundi", "OK")) - Buffer.byteLength("---\n---\nBody\n"), 2 ** 21 + 1);
+const roundQuoted = date => reviewYaml('note: "début\nmodification: ' + date + '\nfin"\nbloc: ' + "a".repeat(2 ** 21));
+const roundContinued = date => reviewYaml("modification: " + date + "\n  suite\nbloc: " + "a".repeat(2 ** 21));
+
+for (const [label, before, after, expected] of [
+  ["1 a link becomes code across a horizontal rule", "avant `\n***\n" + roundLink + "\nfin`\n",
+    "avant `\n***\n``" + roundLink + "``\nfin`\n", roundLink],
+  ["1 a link becomes a comment across a horizontal rule", "avant `\n***\n" + roundLink + "\nfin`\n",
+    "avant `\n***\n%%" + roundLink + "%%\nfin`\n", roundLink],
+  ["2 a link becomes code in a list item", roundLink + "\n", "- lire `exemple\n  " + roundLink + "\n  fin`\n", roundLink],
+  ["2 a wikilink becomes code in a list item", "[[Client]]\n", "- lire `exemple\n  [[Client]]\n  fin`\n", "[[Client]]"],
+  ["3 mixed tabs and spaces change a Python block", roundTabs,
+    roundFence("  ", "  if True:\n\tprint(1)\n  \tprint(2)"), "\tprint(1)"],
+  ["3 shifting a fence before its tabs keeps the code", roundTabs,
+    roundFence("  ", "  if True:\n  \tprint(1)\n  \tprint(2)"), null],
+  ["4 an overindented fence line is code", "~~~\n    ~~~\n~~~\n", "~~~\n~~~\n", "    ~~~"],
+  ["4 an overindented fence line cannot close its block", "~~~\nx\n    ~~~\ny\n~~~\n", "~~~\nx\n~~~\ny\n~~~\n",
+    ["    ~~~", "y"]],
+  ["6 a nonbreaking space after the heading marker removes the heading", "## Plan\n", "##\u00a0Plan\n", "## Plan"],
+  ["7 a managed date changes in a header above the YAML limit", roundHeader("lundi", "OK"), roundHeader("mardi", "OK"), null],
+  ["7 an unmanaged value changes in a header above the YAML limit", roundHeader("lundi", "OK"),
+    roundHeader("lundi", "KO"), /YAML frontmatter/],
+  ["7 a managed-looking line inside a quoted value stays unverifiable", roundQuoted("lundi"), roundQuoted("mardi"),
+    /YAML frontmatter/],
+  ["7 a managed date with an indented continuation stays unverifiable", roundContinued("lundi"), roundContinued("mardi"),
+    /YAML frontmatter/],
+  ["8 removing the fence language", roundFence("", "pass"), roundFence("", "pass", ""), "```python"],
+  ["G a reflow can leave a short line equal to a saved line whose words moved",
+    "un deux\nsierra\ntrois quatre\n\ncinq sierra six\n", "un deux sierra trois quatre\n\ncinq\nsierra\nsix\n", null],
+  ["G a reflow cannot lend one remaining word to two saved lines",
+    "un deux\nsierra\ntrois quatre\n\ncinq sierra six\n", "un deux trois quatre\n\ncinq\nsierra\nsix\n", "cinq sierra six"],
+]) {
+  test("review 337 round 2." + label, t => {
+    const { open, put, save } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) {
+      assert.deepEqual(findings, []);
+      return;
+    }
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq]), [[saved.seq, trigger.seq]]);
+    if (typeof expected === "string" || Array.isArray(expected)) {
+      assert.deepEqual(findings[0].details.missing, [expected].flat());
+    } else {
+      assert.equal(findings[0].kind, "verification-impossible");
+      assert.match(findings[0].reason, expected);
+    }
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+  });
+}
+
+// The Markdown parser reads the Obsidian dialect: footnote definitions are
+// content, a reference definition only carries the destination of its links,
+// and a callout is a quote.
+for (const [label, before, after, expected] of [
+  ["a removed footnote definition is content", "Texte[^1]\n\n[^1]: https://example.org/source\n", "Texte[^1]\n",
+    "[^1]: https://example.org/source"],
+  ["a wikilink that becomes code is no longer a link", "Voir [[Client]] demain\n", "Voir `[[Client]]` demain\n", "Voir [[Client]] demain"],
+  ["a reference link written inline is formatting", "Voir [Client][c]\n\n[c]: cible.md\n", "Voir [Client](cible.md)\n", null],
+  ["a changed reference destination changes the link", "Voir [Client][c]\n\n[c]: cible.md\n",
+    "Voir [Client][c]\n\n[c]: autre.md\n", "Voir [Client](cible.md)"],
+  ["a callout keeps its lines", "> [!warning] Attention\n> Ne pas publier\n", "> [!warning] Attention\n", "Ne pas publier"],
+]) {
+  test("Obsidian Markdown dialect: " + label, t => {
+    const { open, put, save } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) return assert.deepEqual(findings, []);
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.details.missing]), [[saved.seq, trigger.seq, [expected]]]);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+  });
+}
+
+test("review 337 round 2.5 each write is compared with the saved occurrences that survived just before it", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const saved = save(journal, "Encore\nEncore\n");
+  const first = put(journal, "Encore\n", { origin: "local" });
+  const [alert] = journal.checkDisappearances();
+  assert.deepEqual([alert.seq, alert.triggerSeq, alert.details.missing], [saved.seq, first.seq, ["Encore"]]);
+  journal.markNotified([alert]);
+  journal.resolveDisappearance(alert.seq, alert.triggerSeq, "ignored");
+  const second = put(journal, "Fin\n", { origin: "local" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.details.missing]), [[saved.seq, second.seq, ["Encore"]]]);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, second.seq), Buffer.from("Encore\nEncore\n"));
+  journal.markNotified(findings);
+  put(journal, "Fin\nSuite\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an occurrence already gone cannot disappear again");
+});
+
+test("a Markdown body above the structure budget is unverifiable only when it changes", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const body = "a\n\n".repeat(520_000);
+  const saved = save(journal, reviewYaml("modification: hier") + body + "Keep this\n");
+  put(journal, reviewYaml("modification: demain") + body + "Keep this\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), [], "an unchanged body and a managed date stay quiet");
+  const trigger = put(journal, reviewYaml("modification: demain") + body, { origin: "local" });
+  const findings = journal.checkDisappearances();
+  assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq, f.kind]), [[saved.seq, trigger.seq, "verification-impossible"]]);
+  assert.match(findings[0].reason, /Markdown structure/);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq),
+    Buffer.from(reviewYaml("modification: hier") + body + "Keep this\n"));
+});
 
 test("a plugin can extend a saved line before a later write removes Mike's words", t => {
   const { open, put, save } = disappearanceFixture(t);
