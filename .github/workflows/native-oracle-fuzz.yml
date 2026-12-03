@@ -43,11 +43,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: node --test scripts/native-oracle/replay.test.mjs scripts/native-oracle/fuzz/fuzz.test.mjs
       # The captured Desktop vault includes case-sensitive paths. Replay the
       # compiled selector on Linux and keep fixture checks on both runners.
       - if: runner.os == 'Linux'
-        run: npm ci
+        uses: ./.github/actions/npm-ci
       - if: runner.os == 'Linux'
         run: npm run build
       - if: runner.os == 'Linux'

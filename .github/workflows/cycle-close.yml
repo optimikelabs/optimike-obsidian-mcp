@@ -33,11 +33,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - run: node scripts/test-assembly-contract.mjs
-      - run: npm --prefix plugins/obsidian-atomic-write-bridge ci
-      - run: npm --prefix plugins/obsidian-bases-bridge ci
-      - run: npm --prefix plugins/obsidian-operon-bridge ci
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
+      - uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - run: npm run test:cycle
       - run: node scripts/test-cycle-source-gates.mjs
       - run: npm run test:base-rows
