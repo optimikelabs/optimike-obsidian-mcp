@@ -594,14 +594,22 @@ export async function publishMarkdown(
     }
   }
   if (removal === "kept") return settle(journal, applying, "conflict", "unconfirmed", "displaced_external_change");
-  await syncDirectory(admitted.directory);
-  const published = await inspect(admitted.target, command.relativePath);
-  assertVaultBinding(context.root, context.binding);
+  let published;
+  try {
+    await syncDirectory(admitted.directory);
+    published = await inspect(admitted.target, command.relativePath);
+    assertVaultBinding(context.root, context.binding);
+  } catch (error) {
+    if (chain && directoryChain(context.root, admitted.directory) !== chain)
+      return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
+    throw error;
+  }
+  await pauseAt("after_check");
+  if (chain && directoryChain(context.root, admitted.directory) !== chain)
+    return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
   if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
-  await pauseAt("after_check");
-  if (chain && directoryChain(context.root, admitted.directory) !== chain) return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
   const result = settle(journal, applying, "committed", "published");
   await pauseAt("after_receipt");
   return result;

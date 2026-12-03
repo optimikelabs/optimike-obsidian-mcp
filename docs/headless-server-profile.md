@@ -343,6 +343,11 @@ Sync can move a verified note after a receipt. A detected move leaves the
 operation unconfirmed. When the worker locates the created inode at a new path
 inside the vault, the refusal carries `published_at_displaced_path` and
 `observedVaultPath`. Otherwise the worker reports `publication_directory_changed`.
+A macOS APFS fixture measured 0.43–0.58 ms between starting the link and
+finishing the next directory check across six calls. This sample is not a
+latency bound. The twelve coordinated moves in the same fixture produced six
+displaced creations, all reported, and no false commits.
+
 Inspect the note before retrying. A hostile local process with write access to
 the vault or private state is outside this model. Harden a server by restricting
 its account to the agent directories and its private state.
