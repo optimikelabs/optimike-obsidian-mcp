@@ -111,7 +111,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         if (name !== undefined) {
           if (name !== segment) throw new McpError(BaseErrorCode.CONFLICT, "A sibling uses this vault path identity.",
             { reasonCode: PATH_NORMALIZATION_COLLISION });
-          changed();
+          throw new McpError(BaseErrorCode.CONFLICT, "The create target already exists.",
+            { reasonCode: "headless_create_target_exists" });
         }
         assertNoFoldedSibling(segment, names);
         return { directory, filename: path.join(directory, segment) };

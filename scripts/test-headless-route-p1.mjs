@@ -272,7 +272,7 @@ try {
     const entry = await lstat(path.join(vault, other.path), { bigint: true });
     const reply = await call(live, create + "plan", { path: other.path, content: "Replacement\n", idempotencyKey: "p1-existing" });
     assert.ok(reply.error);
-    assert.equal(reply.body.error.details?.reasonCode, "headless_markdown_plan_changed");
+    assert.equal(reply.body.error.details?.reasonCode, "headless_create_target_exists");
     assert.equal((await lstat(path.join(vault, other.path), { bigint: true })).ino, entry.ino);
     assert.deepEqual(await disk(other), Buffer.from(other.content));
     return "Existing target refused; original inode and bytes intact";

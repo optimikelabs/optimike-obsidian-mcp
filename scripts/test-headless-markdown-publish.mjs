@@ -1,5 +1,6 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, renameSync, watch, writeSync } from "node:fs";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -267,6 +268,91 @@ try {
     dateFormat: "yyyy-MM-dd'T'HH:mm:ss", filterRules: "", hashTrackingMode: "both" }));
   await writeFile(path.join(vault, ".obsidian/community-plugins.json"), '["frontmatter-date-manager"]');
   await freshReceipt();
+
+  if (section("policy-witness")) {
+    // Use the identical judge with --witness-root=<built checkout> for red/green.
+    // Baseline probes only request plans or send empty arguments to denied tools.
+    const build = argument("witness-root") ?? repository;
+    const directory = "Scope/Agents";
+    const accent = "Scope/Café";
+    const sibling = "Scope/Agents-old";
+    for (const dir of [directory, accent, sibling, accent + "-old"]) await mkdir(path.join(vault, dir), { recursive: true });
+    await symlink(path.join(vault, sibling), path.join(vault, directory, "Link"), "junction");
+    await writeFile(path.join(vault, directory, "Existing.md"), original);
+    const insensitive = await stat(path.join(vault, "Scope/AGENTS")).then(() => true, () => false);
+    const settings = { OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: "Scope",
+      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: (insensitive ? "Scope/AGENTS" : directory) + "," + accent.normalize("NFD"),
+      OPERON_MUTATIONS_ENABLED: "true" };
+    const locked = await server(settings, build);
+    const witness = async (label, run) => {
+      try { await run(); record("policy witness " + label, true); }
+      catch (error) { record("policy witness " + label, false, error.message); process.exitCode = 1; }
+    };
+    try {
+      const exposed = await names(locked);
+      const denied = {
+        "note replace": ["obsidian_note_replace_apply", "obsidian_note_replace_recover"],
+        "text patch": ["obsidian_text_patch_apply", "obsidian_text_patch_recover"],
+        "frontmatter": ["obsidian_frontmatter_patch_apply", "obsidian_frontmatter_patch_recover"],
+        "canvas": ["obsidian_canvas_create_apply", "obsidian_canvas_patch_apply", "obsidian_canvas_patch_recover"],
+        "Bases": ["bases_create_apply", "bases_rows_patch_apply", "bases_config_patch_apply", "bases_formula_patch_apply",
+          "bases_formula_patch_recover", "bases_config_patch_recover"],
+        "Operon": ["adopt_task", "create_periodic_task", "update_periodic_scheduling", "create_task", "update_task",
+          "set_pinned", "update_tasks", "transition_task", "relocate_task", "set_relationships", "update_recurrence",
+          "recover_mutation", "convert_task"].map(name => "operon_" + name),
+        "move/delete": ["obsidian_note_move_apply", "obsidian_note_delete_apply"],
+        "asset import": ["asset_import_apply"],
+        "external move": ["external_move_plan", "external_move_apply", "external_move_rollback"],
+        "direct filesystem": ["obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_manage_tags",
+          "obsidian_batch_frontmatter", "obsidian_admin_filesystem", "obsidian_delete_note", "obsidian_move_note",
+          "obsidian_manage_canvas", "bases_create", "bases_upsert_rows", "bases_upsert_config"],
+      };
+      for (const [family, writers] of Object.entries(denied)) await witness(family, async () => {
+        for (const name of writers) {
+          const result = await call(locked, name, {});
+          assert.equal(result.body.error?.details?.reasonCode, "headless_publication_create_only", name);
+          assert.ok(result.error && !exposed.has(name), name);
+        }
+      });
+      const invalid = "headless_markdown_invalid_path";
+      const scopeRefusal = "headless_markdown_publish_path_forbidden";
+      for (const [label, target, reason] of [
+        ["existing", directory + "/Existing.md", "headless_create_target_exists"],
+        ["outside", sibling + "/New.md", scopeRefusal], ["parent", directory + "/../Else.md", invalid],
+        ["absolute", path.join(vault, directory, "Absolute.md"), invalid],
+        ["link", directory + "/Link/New.md", scopeRefusal],
+        ["case on actual volume", directory + "/Case.md", null], ["NFD prefix", accent + "/Accent.md", null],
+      ]) await witness(label, async () => {
+        const before = await inventory();
+        const result = await plan(locked, "create", target, key(label));
+        if (reason) assert.ok(result.error && result.body.error?.details?.reasonCode === reason, "expected " + reason);
+        else {
+          assert.ok(!result.error && result.body.applyAllowed, JSON.stringify(result.body));
+          // Acceptance alone also passes on a server which ignores the grant.
+          const nearMiss = path.posix.dirname(target) + "-old/" + path.posix.basename(target);
+          const denied = await plan(locked, "create", nearMiss, key("paired-denial"));
+          assert.equal(denied.body.error?.details?.reasonCode, scopeRefusal, nearMiss);
+        }
+        assert.deepEqual(await inventory(), before);
+      });
+      const empty = await server({ ...settings, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "" }, build);
+      try {
+        await witness("empty", async () => {
+          const result = await plan(empty, "create", directory + "/New.md", key("empty"));
+          assert.equal(result.body.error?.details?.reasonCode, scopeRefusal);
+        });
+      } finally { await empty.close(); }
+      await witness("root grant", async () => {
+        const module = pathToFileURL(path.join(build, "dist/config/index.js")).href;
+        const probe = spawnSync(process.execPath, ["--input-type=module", "-e", "await import(process.argv[1])", module], {
+          cwd: scratch, env: { ...env, ...settings, OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "/" },
+          encoding: "utf8", timeout: 5000,
+        });
+        assert.equal(probe.status, 1);
+        assert.match(probe.stderr, /headless_publish_prefix_invalid/u);
+      });
+    } finally { await locked.close(); }
+  }
 
   if (section("inert")) {
     // Without the apply opt-in, every profile matches main and exposes no apply.

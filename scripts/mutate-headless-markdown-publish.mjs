@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 // Run after the build in an isolated checkout. Each mutation edits compiled
@@ -24,7 +25,16 @@ const intentLate = `await pauseAt("after_exchange");
 // [name, origin, files, searches, replacements, sections, options]
 // options.posix: needs a native exchange or POSIX modes; options.windows: Windows only;
 // options.equivalent: why a survivor cannot change observable behaviour.
+const scope = operations + "headlessPublicationScope.js";
 const cases = [
+  ["prefix-case-sensitive", "publication-scope", scope, "resolveUniqueVaultDiskPath(root, prefix, true)",
+    "resolveUniqueVaultDiskPath(root, prefix, false)", "prefixes", { insensitiveVolume: true }],
+  ["prefix-without-boundary", "publication-scope", scope, "parent.startsWith(directory + path.sep)",
+    "parent.startsWith(directory)", "prefixes"],
+  ["publication-admission-disabled", "publication-scope", "dist/mcp-server/toolErrorBoundary.js",
+    "if (allowedInPublicationSession(getToolSurfaceEntry(name), configuredHeadlessMarkdownPublications()))",
+    "if (true)", "policy-witness"],
+
   ["non-atomic-exchange", "author", publication, [
     "            exchange(admitted.target, stage);",
     "        if (!displaced || displaced.digest !== command.expectedBefore) {",
@@ -216,6 +226,16 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
   if (name === from) started = true;
   if (!started || (only.length && !only.includes(name))) continue;
   if ((options.posix && windows) || (options.windows && !windows)) { results.push([name, origin, "not applicable on this platform"]); continue; }
+  if (options.insensitiveVolume) {
+    const probe = mkdtempSync(path.join(os.tmpdir(), "publish-case-"));
+    try {
+      writeFileSync(path.join(probe, "Name"), "");
+      if (!existsSync(path.join(probe, "NAME"))) {
+        results.push([name, origin, "not applicable on this case-sensitive volume"]);
+        continue;
+      }
+    } finally { rmSync(probe, { recursive: true }); }
+  }
   const targets = [files].flat();
   const finds = [searches].flat();
   const replaces = typeof replacements === "function" ? [replacements] : [replacements].flat();

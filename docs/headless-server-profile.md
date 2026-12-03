@@ -320,7 +320,12 @@ plans sealed before a restart. Separate directories with commas or newlines.
 The check uses complete directory names, vault Unicode identity and the actual
 filesystem's case rules. Hidden directories and symbolic links are refused.
 In this session existing notes require Desktop for edits and direct filesystem
-writers are unavailable.
+writers are unavailable. Calling a disabled writer directly returns
+`headless_publication_create_only`. A directory denial returns
+`headless_markdown_publish_path_forbidden` at plan time or
+`headless_markdown_seal_publish_path_forbidden` at apply time. A root grant
+(`/`) is invalid configuration. A legacy apply family alone also closes
+direct writes, even when no create family is enabled.
 
 Apply first checks the seal and names the first reason it no longer holds, as
 `headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.

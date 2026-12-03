@@ -4,7 +4,7 @@ import { config } from "../../../config/index.js";
 import { BaseRowsPatchRuntime } from "../../../services/baseRowsPatchRuntime.js";
 import { restBaseRowSelection } from "../../../services/baseRowSelection.js";
 import { registerBaseRowsPatchTools } from "../baseRowsPatchTools/index.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "../../../services/operations/headlessMarkdownPlanPolicy.js";
 import { removalWriterDetection } from "../../../services/operations/filesystemAtomicExchange.js";
 import { registerNoteCreateTools } from "../noteCreateTools/index.js";
 import { registerVaultFileCreateTools } from "../vaultFileCreateTools/index.js";
@@ -115,6 +115,7 @@ export async function registerRuntimeTools(
       const capabilityManifest = await collectCapabilityManifest({
         profile,
         registrationMode,
+        publicationSession: headlessPublicationSession(),
         headlessMarkdownPlanFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined,
         headlessMarkdownPublicationFamilies: governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPublications() : undefined,
         runtimeStatus,

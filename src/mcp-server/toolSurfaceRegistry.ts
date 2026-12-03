@@ -684,6 +684,7 @@ export interface CompileToolSurfaceInput {
   planningOnlyFamilies?: readonly string[];
   /** Headless planning families whose sealed plans can also be applied. */
   publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
 
 function staticRequirementsSatisfied(
@@ -701,12 +702,18 @@ function staticRequirementsSatisfied(
     );
 }
 
-// These direct filesystem handlers are omitted from a headless publication session.
-const directFilesystemWriters = new Set([
-  "obsidian_update_note", "obsidian_search_replace", "obsidian_manage_frontmatter", "obsidian_delete_note",
-  "obsidian_manage_tags", "obsidian_move_note", "obsidian_batch_frontmatter", "obsidian_admin_filesystem",
-  "obsidian_manage_canvas", "bases_create", "bases_upsert_config", "bases_upsert_rows",
-]);
+/** Applies to tools/list and to a direct call, including an unregistered
+ * writer. Retained external move endpoints have read-only annotations because
+ * their present implementation refuses to move anything. */
+export function allowedInPublicationSession(entry: ToolSurfaceEntry | undefined, publishingFamilies: readonly string[]): boolean {
+  if (!entry) return false;
+  if (entry.lifecycleRole && publishingFamilies.includes(entry.family)) return true;
+  if (entry.group === "external.move") return entry.name === "external_move_status";
+  if (entry.annotationClass === "governed-plan") {
+    return ["note-create", "note-replace", "text-patch", "frontmatter-patch"].includes(entry.family);
+  }
+  return entry.annotationClass === "read-only" || entry.annotationClass === "read-only-open-world";
+}
 
 export function compileToolSurface({
   registrationMode,
@@ -714,12 +721,13 @@ export function compileToolSurface({
   availableStaticRequirements,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  publicationSession = publishingFamilies.length > 0,
 }: CompileToolSurfaceInput): readonly ToolSurfaceEntry[] {
   const selectedGroups = new Set<ToolGroupId>(groups);
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
-      !(registrationMode === "headless-filesystem" && publishingFamilies.length && directFilesystemWriters.has(entry.name)) &&
+      (registrationMode !== "headless-filesystem" || !publicationSession || allowedInPublicationSession(entry, publishingFamilies)) &&
       (entry.registrationModes.includes(registrationMode) ||
         (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
           (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status" ||

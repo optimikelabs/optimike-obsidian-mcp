@@ -68,7 +68,8 @@ import {
   type ToolProfileId,
 } from "./mcp-server/toolProfiles.js";
 import { resolveToolProfile } from "./mcp-server/toolProfileRuntime.js";
-import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications } from "./services/operations/headlessMarkdownPlanPolicy.js";
+import { publicationToolRefusal } from "./mcp-server/toolErrorBoundary.js";
+import { configuredHeadlessMarkdownPlans, configuredHeadlessMarkdownPublications, headlessPublicationSession } from "./services/operations/headlessMarkdownPlanPolicy.js";
 import { config, profileExternalMoveJournalPath } from "./config/index.js";
 import { ensureLocalBackendRunning } from "./runtime/localBackend.js";
 import {
@@ -1254,6 +1255,7 @@ async function filteredBackendTools(
       operonFilesystemReads: result.tools.some((tool) => tool._meta?.[OPERON_FILESYSTEM_READ_META] === true),
       planningOnlyFamilies: configuredHeadlessMarkdownPlans(),
       publishingFamilies: configuredHeadlessMarkdownPublications(),
+      publicationSession: headlessPublicationSession(),
     }),
   );
   allowedToolNames = selected;
@@ -1397,6 +1399,10 @@ async function start() {
     );
 
     proxyServer.setRequestHandler("tools/call", async (request, ctx) => {
+      if (headlessPublicationSession()) {
+        const refusal = publicationToolRefusal(request.params.name);
+        if (refusal) return refusal;
+      }
       // Apply and rollback are local retained endpoints. Their visibility is
       // derivable from the static profile contract, so do not call tools/list
       // before returning their stable unsupported result. This keeps the

@@ -350,7 +350,12 @@ dossiers par des virgules ou des sauts de ligne. Le contrôle compare les noms
 de dossiers entiers selon l’identité Unicode du coffre et la casse du volume.
 Les dossiers cachés et les liens symboliques sont refusés. Dans cette session,
 les notes existantes se modifient dans Obsidian et les outils d’écriture directe
-sur disque sont désactivés.
+sur disque sont désactivés. L’appel direct à un outil d’écriture désactivé
+renvoie `headless_publication_create_only`. Un dossier hors périmètre donne
+`headless_markdown_publish_path_forbidden` au plan ou
+`headless_markdown_seal_publish_path_forbidden` à l’application. Accorder la
+racine (`/`) invalide la configuration. Demander uniquement une ancienne
+famille d’application ferme aussi les écritures directes.
 
 L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un

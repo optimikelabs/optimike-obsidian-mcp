@@ -477,6 +477,9 @@ if (!parsedEnv.success) {
   // Zod issue messages may contain caller-provided values (for example a
   // rejected path prefix). Keep the bootstrap output value-free.
   console.error("❌ Invalid environment configuration.");
+  if (parsedEnv.error.issues.some(issue => issue.path[0] === "OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES")) {
+    console.error("headless_publish_prefix_invalid: configure visible vault-relative agent directories.");
+  }
   console.error(
     `❌ Environment validation failed for ${parsedEnv.error.issues.length} setting(s).`,
   );

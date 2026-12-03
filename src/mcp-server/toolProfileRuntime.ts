@@ -34,8 +34,9 @@ export function installToolProfileRegistrationGate(
   profile: ToolProfileId = resolveToolProfile(),
   planningOnlyFamilies: readonly string[] = [],
   publishingFamilies: readonly string[] = [],
+  publicationSession = publishingFamilies.length > 0,
 ): void {
-  if (profile === "full") return;
+  if (profile === "full" && !publicationSession) return;
 
   let operonFilesystemReads = false;
   const handles = new Map<string, RegisteredTool>();
@@ -52,6 +53,7 @@ export function installToolProfileRegistrationGate(
         operonFilesystemReads,
         planningOnlyFamilies,
         publishingFamilies,
+        publicationSession,
       }),
     );
 

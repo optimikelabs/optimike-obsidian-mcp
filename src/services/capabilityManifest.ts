@@ -1492,6 +1492,7 @@ async function queryProviderHealth(
 export async function collectCapabilityManifest(options: {
   headlessMarkdownPlanFamilies?: readonly string[];
   headlessMarkdownPublicationFamilies?: readonly string[];
+  publicationSession?: boolean;
   profile: ToolProfileId;
   registrationMode: ToolRegistrationMode;
   runtimeStatus: unknown;
@@ -1522,6 +1523,7 @@ export async function collectCapabilityManifest(options: {
     availableStaticRequirements: staticRequirements,
     planningOnlyFamilies: options.headlessMarkdownPlanFamilies,
     publishingFamilies: options.headlessMarkdownPublicationFamilies,
+    publicationSession: options.publicationSession,
   });
   const semanticEnabled = runtimeBoolean(
     options.runtimeStatus,

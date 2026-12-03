@@ -1,6 +1,7 @@
 import {
   TOOL_GROUP_IDS,
   compileToolSurface,
+  allowedInPublicationSession,
   getToolSurfaceEntry,
   governedLifecycleRoles,
   type ToolGroupId,
@@ -132,6 +133,7 @@ export interface CompileToolProfileInput {
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
 
 type HeadlessFamilies = { planningOnly: readonly string[]; publishing: readonly string[] };
@@ -266,6 +268,7 @@ export function compileToolProfile({
   operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  publicationSession,
 }: CompileToolProfileInput): readonly ToolSurfaceEntry[] {
   const definition = TOOL_PROFILES[profile];
   const entries = compileToolSurface({
@@ -274,6 +277,7 @@ export function compileToolProfile({
     availableStaticRequirements,
     planningOnlyFamilies,
     publishingFamilies,
+    publicationSession,
   });
   const headless = registrationMode === "headless-filesystem";
   return finalizeProfileEntries(
@@ -300,6 +304,7 @@ export interface SelectAvailableToolProfileInput {
   operonFilesystemReads?: boolean;
   planningOnlyFamilies?: readonly string[];
   publishingFamilies?: readonly string[];
+  publicationSession?: boolean;
 }
 
 /**
@@ -323,8 +328,10 @@ export function selectAvailableToolProfileNames({
   operonFilesystemReads,
   planningOnlyFamilies = [],
   publishingFamilies = [],
+  publicationSession = publishingFamilies.length > 0,
 }: SelectAvailableToolProfileInput): readonly string[] {
-  const uniqueNames = [...new Set(availableNames)];
+  const uniqueNames = [...new Set(availableNames)].filter(name =>
+    !publicationSession || allowedInPublicationSession(getToolSurfaceEntry(name), publishingFamilies));
   if (profile === "full") {
     return uniqueNames.sort((left, right) => left.localeCompare(right));
   }

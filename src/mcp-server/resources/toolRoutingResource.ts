@@ -92,10 +92,10 @@ and use the matching status tool to inspect it. A receipt with
 `;
 
 export function registerToolRoutingResource(server: McpServer, planningOnlyFamilies?: readonly string[],
-  publishingFamilies: readonly string[] = []): void {
+  publishingFamilies: readonly string[] = [], publicationSession = publishingFamilies.length > 0): void {
   // server.ts calls this bootstrap point before registering any MCP tools.
   // Install the selected profile first so hidden tools never reach tools/list.
-  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies, publishingFamilies);
+  installToolProfileRegistrationGate(server, undefined, planningOnlyFamilies, publishingFamilies, publicationSession);
 
   server.registerResource(
     "optimike-tool-routing",
