@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { alertsLinked, citedLines, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState, type IncidentReason,
   type KnownDisappearance } from "./alerts.js";
 import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
@@ -134,6 +134,8 @@ function waitFor(milliseconds: number): void {
 /** Private reconciler state, stored next to the governed journal (outside the vault). */
 export class SyncReconcilerLedger {
   private readonly db: DatabaseSync;
+  /** Statements compiled once per connection: the same SQL reuses its statement (each use runs to completion). */
+  private readonly statements = new Map<string, StatementSync>();
 
   constructor(filename: string) {
     mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
@@ -272,27 +274,36 @@ export class SyncReconcilerLedger {
 
   /** An alert without an episode (migrated, or inserted by an older build) gets one from its recorded start. */
   private attachEpisode(alertId: string): number {
-    const row = this.db.prepare(`SELECT episode_id, opened_observed_ms FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
+    const row = this.prepare(`SELECT episode_id, opened_observed_ms FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
     if (row?.episode_id !== null && row?.episode_id !== undefined) return Number(row.episode_id);
     const episode = this.newEpisode(Number(row?.opened_observed_ms ?? this.observedNow()));
-    this.db.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ? WHERE alert_id = ?`).run(episode, alertId);
+    this.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ? WHERE alert_id = ?`).run(episode, alertId);
     return episode;
   }
 
   private newEpisode(startedObservedMs: number): number {
-    return Number(this.db.prepare(`INSERT INTO sync_reconciler_alert_episodes (started_observed_ms) VALUES (?)`).run(startedObservedMs).lastInsertRowid);
+    return Number(this.prepare(`INSERT INTO sync_reconciler_alert_episodes (started_observed_ms) VALUES (?)`).run(startedObservedMs).lastInsertRowid);
   }
 
   private episodeStart(episode: number): number {
-    return Number(this.db.prepare(`SELECT started_observed_ms FROM sync_reconciler_alert_episodes WHERE episode_id = ?`).get(episode)!.started_observed_ms);
+    return Number(this.prepare(`SELECT started_observed_ms FROM sync_reconciler_alert_episodes WHERE episode_id = ?`).get(episode)!.started_observed_ms);
   }
 
   /** The identity of this ledger, carried by alert cursors. */
   ledgerId(): number {
-    return Number(this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'ledger_id'`).get()!.value);
+    return Number(this.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'ledger_id'`).get()!.value);
   }
 
-  close(): void { this.db.close(); }
+  close(): void {
+    this.statements.clear();
+    this.db.close();
+  }
+
+  private prepare(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (!statement) this.statements.set(sql, statement = this.db.prepare(sql));
+    return statement;
+  }
 
   /**
    * The alerts a note has now (from its open proposal). A new identifier is inserted open; a closed one seen again is
@@ -307,7 +318,7 @@ export class SyncReconcilerLedger {
     this.transaction(() => {
       const observed = this.observedNow();
       const keepIds = new Set(alerts.map(a => a.alertId));
-      const rows = new Map(alerts.map(({ alertId }) => [alertId, this.db.prepare(`SELECT state, note_state, closed_observed_ms,
+      const rows = new Map(alerts.map(({ alertId }) => [alertId, this.prepare(`SELECT state, note_state, closed_observed_ms,
         grouping, episode_id FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId)]));
       const episodes = this.assignEpisodes(notePath, alerts.filter(a => a.grouping !== 5), rows, observed);
       for (const a of alerts) if (a.grouping === 5) episodes.set(a.alertId, this.ownEpisode(a.alertId, rows.get(a.alertId), observed));
@@ -317,43 +328,43 @@ export class SyncReconcilerLedger {
         const start = this.episodeStart(episode);
         const [proven, local, sync] = [provenLoss, localLoss, syncLoss].map(flag => flag ? 1 : 0);
         if (row && row.grouping !== grouping) {
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?,
+          this.prepare(`UPDATE sync_reconciler_alerts SET grouping = ?,
             finding_json = CASE WHEN note_attempts = 0 THEN ? ELSE finding_json END WHERE alert_id = ?`)
             .run(grouping, JSON.stringify(finding), alertId);
         }
         if (row) {
           // Only a flag that rises is written: a pass that proves nothing new leaves the ledger untouched.
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET proven_loss = MAX(proven_loss, ?), local_loss = MAX(local_loss, ?),
+          this.prepare(`UPDATE sync_reconciler_alerts SET proven_loss = MAX(proven_loss, ?), local_loss = MAX(local_loss, ?),
             sync_loss = MAX(sync_loss, ?) WHERE alert_id = ? AND (proven_loss < ? OR local_loss < ? OR sync_loss < ?)`)
             .run(proven, local, sync, alertId, proven, local, sync);
         }
         if (!row) {
           // opened_observed_ms mirrors the episode's start for older builds reading the same ledger.
-          this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms,
+          this.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms,
             grouping, local_loss, sync_loss, proven_loss, episode_id) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`)
             .run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping, local, sync, proven, episode);
           opened.push(alertId);
         } else if (row.state === "closed") {
           // A note a person deleted counted as handled; the loss is back: a new note, under a new key (the old one committed).
           const renew = row.note_state === "gone";
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
+          this.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
             closed_observed_ms = NULL, opened_observed_ms = ?, episode_id = ?
             ${renew ? ", note_state = 'none', note_revision = -1, note_path = NULL, note_key_seq = note_key_seq + 1, note_failures = 0, note_next_attempt_observed_ms = 0" : ""}
             WHERE alert_id = ?`).run(start, episode, alertId);
           opened.push(alertId);
         } else if (Number(row.episode_id) !== episode) {
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ?, opened_observed_ms = ? WHERE alert_id = ?`).run(episode, start, alertId);
+          this.prepare(`UPDATE sync_reconciler_alerts SET episode_id = ?, opened_observed_ms = ? WHERE alert_id = ?`).run(episode, start, alertId);
         }
         // A disappearance not yet noted takes the lines found lost with its own (its note is rendered from this finding).
         if (row && grouping === 5) {
           const json = JSON.stringify(finding);
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'
+          this.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND note_attempts = 0 AND note_state = 'none'
             AND finding_json IS NOT ?`).run(json, alertId, json);
         }
       }
-      for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
+      for (const row of this.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
         if (keepIds.has(String(row.alert_id))) continue;
-        this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?, closed_observed_ms = ?
+        this.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?, closed_observed_ms = ?
           WHERE alert_id = ?`).run(nowMs, observed, row.alert_id);
       }
     });
@@ -376,7 +387,7 @@ export class SyncReconcilerLedger {
    */
   knownDisappearances(notePath: string): KnownDisappearance[] {
     const observed = this.observedNow();
-    return this.db.prepare(`SELECT alert_id, finding_json, state, note_attempts, note_state FROM sync_reconciler_alerts WHERE path = ? AND grouping IN (0, 5)
+    return this.prepare(`SELECT alert_id, finding_json, state, note_attempts, note_state FROM sync_reconciler_alerts WHERE path = ? AND grouping IN (0, 5)
         AND (state = 'open' OR (note_state != 'gone' AND closed_observed_ms > ?)) ORDER BY created_seq, alert_id`)
       .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
       .map(row => {
@@ -392,10 +403,10 @@ export class SyncReconcilerLedger {
    * ago (unless a person deleted that alert's note: the loss coming back is then a new episode).
    */
   private liveEpisodes(notePath: string, observed: number): { alertId: string; finding: Finding; episode: number; start: number }[] {
-    for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND episode_id IS NULL`).all(notePath)) {
+    for (const row of this.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND episode_id IS NULL`).all(notePath)) {
       this.attachEpisode(String(row.alert_id));
     }
-    return this.db.prepare(`SELECT a.alert_id, a.finding_json, a.episode_id, e.started_observed_ms FROM sync_reconciler_alerts a
+    return this.prepare(`SELECT a.alert_id, a.finding_json, a.episode_id, e.started_observed_ms FROM sync_reconciler_alerts a
         JOIN sync_reconciler_alert_episodes e ON e.episode_id = a.episode_id
         WHERE a.path = ? AND a.grouping != 5 AND (a.state = 'open' OR (a.note_state != 'gone' AND a.closed_observed_ms > ?))`)
       .all(notePath, observed - ALERT_EPISODE_GRACE_MS)
@@ -461,13 +472,13 @@ export class SyncReconcilerLedger {
       const [memberGrouping, grouping] = reason === "sync_delayed" ? [3, 4] : reason === "sync_delay_exceeded" ? [3, 6] : [1, 2];
       // The six-hour incident holds the notes with a delay member and a line late for six observed hours or more.
       const members = reason === "sync_delay_exceeded"
-        ? this.db.prepare(`SELECT DISTINCT l.path FROM sync_reconciler_late_lines l WHERE l.since_observed_ms <= ? AND EXISTS (
+        ? this.prepare(`SELECT DISTINCT l.path FROM sync_reconciler_late_lines l WHERE l.since_observed_ms <= ? AND EXISTS (
             SELECT 1 FROM sync_reconciler_alerts a WHERE a.path = l.path AND a.grouping = ? AND a.state = 'open') ORDER BY l.path`)
           .all(observed - SYNC_DELAY_LIMIT_MS, memberGrouping)
-        : this.db.prepare(`SELECT path FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open' ORDER BY path`).all(memberGrouping);
-      const open = this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open'`).get(grouping);
+        : this.prepare(`SELECT path FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open' ORDER BY path`).all(memberGrouping);
+      const open = this.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'open'`).get(grouping);
       if (!members.length) {
-        if (open) this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?,
+        if (open) this.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?,
           closed_observed_ms = ? WHERE alert_id = ?`).run(nowMs, observed, open.alert_id);
         return undefined;
       }
@@ -476,11 +487,11 @@ export class SyncReconcilerLedger {
         reason, affected };
       let current = open;
       if (!current) {
-        const recent = this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'closed' AND note_state != 'gone'
+        const recent = this.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = ? AND state = 'closed' AND note_state != 'gone'
           AND closed_observed_ms > ? ORDER BY closed_observed_ms DESC, created_seq DESC LIMIT 1`).get(grouping, observed - ALERT_EPISODE_GRACE_MS);
         if (recent) {
           const episode = this.attachEpisode(String(recent.alert_id));
-          this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
+          this.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
             closed_observed_ms = NULL, opened_observed_ms = ? WHERE alert_id = ?`).run(this.episodeStart(episode), recent.alert_id);
           current = recent;
         }
@@ -489,16 +500,16 @@ export class SyncReconcilerLedger {
         // A wall-clock correction can repeat the opening time of a past incident.
         let collision = 0;
         let alertId = identify(nowMs, collision);
-        const exists = this.db.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE alert_id = ?`);
+        const exists = this.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE alert_id = ?`);
         while (exists.get(alertId)) alertId = identify(nowMs, ++collision);
-        this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms,
+        this.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms,
           grouping, episode_id) VALUES (?, '', 'check_unverified', ?, 'open', ?, ?, ?, ?)`)
           .run(alertId, JSON.stringify(finding), nowMs, observed, grouping, this.newEpisode(observed));
         return this.alert(alertId);
       }
       if (current.note_state === "none" && Number(current.note_attempts) === 0) {
         const json = JSON.stringify(finding);
-        this.db.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND finding_json IS NOT ?`).run(json, current.alert_id, json);
+        this.prepare(`UPDATE sync_reconciler_alerts SET finding_json = ? WHERE alert_id = ? AND finding_json IS NOT ?`).run(json, current.alert_id, json);
       }
       return this.alert(String(current.alert_id));
     });
@@ -506,9 +517,9 @@ export class SyncReconcilerLedger {
 
   /** Delivery disabled: no Sync delay incident, no local loss shown. The alerts and past notes stay recorded. */
   clearDelayGrouping(): void {
-    this.db.prepare(`UPDATE sync_reconciler_alerts SET grouping = CASE WHEN grouping = 3 THEN 0 ELSE grouping END, local_loss = 0
+    this.prepare(`UPDATE sync_reconciler_alerts SET grouping = CASE WHEN grouping = 3 THEN 0 ELSE grouping END, local_loss = 0
       WHERE grouping = 3 OR local_loss != 0`).run();
-    this.db.prepare(`DELETE FROM sync_reconciler_late_lines`).run();
+    this.prepare(`DELETE FROM sync_reconciler_late_lines`).run();
   }
 
   /** The lines of a note late now (rule 1): a line keeps the time it was first found late while it stays late. */
@@ -516,13 +527,13 @@ export class SyncReconcilerLedger {
     this.transaction(() => {
       const observed = this.observedNow();
       const kept = new Set<string>();
-      for (const row of this.db.prepare(`SELECT line FROM sync_reconciler_late_lines WHERE path = ?`).all(notePath)) {
+      for (const row of this.prepare(`SELECT line FROM sync_reconciler_late_lines WHERE path = ?`).all(notePath)) {
         if (lines.has(String(row.line))) kept.add(String(row.line));
-        else this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ? AND line = ?`).run(notePath, row.line);
+        else this.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ? AND line = ?`).run(notePath, row.line);
       }
       for (const line of lines) {
         if (kept.has(line)) continue;
-        this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_late_lines (path, line, since_observed_ms) VALUES (?, ?, ?)`).run(notePath, line, observed);
+        this.prepare(`INSERT OR IGNORE INTO sync_reconciler_late_lines (path, line, since_observed_ms) VALUES (?, ?, ?)`).run(notePath, line, observed);
       }
     });
   }
@@ -532,27 +543,27 @@ export class SyncReconcilerLedger {
    * real and without a note (its copy may now prove it).
    */
   pathsToJudge(): string[] {
-    return this.db.prepare(`SELECT DISTINCT path FROM sync_reconciler_alerts WHERE state = 'open' AND
+    return this.prepare(`SELECT DISTINCT path FROM sync_reconciler_alerts WHERE state = 'open' AND
       (grouping = 3 OR (grouping = 5 AND proven_loss = 0 AND note_state = 'none')) ORDER BY path`).all()
       .map(row => String(row.path));
   }
 
   /** The lines a note's open Sync delay members cite (rule 1's fallback without a complete history). */
   delayLines(notePath: string): string[] {
-    return this.db.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND grouping = 3 AND state = 'open'`).all(notePath)
+    return this.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND grouping = 3 AND state = 'open'`).all(notePath)
       .flatMap(row => citedLines(JSON.parse(String(row.finding_json)) as Finding));
   }
 
   /** The note's open alert for its last failed check, if any (kept when its alerts are judged again between checks). */
   openCheckFailure(notePath: string): Finding | undefined {
-    return this.db.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND state = 'open' ORDER BY created_seq`).all(notePath)
+    return this.prepare(`SELECT finding_json FROM sync_reconciler_alerts WHERE path = ? AND state = 'open' ORDER BY created_seq`).all(notePath)
       .map(row => JSON.parse(String(row.finding_json)) as Finding).find(finding => finding.checkFailure !== undefined);
   }
 
   alerts(filter: { state?: AlertState; limit?: number } = {}): AlertRow[] {
     const rows = filter.state
-      ? this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.state = ? ORDER BY a.created_at_ms DESC, a.alert_id LIMIT ?`).all(filter.state, filter.limit ?? -1)
-      : this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} ORDER BY a.created_at_ms DESC, a.alert_id LIMIT ?`).all(filter.limit ?? -1);
+      ? this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.state = ? ORDER BY a.created_at_ms DESC, a.alert_id LIMIT ?`).all(filter.state, filter.limit ?? -1)
+      : this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} ORDER BY a.created_at_ms DESC, a.alert_id LIMIT ?`).all(filter.limit ?? -1);
     return rows.map(alertRow);
   }
 
@@ -562,16 +573,16 @@ export class SyncReconcilerLedger {
    */
   alertsPage(filter: { state?: AlertState; after: number; limit: number }): { rows: AlertRow[]; last: number | null } {
     const rows = filter.state
-      ? this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.state = ? AND a.created_seq > ? ORDER BY a.created_seq LIMIT ?`)
+      ? this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.state = ? AND a.created_seq > ? ORDER BY a.created_seq LIMIT ?`)
         .all(filter.state, filter.after, filter.limit + 1)
-      : this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.created_seq > ? ORDER BY a.created_seq LIMIT ?`)
+      : this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.created_seq > ? ORDER BY a.created_seq LIMIT ?`)
         .all(filter.after, filter.limit + 1);
     const page = rows.slice(0, filter.limit);
     return { rows: page.map(alertRow), last: rows.length > filter.limit ? Number(page.at(-1)!.created_seq) : null };
   }
 
   alert(alertId: string): AlertRow | undefined {
-    const row = this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.alert_id = ?`).get(alertId);
+    const row = this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.alert_id = ?`).get(alertId);
     return row ? alertRow(row) : undefined;
   }
 
@@ -586,7 +597,7 @@ export class SyncReconcilerLedger {
   alertsDueForNote(stableMs: number): AlertRow[] {
     const observed = this.observedNow();
     const delayDue = observed - Math.min(stableMs, SYNC_DELAY_STABLE_MS);
-    return this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.grouping NOT IN (1, 3) AND a.note_state != 'gone'
+    return this.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.grouping NOT IN (1, 3) AND a.note_state != 'gone'
       AND a.note_next_attempt_observed_ms <= ? AND (
         (a.note_state IN ('open', 'closed') AND a.note_revision < a.revision) OR
         (a.note_state = 'none' AND a.state = 'open' AND (
@@ -600,7 +611,7 @@ export class SyncReconcilerLedger {
   /** The governed operation that wrote the note is committed (or the note already bore this identifier). */
   markAlertNote(alertId: string, update: { notePath: string; state: AlertNoteState; revision: number; operationId: string | null; atMs: number;
     receipt: "governed" | "existing" | null }): void {
-    this.db.prepare(`UPDATE sync_reconciler_alerts SET note_path = ?, note_state = ?, note_revision = ?, note_operation_id = ?, note_receipt = ?,
+    this.prepare(`UPDATE sync_reconciler_alerts SET note_path = ?, note_state = ?, note_revision = ?, note_operation_id = ?, note_receipt = ?,
       note_written_at_ms = ?, note_error = NULL, note_attempts = note_attempts + 1, note_failures = 0, note_next_attempt_observed_ms = 0
       WHERE alert_id = ?`).run(update.notePath, update.state, update.revision, update.operationId, update.receipt, update.atMs, alertId);
   }
@@ -610,10 +621,10 @@ export class SyncReconcilerLedger {
    * waits 30 s, doubling with each consecutive failure, at most 30 minutes: retried for as long as the alert needs it.
    */
   markAlertNoteFailure(alertId: string, error: string, spent: boolean): void {
-    const row = this.db.prepare(`SELECT note_failures FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
+    const row = this.prepare(`SELECT note_failures FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
     const failures = Number(row?.note_failures ?? 0) + 1;
     const wait = Math.min(30_000 * 2 ** (failures - 1), 30 * 60_000);
-    this.db.prepare(`UPDATE sync_reconciler_alerts SET note_error = ?, note_attempts = note_attempts + 1, note_failures = ?,
+    this.prepare(`UPDATE sync_reconciler_alerts SET note_error = ?, note_attempts = note_attempts + 1, note_failures = ?,
       note_next_attempt_observed_ms = ?, note_key_seq = note_key_seq + ? WHERE alert_id = ?`)
       .run(error.slice(0, 300), failures, this.observedNow() + wait, spent ? 1 : 0, alertId);
   }
@@ -622,7 +633,7 @@ export class SyncReconcilerLedger {
     const keep = (text: string | null) => (text !== null && Buffer.byteLength(text, "utf8") <= LEDGER_TEXT_LIMIT ? text : null);
     // A confirmed inscription replaces an earlier "unconfirmed" one (an intent imported too early), and an intent whose
     // operation stopped replaces one in flight; nothing else changes, and neither ever goes back.
-    this.db.prepare(`INSERT INTO sync_reconciler_writes
+    this.prepare(`INSERT INTO sync_reconciler_writes
       (operation_id, path, before_sha256, after_sha256, before_text, after_text, committed_at_ms, publication_rank, unconfirmed, in_flight,
        sync_at_ms, seen_observed_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -638,14 +649,14 @@ export class SyncReconcilerLedger {
 
   /** Correct a write's commit time on Sync's clock (only ever earlier): Sync's own history showed it earlier. */
   correctSyncAt(operationId: string, syncAtMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
+    this.prepare(`UPDATE sync_reconciler_writes SET sync_at_ms = min(COALESCE(sync_at_ms, ?), ?) WHERE operation_id = ?`)
       .run(syncAtMs, syncAtMs, operationId);
   }
 
   writesFor(notePath: string): LedgerWrite[] {
     // Publication order: the rank the governed journal gave each publication before it changed the note (kept
     // through a crash and a late import); for writes recorded without one, the order of inscription. Never the clock.
-    const rows = this.db.prepare(`SELECT rowid AS inscription, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath);
+    const rows = this.prepare(`SELECT rowid AS inscription, * FROM sync_reconciler_writes WHERE path = ? ORDER BY rowid`).all(notePath);
     // Entries without a rank predate ranks (migration): they come first, in inscription order. Ranked entries keep
     // their rank order, whatever the order of their inscription. A single legacy entry never reorders the others.
     const legacy = rows.filter(row => row.publication_rank === null);
@@ -664,17 +675,17 @@ export class SyncReconcilerLedger {
 
   /** Whether an operation is already inscribed, whether it is still unconfirmed, and whether it is still in flight. */
   known(operationId: string): { unconfirmed: boolean; inFlight: boolean } | undefined {
-    const row = this.db.prepare(`SELECT unconfirmed, in_flight FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    const row = this.prepare(`SELECT unconfirmed, in_flight FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
     return row ? { unconfirmed: Number(row.unconfirmed) === 1, inFlight: Number(row.unconfirmed) === 1 && Number(row.in_flight) === 1 } : undefined;
   }
 
   setOperationState(operationId: string, state: OperationReconciliation["state"], checkedAtMs: number, proposalId?: string): void {
-    this.db.prepare(`UPDATE sync_reconciler_writes SET state = ?, checked_at_ms = ?, proposal_id = ? WHERE operation_id = ?`)
+    this.prepare(`UPDATE sync_reconciler_writes SET state = ?, checked_at_ms = ?, proposal_id = ? WHERE operation_id = ?`)
       .run(state, checkedAtMs, proposalId ?? null, operationId);
   }
 
   operation(operationId: string): OperationReconciliation | undefined {
-    const row = this.db.prepare(`SELECT state, checked_at_ms, proposal_id FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
+    const row = this.prepare(`SELECT state, checked_at_ms, proposal_id FROM sync_reconciler_writes WHERE operation_id = ?`).get(operationId);
     if (!row) return undefined;
     return {
       state: row.state as OperationReconciliation["state"],
@@ -685,14 +696,14 @@ export class SyncReconcilerLedger {
 
   watch(notePath: string, untilMs: number, nextCheckMs: number, wallNowMs?: number): void {
     // A new surveillance records when it started, on the wall clock and on the observed clock.
-    this.db.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step, wall_start_ms, observed_start_ms) VALUES (?, ?, ?, 0, ?, ?)
+    this.prepare(`INSERT INTO sync_reconciler_watch (path, until_ms, next_check_ms, step, wall_start_ms, observed_start_ms) VALUES (?, ?, ?, 0, ?, ?)
       ON CONFLICT(path) DO UPDATE SET until_ms = max(until_ms, excluded.until_ms), next_check_ms = min(next_check_ms, excluded.next_check_ms), step = 0`)
       .run(notePath, untilMs, nextCheckMs, wallNowMs ?? null, wallNowMs === undefined ? null : this.observedNow());
   }
 
   /** The observed clock (ms): elapsed time the reconciler saw pass, never advanced by a clock jump. */
   observedNow(): number {
-    const row = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_ms'`).get();
+    const row = this.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_ms'`).get();
     return row ? Number(row.value) : 0;
   }
 
@@ -703,9 +714,9 @@ export class SyncReconcilerLedger {
   advanceObservedShared(stepMs: number, wallMs: number): number {
     const inTransaction = (this.db as { isTransaction?: boolean }).isTransaction === true;
     const advance = () => {
-      const last = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_wall_ms'`).get();
+      const last = this.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_wall_ms'`).get();
       const step = last ? Math.min(stepMs, wallMs - Number(last.value)) : stepMs;
-      this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_wall_ms', ?)
+      this.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_wall_ms', ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(Math.floor(wallMs));
       return step > 0 ? this.advanceObserved(step) : this.observedNow();
     };
@@ -717,19 +728,19 @@ export class SyncReconcilerLedger {
    * process ran) is brought back to it, so the next step of this process is not lost.
    */
   settleObservedWall(wallMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_meta SET value = ? WHERE key = 'observed_wall_ms' AND value > ?`)
+    this.prepare(`UPDATE sync_reconciler_meta SET value = ? WHERE key = 'observed_wall_ms' AND value > ?`)
       .run(Math.floor(wallMs), Math.floor(wallMs));
   }
 
   /** Advance the observed clock by an elapsed time already bounded by the caller. */
   advanceObserved(deltaMs: number): number {
-    this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_ms', ?)
+    this.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_ms', ?)
       ON CONFLICT(key) DO UPDATE SET value = value + excluded.value`).run(Math.max(0, Math.floor(deltaMs)));
     return this.observedNow();
   }
 
   watched(): WatchRow[] {
-    return this.db.prepare(`SELECT * FROM sync_reconciler_watch ORDER BY next_check_ms`).all().map(row => ({
+    return this.prepare(`SELECT * FROM sync_reconciler_watch ORDER BY next_check_ms`).all().map(row => ({
       path: String(row.path), untilMs: Number(row.until_ms), nextCheckMs: Number(row.next_check_ms), step: Number(row.step),
       lastCheckedMs: row.last_checked_ms === null ? null : Number(row.last_checked_ms),
       lastHeadUid: row.last_head_uid === null ? null : Number(row.last_head_uid),
@@ -744,7 +755,7 @@ export class SyncReconcilerLedger {
   }
 
   updateWatch(row: WatchRow): void {
-    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
+    this.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, step = ?, last_checked_ms = ?, last_head_uid = ?,
       last_head_sha256 = ?, last_local_stamp = ?, last_error = ?, retry_spent = COALESCE(?, retry_spent),
       awaiting_upload = COALESCE(?, awaiting_upload) WHERE path = ?`)
       .run(row.nextCheckMs, row.step, row.lastCheckedMs, row.lastHeadUid, row.lastHeadSha256, row.lastLocalStamp, row.lastError,
@@ -754,7 +765,7 @@ export class SyncReconcilerLedger {
 
   /** Extend a surveillance to `untilMs` (never shortens it). */
   extendWatch(notePath: string, untilMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_watch SET until_ms = max(until_ms, ?) WHERE path = ?`).run(untilMs, notePath);
+    this.prepare(`UPDATE sync_reconciler_watch SET until_ms = max(until_ms, ?) WHERE path = ?`).run(untilMs, notePath);
   }
 
   /**
@@ -762,13 +773,13 @@ export class SyncReconcilerLedger {
    * fails alone is not tried again on every success elsewhere, only along its own backoff.
    */
   retryFailedChecks(nowMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, retry_spent = 1
+    this.prepare(`UPDATE sync_reconciler_watch SET next_check_ms = ?, retry_spent = 1
       WHERE last_error IS NOT NULL AND last_error <> 'history_truncated' AND next_check_ms > ? AND retry_spent = 0`).run(nowMs, nowMs);
   }
 
   unwatch(notePath: string): void {
-    this.db.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
-    this.db.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ?`).run(notePath);
+    this.prepare(`DELETE FROM sync_reconciler_watch WHERE path = ?`).run(notePath);
+    this.prepare(`DELETE FROM sync_reconciler_late_lines WHERE path = ?`).run(notePath);
   }
 
   openProposal(notePath: string): ProposalRow | undefined {
@@ -776,7 +787,7 @@ export class SyncReconcilerLedger {
   }
 
   proposals(filter: { path?: string; state?: ProposalRow["state"] } = {}): ProposalRow[] {
-    const rows = this.db.prepare(`SELECT * FROM sync_reconciler_proposals
+    const rows = this.prepare(`SELECT * FROM sync_reconciler_proposals
       WHERE (? IS NULL OR path = ?) AND (? IS NULL OR state = ?) ORDER BY created_at_ms DESC LIMIT 500`)
       .all(filter.path ?? null, filter.path ?? null, filter.state ?? null, filter.state ?? null);
     return rows.map(row => ({
@@ -789,13 +800,13 @@ export class SyncReconcilerLedger {
 
   /** Last notification for a note (one per note and per day). */
   notice(notePath: string): { notifiedAtMs: number; proposalId: string } | undefined {
-    const row = this.db.prepare(`SELECT notified_at_ms, proposal_id FROM sync_reconciler_notices WHERE path = ?`).get(notePath);
+    const row = this.prepare(`SELECT notified_at_ms, proposal_id FROM sync_reconciler_notices WHERE path = ?`).get(notePath);
     return row ? { notifiedAtMs: Number(row.notified_at_ms), proposalId: String(row.proposal_id) } : undefined;
   }
 
   recordNotice(notePath: string, atMs: number, proposalId: string): void {
-    this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_notifications VALUES (?, ?, ?)`).run(proposalId, notePath, atMs);
-    this.db.prepare(`INSERT INTO sync_reconciler_notices VALUES (?, ?, ?)
+    this.prepare(`INSERT OR IGNORE INTO sync_reconciler_notifications VALUES (?, ?, ?)`).run(proposalId, notePath, atMs);
+    this.prepare(`INSERT INTO sync_reconciler_notices VALUES (?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET notified_at_ms = excluded.notified_at_ms, proposal_id = excluded.proposal_id`).run(notePath, atMs, proposalId);
   }
 
@@ -815,34 +826,34 @@ export class SyncReconcilerLedger {
 
   /** Close a note's loss episode: its proven losses may notify again. */
   clearProven(notePath: string): void {
-    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);
+    this.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ?`).run(notePath);
   }
 
   /** Close the episodes of the proven losses a check no longer sees (restored): if lost again, they notify again. */
   keepProven(notePath: string, current: readonly string[]): void {
     const keep = new Set(current);
     for (const signature of this.provenNotified(notePath)) {
-      if (!keep.has(signature)) this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ? AND signature = ?`).run(notePath, signature);
+      if (!keep.has(signature)) this.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE path = ? AND signature = ?`).run(notePath, signature);
     }
   }
 
   provenNotified(notePath: string): Set<string> {
-    return new Set(this.db.prepare(`SELECT signature FROM sync_reconciler_proven_notices WHERE path = ?`).all(notePath)
+    return new Set(this.prepare(`SELECT signature FROM sync_reconciler_proven_notices WHERE path = ?`).all(notePath)
       .map(row => String(row.signature)));
   }
 
   recordProven(notePath: string, signatures: readonly string[], atMs: number): void {
-    const insert = this.db.prepare(`INSERT OR IGNORE INTO sync_reconciler_proven_notices VALUES (?, ?, ?)`);
+    const insert = this.prepare(`INSERT OR IGNORE INTO sync_reconciler_proven_notices VALUES (?, ?, ?)`);
     for (const signature of signatures) insert.run(notePath, signature, atMs);
   }
 
   notifiedProposals(): Set<string> {
-    return new Set(this.db.prepare(`SELECT proposal_id FROM sync_reconciler_notifications UNION SELECT proposal_id FROM sync_reconciler_notices`)
+    return new Set(this.prepare(`SELECT proposal_id FROM sync_reconciler_notifications UNION SELECT proposal_id FROM sync_reconciler_notices`)
       .all().map(row => String(row.proposal_id)));
   }
 
   insertProposal(row: ProposalRow): void {
-    this.db.prepare(`INSERT INTO sync_reconciler_proposals
+    this.prepare(`INSERT INTO sync_reconciler_proposals
       (id, path, head_uid, head_sha256, status, state, text, findings_json, created_at_ms, updated_at_ms, observed_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(row.id, row.path, row.headUid, row.headSha256, row.status, row.state, row.text, JSON.stringify(row.findings), row.createdAtMs, row.updatedAtMs,
@@ -850,13 +861,13 @@ export class SyncReconcilerLedger {
   }
 
   settleProposals(notePath: string, state: "superseded" | "cleared", nowMs: number): void {
-    this.db.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ?, observed_at_ms = ? WHERE path = ? AND state = 'open'`)
+    this.prepare(`UPDATE sync_reconciler_proposals SET state = ?, updated_at_ms = ?, observed_at_ms = ? WHERE path = ? AND state = 'open'`)
       .run(state, nowMs, this.observedNow(), notePath);
   }
 
   counts(): { watchedPaths: number; openProposals: number; openConflicts: number; openUnverified: number; trackedWrites: number;
     openAlerts: number; alertNotesWritten: number } {
-    const one = (sql: string) => Number(this.db.prepare(sql).get()!.n);
+    const one = (sql: string) => Number(this.prepare(sql).get()!.n);
     return {
       openAlerts: one(`SELECT count(*) AS n FROM sync_reconciler_alerts WHERE state = 'open'`),
       alertNotesWritten: one(`SELECT count(*) AS n FROM sync_reconciler_alerts WHERE note_state IN ('open', 'closed')`),
@@ -873,11 +884,11 @@ export class SyncReconcilerLedger {
    * the observed time (`retainedObservedMs`) call it old: a wall clock that jumped never removes a recent one.
    */
   prune(olderThanMs: number, retainedObservedMs?: number): void {
-    this.db.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
+    this.prepare(`DELETE FROM sync_reconciler_writes WHERE committed_at_ms < ? AND path NOT IN (SELECT path FROM sync_reconciler_watch)`)
       .run(olderThanMs);
-    this.db.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?
+    this.prepare(`DELETE FROM sync_reconciler_proposals WHERE state <> 'open' AND updated_at_ms < ?
       AND (? IS NULL OR observed_at_ms IS NULL OR observed_at_ms < ?)`)
       .run(olderThanMs, retainedObservedMs ?? null, this.observedNow() - (retainedObservedMs ?? 0));
-    this.db.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
+    this.prepare(`DELETE FROM sync_reconciler_proven_notices WHERE notified_at_ms < ?`).run(olderThanMs);
   }
 }
