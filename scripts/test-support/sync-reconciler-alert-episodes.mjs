@@ -203,6 +203,61 @@ test("H: a 30-minute closure starts a fresh episode", async t => {
   assert.equal(f.notes.size, 1);
 });
 
+for (const gap of [1, 30]) {
+  test(`H: an incident closed ${gap} minute${gap > 1 ? "s" : ""} ${gap < 30 ? "keeps its identifier and its episode deadline" : "starts a fresh episode"}`, async t => {
+    const f = fixture(t, `incident-gap-${gap}`);
+    const note = "Intermittent.md";
+    f.failed.add(note);
+    await f.check(note);
+    const [original] = f.incidents();
+    f.advance(25);
+    f.failed.delete(note);
+    await f.check(note);
+    assert.equal(f.incidents().length, 0);
+    await f.service.deliverAlerts();
+    f.advance(gap);
+    f.failed.add(note);
+    await f.check(note);
+    const [reopened] = f.incidents();
+    const deadline = gap < 30 ? 30 : 25 + gap + 30;
+    let minute = 25 + gap;
+    for (; minute < deadline; minute++) {
+      await f.service.deliverAlerts();
+      assert.equal(f.notes.size, 0, `no incident note at minute ${minute}`);
+      f.advance(1);
+    }
+    await f.service.deliverAlerts();
+    assert.equal(f.notes.size, 1, `the incident note at minute ${deadline}`);
+    if (gap < 30) {
+      assert.equal(reopened.alertId, original.alertId);
+      assert.equal(f.ledger.alert(reopened.alertId).episodeId, f.ledger.alert(original.alertId).episodeId);
+    } else assert.notEqual(reopened.alertId, original.alertId);
+  });
+}
+
+test("H: a new identifier continuing a briefly closed loss keeps its episode deadline", async t => {
+  const f = fixture(t, "continued-after-closure");
+  const original = { ...loss, missingLines: ["Ligne perdue.", "Autre ligne."] };
+  f.findings.set(loss.path, [original]);
+  await f.check(loss.path);
+  f.advance(20);
+  f.findings.delete(loss.path);
+  await f.check(loss.path);
+  f.advance(5);
+  // The same write's loss comes back with other citations: a new identifier, the same episode.
+  f.findings.set(loss.path, [loss]);
+  await f.check(loss.path);
+  const replacement = f.ledger.alert(alertIdentity(null, loss));
+  assert.notEqual(replacement.alertId, alertIdentity(null, original));
+  assert.equal(replacement.episodeId, f.ledger.alert(alertIdentity(null, original)).episodeId);
+  f.advance(4);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 0);
+  f.advance(1);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1, "due 30 observed minutes after the episode began");
+});
+
 function record(ledger, path, now, options = {}) {
   const finding = { ...loss, path, ...options.finding };
   const alertId = alertIdentity(null, finding);
@@ -365,6 +420,46 @@ for (const legacyPaging of [false, true]) {
     }
   });
 }
+
+test("paging keys come from the database, whatever build inserts the row", () => {
+  const vaultRoot = path.join(isolatedStateDirectory, "paging-any-writer");
+  mkdirSync(vaultRoot);
+  const filename = path.join(vaultRoot, "ledger.sqlite");
+  let ledger = new SyncReconcilerLedger(filename);
+  const raw = new DatabaseSync(filename);
+  try {
+    const first = record(ledger, "First.md", 100);
+    // An older build still running inserts the way it always did: without created_seq.
+    const legacy = { ...loss, path: "Older.md" };
+    raw.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms)
+      VALUES (?, ?, ?, ?, 'open', 101, 0)`).run(alertIdentity(null, legacy), legacy.path, legacy.kind, JSON.stringify(legacy));
+    const last = record(ledger, "Last.md", 102);
+    const read = params => syncAlertsView(new SyncReconciler({ ledger, vaultRoot, serverDevices: [], history: { state: () => ({ state: "ready" }) } }), params);
+    assert.deepEqual(walk(read, { state: "open", limit: 1 }).map(row => row.alertId), [first, alertIdentity(null, legacy), last]);
+    // A row left without a key before the trigger existed is given one when the ledger opens, after the others.
+    ledger.close();
+    raw.exec("DROP TRIGGER sync_reconciler_alerts_created_seq");
+    const stray = { ...loss, path: "Stray.md" };
+    raw.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms)
+      VALUES (?, ?, ?, ?, 'open', 50, 0)`).run(alertIdentity(null, stray), stray.path, stray.kind, JSON.stringify(stray));
+    ledger = new SyncReconcilerLedger(filename);
+    const reopened = params => syncAlertsView(new SyncReconciler({ ledger, vaultRoot, serverDevices: [], history: { state: () => ({ state: "ready" }) } }), params);
+    assert.deepEqual(walk(reopened, { state: "all", limit: 2 }).map(row => row.path), ["First.md", "Older.md", "Last.md", "Stray.md"]);
+    assert.equal(raw.prepare("SELECT count(*) AS n FROM sync_reconciler_alerts WHERE created_seq IS NULL").get().n, 0);
+  } finally {
+    raw.close();
+    ledger.close();
+  }
+});
+
+test("a cursor issued by another ledger is refused", t => {
+  const one = fixture(t, "cursor-ledger-one"), other = fixture(t, "cursor-ledger-two");
+  for (const f of [one, other]) for (const name of ["A.md", "B.md", "C.md"]) record(f.ledger, name, f.now());
+  const { nextCursor } = syncAlertsView(one.service, { limit: 1 });
+  assert.ok(nextCursor);
+  assert.throws(() => syncAlertsView(other.service, { limit: 1, cursor: nextCursor }), /alerts_cursor_ledger_mismatch/u);
+  assert.deepEqual(syncAlertsView(one.service, { limit: 5, cursor: nextCursor }).alerts.map(row => row.path), ["B.md", "C.md"]);
+});
 
 test("alert ID reads only that member and pages all its citations", async t => {
   const f = fixture(t, "alert-detail");

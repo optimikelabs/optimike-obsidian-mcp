@@ -947,8 +947,13 @@ après coup. Il n'applique jamais de réparation.
     de la liste des alertes ouvertes. Si une alerte commence à correspondre
     au filtre après le passage du curseur, elle est visible lors d'un nouveau
     parcours. Les nouvelles alertes peuvent rejoindre les pages restantes.
-    Le curseur reste valable après un redémarrage sur le même registre. Après
-    une mise à niveau depuis l'ancien format, repartir sans curseur.
+    Le registre fixe la place de chaque alerte à son insertion, quelle que
+    soit la version du serveur qui l'insère : une version encore en marche
+    pendant une mise à niveau ne cache jamais une alerte d'un parcours. Un
+    curseur nomme le registre qui l'a émis : il reste valable après un
+    redémarrage sur ce registre, et un autre registre le refuse
+    (`alerts_cursor_ledger_mismatch`). Après une mise à niveau depuis un
+    ancien format de curseur, repartir sans curseur.
 
     La liste affiche jusqu'à 20 lignes de chaque tableau de citations. Pour
     toutes les lire, passer le `sync_alert_id` de la note dans `alertId`.
@@ -963,10 +968,16 @@ après coup. Il n'applique jamais de réparation.
     observé : l'arrêt du serveur ne compte pas) est écrite dans une note,
     `<dossier>/<identifiant>.md`, en français, par le chemin gouverné (création
     exclusive indexée par l'identifiant, avec son plan et son reçu). C'est
-    l'épisode, pas l'identifiant, qui fixe le délai : une alerte qui remplace,
-    dans le même passage, une alerte de la note partageant son opération ou une
-    partie de ses lignes (une partie des lignes remise) garde le début de cette
-    alerte. La note dit quelle note, ce qui a disparu, depuis quand, et comment
+    l'épisode, pas l'identifiant, qui fixe le délai. Chaque alerte appartient
+    à un épisode qui porte son début, et toutes les échéances se comptent
+    depuis ce début. Une alerte qui se rouvre moins de 30 minutes observées
+    après sa fermeture reste dans son épisode. Une nouvelle alerte de la note
+    qui partage l'opération ou une partie des lignes d'une alerte ouverte, ou
+    fermée depuis moins de 30 minutes observées, rejoint l'épisode de cette
+    alerte (une partie des lignes remise, d'autres citations). Après une
+    fermeture d'au moins 30 minutes observées, ou après qu'une personne a
+    supprimé la note d'alerte, un nouvel épisode attend son propre délai.
+    La note dit quelle note, ce qui a disparu, depuis quand, et comment
     le récupérer ; Obsidian Sync la porte sur tous les appareils.
     `note.state: "open"` (ou `"closed"`), `note.operationId` et
     `note.receipt: "governed"` dans l'outil MCP sont le reçu de cette écriture
@@ -1005,10 +1016,11 @@ après coup. Il n'applique jamais de réparation.
   ligne citée ni opération partagent une note d'incident par coffre et par
   coupure. Elle liste les notes concernées, est datée à l'ouverture de
   l'incident, est écrite après le même délai de stabilité et se ferme au
-  retour de l'accès. Les historiques incomplets ou trop volumineux et les
-  pertes qui citent des lignes ont leurs propres notes. Une alerte individuelle dont la
-  note reste à écrire garde le début de son épisode si elle se rouvre dans les
-  30 minutes observées. `/statusz` donne `openAlerts`,
+  retour de l'accès. Un incident qui se rouvre moins de 30 minutes observées
+  après sa fermeture garde son identifiant, sa note et son échéance ; après
+  une fermeture plus longue, un nouvel incident attend son propre délai. Les
+  historiques incomplets ou trop volumineux et les pertes qui citent des
+  lignes ont leurs propres notes. `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

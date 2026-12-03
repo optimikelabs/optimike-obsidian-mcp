@@ -19,9 +19,10 @@ export const SyncAlertsInputSchema = z.object({
 }).strict();
 
 const cursorPosition = z.number().int().positive().safe();
+// `l` names the ledger that issued the cursor: positions mean nothing in another ledger.
 const cursorSchema = z.union([
-  z.object({ v: z.literal(2), s: alertState, a: cursorPosition }).strict(),
-  z.object({ v: z.literal(2), id: alertId, a: cursorPosition }).strict(),
+  z.object({ v: z.literal(3), l: cursorPosition, s: alertState, a: cursorPosition }).strict(),
+  z.object({ v: z.literal(3), l: cursorPosition, id: alertId, a: cursorPosition }).strict(),
 ]);
 type AlertsCursor = z.infer<typeof cursorSchema>;
 
@@ -29,7 +30,7 @@ function encodeCursor(cursor: AlertsCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-function decodeCursor(value: string, params: z.output<typeof SyncAlertsInputSchema>): number {
+function decodeCursor(value: string, params: z.output<typeof SyncAlertsInputSchema>): AlertsCursor {
   let parsed: unknown;
   try { parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")); } catch { parsed = undefined; }
   const result = cursorSchema.safeParse(parsed);
@@ -39,7 +40,7 @@ function decodeCursor(value: string, params: z.output<typeof SyncAlertsInputSche
   const cursor = result.data;
   const matches = "id" in cursor ? cursor.id === params.alertId : params.alertId === undefined && cursor.s === params.state;
   if (!matches) throw new Error("alerts_cursor_filter_mismatch: use the same list state or alertId as the previous page");
-  return cursor.a;
+  return cursor;
 }
 
 const MAX_LINES = 20;
@@ -51,8 +52,13 @@ const MAX_LINES = 20;
  */
 export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.input<typeof SyncAlertsInputSchema>) {
   const params = SyncAlertsInputSchema.parse(input);
-  const after = params.cursor === undefined ? 0 : decodeCursor(params.cursor, params);
+  const cursor = params.cursor === undefined ? undefined : decodeCursor(params.cursor, params);
   if (!reconciler) return { reconciler: syncReconcilerStatus(), alerts: [], nextCursor: null };
+  const ledger = reconciler.alertLedgerId();
+  if (cursor && cursor.l !== ledger) {
+    throw new Error("alerts_cursor_ledger_mismatch: this cursor was issued by another alert ledger; restart without a cursor");
+  }
+  const after = cursor?.a ?? 0;
   const lineStart = params.alertId ? after : 0;
   const lineEnd = lineStart + MAX_LINES;
   let rows: AlertRow[];
@@ -61,12 +67,12 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     const alert = reconciler.alert(params.alertId);
     rows = alert ? [alert] : [];
     if (alert && Math.max(alert.finding.missingLines.length, alert.finding.revivedLines.length) > lineEnd) {
-      nextCursor = encodeCursor({ v: 2, id: params.alertId, a: lineEnd });
+      nextCursor = encodeCursor({ v: 3, l: ledger, id: params.alertId, a: lineEnd });
     }
   } else {
     const page = reconciler.alertsPage(params.state, after, params.limit);
     rows = page.rows;
-    if (page.last !== null) nextCursor = encodeCursor({ v: 2, s: params.state, a: page.last });
+    if (page.last !== null) nextCursor = encodeCursor({ v: 3, l: ledger, s: params.state, a: page.last });
   }
 
   const status = reconciler.status();

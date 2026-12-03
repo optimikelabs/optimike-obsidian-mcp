@@ -832,11 +832,12 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
 }
 
 // Alert notes in nominal use (real governed writes, simulated Sync): no note without a loss, even with Sync 20 minutes
-// late or the network down 5 minutes; with 10 real losses, 10 notes, each with its alert's identifier.
+// late; with 10 real losses, 10 notes, each with its alert's identifier. The network goes down 5 minutes every 20
+// minutes: each closure is shorter than 30 minutes, so the ten outages are one incident episode, written once.
 {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
-  const expected = { nominal: 0, slowSync: 0, outage: 0, lossControl: 10 };
+  const expected = { nominal: 0, slowSync: 0, outage: 1, lossControl: 10 };
   for (const [variant, notes] of Object.entries(expected)) {
     const child = spawnSync(process.execPath, [fileURLToPath(new URL("./test-support/sync-reconciler-alert-noise.mjs", import.meta.url)), variant],
       { encoding: "utf8", timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });

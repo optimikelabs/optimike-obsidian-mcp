@@ -185,6 +185,11 @@ export class SyncReconciler {
     return this.options.ledger.alertsPage({ ...(state !== "all" ? { state } : {}), after, limit });
   }
 
+  /** The identity of the alert ledger: an alert cursor resumes only in the ledger that issued it. */
+  alertLedgerId(): number {
+    return this.options.ledger.ledgerId();
+  }
+
   /** One alert by its note identifier, irrespective of its current state. */
   alert(alertId: string): AlertRow | undefined {
     return this.options.ledger.alert(alertId);
