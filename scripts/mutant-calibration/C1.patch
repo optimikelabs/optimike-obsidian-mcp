@@ -1,0 +1,13 @@
+--- a/scripts/test-headless-markdown-recovery.mjs
++++ b/scripts/test-headless-markdown-recovery.mjs
+@@ -504,6 +504,10 @@
+       assert.equal(intents(relative)[0].state, "unconfirmed");
+       assert.equal(confirmHeadlessPublication(authority, intent.operationId, intent.afterSha256), true);
+       assert.equal(intents(relative)[0].state, "published");
++      const unknownId = "0".repeat(64);
++      assert.ok(!readHeadlessPublicationIntents(authority).some(row => row.operationId === unknownId));
++      assert.equal(confirmHeadlessPublication(authority, unknownId, intent.afterSha256), false,
++        "C1: another operation's exact digest cannot confirm an unknown intent");
+       // An intent proven not published is never confirmed, even with its exact digest.
+       const never = `Allowed/Never-${++sequence}.md`;
+       const kNever = key("never");

@@ -1,0 +1,10 @@
+--- a/scripts/test-headless-markdown-publish.mjs
++++ b/scripts/test-headless-markdown-publish.mjs
+@@ -1475,2 +1475,7 @@
+         assert.deepEqual(intents(relative).map(item => [item.state, item.reason]), [["unconfirmed", "matching_bytes_unattributed"]]);
++        const { confirmHeadlessPublication } = await import("../dist/services/operations/headlessOperationJournal.js");
++        const [intent] = intents(relative);
++        const accepted = confirmHeadlessPublication(authority, intent.operationId, await digestOf(relative));
++        console.log(JSON.stringify({ kind, before: intent.state, reason: intent.reason,
++          accepted, after: intents(relative)[0].state }));
+         assert.deepEqual(await stages(), []);
