@@ -20,7 +20,7 @@ const filePath = "_Operon/Synthetic project.md";
 const notes = [
   "# Synthetic fixture", "",
   "    - [ ] Indented code",
-  "- [ ] Deliver #sample {{operonId:: child01}} {{État:: CN.Planifié}} {{priority:: A}} {{assignees:: Reader; Reviewer}} {{dateDue:: 2099-01-04}} {{dateScheduled:: 2099-01-03}} {{parentTask:: root001}} {{repeat:: every week}} {{repeatSeriesId:: rstest1}} {{repeatOccurrenceDate:: 2099-01-03}}",
+  "- [ ] Deliver #sample {{operonId:: child01}} {{État:: CN.Planifié}} {{priority:: A}} {{assignees:: Reader; Reviewer}} {{dateDue:: 2099-01-04}} {{dateScheduled:: 2099-01-03}} {{parentTask:: root001}} {{repeat:: every week}} {{repeatSeriesId:: rstest1}} {{repeatOccurrenceDate:: 2099-01-03}} {{progress:: 99}} {{directSubtaskCount:: 17}}",
   "  - [x] Plain checklist",
   "  - [ ] Review {{operonId:: child02}} {{État:: CN.Finished}} {{dateCompleted:: 2099-01-02}} {{assignees:: Reader}} {{parentTask:: child01}} {{blockedBy:: child01}} {{related:: root001}}",
   "- [-] Drop {{operonId:: child03}} {{État:: CN.Cancelled}} {{dateCancelled:: 2099-01-02}}",
@@ -114,8 +114,7 @@ function expectedTask({ id, statusIndex, description, fields = {}, dates = {}, .
 const expected = [
   expectedTask({ id: "child01", statusIndex: 1, description: "Deliver", priority: "pr_a", tags: ["sample"], parentTask: "root001",
     dates: { due: "2099-01-04", scheduled: "2099-01-03" },
-    fields: { priority: "pr_a", assignees: ["Reader", "Reviewer"], dateDue: "2099-01-04", dateScheduled: "2099-01-03", parentTask: "root001",
-      repeat: "every week", repeatSeriesId: "rstest1", repeatOccurrenceDate: "2099-01-03" },
+    fields: { priority: "pr_a", assignees: ["Reader", "Reviewer"], dateDue: "2099-01-04", dateScheduled: "2099-01-03", parentTask: "root001" },
     recurrence: { repeating: true, seriesId: "rstest1", occurrenceDate: "2099-01-03" },
   }),
   expectedTask({ id: "child02", statusIndex: 2, description: "Review", line: 6, checkbox: "done", tier: "warm", parentTask: "child01",
@@ -319,10 +318,15 @@ try {
         const single = await read("get_task", { operonId: "root001", includeProperties: true });
         assert.equal(single.task.properties.sample, true);
         assert.equal((await read("get_task", { operonId: "root001" })).task.properties, undefined);
+        const recurring = (await read("get_task", { operonId: "child01" })).task;
+        assert.deepEqual(recurring.fields, expected[0].fields);
+        assert.deepEqual(recurring.recurrence, expected[0].recurrence);
         const relations = await read("get_relationships", { operonId: "child01", depth: 2 });
         assert.equal(relations.source, "filesystem");
         assert.ok(relations.result.relationships.derived.some(edge => edge.kind === "blocking" && edge.targetOperonId === "child02"));
-        assert.equal(relations.result.tasks.find(task => task.identity.operonId === "child01").sourceRevision.contentDigest,
+        const rootContext = relations.result.tasks.find(task => task.identity.operonId === "child01");
+        assert.deepEqual(rootContext.priority, { id: priority.id, label: priority.label });
+        assert.equal(rootContext.sourceRevision.contentDigest,
           createHash("sha256").update("\ufeff" + notes).digest("hex"));
         const saved = await read("query_saved_filter", { filterSetId: dueFilter.id, scopePath: notesPath });
         assert.deepEqual(saved.tasks.map(task => task.operonId), ["child01"]);
@@ -905,9 +909,12 @@ try {
         isReady: () => false,
         getEntriesByPrefix: () => [],
       });
-      const partial = await building.query({});
-      assert.equal(partial.partial, true);
-      assert.equal(partial.source, "filesystem");
+      // Both operon_list_tasks and operon_query_tasks use the same reader query.
+      for (const input of [{ limit: 3 }, { checkboxes: ["open"], limit: 3 }]) {
+        await assert.rejects(building.query(input), {
+          code: "SERVICE_UNAVAILABLE", details: { reasonCode: "operon_filesystem_cache_partial" },
+        });
+      }
       await assert.rejects(building.getTask({ operonId: "child01" }), error =>
         error.details.reasonCode === "operon_filesystem_cache_partial");
       assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false });

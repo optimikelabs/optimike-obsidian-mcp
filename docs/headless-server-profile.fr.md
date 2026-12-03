@@ -304,6 +304,11 @@ et les éventuelles lacunes du cache. La copie synchronisée peut être en retar
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
+Les listes et les requêtes de tâches renvoient `operon_filesystem_cache_partial`
+tant que le cache est incomplet. Les lectures de tâches renvoient la récurrence
+normalisée dans `recurrence` et omettent ses clés brutes et les compteurs
+stockés du graphe dans `fields`. Les lectures réservées à Desktop, lorsqu’elles
+figurent dans un profil sans Obsidian, renvoient `operon_filesystem_desktop_required`.
 
 L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
 et expressions propres à Desktop qui ne sont pas pris en charge. Une condition

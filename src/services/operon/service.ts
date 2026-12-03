@@ -2590,7 +2590,10 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         `Operon ${operation} requires the live Obsidian Desktop Bridge.`,
-        this.requestContext(`operon_${operation}`),
+        this.requestContext(`operon_${operation}`, {
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
+        }),
       );
     }
     const status = await this.fetchLiveStatus();
@@ -2928,7 +2931,10 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Operon recovery requires the live Obsidian Desktop Bridge.",
-        this.requestContext("operonPendingRecoveries"),
+        this.requestContext("operonPendingRecoveries", {
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
+        }),
       );
     }
     const status = await this.fetchLiveRecoveryStatus();

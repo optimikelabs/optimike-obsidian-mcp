@@ -14,7 +14,7 @@ import {
   type OperonSnapshotEnvelope, type OperonTask, type OperonRelationships, type OperonQuery,
 } from "./contract.js";
 import {
-  digest, filesystemDateSources, object, parseOperonMarkdown, projectFilesystemConfiguration,
+  digest, filesystemDateSources, filesystemTaskForRead, object, parseOperonMarkdown, projectFilesystemConfiguration,
   projectFilesystemTask, splitOperonList, supportsFilesystemField, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
 import { compareSavedFilterIdentity, compileSavedFilter, localDate } from "./filesystemFilters.js";
@@ -359,12 +359,16 @@ export class FilesystemOperonService {
   private async queryPage(query: OperonQuery, signal?: AbortSignal, single = false) {
     const view = await this.view(query.forceRefresh);
     signal?.throwIfAborted();
+    if (view.provenance.partial) {
+      return unavailable("operon_filesystem_cache_partial", OPERON_REFUSAL_MESSAGES.operon_filesystem_cache_partial);
+    }
     this.refuseUnsupportedLinks((!query.sources?.length || query.sources.includes("inline")) &&
       view.unsupportedLinkTasks.some(({ path, id }) => matchesOperonTaskPath(path, query) &&
         (id === null || !query.operonIds?.length || query.operonIds.includes(id))));
     this.checkQueryFields(query, view);
     if (!single) this.checkDuplicates(view.snapshot.tasks);
-    return { ...queryOperonSnapshot(view.snapshot, query, compareSavedFilterIdentity), ...view.provenance };
+    const page = queryOperonSnapshot(view.snapshot, query, compareSavedFilterIdentity);
+    return { ...page, tasks: page.tasks.map(filesystemTaskForRead), ...view.provenance };
   }
 
   async getTask(options: { operonId: string; includeProperties?: boolean; forceRefresh?: boolean }, signal?: AbortSignal) {
@@ -372,11 +376,10 @@ export class FilesystemOperonService {
       operonIds: [options.operonId], includeProperties: options.includeProperties, forceRefresh: options.forceRefresh, limit: 2,
     });
     let page = await this.queryPage(query, signal, true);
-    if (page.total === 0 && !page.partial && !options.forceRefresh) {
+    if (page.total === 0 && !options.forceRefresh) {
       page = await this.queryPage({ ...query, forceRefresh: true }, signal, true);
     }
     const { tasks, total, count: _count, cursor: _cursor, nextCursor: _next, hasMore: _more, snapshotSchemaVersion: _schema, ...metadata } = page;
-    if (page.partial) return unavailable("operon_filesystem_cache_partial", "The shared vault cache is incomplete. Retry when it is ready.");
     if (total > 1) throw new McpError(BaseErrorCode.CONFLICT, "Multiple sources declare this Operon ID.", { reasonCode: "operon_filesystem_duplicate_id" });
     if (total === 0) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "The requested Operon task does not exist in the shared cache.");
@@ -442,7 +445,7 @@ export class FilesystemOperonService {
     const { tasks: _full, source: _source, ...metadata } = snapshot;
     return { ok: true, ...metadata, ...provenance, total: tasks.length, count: page.length, cursor: String(offset),
       hasMore: next < tasks.length, ...(next < tasks.length ? { nextCursor: "filesystem:" + binding + ":" + next } : {}),
-      tasks: query.includeProperties ? page : page.map(stripOperonTaskProperties) };
+      tasks: (query.includeProperties ? page : page.map(stripOperonTaskProperties)).map(filesystemTaskForRead) };
   }
 
   async validate(forceRefresh = false) {
@@ -502,7 +505,9 @@ export class FilesystemOperonService {
   private context(view: Awaited<ReturnType<FilesystemOperonService["read"]>>, graph: TaskGraph, task: OperonTask) {
     const optional = (values: Record<string, string | null>) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null));
     const { datetimeStart, datetimeEnd, created, modified, ...dates } = task.dates;
-    const priorityId = resolveOperonPriorityStableId(task.priority, view.configuration.priorities.items);
+    const priorities = view.configuration.priorities.items;
+    const priorityId = resolveOperonPriorityStableId(task.priority, priorities);
+    const priority = priorityId ? priorities.find(item => item.id === priorityId) : undefined;
     return {
       identity: { operonId: task.operonId, validity: graph.duplicates.has(task.operonId) ? "duplicate" : "canonical", mutationAllowed: false },
       description: task.description, representation: task.source,
@@ -512,7 +517,7 @@ export class FilesystemOperonService {
         pipeline: { id: task.pipelineId, label: task.pipeline },
         status: { id: task.statusId, label: task.statusLabel },
       } } : {}),
-      ...(priorityId ? { priority: { id: priorityId, label: task.priority } } : {}),
+      ...(priority ? { priority: { id: priority.id, label: priority.label } } : {}),
       dates: optional(dates), datetimes: optional({ start: datetimeStart, end: datetimeEnd, created, modified }),
       relationships: {
         ...(task.parentTask ? { parentOperonId: task.parentTask } : {}),

@@ -153,6 +153,37 @@ for (const [name, text] of withDryRun) {
   assert.match(text, /idempotency_key_reused/u, name);
 }
 
+// Desktop-only reads have an actionable refusal when provided in a headless profile.
+{
+  const { config } = await import("../dist/config/index.js");
+  const mode = config.obsidianRuntimeMode;
+  config.obsidianRuntimeMode = "headless-readonly";
+  try {
+    const handlers = new Map();
+    await registerOperonTools({
+      registerTool: (name, _definition, handler) => handlers.set(name, handler),
+    });
+    for (const [name, args] of [
+      ["operon_find_tasks", { limit: 1 }],
+      ["operon_get_diagnostics", {}],
+      ["operon_get_timer_state", {}],
+      ["operon_build_context", { purpose: "creation", projection: "creation-context" }],
+      ["operon_list_pending_recoveries", {}],
+    ]) {
+      const result = await handlers.get(name)(args);
+      const { error } = JSON.parse(result.content[0].text);
+      assert.equal(result.isError, true, name);
+      assert.equal(error.code, "SERVICE_UNAVAILABLE", name);
+      assert.equal(error.details.reasonCode, "operon_filesystem_desktop_required", name);
+      assert.equal(error.details.retryable, false, name);
+      assert.match(error.message, /requires the live Obsidian Desktop Bridge/u, name);
+      assert.doesNotMatch(error.message, /retry/u, name);
+    }
+  } finally {
+    config.obsidianRuntimeMode = mode;
+  }
+}
+
 console.log("PASS Operon refusal codes reach the client with an action message (#152)");
 
 const pendingPin = publicPayload(

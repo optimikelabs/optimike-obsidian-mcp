@@ -26,6 +26,8 @@ export const OPERON_REFUSAL_MESSAGES = {
     "The vault owner declined this plan in Obsidian. Do not retry it without a new decision.",
   operon_index_not_settled:
     "Operon's index is still settling. Wait a few seconds, then retry the same request.",
+  operon_filesystem_desktop_required:
+    "This Operon operation requires the live Obsidian Desktop Bridge.",
   operon_filesystem_cache_unavailable:
     "Headless Operon reads require the shared vault cache.",
   operon_filesystem_cache_partial:

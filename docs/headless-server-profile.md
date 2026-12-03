@@ -278,6 +278,11 @@ Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
+Task lists and queries return `operon_filesystem_cache_partial` while the
+cache is incomplete. Task reads expose normalized recurrence in `recurrence`
+and omit its raw storage keys and stored graph counters from `fields`.
+Desktop-only reads, when listed in a headless profile, return
+`operon_filesystem_desktop_required`.
 
 Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
 runtime-only expressions. Project-tree conditions can match tasks and their

@@ -164,6 +164,16 @@ type StoredTask = {
 
 const storedCounters = new Set(builtInKeys.filter(key => key === "progress" || /(?:Subtask|Descendant)Count$/u.test(key)));
 
+// Desktop projects recurrence separately and does not expose stored graph counters.
+const nonPublicTaskFields = new Set([...storedCounters, "repeat", "repeatSeriesId", "repeatOccurrenceDate"]);
+
+export function filesystemTaskForRead(task: OperonTask): OperonTask {
+  const fields = Object.fromEntries(
+    Object.entries(task.fields).filter(([key]) => !nonPublicTaskFields.has(key)),
+  );
+  return { ...task, fields };
+}
+
 const runtimeFields = new Set(["activeTracker", "duration", "totalDuration", "totalEstimate",
   "locator", "representation", "pinned", "checkbox"]);
 
