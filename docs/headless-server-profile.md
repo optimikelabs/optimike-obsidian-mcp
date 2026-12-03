@@ -666,6 +666,8 @@ keeps every sample in `target-mismatch` until the target is restored.
 ### Revision evidence
 
 On a difference the instrument checks every file referenced by either answer.
+For search hits it uses the supplied disk spelling when it resolves to the same
+vault path identity as the display path.
 A file cited by the live answer that is missing or has an mtime after delivery
 counts as `temporal`. When the target reads the live vault, a regular file with
 an mtime at or before delivery makes the difference `engine`, including different
@@ -826,13 +828,16 @@ period is the most likely to be sampled, so bursts are under-represented.
 
 Run `node dist/shadow-parity.js report` after a build. The private state lives
 under the normal local application state or `MCP_SHADOW_STATE_DIR`, outside the
-vault, replica and repository. Read `campaign.totals` for the whole run and
-`campaign.tools` for each allowlisted tool. Each coordinator atomically
-replaces its own small count file. The counters survive rotation of the
-detailed journal. A legacy-only or empty directory returns `campaign: null`
-because its eligible traffic is unknown. With several fingerprints (for
-example a local replay and a target campaign) the top-level `campaign` is null;
-read each entry of `campaigns`.
+vault, replica and repository. For a seven-day campaign, start with a fresh
+private state directory and keep it across server restarts. Read
+`campaign.totals` for the whole run and `campaign.tools` for each allowlisted
+tool. Each coordinator atomically replaces its own small count file. The
+counters survive rotation of the detailed journal. An empty directory or a
+directory with only legacy JSONL returns `campaign: null` because its eligible
+traffic is unknown. Counter files from earlier builds without a clean-shutdown
+marker give provisional totals. With several fingerprints (for example a local
+replay and a target campaign) the top-level `campaign` is null; read each entry
+of `campaigns`.
 
 | Campaign count | What it measures |
 | --- | --- |
@@ -843,6 +848,9 @@ read each entry of `campaigns`.
 | `headlessRefused` | A recognized explicit refusal returned by the target. Coordinator skips, live errors and incomplete results are excluded. |
 | `inconclusive` | Other sampled results, including unfinished measurements, incidents, temporal differences and differences with unknown revisions. |
 
+Publish only after a graceful stop of every coordinator and a report with
+`campaign.publishable: true`. While a coordinator is running or its final
+checkpoint failed, the report shows its last saved counts as provisional.
 Publish `agreementLowerBound = exact / sampled`. On the same sampled denominator,
 publish the refused (`headlessRefusedRate`), wrong (`engineRate`) and indeterminate
 (`indeterminateRate`) shares with reason counts. A target error, including NOT_FOUND
@@ -850,18 +858,41 @@ on a stable note, counts as `engine`. Frequently changed files can conceal engin
 defects in `temporal`. The secondary `agreementRateAmongComparable = exact / (exact + engine)`
 is conditional. Each rate is null when its denominator is zero.
 
+For note reads, `sha256` protects hash-based write preconditions. The note
+path identifies the returned file and uses vault-relative NFC spelling. Raw
+`stat` includes the byte size, modification time and creation time. Formatted
+`stats` includes the dates as shown to the caller and the token estimate.
+The creation-time provenance qualifies the claim made by the value. A
+local-only or unavailable creation date cannot substitute for a live value
+with a different provenance, even if the date strings or numbers coincide.
+For search, page number, page size, total pages and `hasMore` govern page
+navigation. For Bases, `page` identifies the requested slice and `evaluate`
+indicates whether formulas were evaluated. A missing or different projected
+field is a value difference. Same-revision differences count as `engine`.
+
 `unknownRevisionReasons` breaks down differing copies (`replica-revision`),
 separate copies in local replay (`replica`), absent delivery times, missing or
 unsafe paths, stat errors and legacy counts. A setup failure increments
 `setupFailures` for sampled inconclusive calls. If the state directory remains
 unavailable, stderr carries anonymous `shadow-setup-failure` counts. These overlap
-the report after recovery. An abrupt exit can precede the first checkpoint.
-Clean shutdown drains admissions.
+the report after recovery. Each failed save emits an anonymous
+`shadow-save-failure` diagnostic with its stage and increments
+`campaign.saveFailures`, an attempt count. Failed admissions remain sampled
+and inconclusive in memory. A later checkpoint or graceful shutdown retries
+the cumulative counters. The detailed journal stays best effort. If the
+counters still cannot be saved at shutdown, the coordinator emits
+`shadow-campaign-unpublishable` and leaves its pending marker. A shutdown
+timeout also keeps the marker until a complete flush. The report can understate
+`saveFailures` if storage also rejected marker updates. Keep stderr for the
+campaign, including startup when there may be no writable location for the
+first marker.
 
 Top-level `tools`, `differences`, `inconclusive` and `replicaLagMs` are diagnostics
 over the retained JSONL rows, including legacy rows. Their inconclusive counts include
-refusals. Share `campaign.totals` or `campaign.tools` for campaign results. For a
-detailed diagnostic, `shadow.jsonl` contains bounded shapes, outcome codes and keyed
+refusals. The former `agreementRate` field is now `agreementRateAmongComparable`.
+Share `campaign.publishable`, `campaign.saveFailures` and the relevant
+`campaign.totals` or `campaign.tools` for campaign results. For a detailed
+diagnostic, `shadow.jsonl` contains bounded shapes, outcome codes and keyed
 request and path fingerprints. The containing folder also has
 `fingerprint.key`, which must stay private. The `pause` and `resume` commands
 use the same state directory and require `OBSIDIAN_VAULT` in their environment.

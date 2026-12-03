@@ -1,7 +1,8 @@
 import type { ShadowTarget } from "./target.js";
 import { fingerprint } from "./fingerprint.js";
 import { randomUUID } from "node:crypto";
-import { rename, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { revisionIssues, type RevisionIssue, shadowTools, type ShadowRecord } from "./contract.js";
 
@@ -30,8 +31,46 @@ export function sampleBucket(record: ShadowRecord): Bucket {
 export class CampaignCounts {
   constructor(private readonly target?: ShadowTarget) {}
 
-  private readonly name = "campaign-" + randomUUID() + ".json";
+  private readonly name = "campaign-" + randomUUID();
   private readonly tools = new Map<string, Snapshot>();
+  private pendingFile?: string;
+  saveFailures = 0;
+
+  async begin(directory: string) {
+    const file = path.join(directory, this.name + ".pending");
+    if (this.pendingFile === file) return;
+    if (this.pendingFile) throw new Error("Shadow campaign location changed.");
+    // Establish the publication guard before creating a reportable snapshot.
+    const handle = await open(file, "wx", 0o600);
+    this.pendingFile = file;
+    try { await handle.writeFile(String(this.saveFailures)); }
+    finally { await handle.close(); }
+  }
+
+  async failedSave() {
+    this.saveFailures++;
+    // Updating the existing marker can still work when the directory disallows
+    // new files and renames. Its presence blocks publication even if this fails.
+    if (this.pendingFile) await this.writeSaveFailures(this.pendingFile).catch(() => undefined);
+  }
+
+  private async writeSaveFailures(file: string) {
+    const handle = await open(file, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.nlink !== 1) throw new Error("Unsafe shadow campaign marker.");
+      // Counts only increase, so no truncation is needed.
+      await handle.writeFile(String(this.saveFailures));
+    } finally { await handle.close(); }
+  }
+
+  async finish() {
+    const file = this.pendingFile;
+    if (!file) return;
+    if (this.saveFailures) await this.writeSaveFailures(file);
+    await rename(file, path.join(path.dirname(file), this.name + ".settled"));
+    this.pendingFile = undefined;
+  }
 
   add(tool: string, bucket: Bucket, count = 1) {
     const row = this.tools.get(tool) ?? buckets();
@@ -59,7 +98,7 @@ export class CampaignCounts {
     const tools = Object.fromEntries(this.tools);
     const snapshot = this.target ? { target: this.target, fingerprint: fingerprint(this.target), tools } : tools;
     await writeFile(temporary, JSON.stringify(snapshot), { flag: "wx", mode: 0o600 });
-    try { await rename(temporary, path.join(directory, this.name)); }
+    try { await rename(temporary, path.join(directory, this.name + ".json")); }
     catch (error) { await unlink(temporary); throw error; }
   }
 }
@@ -84,8 +123,8 @@ function summarize(row: Snapshot) {
     agreementRateAmongComparable: comparable ? exact / comparable : null };
 }
 
-export function campaignReport(snapshots: Record<string, Snapshot>[]) {
-  if (!snapshots.length) return null; // Legacy journals did not observe admission.
+export function campaignReport(snapshots: Record<string, Snapshot>[], publishable = true, saveFailures = 0) {
+  if (!snapshots.length && publishable) return null; // Legacy journals did not observe admission.
   const totals: Snapshot = buckets();
   const tools = Object.fromEntries([...shadowTools].map(tool => {
     const row: Snapshot = buckets();
@@ -127,5 +166,5 @@ export function campaignReport(snapshots: Record<string, Snapshot>[]) {
     }
     return [tool, summarize(row)];
   }));
-  return { totals: summarize(totals), tools };
+  return { publishable, saveFailures, totals: summarize(totals), tools };
 }

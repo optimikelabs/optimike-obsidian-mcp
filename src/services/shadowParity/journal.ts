@@ -208,7 +208,7 @@ async function retainedReport(directory: string, cohort: string) {
   const categories = new Map<string, number>();
   const inconclusive = new Map<string, number>();
   const reasons = new Set(["budget", "worker", "payload", "live-error", "headless-error",
-    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "temporal", "unknown-revision", "headless-refusal", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch"]);
+    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "temporal", "unknown-revision", "headless-refusal", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch", "target-incident", "target-unavailable"]);
   const lag: number[] = [];
   for (const name of [archive, active]) {
     const file = path.join(directory, name);
@@ -269,13 +269,37 @@ async function retainedReport(directory: string, cohort: string) {
 
 export async function shadowReport(directory: string) {
   type Snapshot = Parameters<typeof campaignReport>[0][number];
-  const groups = new Map<string, { target?: ShadowTarget; snapshots: Snapshot[] }>();
-  for (const name of await readdir(directory).catch(error => {
+  const groups = new Map<string, { target?: ShadowTarget; snapshots: Snapshot[]; ids: string[] }>();
+  const entries = new Set(await readdir(directory).catch(error => {
     if (absent(error)) return [];
     throw error;
-  })) {
-    if (!/^campaign-[a-f0-9-]{36}\.json$/u.test(name)) continue;
+  }));
+  // A marker without counts can belong to any cohort: it blocks all of them.
+  let orphanMarker = false;
+  const saveFailures = new Map<string, number>();
+  for (const name of entries) {
+    const match = /^(campaign-[a-f0-9-]{36})\.(json|pending|settled)$/u.exec(name);
+    if (!match) continue;
+    const [, id, kind] = match;
     const file = path.join(directory, name);
+    if (kind !== "json") {
+      const pending = kind === "pending";
+      if (!entries.has(id + ".json")) orphanMarker = true;
+      const marker = await regularFile(file);
+      if (!marker && pending) continue; // A close raced the directory listing.
+      if (!marker || marker.size > 16) throw new Error("Invalid shadow campaign marker.");
+      const text = await readFile(file, "utf8").catch(error => {
+        if (pending && absent(error)) return "";
+        throw error;
+      });
+      const n = Number(text);
+      if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(n)) {
+        if (pending) continue; // An incomplete marker still blocks publication.
+        throw new Error("Invalid shadow campaign save count.");
+      }
+      saveFailures.set(id, Math.max(n, saveFailures.get(id) ?? 0));
+      continue;
+    }
     const info = await regularFile(file);
     if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
     const data = JSON.parse(await readFile(file, "utf8"));
@@ -284,19 +308,25 @@ export async function shadowReport(directory: string) {
       throw new Error("Invalid shadow target fingerprint.");
     }
     const key = tagged ? data.fingerprint : "legacy";
-    const group = groups.get(key) ?? { target: data.target, snapshots: [] as Snapshot[] };
+    const group = groups.get(key) ?? { target: data.target, snapshots: [] as Snapshot[], ids: [] as string[] };
     group.snapshots.push(tagged ? data.tools : data);
+    group.ids.push(id);
     groups.set(key, group);
   }
   // Old retained journals can predate admission counters.
   const legacy = await retainedReport(directory, "legacy");
   if (Object.values(legacy.tools).some(row => row.samples) || !groups.size) {
-    if (!groups.has("legacy")) groups.set("legacy", { snapshots: [] });
+    if (!groups.has("legacy")) groups.set("legacy", { snapshots: [], ids: [] });
   }
-  const campaigns = await Promise.all([...groups].map(async ([id, group]) => ({
-    fingerprint: id, target: group.target ?? null, campaign: campaignReport(group.snapshots),
-    diagnostics: id === "legacy" ? legacy : await retainedReport(directory, id),
-  })));
+  const campaigns = await Promise.all([...groups].map(async ([key, group]) => {
+    const publishable = !orphanMarker &&
+      group.ids.every(id => entries.has(id + ".settled") && !entries.has(id + ".pending"));
+    const failures = group.ids.reduce((sum, id) => sum + (saveFailures.get(id) ?? 0), 0);
+    return {
+      fingerprint: key, target: group.target ?? null, campaign: campaignReport(group.snapshots, publishable, failures),
+      diagnostics: key === "legacy" ? legacy : await retainedReport(directory, key),
+    };
+  }));
   const single = campaigns.length === 1 ? campaigns[0] : undefined;
   return { campaigns, campaign: single?.campaign ?? null, ...(single?.diagnostics ?? {}),
     target: single?.target ?? null, fingerprint: single?.fingerprint ?? null };

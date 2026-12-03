@@ -61,7 +61,7 @@ const singleMutations = [
   ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT")', 'if (false)', "revision attribution checks"],
   ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],
   ["sample rate silently defaults to one", transport, 'Number(process.env.MCP_SHADOW_SAMPLE_RATE)', 'Number(process.env.MCP_SHADOW_SAMPLE_RATE ?? 1)', inactive],
-  ["note text omitted from comparison", compare, '{ value: typeof data.content === "string" ? data.content :', '{ value: typeof data.content === "string" ? "" :', shapes],
+  ["note text omitted from comparison", compare, 'content: typeof data.content === "string" ? data.content :', 'content: typeof data.content === "string" ? "" :', shapes],
   ["ordered results compared as sets", compare, 'if (a.ordered && !categories.has', 'if (false && a.ordered && !categories.has', shapes],
   ["missing search results accepted as empty", compare, 'if (rows(data.results, data.totalFilesFound) && typeof data.totalMatchesFound === "number")', 'if (typeof data.totalFilesFound === "number")', shapes],
   ["partial note accepted", compare, ' || object(data.provenance).partial === true', '', shapes],
