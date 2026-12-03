@@ -416,9 +416,9 @@ la note trouvée dans le cache. Si la vérification échoue, le service renvoie 
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
-en repli quand la date de naissance vaut zéro, Windows compris : seule la
-lecture directe garde une naissance Windows à l'origine des temps.
-`statProvenance` indique que cette valeur est locale, car deux
+en repli quand la date de naissance vaut zéro, Windows compris : seules la
+lecture directe et la recherche gardent une naissance Windows à l'origine des
+temps. `statProvenance` indique que cette valeur est locale, car deux
 répliques Sync peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
@@ -467,13 +467,21 @@ option.
   réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
   modification ou de changement était à moins de deux secondes de la lecture,
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
-  taille et les deux dates d’une version plus ancienne (c’est possible sous
-  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
-  sa lecture. Si une nouvelle vérification
+  taille et les dates de naissance, de modification et de changement d’une
+  version plus ancienne (c’est possible sous Windows) peut laisser un texte
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
   échoue après un changement, la recherche renvoie
   `headless_search_snapshot_changed`. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
+- Le champ `createdTime` de la recherche provient du même relevé local que
+  la date de création en lecture directe. Il utilise la date de naissance
+  du fichier, y compris l’époque Unix sous Windows, ou le ctime si cette
+  date est indisponible. `modifiedTime` utilise la date de modification sur
+  disque. Si l’une des dates dépasse la plage prise en charge, les deux champs
+  du résultat affichent `N/A`. `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` s’applique
+  à la lecture des notes. La recherche continue d’afficher les dates du
+  système de fichiers lorsque cette option est activée.
 - Quand la recherche réutilise du texte en cache, même pour les totaux ou
   un résultat vide, `headlessRead.freshness` vaut `"cached"`.
   `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
@@ -499,6 +507,18 @@ option.
   pour un nouvel essai immédiat. Si le worker ne s’arrête pas en 1,5 seconde,
   il est arrêté de force. Après 10 secondes d’inactivité, le worker libère
   son cache.
+
+### Fraîcheur de `smart_semantic_search`
+
+En mode `live` comme en `headless-readonly`, l’outil classe les vecteurs du magasin Smart Connections. Sans Desktop, l’encodeur de requête peut continuer à fonctionner tandis que les vecteurs des notes conservent leur ancienne valeur.
+
+- `indexFreshness.latestVectorAt` indique la date UTC du vecteur daté le plus récent parmi les notes de l’index chargé et les sections si elles sont demandées. `storeModifiedAt` est la dernière modification des fichiers du magasin pris en compte. Une écriture récente du magasin ne garantit pas la fraîcheur de toutes les notes.
+- `indexFreshness.staleNotes` est un minorant fondé sur la date de modification (`staleNotesBasis: "mtime_lower_bound"`). Il compte les fichiers indexés dont la date de modification dépasse de **plus d’une seconde** celle du vecteur. Les éditions dans la même seconde ou avec une date restaurée peuvent échapper au comptage. Un changement de date seul peut aussi faire entrer un fichier dans le compte. Le bloc donne le modèle, `indexedNotes`, la méthode et la fin du comptage (`countedAt`). Les fichiers manquants (`missingNotes`) et les comparaisons impossibles (`unknownNotes`) ont leurs propres compteurs. Le comptage porte sur l’index avant les filtres. Il est partagé jusqu’au prochain chargement ou rafraîchissement du cache. Avec un TTL nul, un rafraîchissement explicite ou un redémarrage renouvelle le comptage. `timings_ms.index_freshness` mesure le temps passé à obtenir ce bilan.
+- Chaque résultat indique `vector_at`, `changed_since_vector` et `change_method`. Pour une note, la comparaison porte sur le hash 32 bits du texte actuel et le `read_hash` du vecteur. Quand les deux hashes correspondent et que le fichier est plus récent de plus d’une seconde que le vecteur, la comparaison est indéterminée (`null`, `read_hash_match_mtime_newer`). Avec les dates seules, seul un écart supérieur à ce seuil signale une modification. Un extrait de note dont le hash diffère porte `snippet_freshness: "current_text_changed_since_vector"`.
+- Pour une section, le hash porte sur les lignes indexées ou retrouvées. `note_changed_since_vector`, `note_vector_at` et `note_change_method` décrivent séparément la note entière. Les lignes d’une section peuvent rester vérifiées après une édition ailleurs dans la note, alors que la fraîcheur du vecteur de la section reste indéterminée.
+- En mode `live`, les liens peuvent fournir un extrait avec une fraîcheur indéterminée. Les modes headless omettent les extraits des liens symboliques et des liens durs. Avec `with_snippets: false`, la vérification du texte saute les fichiers au-delà du plafond de lecture directe de 16 Mio et retourne `change_method: "unavailable"`.
+
+La valeur `freshness: "approximate"` signale une observation datée. Le `hash32` de Smart Connections utilise seulement l’octet bas de chaque unité UTF-16. Remplacer `i` (U+0069) par `ũ` (U+0169) conserve par exemple le même hash. Une collision peut passer inaperçue si la date de modification ne signale pas l’édition. Une date ou une comparaison inconnue vaut `null`. Un fichier supprimé peut encore figurer au même rang avec `change_method: "missing"`. Les erreurs de recherche portent `error.details.indexFreshness.status: "unavailable"` et conservent `indexFreshness.freshness: "unavailable"`.
 
 ### Classement hybride facultatif
 

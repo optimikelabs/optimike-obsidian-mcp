@@ -25,6 +25,8 @@ type SemanticVectorRow = {
   dim: number;
   vec_json: string;
   source_id: string;
+  read_hash: string | null;
+  encoded_at: number | null;
 };
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
@@ -78,7 +80,7 @@ function readCache(
     const rows = db
       .prepare(
         `
-      SELECT note_path, title, tags_json, model, dim, vec_json, source_id
+      SELECT note_path, title, tags_json, model, dim, vec_json, source_id, read_hash, encoded_at
       FROM semantic_vectors
       ORDER BY note_path ASC
     `,
@@ -94,6 +96,8 @@ function readCache(
           ? (JSON.parse(row.tags_json) as string[])
           : undefined,
         model: row.model ?? undefined,
+        readHash: row.read_hash ?? undefined,
+        encodedAt: row.encoded_at ?? undefined,
         vec: decodeCachedVector(row.vec_json, row.dim),
       }),
     );

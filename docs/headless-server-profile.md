@@ -378,9 +378,9 @@ the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time when the birthtime is zero, on Windows too: only direct reads trust
-a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
-can have different birthtimes.
+change time when the birthtime is zero, on Windows too: only direct reads and
+search trust a Windows epoch birthtime. `statProvenance` identifies it as
+local-only because Sync replicas can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
 with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
@@ -422,13 +422,21 @@ setting.
   versions against disk. A matching version can reuse text for at most 60
   seconds from the read. Files whose modification or change time was within two
   seconds of the read are re-read and compared by content. A writer that
-  preserves an older version's size and both timestamps (possible on Windows)
-  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  preserves an older version's size, birthtime, modification time and change
+  time (possible on Windows) can leave stale text eligible for reuse for up to
+  60 seconds from the read.
   A detected change during the search
   returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
+- Search `createdTime` uses the same local creation-time observation as a direct
+  note read. It uses the filesystem birthtime, including the Unix epoch on
+  Windows, and falls back to the change time when birthtime is unavailable.
+  `modifiedTime` uses the filesystem modification time. If either timestamp is
+  outside the supported date range, both fields for that result show `N/A`.
+  `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` applies to note reads, so search
+  continues to report filesystem dates when that option is enabled.
 - When a request uses cached text, including for counts and empty results,
   `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
   greatest age at reuse, rounded up to seconds. With
@@ -450,6 +458,18 @@ setting.
   the scan and preserves completed reads for an immediate retry. A worker that
   fails to stop within 1.5 seconds is terminated. Idle workers release their
   caches after 10 seconds.
+
+### Freshness of `smart_semantic_search`
+
+In both `live` and `headless-readonly`, this tool ranks the vectors stored by Smart Connections. With Desktop closed, the query encoder can remain available while document vectors retain their previous values.
+
+- `indexFreshness.latestVectorAt` is the latest recorded UTC vector timestamp in the loaded note index, including sections when requested. `storeModifiedAt` is the latest modification of the observed store files. A recent store write alone cannot establish that all vectors are current.
+- `indexFreshness.staleNotes` is a timestamp-based lower bound (`staleNotesBasis: "mtime_lower_bound"`). It counts indexed files modified **more than one second** after their note vector. Same-second edits and edits with a restored timestamp can escape the count. Touching a file can add it to the count even if the text is unchanged. The block includes the model, `indexedNotes`, the method and the end of the count (`countedAt`). Missing files (`missingNotes`) and indeterminate comparisons (`unknownNotes`) have separate counts. Requests share the unfiltered count until the next cache load or refresh. With zero TTL, an explicit refresh or restart renews it. `timings_ms.index_freshness` measures time spent obtaining the summary.
+- Every hit includes `vector_at`, `changed_since_vector` and `change_method`. Notes compare the current text's 32-bit hash to the vector's `read_hash`. When the hashes match and the file is more than one second newer than the vector, the comparison is inconclusive (`null`, `read_hash_match_mtime_newer`). With timestamps alone, only a file beyond that threshold produces a positive change signal. A note snippet with a different hash carries `snippet_freshness: "current_text_changed_since_vector"`.
+- Sections compare the indexed or relocated lines. The independent `note_changed_since_vector`, `note_vector_at` and `note_change_method` describe the whole note. The section lines can still be located after an edit elsewhere in the note, while the section vector's freshness can be inconclusive.
+- In `live`, linked files can supply snippets with unknown freshness. Headless modes omit snippets for symbolic and hard links. With `with_snippets: false`, a file above the 16 MiB direct-read limit is skipped when checking its text, yielding `change_method: "unavailable"`.
+
+`freshness: "approximate"` identifies a dated observation. Smart Connections' `hash32` uses only the low byte of each UTF-16 code unit. Replacing `i` (U+0069) with `ũ` (U+0169), for example, leaves the hash unchanged. A collision can still go undetected when timestamps do not signal the edit. Unknown timestamps or comparisons are `null`. A deleted file can still rank with `change_method: "missing"`. Search errors include `error.details.indexFreshness.status: "unavailable"` and continue to carry `indexFreshness.freshness: "unavailable"`.
 
 ### Optional hybrid ranking
 
