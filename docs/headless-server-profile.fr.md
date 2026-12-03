@@ -484,6 +484,9 @@ disque, en mode `headless-readonly`. Ce réglage s’applique aux requêtes
 `SMART_ENV_QUERY_FINGERPRINT` et l’encodeur correspondant selon le
 [producteur d’index sémantique](semantic-index-producer.fr.md).
 
+La recherche sur cache partagé, y compris en mode hybride sans API, refuse `mode: ranked`
+avec `headless_search_ranked_unavailable`. Le mode exact sert les résultats lexicaux. Une lecture disque demandée avec `freshRead: true` exige la recherche directe et renvoie sinon `headless_search_fresh_read_unavailable`.
+
 Le classement fusionne les 100 premiers rangs de chaque liste (lexicale,
 vecteurs de notes, meilleure section par note), puis pagine jusqu’à 100
 résultats. En mode hybride, `totalFilesFound` compte les résultats fusionnés et

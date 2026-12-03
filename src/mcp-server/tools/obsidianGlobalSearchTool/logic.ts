@@ -103,9 +103,9 @@ export const ObsidianGlobalSearchInputSchemaShape =
 export const HeadlessGlobalSearchInputSchemaShape = {
   ...ObsidianGlobalSearchInputSchemaShape,
   mode: z.enum(["exact", "ranked"]).optional().describe(
-    "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode cannot combine with useRegex or caseSensitive.",
+    "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode requires direct filesystem search in headless-readonly and cannot combine with useRegex or caseSensitive.",
   ),
-  freshRead: z.boolean().optional().describe("Read all selected note contents from disk for this search instead of reusing cached text."),
+  freshRead: z.boolean().optional().describe("Read all selected notes from disk. Requires direct filesystem search in headless-readonly."),
 };
 
 export type ObsidianGlobalSearchInput = z.infer<typeof ObsidianGlobalSearchInputSchema> & {
@@ -181,13 +181,14 @@ function findMatchesInContent(
   caseSensitive: boolean,
   contextLength: number,
   context: RequestContext,
+  { multiline = false } = {},
 ): MatchContext[] {
   const matches: MatchContext[] = [];
   let regex: RegExp;
   const operation = "findMatchesInContent";
   const opContext = { ...context, operation };
   try {
-    const flags = `g${caseSensitive ? "" : "i"}`;
+    const flags = `g${useRegex && multiline ? "m" : ""}${caseSensitive ? "" : "i"}`;
     regex = useRegex
       ? new RegExp(query, flags)
       : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
@@ -241,6 +242,8 @@ export const processObsidianGlobalSearch = async (
   const opContext = { ...context, operation };
   const local = headlessSearchEnabled();
   if (!local) {
+    if (params.mode === "ranked") throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
+    if (params.freshRead) throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "fresh_read_unavailable");
     logger.info("Processing obsidian_global_search request (API-first).", {
       ...opContext,
       params: sanitizeInputForLogging(params),
@@ -262,7 +265,10 @@ export const processObsidianGlobalSearch = async (
     : ""; // Empty string means search entire vault
 
   // 1. Parse Date Filters
-  if (local && ((params.modified_since?.length ?? 0) > 200 || (params.modified_until?.length ?? 0) > 200)) {
+  const usesRestFirst = !local && obsidianService !== undefined;
+  const dateFilterTooLong = (params.modified_since?.length ?? 0) > 200 ||
+    (params.modified_until?.length ?? 0) > 200;
+  if (!usesRestFirst && dateFilterTooLong) {
     throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
   }
   const dateParseContext = { ...opContext, subOperation: "parseDates" };
@@ -277,23 +283,25 @@ export const processObsidianGlobalSearch = async (
         params.modified_until,
         dateParseContext,
       );
-    if (local && ((params.modified_since !== undefined && !sinceDate) ||
+  } catch {
+    if (!usesRestFirst) throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
+    const errMsg = "Invalid date format provided";
+    logger.error(errMsg, dateParseContext);
+    throw new McpError(BaseErrorCode.VALIDATION_ERROR, errMsg, dateParseContext);
+  }
+
+  // REST search historically accepts unparseable dates as absent filters.
+  function validateCacheOrHeadlessDates(): void {
+    if (dateFilterTooLong ||
+        (params.modified_since !== undefined && !sinceDate) ||
         (params.modified_until !== undefined && !untilDate) ||
-        (sinceDate && untilDate && sinceDate > untilDate))) {
+        (sinceDate && untilDate && sinceDate > untilDate)) {
       throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
     }
-  } catch (error) {
-    if (local) throw headlessSearchError(BaseErrorCode.VALIDATION_ERROR, "invalid_input");
-    const errMsg = `Invalid date format provided`;
-    logger.error(errMsg, dateParseContext);
-    throw new McpError(
-      BaseErrorCode.VALIDATION_ERROR,
-      errMsg,
-      dateParseContext,
-    );
   }
 
   if (local) {
+    validateCacheOrHeadlessDates();
     return searchHeadless(params, { sinceDate, untilDate }, signal);
   }
 
@@ -460,6 +468,7 @@ export const processObsidianGlobalSearch = async (
 
   // 3. Fallback to Cache if API Failed/Timed Out
   if (apiFailedOrTimedOut) {
+    validateCacheOrHeadlessDates();
     if (vaultCacheService && !vaultCacheService.isReady()) {
       await vaultCacheService.buildVaultCache();
       await vaultCacheService.waitUntilReady();
@@ -506,6 +515,7 @@ export const processObsidianGlobalSearch = async (
             params.caseSensitive!,
             params.contextLength!,
             cacheSearchContext,
+            { multiline: true },
           );
 
           // Apply match limit per file
