@@ -7,6 +7,7 @@ name: Write perimeter prevention
 # write-perimeter-windows) holding the JSON results. Nothing else is published.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "scripts/write-perimeter/**"
       - ".github/workflows/write-perimeter-prevention.yml"
@@ -31,6 +32,7 @@ env:
 
 jobs:
   linux:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -63,6 +65,7 @@ jobs:
           path: ${{ runner.temp }}/results
 
   windows:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

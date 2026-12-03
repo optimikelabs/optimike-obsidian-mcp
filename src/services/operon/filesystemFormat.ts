@@ -159,16 +159,56 @@ type StoredTask = {
   id: string; description: string; line: number | null;
   fields: Record<string, OperonFieldValue>; tags: string[];
   unsupportedScheduleFields: ReadonlySet<ScheduleValueField>;
+  hiddenFields?: ReadonlySet<string>;
   checkbox?: OperonTask["checkbox"]; properties?: RecordValue;
 };
 
 const storedCounters = new Set(builtInKeys.filter(key => key === "progress" || /(?:Subtask|Descendant)Count$/u.test(key)));
 
+// Desktop projects recurrence separately and omits stored graph counters,
+// runtime tracker/duration/estimate aggregates, internal reminders and timezone.
+const nonPublicTaskFields = new Set([
+  ...storedCounters,
+  "repeat", "repeatSeriesId", "repeatOccurrenceDate", "datetimeRepeatEnd",
+  "duration", "totalDuration", "totalEstimate", "activeTracker", "trackers",
+  "reminderDatetimes", "reminderRules", "timezone",
+]);
+
+export const internalStoredFields = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+const projectedTasks = new WeakMap<OperonTask, OperonTask>();
+
+// The Bridge writes no field whose value is an empty string or an empty list.
+const emptyFieldValue = (value: unknown) => value === "" || (Array.isArray(value) && value.length === 0);
+
+/** The task as the Bridge exposes it: without internal stored keys or empty values. */
+export function filesystemTaskForRead(task: OperonTask): OperonTask {
+  const cached = projectedTasks.get(task);
+  if (cached) return cached;
+  const hidden = internalStoredFields.get(task.fields);
+  const fields = Object.fromEntries(
+    Object.entries(task.fields).filter(([key, value]) =>
+      (hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)) && !emptyFieldValue(value)),
+  );
+  for (const map of [filesystemDateSources, internalStoredFields] as const) {
+    const value = map.get(task.fields);
+    if (value !== undefined) (map as WeakMap<OperonTask["fields"], unknown>).set(fields, value);
+  }
+  const projected = { ...task, fields };
+  projectedTasks.set(task, projected);
+  return projected;
+}
+
 const runtimeFields = new Set(["activeTracker", "duration", "totalDuration", "totalEstimate",
   "locator", "representation", "pinned", "checkbox"]);
 
 export function supportsFilesystemField(field: string, configuration: FilesystemConfiguration): boolean {
-  if (field.startsWith("_") || storedCounters.has(field) || runtimeFields.has(field)) return false;
+  if (field.startsWith("_") || runtimeFields.has(field)) return false;
+  const custom = configuration.keys.find(key => key.canonicalKey === field && !key.isSystem);
+  if (custom) return custom.enabled && !custom.isInternal;
+  // Internal stored keys are absent from the projected fields. A filter on
+  // them is refused rather than answered with an empty result.
+  if (nonPublicTaskFields.has(field)) return false;
   const mapping = configuration.keys.find(key => key.canonicalKey === field);
   if (mapping) return mapping.enabled && !mapping.isInternal;
   return managed.has(field) || field === "description" || field === "tags";
@@ -207,11 +247,13 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const mappings = new Map(configuration.keys.map(k => [k.visiblePropertyName, k]));
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
+  const hiddenFields = new Set<string>();
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
   let unsupportedStoredField = false;
   const yamlDisplayTitle = !inline && yamlDisplayTitleConfigurations.has(configuration);
   for (const [key, value] of entries) {
-    const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
+    const mapping = mappings.get(key);
+    const canonical = mapping?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
     if (!inline && (key === "tags" || key === "position" || key === "pinned" || key.startsWith("_") ||
         (key === "title" && canonical !== displayTitleField))) continue;
     if (yamlDisplayTitle && canonical === displayTitleField && typeof value !== "string") continue;
@@ -250,8 +292,14 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
     } else {
       fields[canonical] = decoded;
     }
+    const isCustomMapped = Boolean(mapping && !mapping.isSystem && !mapping.isInternal && mapping.enabled);
+    if (!isCustomMapped && nonPublicTaskFields.has(canonical)) {
+      hiddenFields.add(canonical);
+    } else {
+      hiddenFields.delete(canonical);
+    }
   }
-  return { fields, unsupportedScheduleFields, unsupportedStoredField };
+  return { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField };
 }
 
 const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
@@ -384,7 +432,9 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const lines = content.split("\n");
   const tasks: StoredTask[] = [];
   let invalidFrontmatter = false;
+  let invalidFrontmatterId: string | null = null;
   let unknownTaskInventory = false;
+  const unknownTaskEntries: { source: "file" | "inline"; id: string | null }[] = [];
   const unsupportedLinkTaskIds: (string | null)[] = [];
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
@@ -398,29 +448,52 @@ export function parseOperonMarkdown(content: string, path: string, configuration
         // Include parsed keys for quoted YAML keys that use character escapes.
         invalidFrontmatter = isMap(yaml.contents) && yaml.contents.items.some(({ key }) =>
             isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+        if (invalidFrontmatter && isMap(yaml.contents)) {
+          const idPairs = yaml.contents.items.filter(({ key }) =>
+            isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+          const idValues = idPairs.map(({ value }) =>
+            isScalar(value) && (typeof value.value === "string" || typeof value.value === "number")
+              ? String(value.value).trim()
+              : null);
+          const candidate = idValues.length === 1 && idValues[0] && validId.test(idValues[0]) ? idValues[0] : null;
+          const hasEscapesOrAliases = /[&*]|\\(?:u|x|U)/u.test(frontmatter[1]);
+          const idMentions = [...new Set(idNames)].reduce((count, name) => {
+            const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+            return count + (frontmatter[1].match(new RegExp(`\\b${escaped}\\b`, "gu"))?.length ?? 0);
+          }, 0);
+          if (candidate && !hasEscapesOrAliases && idMentions === 1) {
+            invalidFrontmatterId = candidate;
+          }
+        }
       }
       const raw = yaml.errors.length ? {} : object(yaml.toJS({ maxAliasCount: 0 }));
-      const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
+      const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
       const yamlId = raw.operonId;
       const directId = typeof yamlId === "string" || typeof yamlId === "number" ? String(yamlId) : "";
       const id = directId || Object.entries(raw).find(([key, value]) => typeof value === "string" &&
         (key === "operonId" || configuration.keys.some(mapping =>
           mapping.canonicalKey === "operonId" && mapping.visiblePropertyName === key)))?.[1];
-      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unknownTaskInventory = true;
+      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "file", id });
+      }
       if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
+        // As the Bridge does, every mapping excludes its canonical key and its
+        // visible name. Internal stored keys stay out of properties too.
         const known = new Set([...managed, "tags", "cssclasses", "position",
           ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
         const tagValues = typeof raw.tags === "string" ? raw.tags.split(/[;,]/u) : array(raw.tags);
         const tags = tagValues.map(tag => String(tag).trim()).filter(Boolean);
         tasks.push({
-          id, line: null, fields, unsupportedScheduleFields, tags,
+          id, line: null, fields, hiddenFields, unsupportedScheduleFields, tags,
           description: posix.basename(path).replace(/\.md$/iu, ""),
           properties: Object.keys(properties).length ? properties : undefined,
         });
       }
     } catch {
       invalidFrontmatter = true;
+      invalidFrontmatterId = null;
     }
   }
 
@@ -442,19 +515,26 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     if (parts.some(part => part.includes("{{"))) {
       // Unclosed or nested syntax beyond the decoder can hide an identifier.
       if (hasAngleLink) unsupportedLinkTaskIds.push(null);
-      else unknownTaskInventory = true;
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id: null });
+      }
       continue;
     }
-    const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
+    const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
     if (unsupportedStoredField) {
       unknownTaskInventory = true;
+      unknownTaskEntries.push({ source: "inline", id });
       continue;
     }
     if (hasAmbiguousLinks(prose, parts, hasAngleLink)) {
       if (hasAngleLink) unsupportedLinkTaskIds.push(id);
-      else unknownTaskInventory = true;
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id });
+      }
       continue;
     }
     const tags: string[] = [];
@@ -462,9 +542,9 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     for (const [key, value] of entries) {
       if (key === "tags") tags.push(...decodeInlineValue(value, false).split(/[;,]/u).map(tag => tag.trim().replace(/^#/u, "")).filter(Boolean));
     }
-    tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
+    tasks.push({ id, checkbox, description, line: i + 1, fields, hiddenFields, unsupportedScheduleFields, tags });
   }
-  return { tasks, invalidFrontmatter, unknownTaskInventory, unsupportedLinkTaskIds,
+  return { tasks, invalidFrontmatter, invalidFrontmatterId, unknownTaskInventory, unknownTaskEntries, unsupportedLinkTaskIds,
     unsupportedTaskSyntax: unknownTaskInventory || unsupportedLinkTaskIds.length > 0 };
 }
 
@@ -476,27 +556,23 @@ export function formatOperonLocalTime(time: number | Date, timeZone?: string): s
   return [parts.year, parts.month, parts.day].join("-") + "T" + [parts.hour, parts.minute, parts.second].join(":");
 }
 
-// Keep stored values for the native filter contract without exposing them as DTO fields.
-export const storedPriorities = new WeakMap<OperonTask["fields"], string>();
-export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
-
 export function projectFilesystemTask(
   stored: StoredTask, path: string, stat: { mtime: number; birthtime?: number }, configuration: FilesystemConfiguration, timeZone?: string,
 ): OperonTask {
   const fields = { ...stored.fields };
+  internalStoredFields.set(fields, stored.hiddenFields ?? new Set());
   const source = stored.line === null ? "file" : "inline";
   delete fields.operonId;
   if (stored.description) fields.description = stored.description;
   const rawTags = source === "file" ? stored.tags : [...new Set(stored.tags)];
   if (rawTags.length) fields.tags = rawTags;
   const storedPriority = scalar(fields.priority);
-  if (typeof fields.priority === "string") storedPriorities.set(fields, fields.priority);
   const priority = resolveOperonPriorityStableId(fields.priority, configuration.priorities.items) ?? storedPriority;
   if (priority) fields.priority = priority;
   if (source === "file") {
     // Desktop's modification time participates even when a value was stored.
     filesystemDateSources.set(fields, new Set(["datetimeModified", ...(!fields.datetimeCreated ? ["datetimeCreated"] : [])]));
-    if (!fields.datetimeCreated && stat.birthtime && stat.birthtime > 0) {
+    if (!fields.datetimeCreated && typeof stat.birthtime === "number" && Number.isFinite(stat.birthtime)) {
       fields.datetimeCreated = formatOperonLocalTime(stat.birthtime, timeZone);
     }
     // Operon resolves the effective modification timestamp before the Bridge reads it.
@@ -508,7 +584,11 @@ export function projectFilesystemTask(
       }
     }
   }
-  const field = (name: string) => storedScalar(fields[name]);
+  // The Bridge reports a blank stored value as null.
+  const field = (name: string) => {
+    const value = storedScalar(fields[name]);
+    return value?.trim() ? value : null;
+  };
   const status = field("status");
   const matches = configuration.workflow.pipelines.flatMap(pipeline =>
     pipeline.statuses.filter(definition => definition.value === status?.trim()).map(definition => ({ pipeline, definition })));

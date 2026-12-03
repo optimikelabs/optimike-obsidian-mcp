@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/services/operon/**"
       - "src/mcp-server/tools/operonTools/**"
@@ -40,6 +41,7 @@ concurrency:
 
 jobs:
   mcp:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: MCP contract and service (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -77,6 +79,7 @@ jobs:
       - run: npm pack --dry-run
 
   bridge:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: Bridge (${{ matrix.os }})
     strategy:
       fail-fast: false

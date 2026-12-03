@@ -240,6 +240,7 @@ const SAFE_ERROR_DETAIL_FIELDS = new Set([
   "suggestedPath",
   "suggestedName",
   "retryable",
+  "affectedNoteCount",
   "recoveryAllowed",
   "applyAllowed",
   "mutationMayHaveApplied",
@@ -751,6 +752,7 @@ function isSafeDiagnosticValue(
   }
   if (typeof value === "number") {
     if (field === "targetBaseOffset") return Number.isInteger(value) && value >= 0 && value <= 4096;
+    if (field === "affectedNoteCount") return Number.isInteger(value) && value >= 0 && value <= 1_000_000;
     return (
       field === "httpStatus" &&
       Number.isInteger(value) &&

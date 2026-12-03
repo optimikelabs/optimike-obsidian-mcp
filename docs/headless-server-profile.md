@@ -283,30 +283,62 @@ and path normalization collisions. Live and hybrid ignore this setting.
 Set `OBSIDIAN_HEADLESS_OPERON_READS=true` in a `headless-*` mode with the
 shared cache enabled and `OBSIDIAN_CACHE_SOURCE=filesystem`. The `tasks`,
 `full` and `operational` profiles can read Operon status, configuration,
-tasks, validation, supported saved filters and stored or derived relationships.
+tasks, validation and stored or derived relationships.
 Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
+Task lists, queries, single-task reads and relationships return
+`operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
+building or changes during the read. A note the cache failed to read returns
+`operon_filesystem_note_unreadable` (`retryable: true`, with `affectedNoteCount`)
+only for reads whose scope can include it; retry with `forceRefresh: true`, and
+run `operon_validate` (`unreadable_note`) if it persists. When the list of failed
+paths is unknown or truncated, every read is refused this way. Permanent
+inventory gaps in scope (invalid frontmatter or unsupported task syntax) return
+`operon_filesystem_inventory_incomplete` (`retryable: false`, with
+`affectedNoteCount`); run `operon_validate` or `operon_status` to inspect and
+fix the affected notes, or narrow the request scope to exclude them. A custom
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` (any pattern beyond the defaults) cannot be
+compared with a request scope: while one is set, every Operon task read returns
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` can follow links across the whole vault, so any of
+these gaps anywhere in the vault refuses it, and `affectedNoteCount` then counts
+the whole vault. Task lists and queries break ties by `operonId` as Desktop does.
+Task reads expose normalized recurrence in `recurrence`. As on Desktop, `fields`
+holds no empty string or empty list, and blank dates are `null`. Internal stored
+keys (graph counters, raw recurrence keys, runtime duration/estimate/tracker
+fields, internal reminders and timezone) appear neither in `fields` nor in
+file-task `properties`; filtering and search run after this projection. A
+`fieldEquals`, `fieldIncludes` or `propertyEquals` filter on one of these keys
+returns `operon_filesystem_filter_unsupported` instead of an empty result. A custom field mapped to one of these names stays
+readable and filterable. File-task `properties` omit, as the Bridge does, the
+canonical key and the visible name of every field mapping. Desktop-only reads
+return `operon_filesystem_desktop_required` (`retryable: false`).
 
-Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
-runtime-only expressions. Project-tree conditions can match tasks and their
-descendants across a complete vault inventory. A project-tree condition with
-an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
-can differ from Desktop's order within a tied group. The API returns flat task
-pages. Group and subgroup settings apply in the Operon UI. Stored appointments
-use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.
-The response identifies the fallback zone used for other reads. A malformed
-appointment stays visible as stored and filters depending on it are refused.
+Saved filters always require the Desktop Bridge. Native Operon cuts
+saved-filter pages itself, and its order among tasks that tie on every sort key
+is not known, so a page read from disk could hold other tasks than the Desktop
+page. Without Obsidian, `operon_query_saved_filter` returns
+`operon_filesystem_desktop_required` (`retryable: false`) before any cache
+read, whatever the filter contains: unknown conditions or sorts, an unknown
+filter ID and other Operon versions get the same refusal. Only malformed
+arguments keep their `VALIDATION_ERROR`. Use `operon_query_tasks` for local
+reads: like the Bridge, it sorts the whole inventory and breaks ties by
+`operonId` before cutting the page. The native filter captures stay in
+`scripts/native-oracle/fixtures` for later work.
+Stored appointments use local wall time. The response reports the time zone
+used (`timeZone`, `timeZoneSource`). A malformed appointment stays visible as stored and queries depending on
+it are refused.
 Queries that depend on task-file dates derived from the synchronized copy are
-refused. Duplicate task IDs require the Desktop Bridge for task listings and
-saved filters. Text search can be refused if its scope includes a file task
-with a filesystem-derived date. Path and source filters narrow that scope.
+refused. Duplicate task IDs require the Desktop Bridge for task listings.
+Text search can be refused if its scope includes a file task with a
+filesystem-derived date. Path and source filters narrow that scope.
 An ambiguous inline link with an angle-bracket destination is refused when it can affect the requested tasks
 (`operon_filesystem_task_link_unsupported`). Task IDs, paths and source filters can
-exclude affected tasks. A saved filter can use a path scope that excludes them.
+exclude affected tasks.
 Cached reads report `stale: true` and `freshness: "uncertain"` because they may miss
-disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan, including on saved filters.
+disk changes since `snapshotAt`. Set `forceRefresh: true` to rescan.
 Native ranking, inferred relationships, active timers and Operon writes
 require the live Bridge. The opt-in is ignored by live and hybrid runtimes.
 
@@ -673,8 +705,9 @@ Notes use direct reads and the worker projects typed frontmatter from
 Markdown. `obsidian_list_notes` samples are inconclusive (`scope`).
 Live inventories can include files and directories that the Markdown-only
 replay omits. A Markdown extension filter alone cannot establish equal
-directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list, query and saved-filter requests
-refresh their private cache before each replay. Bases uses strict filesystem
+directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list and query requests
+refresh their private cache before each replay. Without Desktop, saved filters
+are refused and recorded as refusals. Bases uses strict filesystem
 selection. Search defaults to lexical with fresh reads. For an offline hybrid
 run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
 `SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute

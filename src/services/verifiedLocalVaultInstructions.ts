@@ -192,7 +192,8 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
 
   async snapshot(signal?: AbortSignal) {
     if (!signal?.aborted && !this.bound && !this.pending && this.retry && performance.now() >= this.advanceAfter) {
-      // Requests can consume a scheduled retry early, once per interval, even if it fails quickly.
+      // Requests can consume a scheduled retry early, again once the replaced retry was due,
+      // even if it fails quickly: about two attempts per retry interval under continuous checks.
       this.advanceAfter = this.retry.dueAt;
       clearTimeout(this.retry.timer);
       this.retry = undefined;

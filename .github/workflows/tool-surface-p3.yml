@@ -2,6 +2,7 @@ name: Tool Surface P3
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/mcp-server/toolProfileContext.ts"
       - "src/mcp-server/toolProfileRuntime.ts"
@@ -22,6 +23,7 @@ concurrency:
 
 jobs:
   http-profiles:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

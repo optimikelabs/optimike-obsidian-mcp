@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareSavedFilterIdentity, compileSavedFilter } from "../dist/services/operon/filesystemFilters.js";
 import { parseOperonMarkdown, projectFilesystemTask, projectFilesystemConfiguration } from "../dist/services/operon/filesystemFormat.js";
 
 const fixtureUrl = new URL("./native-oracle/fixtures/operon-read-markdown.json", import.meta.url);
-const filtersUrl = new URL("./native-oracle/fixtures/operon-read-relative-filters.json", import.meta.url);
 const existing = JSON.parse(await readFile(new URL("./native-oracle/fixtures/operon-read-filters.json", import.meta.url), "utf8"));
 const configuration = projectFilesystemConfiguration(existing);
 const backtick = String.fromCharCode(96);
@@ -133,59 +131,16 @@ function project(content) {
   };
 }
 
-const filterPath = "Calendar.md";
-const filterContent = [
-  ["x", "2026-03-31", "A"],
-  ["-", "2026-03-31", "B"],
-  [" ", "2026-03-31", "B"],
-  [" ", "2026-03-24", "A"],
-  [" ", "2026-03-23", "A"],
-  [" ", "2026-03-25", "A"],
-  [" ", "2026-03-29", "B"],
-  [" ", "2026-04-06", "A"],
-  [" ", "2026-04-07", "A"],
-  [" ", "2026-02-28", "A"],
-  [" ", "2026-05-01", "A"],
-].map(([box, day, priority], index) =>
-  "- [" + box + "] Calendar " + index + " {{operonId:: day" + String(index).padStart(4, "0") + "}} " +
-  "{{dateScheduled:: " + day + "}} {{priority:: " + priority + "}}").join("\n");
-const instants = ["2026-03-30T22:30:00Z", "2026-03-28T23:30:00Z", "2026-10-24T22:30:00Z"];
-const timeZone = "Europe/Paris";
-const scheduled = (operator, value) => ({ field: "dateScheduled", fieldType: "date", operator, ...(value === undefined ? {} : { value }) });
-const byCheckbox = { field: "checkbox", order: "asc" };
-const byPriority = { field: "priority", order: "asc" };
-const definition = (conditions, sorts = [], presentation = {}) => ({ rootGroup: { logic: "all", children: conditions }, sorts, ...presentation });
-const filterCases = [
-  definition([scheduled("isToday"), { field: "status", fieldType: "text", operator: "notContains", value: "log" }],
-    [byCheckbox, byPriority], { groupBy: "dateScheduled", groupOrder: "desc" }),
-  definition([{ field: "checkbox", fieldType: "checkbox", operator: "isOpen" }, scheduled("underDaysAgo", "7")],
-    [byPriority], { groupBy: "happensOn", groupOrder: "desc" }),
-  definition([], [{ ...byCheckbox, order: "desc" }], { groupBy: "status", subgroupBy: "priority" }),
-  ...["thisWeek", "lastWeek", "nextWeek", "thisMonth", "lastMonth", "nextMonth"].map(op => definition([scheduled(op)])),
-  ...["exactlyDaysAgo", "exactlyDaysAway", "underDaysAgo", "underDaysAway", "overDaysAgo", "overDaysAway"]
-    .map(op => definition([scheduled(op, "7")])),
-];
-const filterTasks = parseOperonMarkdown(filterContent, filterPath, configuration).tasks.map(raw =>
-  projectFilesystemTask(raw, filterPath, { mtime: 0 }, configuration, timeZone));
-function localFilterIds(filter, instant) {
-  const { predicate, compare } = compileSavedFilter(filter, null, configuration, new Date(instant), timeZone);
-  return filterTasks.filter(predicate).sort((a, b) => compare(a, b) || compareSavedFilterIdentity(a, b)).map(t => t.operonId);
-}
-
 export async function assertOracleReadFixtures() {
   const fixture = JSON.parse(await readFile(fixtureUrl, "utf8"));
   for (const [i, { content, tasks, refused = false }] of fixture.entries()) {
     assert.deepEqual(project(content), { refused, tasks: refused ? [] : tasks }, "Markdown oracle fixture " + (i + 1));
   }
-  const filters = JSON.parse(await readFile(filtersUrl, "utf8"));
-  for (const { filter, instant, ids } of filters) {
-    assert.deepEqual(localFilterIds(filter, instant), ids, JSON.stringify({ filter, instant }));
-  }
-  console.log(fixture.length + " Markdown fixtures and " + filters.length + " relative/grouped filter fixtures match the oracle");
+  console.log(fixture.length + " Markdown fixtures match the oracle");
 }
 
 async function compareOracle(oraclePath, option) {
-  const { scanNative, evaluateNative } = await import(pathToFileURL(resolve(oraclePath)));
+  const { scanNative } = await import(pathToFileURL(resolve(oraclePath)));
   let total = 0, refused = 0, divergences = 0;
   const samples = [];
   const originalCases = new Set(cases());
@@ -210,27 +165,6 @@ async function compareOracle(oraclePath, option) {
   assert.ok(total >= 5000);
   if (!divergences && option === "--write-fixture") await writeFile(fixtureUrl, JSON.stringify(samples, null, 2) + "\n");
   if (divergences) process.exitCode = 1;
-  const filters = [];
-  const originalDate = globalThis.Date;
-  const nativeTasks = scanNative([{ path: filterPath, content: filterContent, mtime: 0, ctime: 0 }], existing.pipelines);
-  try {
-    assert.equal(process.env.TZ, timeZone, "Set TZ=Europe/Paris to evaluate the local dates in the oracle");
-    for (const instant of instants) {
-      globalThis.Date = class extends originalDate {
-        constructor(...args) { super(...(args.length ? args : [instant])); }
-        static now() { return originalDate.parse(instant); }
-      };
-      for (const filter of filterCases) {
-        const ids = evaluateNative(filter, nativeTasks, existing.priorities, existing.pipelines);
-        assert.deepEqual(localFilterIds(filter, instant), ids, JSON.stringify({ filter, instant }));
-        filters.push({ filter, instant, ids });
-      }
-    }
-  } finally {
-    globalThis.Date = originalDate;
-  }
-  if (!divergences && option === "--write-fixture") await writeFile(filtersUrl, JSON.stringify(filters, null, 2) + "\n");
-  console.log(filters.length + " relative/grouped filters match the oracle");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

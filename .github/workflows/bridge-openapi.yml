@@ -1,6 +1,7 @@
 name: Bridge OpenAPI
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['src/**', 'scripts/make-executable.mjs', 'plugins/**', 'scripts/test-bridge-openapi.mjs', 'package*.json', 'tsconfig*.json', '.github/workflows/bridge-openapi.yml', 'docs/bridge-openapi*', 'docs/cycle-20260928/L3.md']
   push:
     branches: [main]
@@ -12,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
