@@ -1001,7 +1001,12 @@ après coup. Il n'applique jamais de réparation.
   coupure réseau de quelques minutes) n'est jamais écrite dans une note : elle
   reste consultable par MCP. Une perte qui dure est écrite au plus
   `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` de temps observé après le début de
-  son épisode, plus un passage, quand l'écriture réussit. Une écriture qui
+  son épisode, plus un passage, quand l'écriture réussit. À titre
+  expérimental, désactivé par défaut : avec
+  `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=true`, une alerte hors de tout
+  incident dont une ligne citée a disparu de la copie du serveur (`localLoss:
+  true`) est écrite au passage qui l'enregistre, sans délai (`/statusz` indique
+  `alertNotes.lossImmediate`). Une écriture qui
   échoue apparaît dans l'outil MCP (`note.write: "retrying"`, puis `"failing"`
   après trois échecs de suite, avec `note.error`) et est retentée après 30 s,
   en doublant jusqu'à toutes les 30 minutes, aussi longtemps que l'alerte le
@@ -1167,6 +1172,8 @@ MCP_SYNC_RECONCILER_SERVER_DEVICES=mon-appareil-serveur
 # Facultatif : une note par alerte stable, dans ce dossier existant du coffre.
 MCP_SYNC_RECONCILER_ALERT_FOLDER=Agents/Sync alerts
 MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES=30
+# Expérimental, désactivé par défaut : une perte locale reçoit sa note dès sa détection.
+MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=false
 ```
 
 Comportements à connaître :

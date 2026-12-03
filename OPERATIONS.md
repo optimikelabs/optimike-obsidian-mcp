@@ -968,7 +968,11 @@ detects both cases after the fact. It never applies a repair.
   network outage of a few minutes) is never written in a note: it stays
   readable through MCP. A loss that stays is written at most
   `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` of observed time after its episode
-  began, plus one pass, when the write succeeds. A write that fails is shown in
+  began, plus one pass, when the write succeeds. Experimental, off by default:
+  with `MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=true`, an alert outside every
+  incident whose cited line is gone from the server's own copy (`localLoss:
+  true`) is written on the pass that records it, without the delay (`/statusz`
+  reports `alertNotes.lossImmediate`). A write that fails is shown in
   the MCP tool (`note.write: "retrying"`, then `"failing"` after three failures
   in a row, with `note.error`) and tried again after 30 s, doubling up to every
   30 minutes, for as long as the alert needs it. An attempt that ended without
@@ -1115,6 +1119,8 @@ MCP_SYNC_RECONCILER_SERVER_DEVICES=my-server-device
 # Optional: one note per stable alert, in this existing vault folder.
 MCP_SYNC_RECONCILER_ALERT_FOLDER=Agents/Sync alerts
 MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES=30
+# Experimental, off by default: a local loss gets its note at detection.
+MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE=false
 ```
 
 Known behaviours to expect:

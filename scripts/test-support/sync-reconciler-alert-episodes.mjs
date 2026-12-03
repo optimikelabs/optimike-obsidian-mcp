@@ -29,7 +29,7 @@ const loss = {
   missingLines: ["Ligne perdue."], revivedLines: [], severity: "alert",
 };
 
-function fixture(t, name, { writer = true, stableMs } = {}) {
+function fixture(t, name, { writer = true, stableMs, lossImmediate } = {}) {
   const vaultRoot = path.join(isolatedStateDirectory, name);
   mkdirSync(vaultRoot);
   const ledger = new SyncReconcilerLedger(path.join(vaultRoot, "ledger.sqlite"));
@@ -37,7 +37,7 @@ function fixture(t, name, { writer = true, stableMs } = {}) {
   let now = Date.UTC(2026, 11, 3);
   const notes = new Map(), failed = new Set(), findings = new Map(), detectionFailed = new Set();
   const service = new SyncReconciler({
-    vaultRoot, ledger, now: () => now, serverDevices: ["server"], alertStableMs: stableMs,
+    vaultRoot, ledger, now: () => now, serverDevices: ["server"], alertStableMs: stableMs, alertLossImmediate: lossImmediate,
     history: {
       async list(note) {
         if (failed.has(note)) throw Error("network down");
@@ -889,3 +889,18 @@ test("Delay: a server copy ahead of the Sync head joins the incident while its l
   assert.equal(row.groupedIn, undefined);
 });
 
+for (const lossImmediate of [false, true]) {
+  test(`Loss note ${lossImmediate ? "at detection with the experimental setting" : "after the stability delay by default"}`, async t => {
+    const f = fixture(t, `loss-immediate-${lossImmediate}`, { lossImmediate });
+    const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: ["Ligne perdue."] });
+    f.writeLocal(loss.path, ["Autre ligne."]);
+    f.findings.set(loss.path, [finding]);
+    await f.check(loss.path);
+    assert.equal(mcpRows(f).find(r => r.alertId === alertIdentity(null, finding)).localLoss, true);
+    await f.service.deliverAlerts();
+    assert.equal(f.notes.size, lossImmediate ? 1 : 0);
+    f.advance(30);
+    await f.service.deliverAlerts();
+    assert.equal(f.notes.size, 1);
+  });
+}

@@ -184,6 +184,8 @@ const EnvSchema = z
           /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/iu.test(part) || /[. ]$/u.test(part) || /[<>:"|?*\u0000-\u001f]/u.test(part)),
         "a vault-relative folder without '.', '..', hidden parts or names Windows reserves").optional(),
     MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES: z.coerce.number().int().min(1).max(24 * 60).default(30),
+    // Experimental, off by default: a local loss (a cited line gone from the server's own copy) gets its note at once.
+    MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
     OBSIDIAN_CONTENT_HOT_CACHE_LIMIT: z.coerce
       .number()
       .int()
@@ -678,6 +680,7 @@ export const config = {
     scheduleSeconds: env.MCP_SYNC_RECONCILER_SCHEDULE_SECONDS?.split(",").map(Number),
     alertFolder: env.MCP_SYNC_RECONCILER_ALERT_FOLDER?.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, ""),
     alertStableMinutes: env.MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES,
+    alertLossImmediate: env.MCP_SYNC_RECONCILER_ALERT_LOSS_IMMEDIATE,
   },
   headlessGovernedStateDirectory: path.join(
     process.env.LOCALAPPDATA || process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),

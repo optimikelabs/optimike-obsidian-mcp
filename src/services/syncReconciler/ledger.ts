@@ -507,7 +507,7 @@ export class SyncReconcilerLedger {
    * delay incident. The Sync delay incident is due once a member's episode lasted 30 minutes. Alerts grouped into an
    * incident have no note of their own. A note a person removed is not written again within the same episode.
    */
-  alertsDueForNote(stableMs: number): AlertRow[] {
+  alertsDueForNote(stableMs: number, lossImmediate = false): AlertRow[] {
     const observed = this.observedNow();
     const delayDue = observed - Math.min(stableMs, SYNC_DELAY_STABLE_MS);
     return this.db.prepare(`SELECT ${ALERT_COLUMNS} FROM ${ALERTS} WHERE a.grouping NOT IN (1, 3) AND a.note_state != 'gone'
@@ -515,9 +515,10 @@ export class SyncReconcilerLedger {
         (a.note_state IN ('open', 'closed') AND a.note_revision < a.revision) OR
         (a.note_state = 'none' AND a.state = 'open' AND (
           (a.grouping IN (0, 2) AND COALESCE(e.started_observed_ms, a.opened_observed_ms) <= CASE WHEN e.sync_delay = 1 THEN ? ELSE ? END) OR
+          (? AND a.grouping = 0 AND a.local_loss = 1) OR
           (a.grouping = 4 AND EXISTS (SELECT 1 FROM sync_reconciler_alerts m JOIN sync_reconciler_alert_episodes me ON me.episode_id = m.episode_id
             WHERE m.grouping = 3 AND m.state = 'open' AND me.started_observed_ms <= ?))))
-      ) ORDER BY a.created_at_ms, a.alert_id`).all(observed, delayDue, observed - stableMs, observed - SYNC_DELAY_STABLE_MS).map(alertRow);
+      ) ORDER BY a.created_at_ms, a.alert_id`).all(observed, delayDue, observed - stableMs, lossImmediate ? 1 : 0, observed - SYNC_DELAY_STABLE_MS).map(alertRow);
   }
 
   /** The governed operation that wrote the note is committed (or the note already bore this identifier). */

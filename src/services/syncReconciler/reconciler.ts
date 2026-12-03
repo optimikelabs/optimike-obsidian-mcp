@@ -53,6 +53,11 @@ export type SyncReconcilerOptions = {
   alertWriterPending?: boolean;
   /** Observed time an alert stays open before its note is written (default 30 minutes). */
   alertStableMs?: number;
+  /**
+   * Experimental, off by default: an alert outside every incident whose cited line is gone from the server's own copy
+   * (`localLoss`) gets its note on the pass that records it, without waiting `alertStableMs`.
+   */
+  alertLossImmediate?: boolean;
   now?: () => number;
 };
 
@@ -85,7 +90,7 @@ export type SyncReconcilerStatus = {
   openAlerts: number;
   alertNotesWritten: number;
   /** Where alert notes are written (null: not configured), and after how long an open alert is written. */
-  alertNotes: { folder: string | null; stableMinutes: number; folderMissing?: boolean; otherEntries?: number };
+  alertNotes: { folder: string | null; stableMinutes: number; lossImmediate: boolean; folderMissing?: boolean; otherEntries?: number };
   applyPolicy: "never_automatic";
 };
 
@@ -163,6 +168,7 @@ export class SyncReconciler {
   private alertDelivery: "active" | "pending" | "disabled";
   private delayDisabledReconciled = false;
   private readonly alertStableMs: number;
+  private readonly alertLossImmediate: boolean;
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -184,6 +190,7 @@ export class SyncReconciler {
     this.vaultKey = options.vaultKey ?? null;
     this.alertWriter = options.alertWriter;
     this.alertStableMs = options.alertStableMs ?? ALERT_NOTE_STABLE_MS;
+    this.alertLossImmediate = options.alertLossImmediate === true;
     this.alertDelivery = options.alertWriter ? "active" : options.alertWriterPending ? "pending" : "disabled";
     // Applied before the reconciler is exposed to MCP: a restart without an alert folder never lists stale grouping.
     this.reconcileDisabledDelay();
@@ -326,7 +333,7 @@ export class SyncReconciler {
       return;
     }
     await this.settleSyncDelay();
-    for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
+    for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs, this.alertLossImmediate)) {
       const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
       const attempt = alert.noteKeySeq ? `:a${alert.noteKeySeq}` : "";
       try {
@@ -458,7 +465,7 @@ export class SyncReconciler {
       lastPendingImportError: [...this.pendingImportErrorsByOperation.values()].at(-1) ?? null,
       lastCheckAt: this.lastCheckAt === null ? null : new Date(this.lastCheckAt).toISOString(),
       lastError: this.lastError,
-      alertNotes: { folder: this.alertWriter?.folder ?? null, stableMinutes: this.alertStableMs / 60_000, ...this.alertFolderState() },
+      alertNotes: { folder: this.alertWriter?.folder ?? null, stableMinutes: this.alertStableMs / 60_000, lossImmediate: this.alertLossImmediate, ...this.alertFolderState() },
       applyPolicy: "never_automatic",
     };
   }

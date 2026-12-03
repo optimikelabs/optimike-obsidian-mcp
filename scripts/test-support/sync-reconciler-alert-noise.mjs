@@ -42,6 +42,8 @@ const V = {
 }[variant];
 if (!V) throw Error("variant?");
 if (process.env.DELAY_MS) V.delayMs = Number(process.env.DELAY_MS);
+// ALERT_LOSS_IMMEDIATE=true measures the experimental variant: a local loss gets its note on the pass that records it.
+const lossImmediate = process.env.ALERT_LOSS_IMMEDIATE === "true";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "nominal-"));
 const vault = path.join(root, "vault");
@@ -73,11 +75,11 @@ const upload = (p, text, device, at) => {
   versions.get(p).push({ uid: ++uid, ts, device, deleted: false, text, sha256: sha(text) });
 };
 // In-memory alert notes, keyed like the governed path: a key already used returns its operation, never a second note.
-const notesWritten = new Map(), operations = new Map();
+const notesWritten = new Map(), operations = new Map(), noteMinute = new Map(), lossAt = new Map();
 const writer = {
   folder: "Sync alerts",
   async create(notePath, content, key) {
-    if (!operations.has(key)) { operations.set(key, "op-" + operations.size); notesWritten.set(notePath, content); }
+    if (!operations.has(key)) { operations.set(key, "op-" + operations.size); notesWritten.set(notePath, content); noteMinute.set(notePath, T); }
     return { operationId: operations.get(key), outcome: "committed" };
   },
   async setState(notePath, state, closedAt, key) {
@@ -92,7 +94,8 @@ function open() {
   journal = new ObsidianNoteReplaceJournal(state, { now: () => T, monotonicNow: mono });
   backend = new FilesystemNoteBackend(vault, state, journal, () => T);
   ledger = new SyncReconcilerLedger(path.join(root, "ledger.sqlite"));
-  reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: ["server"], now: () => T, monotonicNow: mono, alertWriter: writer });
+  reconciler = new SyncReconciler({ vaultRoot: vault, ledger, history, serverDevices: ["server"], now: () => T, monotonicNow: mono, alertWriter: writer,
+    alertLossImmediate: lossImmediate });
   backend.setPublishedListener(w => { upload(w.path, w.afterText, "server", T + V.delayMs); reconciler.recordWrite(w); });
   reconciler.setPendingSource({ list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) });
   adapter = new ObsidianNoteReplaceOperationAdapter(backend, journal, undefined, { filesystem: backend });
@@ -129,6 +132,7 @@ for (let k = 1; k <= WRITES; k++) {
 `, "");
     upload(n, lost, "phone", T);
     writeFileSync(file, lost);
+    lossAt.set(`Ligne serveur ${k}.`, T);
   }
   await advance(1);
 }
@@ -155,7 +159,15 @@ const result = {
   notifiedWithAlert: notified.filter(p => p.findings.some(f => (f.severity ?? "alert") === "alert")).length,
   notifiedReasons: reasons, allReasons,
   pendingLeft: journal.pendingPublications().length,
-  openAtEnd: ledger.proposals({ state: "open" }).length, delayMs: V.delayMs,
+  openAtEnd: ledger.proposals({ state: "open" }).length, delayMs: V.delayMs, lossImmediate,
+  // Each real loss: minutes from the removal, and from the first alert citing it, to its first individual note.
+  realLosses: [...lossAt].map(([line, removedAt]) => {
+    const citing = alerts.filter(a => a.finding.missingLines?.includes(line));
+    const detected = Math.min(...citing.map(a => a.createdAtMs));
+    const noted = Math.min(...citing.filter(a => a.grouping === 0 && noteMinute.has(a.notePath)).map(a => noteMinute.get(a.notePath)));
+    return { line, individualNote: Number.isFinite(noted), removalToNoteMin: Number.isFinite(noted) ? (noted - removedAt) / MIN : null,
+      detectionToNoteMin: Number.isFinite(noted) && Number.isFinite(detected) ? (noted - detected) / MIN : null };
+  }),
 };
 close();
 rmSync(root, { recursive: true, force: true });
