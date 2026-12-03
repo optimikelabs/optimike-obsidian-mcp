@@ -964,6 +964,53 @@ test("bounded restart failure counts discarded captures and names their paths in
   } finally { plugin.onunload(); }
 });
 
+test("only attributed CodeMirror document changes attest the displayed version on save", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const config = fixture(t);
+  const receipts = [];
+  const adapter = {
+    files: { "Note.md": { type: "file" } },
+    fsPromises: { async writeFile() {} },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+  };
+  const vault = { adapter, modify: (file, data) => adapter.write(file.path, data) };
+  class EditorView {
+    update(transactions) { this.text = transactions.at(-1).text; }
+    dispatch(transaction) { this.update([transaction]); }
+  }
+  class View {
+    app = { vault };
+    file = { path: "Note.md" };
+    editor = { cm: new EditorView() };
+    setViewData(text) { this.editor.cm.text = text; }
+    getViewData() { return this.editor.cm.text; }
+    save() { return vault.modify(this.file, this.getViewData()); }
+  }
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot: () => ({ result: Promise.resolve({ value: null }), release() {} }),
+    failed: assert.fail,
+    submit: (entry, bytes, _native, evidence) => {
+      if (entry.event === "modify") receipts.push([entry, bytes, evidence?.editorBase?.text]);
+    },
+  });
+  try {
+    for (const userEvent of [undefined, "input.type"]) {
+      const view = new View();
+      view.setViewData("A\nB\n");
+      view.editor.cm.dispatch({ docChanged: true, text: "B\nA\n",
+        isUserEvent: event => userEvent?.startsWith(event) ?? false });
+      await view.save();
+    }
+  } finally { hooks.uninstall(); }
+  assert.deepEqual(receipts.map(([entry, bytes, displayed]) =>
+    [entry.origin, Boolean(entry.unattestedEditor), bytes, displayed]), [
+    ["editor-save", true, "B\nA\n", undefined],
+    ["editor-save", false, "B\nA\n", "A\nB\n"],
+  ]);
+});
+
 test("file actions require matching file-manager, adapter and Vault events", async () => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const events = new EventEmitter();
