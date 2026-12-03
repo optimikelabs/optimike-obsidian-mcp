@@ -347,6 +347,12 @@ try {
           assert.equal(result.body.error?.details?.reasonCode, scopeRefusal);
         });
       } finally { await empty.close(); }
+      await witness("live ignores publication grants", async () => {
+        const desktop = await server({ OBSIDIAN_RUNTIME_MODE: "live", OBSIDIAN_API_KEY: "synthetic",
+          OBSIDIAN_BASE_URL: "http://127.0.0.1:1", OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: "/" }, build);
+        try { assert.ok((await names(desktop)).has("obsidian_runtime_status")); }
+        finally { await desktop.close(); }
+      });
       await witness("root grant", async () => {
         const module = pathToFileURL(path.join(build, "dist/config/index.js")).href;
         const probe = spawnSync(process.execPath, ["--input-type=module", "-e", "await import(process.argv[1])", module], {

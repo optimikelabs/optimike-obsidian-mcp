@@ -141,10 +141,7 @@ const EnvSchema = z
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: z.string().optional(),
     OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: z.string().optional(),
-    OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: z.string().optional().transform(headlessPublicationPrefixes)
-      .refine(prefixes => prefixes.every(prefix => prefix.split("/").every(part =>
-        part && !part.startsWith(".") && !/[. ]$/u.test(part) && !/[:<>"|?*\x00-\x1f]/u.test(part))),
-      "Publication prefixes must name visible vault-relative directories."),
+    OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: z.string().optional().transform(headlessPublicationPrefixes),
     OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: z.enum(["true", "false"]).default("false")
       .transform(value => value === "true"),
     OBSIDIAN_API_KEY: z.string().optional(),
@@ -360,6 +357,13 @@ const EnvSchema = z
     OBSIDIAN_SYNC_WRITE_MAX_AGE_SECONDS: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.OBSIDIAN_RUNTIME_MODE === "headless-filesystem" &&
+        env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES?.split(",").some(value => value.trim()) &&
+        !env.OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES.every(prefix => prefix.split("/").every(part =>
+          part && !part.startsWith(".") && !/[. ]$/u.test(part) && !/[:<>"|?*\x00-\x1f]/u.test(part)))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES"],
+        message: "Publication prefixes must name visible vault-relative directories." });
+    }
     if (env.OBSIDIAN_RUNTIME_MODE === "live" && !env.OBSIDIAN_API_KEY) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
