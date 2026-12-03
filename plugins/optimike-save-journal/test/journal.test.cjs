@@ -885,6 +885,25 @@ test("plugin persists real bytes outside the vault without launching any executa
   assert.deepEqual(tree(), before, "a full plugin lifecycle must leave vault files byte-identical");
 });
 
+test("an empty binary capture is durable even when its digest is new", async t => {
+  const config = fixture(t);
+  const { create } = pluginFixture(config);
+  const plugin = create();
+  plugin.onload();
+  const receipts = [];
+  plugin.receipts.addEventListener("durable", ({ detail }) => receipts.push(detail.entry));
+  try {
+    plugin.submit({ path: "Vide.md", event: "modify", origin: "editor-save", observedMs: start }, Buffer.alloc(0));
+  } finally { plugin.onunload(); await plugin.stopped; }
+  assert.equal(receipts.length, 1, plugin.lastGap);
+  const entry = receipts[0];
+  assert.equal(entry.size, 0);
+  assert.equal(entry.sha256, hex(""));
+  const reader = openReader(path.join(config.root, entry.vaultId));
+  try { assert.deepEqual(reader.restore(entry.sha256), Buffer.alloc(0)); }
+  finally { reader.close(); }
+});
+
 test("a streamed editor base proves which version the editor was displaying", async t => {
   const config = fixture(t);
   fs.writeFileSync(path.join(config.vault, "Note.md"), "Base\n");
