@@ -395,10 +395,11 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
           const confirmedWrite = ledger.writesFor(note).some(w => w.operationId === String(id) && !w.unconfirmed);
           // Count only non-tied uploads with known provenance. With one write, no
           // intermediate edit, full history, and no move, the bytes force either
-          // the changed-neighbours path or the repeated-run path.
+          // the changed-neighbours path (same copy count) or the repeated-run
+          // path (more copies with unchanged neighbours).
           const skewMs = episode.skewMs;
           if (!episode.late && skewMs > 0 && skewMs <= RECEPTION_WINDOW_MS && !episode.move && proofKept &&
-              published.size === 1 && versions.length === 3 && (!episode.noAnnotation || episode.extra)) {
+              published.size === 1 && versions.length === 3 && Boolean(episode.noAnnotation) === Boolean(episode.extra)) {
             const clause = `${confirmedWrite ? "confirmed" : "unconfirmed"}/${episode.noAnnotation ? "repeated-run" : "annotated"}`;
             receptionCoverage[clause] = { triggered: latest.some(p => missing(p, "reception_not_proven") >= mergedCopies) };
           }
