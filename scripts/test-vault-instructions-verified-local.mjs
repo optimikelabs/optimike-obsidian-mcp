@@ -118,8 +118,10 @@ try {
     for (const file of ["AGENTS.md", relative]) await read(file);
     const before = probes;
     busy = true;
+    // The write arrives while the retry challenge after the TCP close is in flight.
+    const retried = core.withDeadline(once(requests, "challenge"), 5000);
     await dropLease();
-    await delay(3000); // Replay the requested offset from the observed TCP close.
+    await retried;
     const challengesAtWrite = challenges;
     const result = await write();
     assert.equal(result.vaultInstructions.complete, true, JSON.stringify(result));
