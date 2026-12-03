@@ -1906,8 +1906,8 @@ async function createMcpServerInstance(
     const isHeadlessGuarded = config.obsidianRuntimeMode === "headless-guarded";
     const isHeadlessFilesystem =
       config.obsidianRuntimeMode === "headless-filesystem";
-    const headlessBaseSelection = isHeadlessReadonly && config.obsidianHeadlessBasesSelection && config.obsidianVaultPath
-      ? new HeadlessBaseSelectionService(config.obsidianVaultPath)
+    const headlessBaseSelection = isHeadlessReadonly && (config.obsidianHeadlessBasesSelection || config.obsidianHeadlessBasesTarget) && config.obsidianVaultPath
+      ? new HeadlessBaseSelectionService(config.obsidianVaultPath, config.obsidianHeadlessBasesTarget)
       : undefined;
     const localBasesService = vaultCacheService
       ? new LocalBasesService(vaultCacheService)
