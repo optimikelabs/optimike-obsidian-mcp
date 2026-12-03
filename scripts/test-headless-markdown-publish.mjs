@@ -1568,7 +1568,7 @@ try {
       const privateDir = path.resolve(vault, path.dirname(stageName));
       const originalMode = (await stat(privateDir)).mode & 0o777;
       let first, second;
-      await chmod(privateDir, 0o555);
+      await chmod(privateDir, originalMode & ~0o222);
       try {
         const resumed = await server();
         try { first = await settled(resumed, "create", planned, 5_000); } finally { await resumed.close(); }
@@ -1752,6 +1752,7 @@ try {
     // the recovery meets the read-only folder, so the error hits the move into
     // quarantine. It is an error, not a change: the publication stays open
     // with the reason named, and the next recovery finishes it.
+    // Keep the directory private so the journal opens before the move fails.
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
       const folder = `Allowed/N5b-${++sequence}`;
       await mkdir(path.join(vault, folder));
@@ -1759,7 +1760,7 @@ try {
       const privateDir = path.resolve(vault, path.dirname(stageName));
       const originalMode = (await stat(privateDir)).mode & 0o777;
       let first, second;
-      await chmod(privateDir, 0o555);
+      await chmod(privateDir, originalMode & ~0o222);
       try {
         const resumed = await server();
         try { first = await settled(resumed, "create", planned, 5_000); } finally { await resumed.close(); }
@@ -1793,7 +1794,7 @@ try {
           async () => {
             privateDir = path.resolve(vault, path.dirname(stageNameOf(relative)));
             originalMode = (await stat(privateDir)).mode & 0o777;
-            await chmod(privateDir, 0o555);
+            await chmod(privateDir, originalMode & ~0o222);
           });
         await chmod(privateDir, originalMode);
         later = await settled(holder, "create", planned.body);
