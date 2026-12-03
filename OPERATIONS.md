@@ -1020,9 +1020,11 @@ detects both cases after the fact. It never applies a repair.
   receives it), a line the server copy lost. A line that turned out lost
   never goes back to the delay incident. A disappearance is a **real loss**
   (`realLoss: true`) when the bytes prove it: the server copy lost the line
-  in its place (`localLoss: true`) or a Sync version held it there
-  (`syncLoss: true`), and the alert can judge (not an unverified check, not
-  an uncertain reading such as `ambiguous_occurrence` or `place_not_found`).
+  in its place (`localLoss: true`) or Sync lost it, a version held it there
+  and the newest no longer does (`syncLoss: true`), and the alert can judge
+  (not an unverified check, not an uncertain reading such as
+  `ambiguous_occurrence` or `place_not_found`). A line both the server copy
+  and the newest Sync version hold is never proven lost.
   Its note is written on the pass that records it. Other disappearances
   (an unreadable copy, an incomplete history, an uncertain reading) wait the
   stability delay from their own start. Between checks, every pass judges

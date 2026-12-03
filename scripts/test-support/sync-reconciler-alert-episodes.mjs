@@ -858,6 +858,28 @@ test("Rule 1: what can be late, and which disappearances are real losses", async
   assert.equal(f.ledger.alert(of("C.md")[0].alertId).noteState, "open");
 });
 
+test("Rule 1: a line the copy and the newest Sync version both hold is not a proven loss until Sync loses it", async t => {
+  const f = fixture(t, "sync-still-holds");
+  const lines = ["Autre ligne.", "Ligne citée."];
+  // A detector's false alarm: the alert says the line is missing, but the copy and Sync's newest version hold it.
+  f.governed("G.md", lines);
+  f.writeLocal("G.md", lines);
+  f.sync("G.md", lines, "server");
+  f.findings.set("G.md", [delayedFinding("G.md", "server_content_missing", { certainty: undefined, missingLines: ["Ligne citée."] })]);
+  await f.check("G.md");
+  await f.service.deliverAlerts();
+  let row = disappearanceOf(f, "Ligne citée.");
+  assert.deepEqual([row.realLoss, row.syncLoss, row.localLoss, row.groupedIn, f.notes.size], [undefined, undefined, undefined, undefined, 0],
+    "Sync received it (not late) and nothing proves it lost: the confirmation delay applies");
+  // A phone then removes it: the newest Sync version no longer holds it, the loss is made in Sync and noted at once.
+  f.advance(2);
+  f.sync("G.md", ["Autre ligne."]);
+  await f.check("G.md");
+  await f.service.deliverAlerts();
+  row = disappearanceOf(f, "Ligne citée.");
+  assert.deepEqual([row.realLoss, row.syncLoss, row.note?.state, f.notes.size], [true, true, "open", 1]);
+});
+
 test("D4: six hours late writes one more incident note; no member leaves the delay incident", async t => {
   const f = fixture(t, "delay-bound", { stableMs: 10 * 60 * MIN });
   const ids = [];

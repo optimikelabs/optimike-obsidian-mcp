@@ -118,7 +118,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     journal = new ObsidianNoteReplaceJournal(path.join(root, "journal.sqlite"), { now: wall, monotonicNow: mono, sqliteBusyTimeoutMs: 1 });
     service = new SyncReconciler({
       vaultRoot, ledger, now: wall, monotonicNow: mono, serverDevices: ["server"], ...(alertNotesEnabled ? { alertWriter } : {}),
-      runner: { async run(input) { if (input.path === note) judged = input.versions.filter(v => !v.deleted && v.text !== null).map(v => v.text); return inlineRunner.run(input); },
+      runner: { async run(input) { if (input.path === note) judged = [...input.versions].sort((a, b) => a.uid - b.uid).map(v => v.deleted ? null : v.text); return inlineRunner.run(input); },
         close: () => inlineRunner.close?.() },
       pending: { list: () => journal.pendingPublications(), done: id => journal.clearPendingPublication(id) },
       history: {

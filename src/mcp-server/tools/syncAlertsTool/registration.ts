@@ -89,7 +89,7 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     // incident note covers it.
     ...(alert.grouping === 1 || alert.grouping === 3 ? { groupedIn: alert.state === "open" ? incidents.get(alert.grouping) ?? null : null } : {}),
     // A disappearance (rule 2): `realLoss` when the bytes prove it (its note is written at detection), `localLoss` when
-    // the server's copy lost a line in its place, `syncLoss` when a Sync version held it there.
+    // the server's copy lost a line in its place, `syncLoss` when Sync lost it (held in place, then no longer).
     ...(alert.grouping === 5 ? { disappearance: true } : {}),
     ...(alert.provenLoss ? { realLoss: true } : {}),
     ...(alert.localLoss ? { localLoss: true } : {}),

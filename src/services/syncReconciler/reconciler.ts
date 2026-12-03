@@ -4,7 +4,7 @@ import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
 import { readdirSync } from "node:fs";
 import { alertFindings, alertIdentity, alertNotePath, citedLines, classifyCitations, disappearances, groupedInIncident, incidentIdentity,
-  isAlertNoteName, isAlertNoteWrite, renderAlertNote, restrictedFinding, syncHeldLines, type AlertNoteWriter, type AlertRow, type AlertState,
+  isAlertNoteName, isAlertNoteWrite, renderAlertNote, restrictedFinding, syncHeldLines, type SyncHeld, type AlertNoteWriter, type AlertRow, type AlertState,
   type DelayEvidence, type IncidentReason, type LostCitation } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
@@ -165,7 +165,7 @@ export class SyncReconciler {
   private delayDisabledReconciled = false;
   private readonly alertStableMs: number;
   /** Per note, the cited lines a Sync version of its last complete check held (rule 1, condition 3). */
-  private readonly syncHeld = new Map<string, Set<string>>();
+  private readonly syncHeld = new Map<string, SyncHeld>();
 
   constructor(private readonly options: SyncReconcilerOptions) {
     this.deltaMs = options.deltaMs ?? 12_000;
@@ -329,7 +329,7 @@ export class SyncReconciler {
       this.syncHeld.delete(notePath);
       return;
     }
-    const texts = versions.filter(v => !v.deleted && v.text !== null).map(v => textLines(v.text!));
+    const texts = [...versions].sort((a, b) => a.uid - b.uid).map(v => v.deleted || v.text === null ? null : textLines(v.text));
     this.syncHeld.set(notePath, syncHeldLines(this.lastGovernedLines(notePath), texts, findings.flatMap(citedLines)));
   }
 

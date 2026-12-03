@@ -47,7 +47,7 @@ export type AlertRow = {
   grouping: AlertGrouping;
   /** A cited occurrence was found missing from the server's copy (in its place). */
   localLoss: boolean;
-  /** A Sync version held a cited line in its place: the loss was made in Sync. */
+  /** A Sync version held a cited line in its place and the newest no longer does: the loss was made in Sync. */
   syncLoss: boolean;
   /** A real loss: the bytes prove it (rule 1); its note is written at detection. */
   provenLoss: boolean;
@@ -188,22 +188,30 @@ function heldInPlace(line: string, reference: readonly string[], placed: Readonl
   return true;
 }
 
+/** What Sync held of the cited lines, from the versions of a complete history read (rule 1). */
+export type SyncHeld = {
+  /** Lines a version held (condition 3): Sync received them, they are not late. */
+  held: Set<string>;
+  /** Lines a version held that the newest version no longer holds: a loss made in Sync, even before the server receives it. */
+  lost: Set<string>;
+};
+
 /**
- * The cited lines a Sync version held (condition 3 of rule 1): a line of the server's last governed result held in its
- * place, any other line held at all. Only from the versions of a complete history read.
+ * What Sync held of the cited lines: a line of the server's last governed result held in its place, any other line held
+ * at all. `versions` are oldest first; a deleted version (null) holds nothing.
  */
-export function syncHeldLines(last: readonly string[] | undefined, versions: readonly (readonly string[])[], lines: Iterable<string>): Set<string> {
+export function syncHeldLines(last: readonly string[] | undefined, versions: readonly (readonly string[] | null)[], lines: Iterable<string>): SyncHeld {
   const wanted = [...new Set(lines)];
-  const held = new Set<string>();
-  for (const version of versions) {
+  const holds = (version: readonly string[] | null): Set<string> => {
+    if (!version) return new Set();
     const placed = last ? occurrencesInPlace(last, version) : undefined;
     const present = new Set(version);
-    for (const line of wanted) {
-      if (held.has(line)) continue;
-      if (last && placed && last.includes(line) ? heldInPlace(line, last, placed) : present.has(line)) held.add(line);
-    }
-  }
-  return held;
+    return new Set(wanted.filter(line => last && placed && last.includes(line) ? heldInPlace(line, last, placed) : present.has(line)));
+  };
+  const held = new Set<string>();
+  for (const version of versions) for (const line of holds(version)) held.add(line);
+  const newest = versions.length ? holds(versions[versions.length - 1]) : new Set<string>();
+  return { held, lost: new Set([...held].filter(line => !newest.has(line))) };
 }
 
 /** Readings that prove no loss by themselves: a check that could not judge, an occurrence it could not place. */
@@ -224,8 +232,8 @@ export type DelayEvidence = {
   last?: readonly string[];
   /** The server's copy now (its lines); undefined when it cannot be read. */
   copy?: readonly string[];
-  /** The cited lines a Sync version of the last complete check held (`syncHeldLines`); undefined without one. */
-  syncHeld?: ReadonlySet<string>;
+  /** What the Sync versions of the last complete check held of the cited lines (`syncHeldLines`); undefined without one. */
+  syncHeld?: Readonly<SyncHeld>;
   /** Lines of the note's open Sync delay members: without a complete history, a line stays late only if it was. */
   wasLate: ReadonlySet<string>;
   /** Lines of the note's open disappearances: a loss never turns back into a delay. */
@@ -241,7 +249,8 @@ export type CitationVerdict = { late: string[]; lost: string[]; proven: string[]
  * common subsequence (order kept, not only the count), (3) no Sync version of a complete check held it there (without
  * one, only if it was late already), and (4) no open disappearance holds it. Otherwise it disappeared: a lost line
  * order, a loss made in Sync, a line the copy lost. A disappeared line is proven lost when the copy lost it in its
- * place or a Sync version held it there, and the alert can judge (`judgesLoss`): a real loss, noted at detection.
+ * place or Sync lost it (a version held it there, the newest no longer does), and the alert can judge (`judgesLoss`):
+ * a real loss, noted at detection. A line both the copy and the newest Sync version hold is not proven lost.
  */
 export function classifyCitations(finding: Finding, evidence: DelayEvidence): CitationVerdict {
   const capable = new Set(delayCapableLines(finding));
@@ -250,8 +259,8 @@ export function classifyCitations(finding: Finding, evidence: DelayEvidence): Ci
   for (const line of citedLines(finding)) {
     const kept = placed !== undefined && heldInPlace(line, evidence.last!, placed);
     const lostLocally = placed !== undefined && !kept && evidence.last!.includes(line) && line.trim() !== "";
-    const lostInSync = evidence.syncHeld?.has(line) ?? false;
-    const neverInSync = evidence.syncHeld ? !lostInSync : evidence.wasLate.has(line);
+    const lostInSync = evidence.syncHeld?.lost.has(line) ?? false;
+    const neverInSync = evidence.syncHeld ? !evidence.syncHeld.held.has(line) : evidence.wasLate.has(line);
     if (capable.has(line) && kept && neverInSync && !evidence.disappeared.has(line)) {
       verdict.late.push(line);
       continue;

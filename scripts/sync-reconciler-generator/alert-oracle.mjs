@@ -1,7 +1,7 @@
 // I7: an oracle of alert-note delivery that never asks the code under test what is due. It reads only what the
 // reconciler recorded (each alert's identifier, path, state and finding, and which rows are incidents), the inputs it
-// was given (the server's disk, the governed writes, the Sync versions its last check judged) and what the in-memory
-// writer received, and it computes on its own:
+// was given (the server's disk, the governed writes, the Sync versions its last check judged, the findings of the
+// note's detection) and what the in-memory writer received, and it computes on its own:
 // - the observed clock: per pass, the smaller of the wall and monotonic elapsed times, at most one hour, nothing
 //   across a restart (the documented rule, replayed from the fixture's own clocks);
 // - rule 1, line by line: a cited line is late only when the alert can come from a late upload, the server's copy holds
@@ -9,7 +9,8 @@
 //   is in every one when the common length drops without it), no Sync version the last check judged held it there
 //   (with no check in this process: only if the model had it late), and no open disappearance of the model holds it.
 //   An alert row whose lines are all late is a Sync delay member; any other row citing lines is a disappearance, a real
-//   loss when the copy lost one of its lines in its place or a judged version held it there and the alert can judge;
+//   loss when the copy lost one of its lines in its place or Sync lost it (a judged version held it there, the newest
+//   no longer does) and the alert can judge;
 // - the episodes: a disappearance is its own episode, kept while it is open and when it reopens less than 30 observed
 //   minutes after it closed; other new identifiers on the note seen in one pass and linked to each other (the operation,
 //   or a cited line) form one group and join the earliest linked live episode, or start one at this pass;
@@ -119,17 +120,21 @@ export function alertOracle({ enabled }) {
       const cache = new Map();
       const reference = (() => { const w = writes.filter(x => x.afterText !== null).at(-1); return w ? linesOf(w.afterText) : undefined; })();
       const copy = disk === null ? [] : linesOf(disk);
-      const versions = (judged ?? []).filter(t => t !== null).map(linesOf);
+      // The judged versions, oldest first; a deleted version (null) holds nothing.
+      const versions = (judged ?? []).map(t => t === null ? null : linesOf(t));
       // Disappeared lines the model holds open from the previous pass: a loss never turns back into a delay.
       const disappeared = new Set([...alerts.values()].filter(a => a.open && a.lost).flatMap(a => cited(a.finding)));
       const wasLate = new Set(lateSince.keys());
       const judge = (f, line) => {
         const local = reference ? inPlace(reference, copy, line, cache) : false;
         const lostLocally = Boolean(reference) && !local && line.trim() !== "" && reference.includes(line);
-        const held = versions.some(v => reference && reference.includes(line) ? inPlace(reference, v, line, cache) : v.includes(line));
+        const holds = v => v !== null && (reference && reference.includes(line) ? inPlace(reference, v, line, cache) : v.includes(line));
+        const held = versions.some(holds);
+        // Sync lost the line: a version held it, the newest no longer does.
+        const lostInSync = held && !holds(versions.at(-1));
         const neverInSync = judgedHere ? !held : wasLate.has(line);
         const late = canBeLate(f).includes(line) && local && neverInSync && !disappeared.has(line);
-        return { late, proven: !late && (lostLocally || (judgedHere && held)) && judges(f) };
+        return { late, proven: !late && (lostLocally || (judgedHere && lostInSync)) && judges(f) };
       };
       // Closings first: an alert that closes in this pass is a live episode for one that opens in it.
       for (const [id, a] of alerts) {

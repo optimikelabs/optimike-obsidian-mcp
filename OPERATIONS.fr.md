@@ -1059,10 +1059,12 @@ après coup. Il n'applique jamais de réparation.
   que la copie du serveur a perdue. Une ligne reconnue perdue ne retourne
   jamais dans l'incident de retard. Une disparition est une **vraie perte**
   (`realLoss: true`) quand les octets la prouvent : la copie du serveur a
-  perdu la ligne à sa place (`localLoss: true`) ou une version Sync l'avait à
-  cette place (`syncLoss: true`), et l'alerte peut juger (pas un contrôle non
-  vérifié, pas une lecture incertaine comme `ambiguous_occurrence` ou
-  `place_not_found`). Sa note est écrite au passage qui l'enregistre. Les
+  perdu la ligne à sa place (`localLoss: true`) ou Sync l'a perdue, une
+  version l'avait à cette place et la plus récente ne l'a plus
+  (`syncLoss: true`), et l'alerte peut juger (pas un contrôle non vérifié, pas
+  une lecture incertaine comme `ambiguous_occurrence` ou `place_not_found`).
+  Une ligne que la copie du serveur et la version Sync la plus récente ont
+  toutes deux n'est jamais prouvée perdue. Sa note est écrite au passage qui l'enregistre. Les
   autres disparitions (copie illisible, historique incomplet, lecture
   incertaine) attendent le délai de stabilité depuis leur propre début. Entre
   deux contrôles, chaque passage juge de nouveau les alertes de chaque note qui
