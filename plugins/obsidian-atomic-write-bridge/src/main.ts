@@ -1,3 +1,4 @@
+import { inspectInstructionsRoot, instructionsRootProof } from "../../../src/services/vaultInstructionsRoot.js";
 import type { LocalRestApiPublicApi } from "obsidian-local-rest-api";
 import { describeRestRoutes } from "../../shared/restOpenApi";
 import { createHash, randomUUID } from "node:crypto";
@@ -486,11 +487,41 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
       const documentation = describeRestRoutes(nativeApi, this.manifest.id);
       const api = documentation.api;
       if (!api || typeof api.addRoute !== "function") return null;
+      const instructionLeases = new Set<import("node:http").ServerResponse>();
+      const unmount = () => {
+        for (const response of instructionLeases) response.destroy();
+        instructionLeases.clear();
+        api.unregister?.();
+      };
 
       try {
       api
         .addRoute(`${ATOMIC_WRITE_REST_PREFIX}/status`)
-        .get((_req: any, res: any) => {
+        .get(async (req: any, res: any) => {
+          const challenge = req.headers?.["x-optimike-instructions-challenge"];
+          if (typeof challenge === "string" && UUID.test(challenge)) {
+            try {
+              const adapter = this.app.vault.adapter as { getBasePath?: () => string };
+              if (instructionLeases.size >= 8 || !adapter.getBasePath) return sendJson(res, 503, { ok: false });
+              instructionLeases.add(res);
+              res.once("close", () => instructionLeases.delete(res));
+              const { path: root, stat } = await inspectInstructionsRoot(adapter.getBasePath());
+              if (res.destroyed) return;
+              const proof = instructionsRootProof(challenge, root, stat,
+                req.socket.remotePort, req.socket.localPort);
+              // An open, bodyless stream binds the proof to this mounted vault.
+              // Unmounting the Bridge or restarting Desktop revokes every lease.
+              res.setHeader("X-Optimike-Instructions-Proof", proof);
+              res.setHeader("Cache-Control", "no-store");
+              res.setTimeout(0);
+              res.flushHeaders();
+              return;
+            } catch {
+              instructionLeases.delete(res);
+              if (!res.destroyed) return sendJson(res, 503, { ok: false });
+              return;
+            }
+          }
           const dateContract = getFrontmatterDateIntegrationContract(this.app);
           sendJson(res, 200, {
             ok: true,
@@ -998,9 +1029,9 @@ export default class OptimikeAtomicWriteBridgePlugin extends Plugin {
       this.baseCreate?.mount(api);
       this.canvasCreate?.mount(api);
       console.info("[" + this.manifest.id + "] optional OpenAPI: " + documentation.publish());
-      return () => api.unregister?.();
+      return unmount;
       } catch {
-        const rollback = () => api.unregister?.();
+        const rollback = unmount;
         try {
           rollback();
         } catch {

@@ -672,6 +672,32 @@ export class ObsidianRestApiService {
 
   // --- Vault Methods ---
 
+  /** A read-only Desktop root proof, valid while its direct REST connection is alive. */
+  async attestInstructionsRoot(challenge: string, signal: AbortSignal) {
+    const response = await this.axiosInstance.get<import("node:http").IncomingMessage>(
+      "/extensions/obsidian-atomic-write-bridge/status", {
+        headers: { "X-Optimike-Instructions-Challenge": challenge },
+        signal, maxRedirects: 0, responseType: "stream", decompress: false, timeout: 0,
+      },
+    );
+    const stream = response.data;
+    const close = () => stream.destroy();
+    stream.on("error", close);
+    stream.once("data", close); // The proof is one header. A body invalidates it.
+    const socket = stream.socket;
+    socket.unref();
+    if (!socket.localAddress || socket.localAddress !== socket.remoteAddress) {
+      close();
+      throw new Error("Vault instructions require a local REST connection.");
+    }
+    return {
+      proof: response.headers["x-optimike-instructions-proof"],
+      clientPort: socket.localPort, serverPort: socket.remotePort,
+      connected: () => !stream.destroyed && !stream.complete && !socket.destroyed,
+      close,
+    };
+  }
+
   /**
    * Reads one small file as raw text for the vault instructions check: no
    * JSON parsing whatever the Content-Type, at most `maxBytes` of body, and

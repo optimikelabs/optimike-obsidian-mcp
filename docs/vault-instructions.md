@@ -19,9 +19,18 @@ What the server proves is that the agent received the applicable instructions, i
 | `MCP_VAULT_INSTRUCTIONS` | `off`, `advise`, `enforce` | `advise` | Mode of this server, or of this client when set on a stdio proxy. |
 | `MCP_VAULT_INSTRUCTIONS_MIN` | `off`, `advise`, `enforce` | `off` | Administrative minimum. No client can choose a lower mode. |
 | `MCP_VAULT_INSTRUCTIONS_FILES` | 1 to 8 file names, comma-separated | `AGENTS.md` | Instruction file names, for example `AGENTS.md,CLAUDE.md`. Plain Markdown names only (ending in `.md`, the agent reads them with `obsidian_read_note`), no folder; kept exactly as written, and both Unicode spellings (NFC, NFD) are looked up. |
+| `MCP_VAULT_INSTRUCTIONS_SOURCE` | `rest`, `verified-local` | `rest` | Source for instruction checks on a backend connected to Desktop. Set this on the backend. |
 | `MCP_VAULT_INSTRUCTIONS_JOURNAL_PATH` | absolute path | machine-local state folder | SQLite journal of plan seals. Give an absolute path outside any synchronized vault: the server does not check this for you. |
 
 An invalid value stops the server at startup without echoing the value.
+
+### Read instruction files from local disk
+
+On the backend, set `OBSIDIAN_VAULT` to the canonical absolute path of the vault open in Obsidian and set `MCP_VAULT_INSTRUCTIONS_SOURCE=verified-local`. Both the MCP server and the Desktop **Optimike Atomic Write Bridge** plugin must support the root proof and communicate directly on the same host. The Bridge can keep all its write permissions disabled.
+
+The backend sends a random challenge to the Bridge’s authenticated status route. Both processes hash the challenge, hostname, OS account (including groups on POSIX), canonical path, directory device, inode and birth time, and the connection’s ports. A copy with an identical root `AGENTS.md` has a different directory identity. The response keeps the connection open. Unloading the Bridge or closing the connection revokes the proof.
+
+Checks continue over REST during the initial handshake (up to 15 seconds), with an older Bridge, or when the identities differ. After a failure a later check can retry after 15 seconds. Once the root is verified, each probe reads the disk afresh. The limits below, the reader ledger and plan seals still apply. A symlink or junction in the path, a file with multiple hard links, a replaced root, an access error or an incomplete read makes the check unavailable. In this case `enforce` refuses the write and `advise` reports `verified: false`. The handshake creates no marker file.
 
 ### Modes
 
@@ -83,7 +92,7 @@ At a deadline, the probes still running are cancelled (the Local REST request is
 
 ## Read proof
 
-The agent reads an instruction file with `obsidian_read_note`, using the exact path listed. The server then records, for this reader, the SHA-256 of the content it served (line endings normalized), after checking it against the authoritative copy (Local REST API in live mode, read as raw text whatever its content type; the file on disk in headless mode). Search results and semantic snippets never count.
+The agent reads an instruction file with `obsidian_read_note`, using the exact path listed. The server then records, for this reader, the SHA-256 of the content it served (line endings normalized), after checking it against the authoritative copy (Local REST API by default in live mode, read as raw text whatever its content type, or the disk file in headless and verified local mode). Search results and semantic snippets never count.
 
 A file edited after the read is reported `changed` and must be read again. The proof only shows that the content was served to this reader.
 
@@ -99,7 +108,7 @@ Proofs live in memory (bounded, 24 hours of inactivity) and are lost on restart;
 
 An instruction file is vault content served to the agent as is. The server neither runs nor interprets it, and a local rule gains no authority over the instructions of the user or of the host. Whoever can write an `AGENTS.md` in the vault can put text in front of every agent that writes under it, as with any note: treat instruction files like the rest of the vault content.
 
-In headless mode, an instruction file that is a symbolic link, or that resolves outside the vault (through a junction, for instance), counts as absent: rules centralized through a symlink are not served. Copy the file instead. In live mode, Local REST API decides how links are resolved; that behaviour has not been qualified.
+In headless mode, an instruction file that is a symbolic link, or that resolves outside the vault (through a junction, for instance), counts as absent: rules centralized through a symlink are not served. Copy the file instead. With the REST source, Local REST API decides how links are resolved; that behaviour has not been qualified.
 
 ## Plan seals
 

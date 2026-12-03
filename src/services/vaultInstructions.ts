@@ -45,6 +45,8 @@ export interface InstructionReadOptions {
 /** Where the authoritative content of instruction files comes from. */
 export interface VaultInstructionsSource {
   readonly kind: "rest" | "filesystem";
+  /** A changeable source pins one authority for all probes of an evaluation. */
+  snapshot?(): Pick<VaultInstructionsSource, "read"> & { confirm?: () => void };
   /**
    * Resolves the text content, `null` only when the file does not exist;
    * throws `VaultInstructionsUnavailableError` when it cannot be known.
@@ -361,6 +363,7 @@ export async function probeInstructionFiles(
   const unique = [...new Set(paths)];
   const results = new Map<string, string | null>();
   if (unique.length === 0) return results;
+  const view = source.snapshot?.();
   const concurrency = Math.max(1, options.concurrency ?? VAULT_INSTRUCTIONS_LIMITS.concurrency);
   const probeTimeout = options.probeTimeoutMs ?? VAULT_INSTRUCTIONS_LIMITS.probeTimeoutMs;
   const maxFileBytes = options.maxFileBytes ?? VAULT_INSTRUCTIONS_LIMITS.maxFileBytes;
@@ -385,7 +388,7 @@ export async function probeInstructionFiles(
     let work: Promise<string | null>;
     try {
       work = Promise.resolve(
-        source.read(current, { signal: controller.signal, maxBytes: maxFileBytes }),
+        (view ?? source).read(current, { signal: controller.signal, maxBytes: maxFileBytes }),
       );
     } catch (error) {
       work = Promise.reject(error);
@@ -432,6 +435,7 @@ export async function probeInstructionFiles(
     );
     if (failed) throw asUnavailable(failed.reason);
     if (evaluation.signal.aborted) throw abortReason(evaluation.signal);
+    view?.confirm?.();
     return results;
   } finally {
     clearTimeout(evaluationTimer);
