@@ -43,19 +43,33 @@ function parseYamlFrontmatter(yaml: string, filesystem = false): NoteJson["front
   }
 }
 
+/**
+ * Largest YAML block, in UTF-16 code units, that the direct reader parses.
+ * The YAML library's duplicate-key check is quadratic in the keys of one map
+ * and the block is parsed twice. The densest 8 KiB block (about 2,400 short
+ * keys in one flow map) took 40 ms; 16 KiB took 130 ms and 160 KiB 8 s.
+ * Larger blocks are left to Obsidian, whose metadata worker parses them faster.
+ */
+export const MAX_HEADLESS_FRONTMATTER_LENGTH = 8 * 1024;
+
 export function parseHeadlessFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
   // Vault.read (and the metadata worker's UTF-8 decoder) removes one BOM.
   const restContent = content.replace(/^\uFEFF/u, "");
-  const frontmatter = parseContentFrontmatter(restContent);
-  if (!frontmatter) return undefined;
 
   // Desktop's Markdown tokenizer normalizes line endings, accepts a closing
   // line starting with "---", and leaves the preceding line break out of the
-  // YAML. The reconciler above reads the unmodified text with stricter fences.
+  // YAML. The reconciler reads the unmodified text with stricter fences.
   // If those two interpretations differ, Desktop can return a cache signal.
   const opening = /^\uFEFF?---(?:\r\n?|\n)/u.exec(restContent);
   const body = opening ? restContent.slice(opening[0].length) : "";
   const closing = /(?:^|\r\n?|\n)---/u.exec(body);
+  // Measure both readings before parsing either of them.
+  const strictOpening = OPENING_FENCE.exec(restContent);
+  const strictClosing = strictOpening ? CLOSING_FENCE.exec(restContent.slice(strictOpening[0].length)) : null;
+  if (Math.max(closing?.index ?? 0, strictClosing?.index ?? 0) > MAX_HEADLESS_FRONTMATTER_LENGTH) return undefined;
+
+  const frontmatter = parseContentFrontmatter(restContent);
+  if (!frontmatter) return undefined;
   const cached = closing ? parseYamlFrontmatter(body.slice(0, closing.index).replace(/\r\n?/gu, "\n")) : {};
   return isDeepStrictEqual(frontmatter, cached) ? frontmatter : undefined;
 }

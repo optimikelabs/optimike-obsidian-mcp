@@ -188,6 +188,21 @@ function checkedDirectorySync({ root, entry }: VaultEntry): BigIntStats {
 }
 
 type VaultEntry = { root: string; entry: string; diskPath: string };
+
+/**
+ * Obsidian's adapter follows a symbolic link to a file or folder unless the
+ * target is the vault, contains it, or lies inside it. Broken links are skipped.
+ */
+async function desktopFollowsLink(root: string, link: string): Promise<boolean> {
+  try {
+    const target = await realpath(link);
+    if (target === root || root.startsWith(target + path.sep) || target.startsWith(root + path.sep)) return false;
+    const stat = await lstat(target);
+    return stat.isFile() || stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
 export type VaultFileObservation = VaultEntry & { version: BigIntStats };
 
 export class HeadlessVaultReader {
@@ -252,6 +267,36 @@ export class HeadlessVaultReader {
     return resolveUniqueVaultDiskPath(root, match);
   }
 
+  private root(): Promise<string> {
+    return this.canonicalRoot ??= realpath(this.vault).then(root => {
+      // Resolve an alias again on the next read, since it can be retargeted.
+      if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
+      return root;
+    }, error => {
+      this.canonicalRoot = undefined;
+      throw error;
+    });
+  }
+
+  /**
+   * Whether Desktop's vault index can hold this exact path although the
+   * direct note reader does not serve it: another extension, an MCP exclusion
+   * or a symbolic link. Dot-prefixed paths are outside Desktop's index too.
+   */
+  async hasDesktopVaultFile(requested: string): Promise<boolean> {
+    const relative = requested.replace(/^\/+|\/+$/gu, "");
+    if (!relative || relative.split("/").some(part => invalidSegment(part) || part.startsWith("."))) return false;
+    try {
+      const root = await this.root();
+      const entry = await resolveUniqueVaultDiskPath(root, relative);
+      const diskPath = path.relative(root, entry).split(path.sep).join("/");
+      return normalizeVaultPathIdentity(diskPath) === relative && (await lstat(entry)).isFile();
+    } catch (error) {
+      // Desktop follows a link that leaves the vault; the reader never does.
+      return error instanceof McpError && error.code === BaseErrorCode.FORBIDDEN;
+    }
+  }
+
   // "base" keeps the exact spelling the Bases selector reads from its inventory.
   // "baseFile" is a note read of a Bases file: like a note, any letter case of
   // the extension and a unique case-insensitive match are accepted.
@@ -263,14 +308,7 @@ export class HeadlessVaultReader {
       : kind === "baseFile" ? relative.toLowerCase().endsWith(".base")
       : relative.toLowerCase().endsWith(".md");
     if (!this.visible(relative, directory) || (!directory && !allowed)) throw missing();
-    const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
-      // Resolve an alias again on the next read, since it can be retargeted.
-      if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
-      return root;
-    }, error => {
-      this.canonicalRoot = undefined;
-      throw error;
-    }));
+    const root = await this.root();
     let entry = root;
     if (relative) {
       try {
@@ -343,7 +381,9 @@ export class HeadlessVaultReader {
     }
   }
 
-  listDirectory(requested: string): Promise<{ entries: string[]; omittedAmbiguousEntries: number }> {
+  listDirectory(requested: string): Promise<{
+    entries: string[]; omittedAmbiguousEntries: number; omittedUnsupportedEntries: number;
+  }> {
     return retryChangedEntry(async () => {
       const { root, entry, diskPath } = await this.target(requested, true);
       const before = await checkedStat(root, entry);
@@ -361,10 +401,17 @@ export class HeadlessVaultReader {
         observed.delete(child.name);
       }
       const listing = this.visibleChildren({ root, entry, diskPath }, children, "all");
+      let omittedUnsupportedEntries = 0;
+      for (const child of listing.unsupported) {
+        if (!child.isSymbolicLink() || await desktopFollowsLink(root, path.join(entry, child.name))) {
+          omittedUnsupportedEntries++;
+        }
+      }
       return {
         entries: listing.children.map(child =>
           normalizeVaultPathIdentity(path.basename(child.entry)) + (child.directory ? "/" : "")),
         omittedAmbiguousEntries: listing.omittedAmbiguousEntries,
+        omittedUnsupportedEntries,
       };
     });
   }
@@ -380,7 +427,8 @@ export class HeadlessVaultReader {
     const entries = readdirSync(directory.entry, { withFileTypes: true });
     const after = checkedDirectorySync(directory);
     if (!sameVersion(before, after)) throw changed();
-    return { ...this.visibleChildren(directory, entries, "markdown", limit), version: after };
+    const { children, omittedAmbiguousEntries } = this.visibleChildren(directory, entries, "markdown", limit);
+    return { children, omittedAmbiguousEntries, version: after };
   }
 
   observeSearchFile(file: VaultEntry): VaultFileObservation {
@@ -404,14 +452,25 @@ export class HeadlessVaultReader {
     limit = Infinity,
   ) {
     const children: Array<VaultEntry & { directory: boolean }> = [];
+    // Entries Desktop can list that this reader skips: names Desktop accepts
+    // but the reader refuses, symbolic links, and MCP exclusions. A link is
+    // only a candidate; the caller checks whether Desktop would follow it.
+    const unsupported: Dirent[] = [];
     let omittedAmbiguousEntries = 0;
     const collisions = findSiblingPathCollisions(entries.map(child => child.name));
     for (const child of entries) {
-      if (invalidSegment(child.name)) continue;
+      if (child.name.startsWith(".")) continue;
       const directory = child.isDirectory();
-      if (!directory && !(child.isFile() && (files === "all" || /\.md$/iu.test(child.name)))) continue;
       const relative = diskPath ? diskPath + "/" + child.name : child.name;
-      if (!this.visible(relative, directory)) continue;
+      if (invalidSegment(child.name) || child.isSymbolicLink()) {
+        unsupported.push(child);
+        continue;
+      }
+      if (!directory && !(child.isFile() && (files === "all" || /\.md$/iu.test(child.name)))) continue;
+      if (!this.visible(relative, directory)) {
+        unsupported.push(child);
+        continue;
+      }
       if (collisions.has(child.name)) {
         omittedAmbiguousEntries++;
         continue;
@@ -419,6 +478,6 @@ export class HeadlessVaultReader {
       children.push({ root, entry: path.join(entry, child.name), diskPath: relative, directory });
       if (children.length > limit) break;
     }
-    return { children, omittedAmbiguousEntries };
+    return { children, omittedAmbiguousEntries, unsupported };
   }
 }

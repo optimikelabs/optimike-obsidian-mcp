@@ -128,6 +128,7 @@ interface CompactFileEntry {
 export interface ObsidianListNotesResponse {
   headlessRead?: DirectVaultFreshness;
   omittedAmbiguousEntries?: number;
+  omittedUnsupportedEntries?: number;
   directoryPath: string;
   tree?: string;
   entries?: CompactFileEntry[];
@@ -347,42 +348,51 @@ export const processObsidianListNotes = async (
 
     let fileTree: FileTreeNode[];
     let omittedAmbiguousEntries = 0;
+    let omittedUnsupportedEntries = 0;
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
       if (directReader) {
         // Local REST derives folder names from the paths returned by Vault.getFiles().
         // Check for a visible descendant independently of caller filters and depth.
-        type DirectoryObservation = { entries: string[]; hasVisibleFile?: boolean };
+        // Omissions count only in the directories whose entries are projected,
+        // so the totals do not depend on the order of the descendant probe.
+        type Visibility = "file" | "none" | "unknown";
+        type DirectoryObservation = Awaited<ReturnType<typeof directReader.listDirectory>> & {
+          visibility?: Visibility;
+        };
         const observed = new Map<string, DirectoryObservation>();
         const observeDirectory = async (directory: string): Promise<DirectoryObservation> => {
           const known = observed.get(directory);
           if (known) return known;
-          const result = await directReader.listDirectory(directory);
-          omittedAmbiguousEntries += result.omittedAmbiguousEntries;
-          const listing = { entries: result.entries };
+          const listing: DirectoryObservation = await directReader.listDirectory(directory);
           observed.set(directory, listing);
           return listing;
         };
-        const hasVisibleFile = async (directory: string): Promise<boolean> => {
+        // "unknown": no visible file, but an omitted entry that Desktop may list.
+        const visibility = async (directory: string): Promise<Visibility> => {
           const listing = await observeDirectory(directory);
-          if (listing.hasVisibleFile !== undefined) return listing.hasVisibleFile;
-          let found = listing.entries.some(name => !name.endsWith("/"));
-          if (!found) {
-            for (const name of listing.entries) {
-              if (await hasVisibleFile(path.posix.join(directory, name))) {
-                found = true;
-                break;
-              }
-            }
+          if (listing.visibility) return listing.visibility;
+          let result: Visibility = listing.entries.some(name => !name.endsWith("/")) ? "file"
+            : listing.omittedAmbiguousEntries || listing.omittedUnsupportedEntries ? "unknown" : "none";
+          for (const name of listing.entries) {
+            if (result === "file") break;
+            const child = await visibility(path.posix.join(directory, name));
+            if (child !== "none") result = child;
           }
-          listing.hasVisibleFile = found;
-          return found;
+          listing.visibility = result;
+          return result;
         };
         fileTree = await buildFileTree(
           effectiveDirPath, 0, params, buildTreeContext, async directory => {
+            const listing = await observeDirectory(directory);
+            omittedAmbiguousEntries += listing.omittedAmbiguousEntries;
+            omittedUnsupportedEntries += listing.omittedUnsupportedEntries;
             const entries = [];
-            for (const name of (await observeDirectory(directory)).entries) {
-              if (!name.endsWith("/") || await hasVisibleFile(path.posix.join(directory, name))) entries.push(name);
+            for (const name of listing.entries) {
+              const shown = name.endsWith("/") ? await visibility(path.posix.join(directory, name)) : "file";
+              if (shown === "file") entries.push(name);
+              // Desktop may list this folder for a file the reader cannot show.
+              else if (shown === "unknown") omittedUnsupportedEntries++;
             }
             return entries;
           },
@@ -449,6 +459,7 @@ export const processObsidianListNotes = async (
     const directMetadata = directReader ? {
       headlessRead: directVaultFreshness(readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync()),
       omittedAmbiguousEntries,
+      omittedUnsupportedEntries,
     } : undefined;
 
     // --- Step 2: Format the tree and count entries ---

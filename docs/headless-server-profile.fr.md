@@ -223,12 +223,17 @@ viennent des chemins de leurs fichiers. Les dossiers vides sont donc écartés,
 même à la profondeur zéro. La liste directe applique la même règle dans son
 périmètre visible. Les entrées dont le nom commence par un point, dont
 `.obsidian`, sont cachées. Le lecteur direct écarte aussi les liens symboliques,
-les chemins visés par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` et les exclusions MCP
-par défaut. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+les noms contenant `:`, `\` ou un caractère de contrôle, les chemins visés par
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` et les exclusions MCP par défaut. Desktop
+peut lister ces entrées : il suit un lien dont la cible est hors du coffre.
+`omittedUnsupportedEntries` les compte dans chaque dossier listé, ainsi que les
+dossiers qui ne contiennent aucun autre fichier visible. Les liens vers
+l'intérieur du coffre, que Desktop ignore aussi, ne sont pas comptés. Un
+compte non nul marque la liste comme partielle. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
 types de fichiers** concernent l'interface et la recherche. Local REST ne les
 applique pas à sa liste.
 `omittedAmbiguousEntries` compte les entrées écartées pour
-collision de normalisation dans les dossiers parcourus, avant les filtres de
+collision de normalisation dans les dossiers listés, avant les filtres de
 réponse et la pagination.
 
 `obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
@@ -241,7 +246,14 @@ La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
 qui ont plusieurs liens physiques.
 `obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
-dans une note Markdown. Les dates YAML simples restent des chaînes et les
+dans une note Markdown. Local REST cherche le chemin tel quel dans l'index de
+Desktop : la lecture directe ne répond donc que pour l'écriture indexée, avec
+la même casse, en NFC, NBSP et NNBSP ramenés à l'espace, et des séparateurs `/`.
+Les autres écritures sont introuvables, comme dans Desktop. Un fichier existant
+d'une autre extension, un chemin exclu ou un lien symbolique renvoie
+`frontmatter_requires_obsidian`. C'est aussi le cas d'un bloc YAML de plus de
+8 Kio, avant toute analyse : la double analyse d'un bloc dense croît comme le
+carré du nombre de clés. Les dates YAML simples restent des chaînes et les
 valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
 la clé manque, la lecture réussit et la réponse omet le champ `value`.
 La clé passée en entrée doit être non vide et Local REST réserve `position`.

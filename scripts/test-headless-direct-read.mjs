@@ -9,6 +9,7 @@ import path from "node:path";
 import { mock, test } from "node:test";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { formatVaultTimestamp } from "../dist/utils/obsidian/timestampFormat.js";
+import { MAX_HEADLESS_FRONTMATTER_LENGTH } from "../dist/services/obsidianRestAPI/readFrontmatter.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -167,6 +168,8 @@ try {
     assert.equal(list.failed, false);
     assert.deepEqual(list.payload.headlessRead, responseFreshness);
     assert.equal(list.payload.omittedAmbiguousEntries, 0);
+    // Local REST also lists the excluded folder; the link to an ancestor is skipped by both.
+    assert.equal(list.payload.omittedUnsupportedEntries, 1);
     assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Project Folder/", longS, "Other.canvas", "Team Note.md"]);
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
     assert.ok(nested.payload.entries.some(entry => entry.path === "Project Folder/Child.md"));
@@ -294,9 +297,13 @@ try {
     "/vault/Parity/Assets/Deep/": ["Voice.m4a"],
     "/vault/Policy/": ["Excluded/", "private.log"],
     "/vault/Policy/Excluded/": ["Omitted.pdf"],
+    // Windows refuses ":" in names and needs privileges for a file link.
+    "/vault/Unsupported/": [
+      "LinkedDir/", "Plain.pdf", ...(process.platform === "win32" ? [] : ["colon:name.pdf", "linked.md"]),
+    ],
   };
   const noteFixtures = {
-    "Types.md": {
+    "Parity/Types.md": {
       content: "\uFEFF---\r\n" + [
         "date: 2026-03-01",
         "timestamp: 2026-03-01T04:05:06+01:00",
@@ -328,13 +335,29 @@ try {
     "KeepBreaks.md": { content: "---\ndate: |+\n  line\n\n---\n", frontmatter: { date: "line\n" } },
     "PrefixFence.md": { content: "---\ndate: value\n---prefix: true\n---\n", frontmatter: { date: "value" } },
     "BareCr.md": { content: "---\rdate: value\r---\r", frontmatter: { date: "value" } },
+    "Case/Status.md": { content: "---\nstatus: draft\n---\n", frontmatter: { status: "draft" } },
+    "Case/Caf\u00e9.md": { content: "---\nstatus: nfc\n---\n", frontmatter: { status: "nfc" } },
+    // Desktop's file index folds NBSP: the key has a space, the disk name an NBSP.
+    "Case/Team Note.md": {
+      physical: "Case/Team\u00a0Note.md", content: "---\nstatus: nbsp\n---\n", frontmatter: { status: "nbsp" },
+    },
+    // Up to the limit, the block is parsed; one more character and it is left to Obsidian.
+    "Limit.md": {
+      content: "---\nkey: " + "x".repeat(MAX_HEADLESS_FRONTMATTER_LENGTH - 6) + "\n---\n",
+      frontmatter: { key: "x".repeat(MAX_HEADLESS_FRONTMATTER_LENGTH - 6) },
+    },
+    "OverLimit.md": { content: "---\nkey: " + "x".repeat(MAX_HEADLESS_FRONTMATTER_LENGTH - 5) + "\n---\n", frontmatter: {} },
+    "ManyKeys.md": {
+      content: "---\n" + Array.from({ length: 20_000 }, (_, i) => `k${i}: v`).join("\n") + "\n---\n", frontmatter: {},
+    },
   };
   const parity = path.join(vault, "Parity");
   for (const folder of ["Assets/Deep", "Empty/Nested", ".dot", ".obsidian"]) {
     await mkdir(path.join(parity, folder), { recursive: true });
   }
-  for (const [file, { content }] of Object.entries(noteFixtures)) {
-    await writeFile(path.join(file === "Types.md" ? parity : vault, file), content);
+  await mkdir(path.join(vault, "Case"));
+  for (const [file, { content, physical }] of Object.entries(noteFixtures)) {
+    await writeFile(path.join(vault, physical ?? file), content);
   }
   for (const file of [
     "Assets/Diagram.canvas", "Assets/Image.PNG", "Assets/Paper.pdf", "Assets/Readme",
@@ -347,18 +370,35 @@ try {
   await writeFile(path.join(vault, "Policy/Excluded/Omitted.pdf"), "Synthetic excluded file");
   await writeFile(path.join(vault, "Policy/private.log"), "Synthetic excluded log");
   await symlink(scratch, path.join(parity, "External"), process.platform === "win32" ? "junction" : "dir");
+  // Obsidian follows a link whose target is outside the vault and lists names
+  // with ":"; it skips a link into the vault. The direct reader counts the first two.
+  const unsupported = path.join(vault, "Unsupported");
+  await mkdir(unsupported);
+  await writeFile(path.join(unsupported, "Plain.pdf"), "Synthetic file");
+  if (process.platform !== "win32") {
+    await writeFile(path.join(unsupported, "colon:name.pdf"), "Synthetic file");
+    await symlink(path.join(scratch, "Elsewhere.md"), path.join(unsupported, "linked.md"));
+  }
+  const outsideDir = path.join(scratch, "OutsideDir");
+  await mkdir(outsideDir);
+  await writeFile(path.join(outsideDir, "Outside.png"), "Synthetic file");
+  await symlink(outsideDir, path.join(unsupported, "LinkedDir"), process.platform === "win32" ? "junction" : "dir");
+  await symlink(parity, path.join(unsupported, "Inner"), process.platform === "win32" ? "junction" : "dir");
   // The stub supplies the Local REST 5.3.1 response shape, with cache values
   // written independently of the MCP parser and a file-derived directory inventory.
   const rest = createServer((request, response) => {
     const url = decodeURIComponent(request.url);
     if (request.method !== "GET") return response.writeHead(405).end();
-    const file = path.posix.basename(url);
-    const note = Object.hasOwn(noteFixtures, file) ? noteFixtures[file] : undefined;
+    // getAbstractFileByPath is an exact lookup in Desktop's file index.
+    const file = url.slice("/vault/".length);
+    const note = url.startsWith("/vault/") && Object.hasOwn(noteFixtures, file) ? noteFixtures[file] : undefined;
     const payload = url === "/" ? {
       service: "Obsidian Local REST API", authenticated: true, ok: "OK",
       versions: { obsidian: "1.15.1", self: "5.3.1" }, extensions: [],
     } : Object.hasOwn(listingFixtures, url) ? { files: listingFixtures[url] }
-      : note && { path: url.slice(7), ...note, content: note.content.replace(/^\uFEFF/u, ""), tags: [] };
+      : note && {
+        path: file, content: note.content.replace(/^\uFEFF/u, ""), frontmatter: note.frontmatter, tags: [],
+      };
     response.writeHead(payload ? 200 : 404, { "Content-Type": "application/json" }).end(JSON.stringify(payload ?? {}));
   });
   await new Promise(resolve => rest.listen(0, "127.0.0.1", resolve));
@@ -376,8 +416,12 @@ try {
             ["DoubleBom.md", ["key"]],
             ["Block.md", ["key"]],
             ["NullKey.md", ["null", "3"]],
+            ["Case/Status.md", ["status"]],
+            ["Case/Caf\u00e9.md", ["status"]],
+            ["Case/Team Note.md", ["status"]],
+            ["Limit.md", ["key"]],
           ]) {
-            const { frontmatter } = noteFixtures[path.posix.basename(file)];
+            const { frontmatter } = noteFixtures[file];
             for (const key of keys) {
               const args = { filePath: file, key };
               const expected = {
@@ -389,6 +433,27 @@ try {
               assert.deepEqual(await call(direct, tool, args), live, JSON.stringify(args));
             }
           }
+          // Desktop finds only the exact index path. The direct reader also
+          // accepts another case, normalization or separator: not here.
+          const withoutRequestId = ({ failed, payload: { requestId, error, ...payload } }) => ({
+            failed, payload: { ...payload, error: { ...error, details: { ...error.details, requestId: undefined } } },
+          });
+          for (const filePath of [
+            "case/status.md", "Case/STATUS.MD", "Case/Cafe\u0301.md", "Case/Team\u00a0Note.md", "Case\\Status.md",
+            "Case/Missing.md",
+          ]) {
+            const live = await call(desktop, tool, { filePath, key: "status" });
+            assert.equal(live.payload.error?.code, "NOT_FOUND", JSON.stringify(filePath));
+            assert.deepEqual(withoutRequestId(await call(direct, tool, { filePath, key: "status" })),
+              withoutRequestId(live), JSON.stringify(filePath));
+          }
+          // Desktop indexes these files too; the direct reader refuses with a reason.
+          for (const filePath of ["Parity/Assets/Paper.pdf", "Parity/Assets/Table.base", "Policy/private.log"]) {
+            const refused = await call(direct, tool, { filePath, key: "status" });
+            assert.equal(refused.payload.error?.details?.reasonCode, "frontmatter_requires_obsidian", filePath);
+          }
+          const hidden = await call(direct, tool, { filePath: "Parity/.obsidian/workspace.json", key: "status" });
+          assert.equal(hidden.payload.error?.code, "NOT_FOUND", "Desktop does not index dot-prefixed paths");
           const emptyKey = { filePath: "Parity/Types.md", key: "" };
           const rejectedKeys = [];
           for (const client of [desktop, direct]) {
@@ -404,13 +469,19 @@ try {
             const live = await call(desktop, tool, { ...invalidArgs, filePath });
             assert.ok(live.payload.metadataCacheStale, filePath);
           }
-          for (const filePath of ["Invalid.md", "Unclosed.md", "Tagged.md", "KeepBreaks.md", "PrefixFence.md", "BareCr.md"]) {
+          const started = performance.now();
+          for (const filePath of [
+            "Invalid.md", "Unclosed.md", "Tagged.md", "KeepBreaks.md", "PrefixFence.md", "BareCr.md",
+            "OverLimit.md", "ManyKeys.md",
+          ]) {
             const refused = await call(direct, tool, { ...invalidArgs, filePath });
             assert.equal(refused.failed, true);
             assert.equal(refused.payload.error.code, "SERVICE_UNAVAILABLE");
             assert.equal(refused.payload.error.details.reasonCode, "frontmatter_requires_obsidian");
             assert.doesNotMatch(JSON.stringify(refused.payload), /PRIVATE_FIXTURE|cache-only/);
           }
+          // 20,000 keys took 8 s to parse twice; the size check refuses before parsing.
+          assert.ok(performance.now() - started < 2_000, "large frontmatter is refused before YAML parsing");
           for (const [filePath, code, reason] of [
             ["Hardlink.md", "FORBIDDEN", "headless_note_hard_link"],
             ["Large.md", "VALIDATION_ERROR", "headless_note_too_large"],
@@ -431,9 +502,10 @@ try {
           assert.equal(live.failed, false, JSON.stringify(live.payload));
           const disk = await call(direct, "obsidian_list_notes", request);
           assert.equal(disk.failed, false, JSON.stringify(disk.payload));
-          const { headlessRead, omittedAmbiguousEntries, ...payload } = disk.payload;
+          const { headlessRead, omittedAmbiguousEntries, omittedUnsupportedEntries, ...payload } = disk.payload;
           assert.equal(headlessRead.source, "filesystem-direct");
           assert.equal(omittedAmbiguousEntries, 0);
+          assert.equal(omittedUnsupportedEntries, 0, "the link to an ancestor of the vault is skipped by Desktop too");
           assert.deepEqual(payload, live.payload, JSON.stringify(request));
         }
 
@@ -459,6 +531,19 @@ try {
           const disk = await call(direct, "obsidian_list_notes", scope);
           assert.equal(disk.failed, false);
           assert.equal(disk.payload.totalEntries, 0, "configured exclusions and default log exclusion apply to attachments");
+          assert.equal(disk.payload.omittedUnsupportedEntries, 2, "the excluded folder and log are reported, not silently dropped");
+        });
+
+        await test("filesystem listing reports entries Local REST lists but the reader skips", async () => {
+          const scope = { dirPath: "Unsupported", recursionDepth: -1 };
+          const live = await call(desktop, "obsidian_list_notes", scope);
+          const disk = await call(direct, "obsidian_list_notes", scope);
+          assert.equal(disk.failed, false, JSON.stringify(disk.payload));
+          assert.deepEqual(disk.payload.entries.map(entry => entry.path), ["Unsupported/Plain.pdf"]);
+          assert.equal(disk.payload.omittedUnsupportedEntries, live.payload.totalEntries - 1,
+            "a link out of the vault and a name with a colon are counted; a link into the vault is not");
+          const root = await call(direct, "obsidian_list_notes", { dirPath: "/", recursionDepth: 0 });
+          assert.ok(root.payload.entries.some(entry => entry.path === "Unsupported/"));
         });
       });
     }, "live", false, rest.address().port);
