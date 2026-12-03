@@ -649,7 +649,7 @@ async function saveNote(evaluate, path, text) {
     journalFixture.type(leaf.view.editor, text);
     await leaf.view.save();
   }, { path, text });
-  return (await receipt(evaluate, hash(text), "modify", "editor-save")).entry;
+  return (await receipt(evaluate, hash(text), "modify", "editor-save", false, path)).entry;
 }
 
 async function remoteVaultWrites(session, reader) {
@@ -904,11 +904,10 @@ async function reviewSyncAndLocalGestures({ evaluate, vault, mark }, reader, sav
   const lostPath = "Order lost.md";
   const oldOrder = "Step A\nStep B\n";
   const savedOrder = "Step B\nStep A\n";
-  for (const path of [intactPath, lostPath]) {
-    await saveNote(path, oldOrder);
-    await saveNote(path, savedOrder);
-  }
-  const savedOrderEntry = entries(lostPath).at(-1);
+  await saveNote(intactPath, oldOrder);
+  await saveNote(intactPath, savedOrder);
+  await saveNote(lostPath, oldOrder);
+  const savedOrderEntry = await saveNote(lostPath, savedOrder);
   const intact = savedOrder + "Unrelated remote addition\n";
   await syncDown(intactPath, intact);
   await receipt(evaluate, hash(intact), "modify", "external");
