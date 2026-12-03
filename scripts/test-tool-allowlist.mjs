@@ -78,10 +78,18 @@ for (const profile of ["full", "standard"]) {
 
       const read = await client.callTool({
         name: "obsidian_read_note",
-        arguments: { filePath: "Fixture.md", format: "json" },
+        arguments: { filePath: "Fixture.md" },
       });
       assert.equal(read.isError, false);
-      assert.equal(JSON.parse(read.content[0].text).content.content, noteContent);
+      assert.equal(JSON.parse(read.content[0].text).content, noteContent);
+
+      // Direct reads refuse the JSON note shape, which needs Obsidian's metadata.
+      const json = await client.callTool({
+        name: "obsidian_read_note",
+        arguments: { filePath: "Fixture.md", format: "json" },
+      });
+      assert.equal(json.isError, true);
+      assert.equal(JSON.parse(json.content[0].text).error.details.reasonCode, "note_json_requires_obsidian");
 
       const list = await client.callTool(listRequest);
       assert.equal(list.isError, true, "direct calls to excluded tools must be refused");
