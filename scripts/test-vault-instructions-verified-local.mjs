@@ -14,7 +14,7 @@ import { syncBuiltinESMExports } from "node:module";
 const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "verified-local-")));
 const vault = path.join(temp, "served");
 const copy = path.join(temp, "copy");
-const rootRules = "\uFEFF# Root\r\n";
+const rootRules = "\uFEFF\uFEFF# Root\r\n";
 const relative = "Projects/AGENTS.md";
 for (const root of [vault, copy]) {
   await fs.mkdir(path.join(root, "Projects"), { recursive: true });
@@ -73,6 +73,7 @@ try {
   config.vaultInstructionsSource = "rest";
   const rest = createRuntime();
   const expected = await rules(rest);
+  const restText = await rest.source.read("AGENTS.md");
   assert.deepEqual(expected.files.map(f => f.path), ["AGENTS.md", relative]);
   assert.equal(attestation, undefined, "default REST never requests a disk proof");
   busy = true;
@@ -90,6 +91,7 @@ try {
     pauseHandshake = undefined;
   }
   const before = probes;
+  assert.equal(await local.source.read("AGENTS.md"), restText, "match the REST UTF-8 decoder before digesting or counting bytes");
   const observed = await rules(local);
   assert.equal(digest(local, observed.files), digest(rest, expected.files));
   assert.deepEqual(observed, expected);
@@ -147,6 +149,7 @@ try {
   // Inject OS failures on the opened fixture only, including a premature EOF.
   // This also exercises EACCES as root in CI and on hosts without POSIX modes.
   const realOpen = fs.open.bind(fs);
+  const pendingCloses = [];
   let fault = "denied";
   let releaseRead;
   const blocked = new Promise(resolve => { releaseRead = resolve; });
@@ -154,6 +157,12 @@ try {
     if (name !== file) return realOpen(name, ...args);
     if (fault === "denied") throw Object.assign(new Error("denied"), { code: "EACCES" });
     const handle = await realOpen(name, ...args);
+    const closed = Promise.withResolvers();
+    pendingCloses.push(closed.promise);
+    const closeFile = handle.close.bind(handle);
+    handle.close = async () => {
+      try { await closeFile(); } finally { closed.resolve(); }
+    };
     handle.read = async () => {
       if (fault === "stalled") await blocked;
       return { bytesRead: 0 };
@@ -171,6 +180,7 @@ try {
     releaseRead();
     io.mock.restore();
     syncBuiltinESMExports();
+    await Promise.all(pendingCloses);
   }
 
   const pinned = source.snapshot();

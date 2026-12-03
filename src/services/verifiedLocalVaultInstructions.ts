@@ -88,7 +88,8 @@ async function readBoundFile(root: BoundRoot, requested: string, options?: Instr
     if (offset !== Number(current.stat.size) || !sameVersion(current.stat, await handle.stat({ bigint: true }))) unavailable();
     await confirmPath(chain);
     checkActive();
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, offset));
+    // The REST UTF-8 transport removes exactly one leading BOM before the gate.
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
   } finally {
     await handle.close();
   }
