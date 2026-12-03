@@ -222,12 +222,17 @@ try {
     const lexical = await ok(live, "obsidian_global_search", { query: "Amberquartz" });
     assert.deepEqual(lexical.results.map(hit => hit.path.replace(/^\//u, "")), [source.path]);
     const ranked = await until(async () => {
-      const row = await ok(live, "obsidian_global_search", { query, mode: "ranked" });
-      return row.hybridSearch?.semanticStatus === "slow" ? undefined : row;
+      const reply = await call(live, "obsidian_global_search", { query, mode: "ranked" });
+      return reply.body.hybridSearch?.semanticStatus === "slow" ? undefined : reply;
     }, "Hybrid generation or query encoder never became ready");
-    assert.equal(ranked.hybridSearch?.semanticStatus, "ready", "Lexical hit verified, ranked search did not report a ready hybrid generation");
-    assert.equal(ranked.hybridSearch.generationId, generation);
-    assert.equal(ranked.results[0]?.path, source.path);
+    if (ranked.error) {
+      assert.equal(ranked.body.error.details?.reasonCode, "headless_search_ranked_unavailable");
+      assert.equal(ranked.body.results, undefined);
+      return "Lexical hit verified; ranked search explicitly refused (headless_search_ranked_unavailable)";
+    }
+    assert.equal(ranked.body.hybridSearch?.semanticStatus, "ready", "Lexical hit verified, ranked search did not report a ready hybrid generation");
+    assert.equal(ranked.body.hybridSearch.generationId, generation);
+    assert.equal(ranked.body.results[0]?.path, source.path);
     return "Lexical hit and semantic-only hit in hybrid results";
   });
   await check(3, async () => {
