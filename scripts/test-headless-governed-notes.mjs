@@ -1,4 +1,5 @@
 import { isolatedStateDirectory } from "./test-support/isolated-state.mjs";
+import { managedTextPatchCases, managedTextPatchSource, previousModification } from "./test-support/managed-text-patch-cases.mjs";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -42,6 +43,7 @@ const dateSettings = {
 };
 const time = Date.parse("2026-09-05T11:12:13Z");
 const sha256 = value => createHash("sha256").update(value).digest("hex");
+const withBomAndCrlf = content => "\uFEFF" + content.replaceAll("\n", "\r\n");
 
 async function holdVaultLock(filename) {
   const db = new DatabaseSync(filename);
@@ -211,6 +213,7 @@ async function fixtures(vault) {
     ["Records.base", "views:\n  - type: table\n    name: Records\n"],
     ["Archive/Keep.md", initial], [raced, initial], [postflightRace, initial], [".hidden.md", initial],
     [interrupted, initial], [lockTimeout, initial],
+    ...managedTextPatchCases.map(({ id }) => [id + ".md", withBomAndCrlf(managedTextPatchSource)]),
   ]);
   for (const [relative, content] of files) {
     const target = path.join(vault, relative);
@@ -722,6 +725,37 @@ async function integration() {
     for (const relative of ["../escaped.md", ".hidden.md", "archive/Race.md"]) await call(first, "text_patch_plan", patch(relative, relative), true);
     await call(guarded, "frontmatter_patch_plan", { path: "Note.md", idempotencyKey: "forge-date",
       operations: [{ op: "set", key: "updated_at", value: "false" }] }, true);
+
+    for (const { id, operations, frontmatterOperations, expected, expectedFilesystem = expected } of managedTextPatchCases) {
+      const relative = id + ".md";
+      const client = frontmatterOperations ? guarded : first;
+      const parameters = { path: relative, idempotencyKey: id, operations, frontmatterOperations, responseMode: "detailed" };
+      const plan = await call(client, "text_patch_plan", parameters);
+      assert.equal(plan.phase, "planned");
+      assert.equal(await read(relative), withBomAndCrlf(managedTextPatchSource), "Planning leaves dates and contents untouched");
+      if (frontmatterOperations) {
+        assert.equal(plan.projection.composition.frontmatterInput, "body-patch-output");
+        assert.equal(plan.projection.frontmatterProof.bodySha256, plan.projection.proof.afterBodySha256);
+        const denied = await call(client, "text_patch_plan", { ...parameters, idempotencyKey: id + "-managed-date",
+          frontmatterOperations: [...frontmatterOperations, { op: "set", key: "updated_at", value: "forged" }] }, true);
+        assert.equal(denied.error.code, "FORBIDDEN");
+        assert.equal(await read(relative), withBomAndCrlf(managedTextPatchSource));
+      }
+      const beforeApply = Math.floor(Date.now() / 1000) * 1000;
+      const apply = { planRef: plan.planRef, idempotencyKey: id };
+      expectVerified(await call(client, "text_patch_apply", apply));
+      const published = await read(relative);
+      const modification = /^updated_at: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\r$/mu.exec(published)?.[1];
+      const updated = Date.parse(modification + "Z");
+      assert.ok(updated >= beforeApply && updated <= Date.now(), `${id}: the date policy stamps the apply in UTC`);
+      assert.equal(published, withBomAndCrlf(expectedFilesystem.replace(previousModification, modification)),
+        `${id}: preserve creation, BOM, CRLF and untargeted content`);
+      const status = await call(second, "text_patch_status", { planRef: plan.planRef });
+      expectVerified(status);
+      assert.equal(status.planDigest, plan.planDigest);
+      expectVerified(await call(client, "text_patch_apply", apply));
+      assert.equal(await read(relative), published, "Replaying apply preserves the published bytes");
+    }
 
     const create = await call(guarded, "note_create_plan", { path: "Created.md", content: "\uFEFFNew note.\r\n", idempotencyKey: "create" });
     expectVerified(await call(guarded, "note_create_apply", { planRef: create.planRef, idempotencyKey: "create" }));

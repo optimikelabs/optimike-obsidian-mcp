@@ -42,6 +42,7 @@ const { GovernedTextPatchRuntime } = await import(
 const { inspectNativeFrontmatter, frontmatterEnvelope } = await import("../dist/services/obsidianFrontmatterFormat.js");
 const { nativeFrontmatterPatchKeys } = await import("../dist/services/frontmatterPatchCompiler.js");
 
+const { managedTextPatchCases, managedTextPatchSource } = await import("./test-support/managed-text-patch-cases.mjs");
 const FIXTURE_PATH = "Fixture/Governed Text Patch.md";
 const PROTECTED = "création: 2026-08-13";
 const INITIAL = `---\n${PROTECTED}\nstatut: actif\n---\nalpha\nneedle\nomega\n`;
@@ -958,6 +959,21 @@ try {
   assert.equal(staleResult.payload.outcome, "conflict");
   assert.equal(fake.content, concurrentCombinedContent);
   assert.equal(fake.successfulWrites, 0);
+
+  // Match the non-date edits from the filesystem suite through the live MCP
+  // projection. The synthetic bridge preserves the two supplied date fields.
+  const liveDates = content => content.replace("created_at:", "création:").replace("updated_at:", "modification:");
+  for (const { id, operations, frontmatterOperations, expected } of managedTextPatchCases) {
+    fake.reset(liveDates(managedTextPatchSource));
+    const idempotencyKey = `parity-${id}`;
+    const planned = await call(first, "obsidian_text_patch_plan", { path: FIXTURE_PATH, idempotencyKey, operations, frontmatterOperations });
+    assert.equal(fake.content, liveDates(managedTextPatchSource));
+    const committed = await call(first, "obsidian_text_patch_apply", { planRef: planned.payload.planRef, idempotencyKey });
+    assert.equal(committed.payload.outcome, "committed");
+    assert.equal(fake.successfulWrites, 1);
+    assert.equal(fake.content, liveDates(expected), id);
+  }
+
   // Opt-in apply confirmation (MCP_APPLY_CONFIRMATION=elicit, dual only).
   // This in-memory pair negotiates 2025-11-25, so each question travels as a
   // classic elicitation/create through the SDK shim. The 2026-07-28
