@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
+import { logger } from "../utils/internal/logger.js";
 import { sameVersion } from "./headlessVaultFilesystem.js";
 import { inspectInstructionsRoot, instructionsRootProof, samePathSpelling } from "./vaultInstructionsRoot.js";
 import {
@@ -97,12 +98,17 @@ async function readBoundFile(root: BoundRoot, requested: string, options?: Instr
 }
 
 const retryDelaysMs = [1_000, 2_000, 5_000, 15_000] as const;
+const stableLeaseMs = 30_000;
+const warningIntervalMs = 10 * 60_000;
+type BindingFailure = "local_root_unavailable" | "bridge_unavailable" | "proof_rejected" | "timeout";
 
 export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
   private bound?: BoundRoot;
   private pending?: Promise<void>;
-  private retryTimer?: NodeJS.Timeout;
+  private retry?: { timer: NodeJS.Timeout; dueAt: number };
   private retryStep = 0;
+  private advanceAfter = 0;
+  private readonly lastWarningAt = new Map<BindingFailure, number>();
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -118,20 +124,32 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
 
   prepare(): Promise<void> {
     if (this.pending) return this.pending;
-    if (this.bound || this.retryTimer || this.lifetime.signal.aborted) return Promise.resolve();
+    if (this.bound || this.retry || this.lifetime.signal.aborted) return Promise.resolve();
     this.pending = this.bind().catch(() => this.scheduleRetry())
       .finally(() => { this.pending = undefined; });
     return this.pending;
   }
 
   private scheduleRetry() {
-    if (this.retryTimer || this.lifetime.signal.aborted) return;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = undefined;
+    if (this.retry || this.lifetime.signal.aborted) return;
+    const delay = retryDelaysMs[this.retryStep];
+    const dueAt = performance.now() + delay;
+    const timer = setTimeout(() => {
+      this.retry = undefined;
       void this.prepare();
-    }, retryDelaysMs[this.retryStep]);
-    this.retryTimer.unref();
+    }, delay);
+    timer.unref();
+    this.retry = { timer, dueAt };
     this.retryStep = Math.min(this.retryStep + 1, retryDelaysMs.length - 1);
+  }
+
+  private warnBindingFailure(cause: BindingFailure) {
+    if (this.lifetime.signal.aborted) return;
+    const now = performance.now();
+    const last = this.lastWarningAt.get(cause);
+    if (last !== undefined && now - last < warningIntervalMs) return;
+    this.lastWarningAt.set(cause, now);
+    logger.warning(`Vault instructions local binding failed (${cause}).`);
   }
 
   private async bind() {
@@ -141,23 +159,30 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
     const signal = AbortSignal.any([controller.signal, this.lifetime.signal]);
     let release: (() => void) | undefined;
     let lease: Lease | undefined;
+    let cause: BindingFailure = "local_root_unavailable";
     try {
       release = await this.limiter.acquire(signal);
       const { path: root, stat } = await inspectInstructionsRoot(this.configuredRoot);
       const challenge = randomUUID();
+      cause = "bridge_unavailable";
       lease = await this.attest(challenge, signal);
       signal.throwIfAborted();
+      cause = "proof_rejected";
       const expected = instructionsRootProof(challenge, root, stat, lease.clientPort, lease.serverPort);
       if (lease.proof !== expected || !lease.connected()) unavailable();
       const bound = { path: root, stat, lease };
       this.bound = bound;
-      this.retryStep = 0;
+      const acquiredAt = performance.now();
       lease.onClose(() => {
         if (this.bound !== bound) return;
         this.bound = undefined;
+        if (performance.now() - acquiredAt >= stableLeaseMs) this.retryStep = 0;
         this.scheduleRetry();
       });
       lease = undefined; // Ownership passes to the source until the stream closes.
+    } catch (error) {
+      this.warnBindingFailure(controller.signal.aborted ? "timeout" : cause);
+      throw error;
     } finally {
       clearTimeout(deadline);
       lease?.close();
@@ -166,6 +191,13 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
   }
 
   async snapshot(signal?: AbortSignal) {
+    if (!signal?.aborted && !this.bound && !this.pending && this.retry && performance.now() >= this.advanceAfter) {
+      // Requests can consume a scheduled retry early, once per interval, even if it fails quickly.
+      this.advanceAfter = this.retry.dueAt;
+      clearTimeout(this.retry.timer);
+      this.retry = undefined;
+      void this.prepare();
+    }
     // All evaluations share the attempt. One caller's deadline only ends its wait.
     if (this.pending) {
       await untilAborted(this.pending, signal ?? AbortSignal.timeout(VAULT_INSTRUCTIONS_LIMITS.evaluationTimeoutMs));
@@ -191,7 +223,8 @@ export class VerifiedLocalVaultInstructions implements VaultInstructionsSource {
   }
 
   close() {
-    clearTimeout(this.retryTimer);
+    clearTimeout(this.retry?.timer);
+    this.retry = undefined;
     this.lifetime.abort();
     this.bound?.lease.close();
     this.bound = undefined;

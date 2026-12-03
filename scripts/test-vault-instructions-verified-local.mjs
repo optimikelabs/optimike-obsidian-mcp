@@ -23,6 +23,7 @@ for (const root of [vault, copy]) {
 }
 await fs.writeFile(path.join(vault, relative), "Local rules\n");
 let busy = false;
+let waitForBusyResponse = () => delay(2600);
 let probes = 0;
 let attestation;
 let clientSocket;
@@ -52,7 +53,7 @@ const server = http.createServer(async (req, res) => {
     challenges++;
     requests.emit("challenge");
     if (bridgeState === "silent") return;
-    if (busy) await delay(2600);
+    if (busy) await waitForBusyResponse(true);
     if (res.destroyed) return;
     const root = await fs.realpath(servedRoot);
     const stat = await fs.lstat(root, { bigint: true });
@@ -68,7 +69,7 @@ const server = http.createServer(async (req, res) => {
   }
   probes++;
   if (bridgeState === "silent") return;
-  if (busy) await delay(2600);
+  if (busy) await waitForBusyResponse(false);
   const name = decodeURIComponent(req.url.slice("/vault/".length));
   const content = new Map([["AGENTS.md", rootRules], [relative, servedRoot === copy ? "Other vault rules" : "Local rules\n"]]).get(name);
   if (!content) return res.writeHead(404).end();
@@ -83,6 +84,7 @@ Object.assign(process.env, {
   MCP_LOG_LEVEL: "error",
 });
 const { config } = await import("../dist/config/index.js");
+const { logger } = await import("../dist/utils/internal/logger.js");
 const { defaultVaultInstructionsRuntime } = await import("../dist/mcp-server/vaultInstructionsRuntime.js");
 const { ObsidianRestApiService } = await import("../dist/services/obsidianRestAPI/service.js");
 const core = await import("../dist/services/vaultInstructions.js");
@@ -178,6 +180,8 @@ try {
   local = createRuntime();
   await local.source.prepare();
   await checkBackoff(local.source);
+  await checkRecoveryDuringBackoff(expected.files);
+  await checkShortLeases();
 
   busy = true;
   config.obsidianVaultPath = copy;
@@ -267,6 +271,7 @@ try {
   await fs.rename(vault, path.join(temp, "original"));
   await fs.rename(copy, vault);
   await assert.rejects(() => source.read("Missing/AGENTS.md"), fails("source_error"));
+  servedRoot = path.join(temp, "original");
   await dropLease();
   assert.throws(() => pinned.confirm(), fails("source_error"), "an evaluation cannot finish under a revoked proof");
   assert.deepEqual(await rules(local), expected, "a revoked binding returns to the REST view");
@@ -290,7 +295,11 @@ async function checkBackoff(source) {
   const before = attempts;
   const port = server.address().port;
   const watchdog = setTimeout(() => { throw new Error("Offline retry fixture stalled"); }, 10_000);
-  mock.timers.enable({ apis: ["setTimeout"] });
+  const startedAt = performance.now();
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const clock = mock.method(performance, "now", () => startedAt + Date.now());
+  const warnings = [];
+  const logging = mock.method(logger, "warning", (...args) => { warnings.push(args); });
   try {
     mock.timers.tick(60_000);
     await source.prepare();
@@ -308,17 +317,118 @@ async function checkBackoff(source) {
     mock.timers.tick(7000);
     await source.prepare();
     assert.equal(attempts - before, 6, "six challenges during a 60-second outage");
+
+    await Promise.all([source.snapshot(), source.snapshot()]);
+    await source.snapshot();
+    assert.equal(attempts - before, 7, "concurrent and repeated checks advance the pending retry only once");
+    const warning = ["Vault instructions local binding failed (bridge_unavailable)."];
+    assert.deepEqual(warnings, [warning], "one warning with only a short cause during the outage");
+    mock.timers.tick(541_000);
+    await source.prepare();
+    assert.equal(attempts - before, 8);
+    assert.deepEqual(warnings, [warning, warning], "the same cause can be logged again after ten minutes");
     source.close();
     mock.timers.tick(60_000);
     await source.prepare();
-    assert.equal(attempts - before, 6);
+    assert.equal(attempts - before, 8);
   } finally {
+    logging.mock.restore();
+    clock.mock.restore();
     mock.timers.reset();
     clearTimeout(watchdog);
     server.listen(port, "127.0.0.1");
     await once(server, "listening");
   }
-  console.log("Closed listener: six outgoing challenges in 60 simulated seconds");
+  console.log("Closed listener: bounded scheduled and on-demand retries, with rate-limited warnings");
+}
+
+async function checkRecoveryDuringBackoff(previouslyRead) {
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const before = attempts;
+  const watchdog = setTimeout(() => { throw new Error("Backoff recovery fixture stalled"); }, 10_000);
+  const { promise: traffic, resolve: observedTraffic } = Promise.withResolvers();
+  let restRequests = 0;
+  const realDelay = waitForBusyResponse;
+  waitForBusyResponse = async isChallenge => {
+    const response = new Promise(resolve => setTimeout(resolve, 2600));
+    if (isChallenge || ++restRequests === 2) observedTraffic();
+    await response;
+  };
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const clock = mock.method(performance, "now", () => Date.now());
+  let runtime;
+  try {
+    runtime = createRuntime();
+    // The writer had read both rules before the outage.
+    for (const file of previouslyRead) runtime.ledger.record("process", file.path, file.sha256);
+    await runtime.source.prepare();
+    for (const ms of [1000, 2000, 5000]) {
+      mock.timers.tick(ms);
+      await runtime.source.prepare();
+    }
+    assert.equal(attempts - before, 4, "connection attempts at 0, 1, 3 and 8 seconds");
+    mock.timers.tick(1000);
+    server.listen(port, "127.0.0.1");
+    await once(server, "listening");
+    busy = true;
+    await withWriteTool(runtime, async ({ write, writes }) => {
+      mock.timers.tick(1000);
+      const writing = write();
+      await Promise.race([
+        traffic,
+        writing.then(result => { assert.fail(`Write finished before a verification request: ${JSON.stringify(result)}`); }),
+      ]);
+      mock.timers.tick(2600);
+      const result = await writing;
+      assert.equal(result.vaultInstructions.complete, true, JSON.stringify(result));
+      assert.deepEqual(result.vaultInstructions.files.map(file => file.path), ["AGENTS.md", relative]);
+      assert.equal(writes(), 1);
+      assert.equal(attempts - before, 5, "advance the next challenge to the first write");
+      assert.equal(restRequests, 0, "both instructions come from disk");
+    });
+  } finally {
+    runtime?.source.close();
+    clock.mock.restore();
+    mock.timers.reset();
+    waitForBusyResponse = realDelay;
+    busy = false;
+    clearTimeout(watchdog);
+  }
+  console.log("Restart at 9 s, enforce at 10 s: advanced proof verified both files with zero REST probes");
+}
+
+async function checkShortLeases() {
+  const before = challenges;
+  const watchdog = setTimeout(() => { throw new Error("Short lease fixture stalled"); }, 10_000);
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const clock = mock.method(performance, "now", () => Date.now());
+  const { source } = createRuntime();
+  try {
+    await source.prepare();
+    for (let time = 200; time <= 10_000; time += 200) {
+      mock.timers.tick(200);
+      if (source.kind === "filesystem") await dropLease();
+      await source.prepare();
+    }
+    assert.equal(challenges - before, 4, "leases closing after 200 ms keep the increasing retry delays");
+
+    mock.timers.tick(13_800);
+    await source.prepare();
+    assert.equal(source.kind, "filesystem");
+    const stable = challenges;
+    mock.timers.tick(30_000);
+    await dropLease();
+    mock.timers.tick(1000);
+    await source.prepare();
+    assert.equal(challenges, stable + 1, "a stable lease restores the one-second retry");
+  } finally {
+    source.close();
+    clock.mock.restore();
+    mock.timers.reset();
+    clearTimeout(watchdog);
+  }
+  console.log("Short leases: four challenges in 10 simulated seconds; a stable lease resets the delay");
 }
 
 async function withWriteTool(runtime, test) {
