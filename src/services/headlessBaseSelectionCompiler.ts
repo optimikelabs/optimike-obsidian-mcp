@@ -119,19 +119,22 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
     const method = fileMethod.exec(expression);
     if (method) {
       const argument = JSON.parse(method[2]!) as string;
+      if (method[1] === "inFolder") {
+        // Desktop normalizes inFolder arguments before testing the canonical path.
+        // Leave slash aliases and other ambiguous folder syntax to Desktop.
+        if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
+        const prefix = normalizeVaultPathIdentity(argument) + "/";
+        requiredFolders?.add(prefix.toLowerCase());
+        return note => note.startsWith(prefix);
+      }
       checkLiteral(argument);
       if (method[1] === "hasProperty") {
         keys.add(argument);
         return (_note, properties) => properties?.has(argument);
       }
-      if (method[1] === "path.startsWith") {
-        const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
-        if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
-        return note => note.startsWith(argument);
-      }
-      if (!validFolderArgument(argument)) return requiresDesktop("folder_argument");
-      requiredFolders?.add(normalizeVaultPathIdentity(argument + "/").toLowerCase());
-      return note => note.startsWith(argument + "/");
+      const directory = argument.slice(0, Math.max(0, argument.lastIndexOf("/")));
+      if (validFolderArgument(directory)) requiredFolders?.add(normalizeVaultPathIdentity(directory + "/").toLowerCase());
+      return note => note.startsWith(argument);
     }
     const comparison = compare.exec(expression);
     if (comparison) {

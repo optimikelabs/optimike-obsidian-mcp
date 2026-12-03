@@ -47,6 +47,27 @@ async function vault(t, files) {
   return root;
 }
 
+test("inFolder and its negation match the pinned native operator", async () => {
+  // Captured with the Obsidian 1.15.1 inFolder operator over canonical file paths.
+  const capture = await fixture("bases-in-folder-1.15.1");
+  for (const { folder, paths, refusal } of capture.probes) {
+    for (const negate of [false, true]) {
+      const expression = `${negate ? "!" : ""}file.inFolder(${JSON.stringify(folder)})`;
+      const base = `filters: ${JSON.stringify(expression)}\nviews:\n  - type: table\n    name: Rows\n`;
+      const label = `${expression}, ${Array.from(folder, char => char.codePointAt(0).toString(16)).join(" ")}`;
+      if (refusal) {
+        assert.throws(() => compileHeadlessBaseSelection(base), requiresDesktop, label);
+        continue;
+      }
+      const expected = negate ? capture.paths.filter(file => !paths.includes(file)) : paths;
+      const selection = compileHeadlessBaseSelection(base);
+      const actual = capture.paths.filter(file => selection.matches(file
+        .replace("North West", "North\u00a0West").replace("Café", "Cafe\u0301")));
+      assert.deepEqual(actual, expected, label);
+    }
+  }
+});
+
 test("historical oracle replay reports an absent legacy selector with the strict compiler installed", async () => {
   const native = await fixture("obsidian-1.15.1");
   const select = await loadReplaySelector("dist");
@@ -808,6 +829,25 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         assert.deepEqual(payload.rows?.map(row => row.props), probe.expected.rows.map(row => row.props));
       }, captured);
     });
+  });
+  await t.test("inFolder normalizes spaces before selecting rows in every headless route", async () => {
+    const folderRoot = await vault(t, { "Team A/A.md": "", "Team A/Z.MD": "", "Other.md": "" });
+    for (const [mode, enabled] of [
+      ["headless-readonly", false], ["headless-guarded", false],
+      ["headless-filesystem", false], ["headless-readonly", true],
+    ]) {
+      await run(mode, "operational", enabled, async client => {
+        for (const space of ["\u00a0", "\u202f"]) {
+          for (const negate of [false, true]) {
+            const expression = `${negate ? "!" : ""}file.inFolder("Team${space}A")`;
+            await writeFile(path.join(folderRoot, "Folders.base"),
+              `filters: ${JSON.stringify(expression)}\nviews:\n  - type: table\n    name: Rows\n`);
+            const { payload } = await call(client, { base_id: "Folders.base" });
+            assert.deepEqual(page(payload), negate ? [1, ["Other.md"]] : [2, ["Team A/A.md", "Team A/Z.MD"]]);
+          }
+        }
+      }, folderRoot);
+    }
   });
   await t.test("host judge Bases with compound stored expressions require Obsidian", async t => {
     const judgeRoot = await vault(t, { ...sample.files,

@@ -49,6 +49,8 @@ const bridgeMutations = [
 ].map(entry => [...entry, bridgeTest]);
 
 const mutations = [
+  ["compiler", "normalize inFolder literals", 'const prefix = normalizeVaultPathIdentity(argument) + "/";',
+    'const prefix = argument + "/";', [], "inFolder and its negation match the pinned native operator"],
   ...bridgeMutations,
   ...viewSelectionMutations,
   ["order", "natural numbers", "numeric: true", "numeric: false", ["order-0-1"]],
