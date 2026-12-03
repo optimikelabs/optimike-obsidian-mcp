@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const testFile = "scripts/test-headless-bases-selection.mjs";
 const utilityTest = "filesystem answers and refusals match the native Bases query utility corpus";
 const viewSelectionTest = "view limits and file predicates replay the Desktop base:query captures";
+const lexingTest = "saved filter lexing serves exact native rows or refuses";
 const bridgeTest = "pagination and scoped inventory match the captured Bridge query route";
 const names = {
   order: "headlessBaseOrder",
@@ -33,7 +34,7 @@ const viewSelectionMutations = [
   ["compiler", "presence-only predicates load frontmatter", 'keys.add(argument);', 'void argument;', ["property-only-scan"]],
   ["compiler", "defer unresolved negation until metadata is read", 'if (result === undefined)\n                unresolved = true;',
     'if (result === undefined) { if (operator === "not") return true; unresolved = true; }', ["property-only-scan"]],
-  ["compiler", "unary negation changes the predicate", 'return combine("not", [compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1)]);', 'return compile(wrapped ? operand.slice(1, -1) : operand, budget, keys, depth + 1);', ["negate-presence"]],
+  ["compiler", "unary negation changes the predicate", 'return combine("not", [compileExpression(wrapped ? trimFilterExpression(operand.slice(1, -1)) : operand, budget, keys, depth + 1)]);', 'return compileExpression(wrapped ? trimFilterExpression(operand.slice(1, -1)) : operand, budget, keys, depth + 1);', ["negate-presence"]],
   ["compiler", "bare comparison cannot be negated as a whole", 'if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand))', 'if (false)', ["negate-bare-comparison"]],
 ].map(entry => [...entry, viewSelectionTest]);
 
@@ -48,7 +49,15 @@ const bridgeMutations = [
   ] : []),
 ].map(entry => [...entry, bridgeTest]);
 
+const separatorMutations = [
+  "unicode-null-equals", "unicode-null-not-equals", "unicode-file-equals",
+].map(id => ["compiler", "accept broad whitespace: " + id, String.raw`([ \t\r\n]+)`,
+  String.raw`((?=\s)\s*)`, [id], lexingTest]);
+
 const mutations = [
+  ...separatorMutations,
+  ["compiler", "allow reserved property names", "literalIdentifiers.has(key) || ", "",
+    ["reserved-property"], lexingTest],
   ["compiler", "normalize inFolder literals", 'const prefix = normalizeVaultPathIdentity(argument) + "/";',
     'const prefix = argument + "/";', [], "inFolder and its negation match the pinned native operator"],
   ...bridgeMutations,

@@ -38,6 +38,15 @@ server, run `node --test scripts/test-headless-bases-selection.mjs` to replay
 the capture. Run `node scripts/mutate-headless-bases-selection.mjs --view-selection`
 from an isolated checkout to test the same cases against the focused mutations.
 
+The [saved-filter fixture](../scripts/native-oracle/fixtures/bases-filter-lexing-1.15.1.json)
+records synthetic notes, expressions and outcomes observed offline using the
+pinned formula parser, operators and frontmatter reader. It includes the
+691 review observations and a separate set of separator variants.
+`"invalid"` requires a refusal even when Desktop's invalid filter would
+produce no rows. The runtime CI replay also accepts an explicit refusal
+for a valid expression. Folder-only predicate captures check membership
+independently of the service's locale and ordering constraints.
+
 To capture pagination and inventory boundaries against the real Bridge route,
 build the plugin with `npm ci --prefix plugins/obsidian-bases-bridge` and
 `npm run build --prefix plugins/obsidian-bases-bridge`, then pass

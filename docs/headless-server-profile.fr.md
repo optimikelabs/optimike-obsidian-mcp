@@ -39,6 +39,13 @@ requête peuvent utiliser les tables de propriétés JSON du Bridge sur les cham
 de fichier et sur certaines valeurs YAML. Les comparaisons enregistrées
 impliquant des dates ou des liens exigent Desktop.
 
+Dans les filtres enregistrés, les séparateurs reconnus sont l’espace ASCII,
+la tabulation et les sauts de ligne LF et CR. Les autres séparateurs Unicode,
+caractères de format et caractères de contrôle hors des chaînes exigent
+Desktop. Chaque opérateur reçoit les chaînes avec leur graphie littérale.
+Les mots `true`, `false` et `null` sont réservés et ne peuvent pas servir de
+noms de propriété nus, même après `note.`.
+
 La limite de vue accepte un entier positif ou nul représentable exactement en
 JavaScript. Zéro laisse la vue sans limite. Une limite positive conserve les
 premières lignes dans l’ordre natif vérifié, avant le filtre, le tri et la

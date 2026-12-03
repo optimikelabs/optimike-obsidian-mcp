@@ -33,6 +33,12 @@ or a supported expression in parentheses. Request filters can use the Bridge's
 JSON property tables on supported file values and a restricted subset of YAML
 frontmatter. Dates and links in saved comparisons require Desktop.
 
+Saved filters recognize ASCII space, tab, LF and CR as separators.
+Other Unicode separators, format characters and controls outside strings
+require Desktop. String arguments retain their literal spelling before the
+individual operator interprets them. The tokens `true`, `false` and `null`
+cannot be used as bare property names, including after `note.`.
+
 A stored view limit accepts a nonnegative safe integer. Zero leaves the view
 unlimited. A positive limit keeps the first rows in the proven native view
 order, before request filtering, sorting and pagination. A request's numeric

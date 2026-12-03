@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { compileHeadlessBaseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
+import { compileHeadlessBaseSelection, requiresDesktop as refuseSelection } from "../dist/services/headlessBaseSelectionCompiler.js";
 import { TOOL_PROFILE_IDS } from "../dist/mcp-server/toolProfiles.js";
 import { build as buildUtilityCorpus } from "./native-oracle/bases-utility-corpus.mjs";
 import { buildBridgeQueryCorpus } from "./native-oracle/bases-bridge-query-corpus.mjs";
@@ -69,6 +69,64 @@ test("inFolder and its negation match the pinned native operator", async () => {
   for (const expression of capture.syntaxRefusals) {
     assert.throws(() => compileHeadlessBaseSelection(base(expression)), requiresDesktop, expression);
   }
+});
+
+test("saved filter lexing serves exact native rows or refuses", async t => {
+  const capture = await fixture("bases-filter-lexing-1.15.1");
+  const focused = process.env.BASES_UTILITY_MUTATION_PROBES?.split(",");
+  const roots = new Map();
+  const totals = new Map();
+  const discrepancies = [];
+  for (const { id, vault: vaultId, filter, expected } of capture.cases) {
+    if (focused && !focused.includes(id)) continue;
+    const files = capture.vaults[vaultId];
+    const yaml = `filters: ${JSON.stringify(filter)}\nviews:\n  - type: table\n    name: Rows\n`;
+    const group = id.includes("/") ? id.split("/")[0] : "blockers";
+    if (!totals.has(group)) totals.set(group, { exact: 0, refused: 0, divergent: 0 });
+    const counts = totals.get(group);
+    let paths, total, page;
+    try {
+      // The pinned folder capture records predicate membership. On Windows,
+      // use the compiler for the colon-path cases, which cannot exist on disk.
+      if (vaultId === "pinned341" || process.platform === "win32" && vaultId.startsWith("bounds-")) {
+        const selection = compileHeadlessBaseSelection(yaml);
+        paths = Object.keys(files).filter(file => {
+          if (!file.includes(":")) return selection.matches(file);
+          assert.ok(vaultId.startsWith("bounds-") && selection.filterKeys.size === 0, id);
+          const parent = file.slice(0, file.lastIndexOf("/") + 1);
+          if (!selection.isOutsideRequiredFolders(parent)) {
+            refuseSelection("entry_identity");
+          }
+          return false;
+        });
+        if (vaultId !== "pinned341") paths.sort((a, b) => path.posix.basename(a).localeCompare(path.posix.basename(b), "en"));
+        total = paths.length;
+        page = 1;
+      } else {
+        if (!roots.has(vaultId)) roots.set(vaultId, await vault(t, files));
+        const root = roots.get(vaultId);
+        await writeFile(path.join(root, "Selection.base"), yaml);
+        const result = await new HeadlessBaseSelectionService(root)
+          .queryBase("Selection.base", { evaluate: true, limit: 100, page: 1 });
+        paths = result.rows.map(row => row.file.path);
+        ({ total, page } = result);
+      }
+    } catch (error) {
+      if (!requiresDesktop(error) && error.details?.reasonCode !== "base_order_locale_unavailable") throw error;
+      counts.refused++;
+      continue;
+    }
+    if (expected !== "invalid" && page === 1 && total === expected.length &&
+        JSON.stringify(paths) === JSON.stringify(expected)) {
+      counts.exact++;
+    } else {
+      counts.divergent++;
+      discrepancies.push({ id, filter, expected, paths, total, page });
+    }
+  }
+  assert.ok(totals.size, "No captured probes were replayed");
+  t.diagnostic(JSON.stringify(Object.fromEntries(totals)));
+  assert.deepEqual(discrepancies, [], "Served results disagree with Obsidian 1.15.1");
 });
 
 test("historical oracle replay reports an absent legacy selector with the strict compiler installed", async () => {
