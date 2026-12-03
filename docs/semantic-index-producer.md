@@ -239,3 +239,19 @@ files. The reader opens the captured generation, checks the manifest, registry
 and vector checksums, and returns validated vectors to its caller. The MCP
 server continues using its existing search configuration and does not call
 this reader.
+
+The internal worker acquisition API, `withSnapshot`, keeps the selected
+generation pinned through its callback and returns `{ result, checkedAt,
+ageSeconds }`. The timestamp is UTC ISO 8601 and the age is computed at the
+response, after the callback completes. By default the age is informational.
+Callers that require freshness pass `{ requireFresh: true }` to apply the
+configured age limit at response time. A future build time and insufficient
+coverage still cause refusal. The existing resolver applies the age limit
+when it observes the generation.
+
+The acquisition requires the version 1 inventory hashes and stamps and checks
+each stored note and section vector for unit L2 norm within `1e-5`.
+`stats.imported` is written for bootstrap generations. Transient filesystem
+errors and timeouts return `semantic_publication_unavailable` with
+`retryable: true`. Integrity failures return `semantic_publication_invalid`
+with `retryable: false`.

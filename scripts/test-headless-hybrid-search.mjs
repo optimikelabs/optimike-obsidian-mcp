@@ -11,6 +11,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { test } from "node:test";
 import workerThreads from "node:worker_threads";
 import { sealGeneration, sourceLine, vectorFiles } from "./semantic-index/generation.mjs";
+import { activateGeneration } from "./fixtures/semantic-generation-pointer.mjs";
 import { semanticVaultBinding } from "../dist/services/semanticVaultBinding.js";
 import { smartModelFingerprint, smartTextHash } from "../dist/services/smartEnvV3.js";
 
@@ -169,7 +170,7 @@ test("headless hybrid ranking, generation validation and lexical fallback", { ti
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "headless-fusion-")));
   const vault = path.join(root, "vault");
   const pointer = path.join(root, "CURRENT");
-  const activate = id => writeFile(pointer, id + "\n");
+  const activate = id => activateGeneration(pointer, id);
   const indexed = [...traps, ...docs, ...changed];
   const put = async doc => {
     const file = path.join(vault, doc.path);
