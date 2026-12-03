@@ -1,0 +1,65 @@
+name: Write perimeter prevention
+
+# Demonstration, not a product test: which mechanisms keep a headless note
+# creation inside the allowed directory when a concurrent process renames that
+# directory. See docs/write-perimeter-prevention.md. Synthetic vaults only.
+on:
+  pull_request:
+    paths:
+      - "scripts/write-perimeter/**"
+      - ".github/workflows/write-perimeter-prevention.yml"
+      - "docs/write-perimeter-prevention.md"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "Creations per scenario"
+        default: "3000"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Kernel and Docker
+        run: uname -a && docker version --format '{{.Server.Version}}'
+      - name: Races (host namespace and containers)
+        env:
+          COUNT: ${{ inputs.count || '3000' }}
+          RESULTS: ${{ runner.temp }}/results
+        run: bash scripts/write-perimeter/run-linux.sh
+      - name: Verdicts
+        if: always()
+        run: node scripts/write-perimeter/verdict.mjs "${{ runner.temp }}/results" linux "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: write-perimeter-linux
+          path: ${{ runner.temp }}/results
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Races (NTFS)
+        shell: pwsh
+        run: ./scripts/write-perimeter/run-windows.ps1 -Count ${{ inputs.count || '3000' }} -Results "${{ runner.temp }}/results"
+      - name: Verdicts
+        if: always()
+        shell: pwsh
+        run: node scripts/write-perimeter/verdict.mjs "${{ runner.temp }}/results" windows "$env:GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: write-perimeter-windows
+          path: ${{ runner.temp }}/results
