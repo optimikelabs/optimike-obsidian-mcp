@@ -57,8 +57,12 @@ if ($LASTEXITCODE) { throw 'Skills local canary failed; keep receipt, do not pro
 
 The canary requires a clean exact-SHA checkout, independently reads configured local sources, then checks real modern/legacy clients, runtime revision/live mode, extension capability, catalog parity, full get/list manifests and every raw file digest/size. It uses the served tool catalogue and its active-allowlist marker to calculate
 expected publication from the local configuration. A Skill whose declared
-requirement is absent is recorded as `tool_surface_mismatch`, and the canary
-checks that lookup and resource reads both refuse it. A missing eligible
+requirement is absent is recorded as `tool_surface_mismatch`. The canary
+checks that Skill lookup is refused and requires a resource read refusal
+when no eligible local manifest lists that URI. For a shared resource, such
+as a nested Skill document listed by its enclosing Skill, the canary checks
+the bytes and digest against the eligible manifest. This includes eligible
+publications addressable only by URI (`listed: false`). A missing eligible
 publication or any refused URI named in `MCP_SMOKE_EXPECT_SKILLS` still fails.
 An entirely masked configuration can succeed with zero verified Skills.
 Other source refusals are recorded as logical URI/reason pairs.

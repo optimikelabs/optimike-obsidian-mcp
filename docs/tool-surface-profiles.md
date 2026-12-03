@@ -163,8 +163,10 @@ writes that require those instructions cannot be planned on this surface.
 
 With an active allowlist, a modern Skills publication is withheld when a
 name in its optional `requiredTools` array is absent from the effective
-catalogue. The same check applies to listing, metadata lookup and resource
-reads. Declare the tools the Skill needs to run in the publication config.
+catalogue. The check applies to listing and metadata lookup. A resource
+shared with an eligible Skill remains readable under that Skill's manifest,
+including for publications addressable only by URI (`listed: false`). Declare
+the tools the Skill needs to run in the publication config.
 Historical mentions and optional alternatives in the Skill text do not
 count as requirements. An unset or empty allowlist retains the usual
 profile-based publication policy. Choose names whose behavior you have

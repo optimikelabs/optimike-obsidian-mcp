@@ -157,9 +157,11 @@ cette surface.
 
 Avec une liste blanche active, une publication Skills en protocole moderne
 est masquée si un nom de son tableau facultatif `requiredTools` est absent du
-catalogue effectif. Le contrôle s’applique au listage, aux métadonnées et à
-la lecture des ressources. Déclarez dans la configuration de publication
-les outils indispensables à l’exécution de la Skill. Les mentions
+catalogue effectif. Le contrôle s’applique au listage et à la consultation
+des métadonnées. Une ressource partagée avec une Skill éligible reste
+lisible via son manifeste, y compris si cette publication est accessible
+uniquement par URI (`listed: false`). Déclarez dans la configuration de
+publication les outils indispensables à l’exécution de la Skill. Les mentions
 historiques et les options proposées dans son texte restent libres. Une
 liste absente ou vide conserve la politique de publication par profil.
 Choisissez des outils dont vous avez qualifié le comportement dans votre

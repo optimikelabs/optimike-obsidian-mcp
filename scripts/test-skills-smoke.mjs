@@ -106,6 +106,29 @@ try {
   await assert.rejects(() => qualifyLocalSkills({
     ...restricted, MCP_SMOKE_TRANSPORT: 'http', MCP_SMOKE_EXPECT_SKILLS: maskedUri,
   }), /required publication refused/u);
+  const nested = { ...masked, path: 'sample/other' };
+  const nestedUri = 'skill://canary/sample/other/SKILL.md';
+  const nestedDir = path.join(skillRoot, 'sample', 'other');
+  await mkdir(nestedDir);
+  const nestedSource = '---\nname: other\ndescription: Nested canary fixture\n---\nList notes.\n';
+  await writeFile(path.join(nestedDir, 'SKILL.md'), nestedSource);
+  const nestedEnv = { ...restricted, MCP_SMOKE_TRANSPORT: 'http' };
+  await writePublications(publications, [sample]);
+  const parentOnly = await qualifyLocalSkills(nestedEnv);
+  assert.equal(parentOnly.skills.resources, 3);
+  assert.deepEqual(parentOnly.skills.refused, []);
+
+  // The enclosing manifest authorizes the nested document even when its own
+  // Skill lookup is refused, including when the parent is addressable only by URI.
+  for (const listed of [true, false]) {
+    await writePublications(publications, [{ ...sample, listed }, nested]);
+    const receipt = await qualifyLocalSkills(nestedEnv);
+    assert.deepEqual(receipt.skills, {
+      ...parentOnly.skills,
+      refused: [{ uri: nestedUri, state: 'refused', reason: 'tool_surface_mismatch' }],
+    });
+  }
+
   await writePublications(publications, [masked]);
   const allMasked = await qualifyLocalSkills({
     ...restricted, MCP_SMOKE_TRANSPORT: 'http', MCP_SMOKE_EXPECT_SKILLS: '',

@@ -162,11 +162,17 @@ export async function qualifyLocalSkills(env = process.env) {
     const locallyListed = []; cursor = undefined;
     do { const page = await registry.list(cursor); locallyListed.push(...page.skills); cursor = page.nextCursor; } while (cursor);
     assert.deepEqual(listed, locallyListed, 'wire listing differs from independent local source');
+    const publishedResources = new Set(localEntries.flatMap(
+      ({ resources }) => resources.map(({ uri }) => uri),
+    ));
     for (const { uri } of masked) {
       await assert.rejects(() => modern.request(
         { method: 'skills/get', params: { uri } }, GetSkillClientResultSchema, requestOptions,
       ), /unavailable/u);
-      await assert.rejects(() => modern.readResource({ uri }, requestOptions), /unavailable/u);
+      // A shared document is verified below against its eligible manifest.
+      if (!publishedResources.has(uri)) {
+        await assert.rejects(() => modern.readResource({ uri }, requestOptions), /unavailable/u);
+      }
     }
     let resources = 0; let bytes = 0;
     for (const approved of localEntries) {
