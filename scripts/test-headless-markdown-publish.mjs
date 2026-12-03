@@ -199,8 +199,11 @@ async function gone(pid) {
 async function paused(instance, kind, planned, idempotencyKey, point, action) {
   const pending = apply(instance, kind, planned, idempotencyKey);
   await waitFor(instance.marker);
-  await action();
-  await rm(instance.marker, { force: true });
+  try { await action(); }
+  finally {
+    await rm(instance.marker, { force: true });
+    await pending;
+  }
   return pending;
 }
 
@@ -1777,6 +1780,38 @@ try {
     assert.deepEqual(JSON.parse(probe.stdout.trim().split("\n").at(-1)), ["AgentOne", "AgentTwo"], "newline-only grant list");
     record("newline-only prefix list", true);
   }
+  if (section("exclusive-create")) {
+    for (const [label, variant] of [["exact", name => name], ["case", name => name.toUpperCase()],
+      ["normalization", name => name.normalize("NFD")]]) {
+      const leaf = "Café-" + label + ".md";
+      const directory = path.join(vault, "Allowed");
+      const target = path.join(directory, leaf);
+      const other = path.join(directory, variant(leaf));
+      await writeFile(other, original, { flag: "wx" });
+      const aliases = await stat(target).then(() => true, () => false);
+      await rm(other);
+      if (!aliases) { record("exclusive create " + label, true, "distinct names on this volume"); continue; }
+      await freshReceipt();
+      const holder = await pausing("before_exchange");
+      try {
+        const id = key(label);
+        const relative = "Allowed/" + leaf;
+        const planned = await plan(holder, "create", relative, id);
+        assert.ok(!planned.error, JSON.stringify(planned.body));
+        let identity, privateStage;
+        const reply = await paused(holder, "create", planned.body, id, "before_exchange", async () => {
+          privateStage = path.resolve(vault, stageNameOf(relative));
+          await writeFile(other, original, { flag: "wx" });
+          identity = (await stat(other, { bigint: true })).ino;
+        });
+        assert.equal(reply.body.refusal?.reasonCode, "headless_create_target_exists", JSON.stringify(reply.body));
+        assert.equal((await stat(target, { bigint: true })).ino, identity);
+        assert.equal(await readFile(target, "utf8"), original);
+        await assert.rejects(lstat(privateStage), { code: "ENOENT" });
+        record("exclusive create " + label, true, "no replacement, private stage removed");
+      } finally { await holder.close(); }
+    }
+  }
   if (section("directory-move")) {
     const timings = path.join(scratch, "link-timings");
     let signalled = 0;
@@ -1803,7 +1838,7 @@ try {
               privateStage = await realpath(path.resolve(vault, stageNameOf(relative)));
               assert.ok(privateStage.startsWith((await realpath(authorityDirectory)) + path.sep));
               assert.ok(!privateStage.startsWith((await realpath(vault)) + path.sep));
-              assert.equal((await readFile(privateStage, "utf8")), "New note.\n");
+              assert.equal(sha(await readFile(privateStage)), planned.body.expectedContentSha256);
               await rename(path.join(vault, source), path.join(vault, moved));
               await mkdir(path.join(vault, grant, "Inner"), { recursive: true });
               await writeFile(sentinel, "Replacement directory sentinel.");
@@ -1822,7 +1857,8 @@ try {
             const displaced = await bytes(path.posix.join(moved, insideMoved, "New.md"));
             if (point === "after_exchange") {
               assert.equal(checked.body.refusal.observedVaultPath?.split(path.sep).join("/"), path.posix.join(moved, insideMoved, "New.md"));
-              assert.equal(displaced?.toString(), "New note.\n");
+              assert.ok(displaced);
+              assert.equal(sha(displaced), planned.body.expectedContentSha256);
               assert.equal(checked.body.refusal.mutationMayHaveApplied, true);
               signalled++;
             } else assert.equal(displaced, undefined);
