@@ -814,8 +814,9 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
 {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
+  // Its readers are separate Node processes; a cold start on a Windows runner takes seconds each.
   const child = spawnSync(process.execPath, ["--test", fileURLToPath(new URL("./test-support/sync-reconciler-alert-episodes.mjs", import.meta.url))],
-    { encoding: "utf8", timeout: 30_000 });
+    { encoding: "utf8", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
   assert.equal(child.status, 0, `alert episodes: ${child.stdout} ${child.stderr}`);
 }
 

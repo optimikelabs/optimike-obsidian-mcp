@@ -438,7 +438,8 @@ export class SyncReconciler {
     const jump = (wall - last.wall) - (mono - last.mono);
     if (Math.abs(jump) > CLOCK_JUMP_MIN_MS) this.skewMs += jump;
     const step = Math.min(mono - last.mono, wall - last.wall, OBSERVED_STEP_MAX_MS);
-    return step > 0 ? this.options.ledger.advanceObserved(step) : this.options.ledger.observedNow();
+    // Bounded again by the ledger: other processes sharing it may already have counted part of this time.
+    return this.options.ledger.advanceObservedShared(step, wall);
   }
 
   /** A surveillance ends when both the wall clock and the observed time reached its end. */

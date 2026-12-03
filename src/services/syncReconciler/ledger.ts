@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AlertGrouping, AlertNoteState, AlertRow, AlertState } from "./alerts.js";
+import { alertsLinked, type AlertGrouping, type AlertNoteState, type AlertRow, type AlertState } from "./alerts.js";
 import type { Finding, LedgerWrite, RepairProposal } from "./detect.js";
 
 /**
@@ -273,11 +273,12 @@ export class SyncReconcilerLedger {
     this.transaction(() => {
       const observed = this.observedNow();
       const keepIds = new Set(alerts.map(a => a.alertId));
-      const live = this.liveEpisodes(notePath, observed);
+      const rows = new Map(alerts.map(({ alertId }) => [alertId, this.db.prepare(`SELECT state, note_state, closed_observed_ms,
+        grouping, episode_id FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId)]));
+      const episodes = this.assignEpisodes(notePath, alerts, rows, observed);
       for (const { alertId, finding, grouped } of alerts) {
-        const row = this.db.prepare(`SELECT state, note_state, closed_observed_ms, grouping, episode_id
-          FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
-        const episode = this.episodeFor(alertId, row, finding, live, observed);
+        const row = rows.get(alertId);
+        const episode = episodes.get(alertId)!;
         const start = this.episodeStart(episode);
         const grouping = grouped ? 1 : 0;
         if (row && row.grouping !== grouping) {
@@ -329,27 +330,48 @@ export class SyncReconcilerLedger {
   }
 
   /**
-   * The episode an alert belongs to in this pass, the one rule every deadline relies on:
+   * The episode of each alert of the note in this pass, the one rule every deadline relies on:
    * - an open alert stays in its episode;
    * - an alert that reopens less than 30 observed minutes after it closed continues its episode (not after a person
    *   deleted its note: the loss coming back is then a new episode);
-   * - otherwise an alert continuing a live episode of the note (sharing its governed operation or one of its lost
-   *   lines: a part of the lines restored, other citations, another kind) joins it, the earliest if several;
-   * - otherwise a new episode starts now.
+   * - the other alerts of the pass that are linked (sharing the governed operation or a cited line, lost or revived)
+   *   form one group, whatever order they come in; the group joins the earliest live episode of the note that one of
+   *   them is linked to (an alert open, or closed less than 30 observed minutes ago: a part of the lines restored,
+   *   other citations, another kind, a server line more), or starts one episode now.
    */
-  private episodeFor(alertId: string, row: Record<string, unknown> | undefined, finding: Finding,
-    live: { alertId: string; finding: Finding; episode: number; start: number }[], observed: number): number {
-    if (row) {
-      const own = row.episode_id === null || row.episode_id === undefined ? this.attachEpisode(alertId) : Number(row.episode_id);
-      if (row.state === "open") return own;
-      if (row.note_state !== "gone" && row.closed_observed_ms !== null && row.closed_observed_ms !== undefined &&
-        observed - Number(row.closed_observed_ms) < ALERT_EPISODE_GRACE_MS) return own;
+  private assignEpisodes(notePath: string, alerts: { alertId: string; finding: Finding }[],
+    rows: Map<string, Record<string, unknown> | undefined>, observed: number): Map<string, number> {
+    const result = new Map<string, number>();
+    const pending: { alertId: string; finding: Finding }[] = [];
+    for (const alert of alerts) {
+      const row = rows.get(alert.alertId);
+      if (row) {
+        const own = row.episode_id === null || row.episode_id === undefined ? this.attachEpisode(alert.alertId) : Number(row.episode_id);
+        if (row.state === "open" || (row.note_state !== "gone" && row.closed_observed_ms !== null && row.closed_observed_ms !== undefined &&
+          observed - Number(row.closed_observed_ms) < ALERT_EPISODE_GRACE_MS)) {
+          result.set(alert.alertId, own);
+          continue;
+        }
+      }
+      pending.push(alert);
     }
-    const lines = new Set(finding.missingLines);
-    const continued = live.filter(c => c.alertId !== alertId &&
-      ((finding.operationId && c.finding.operationId === finding.operationId) || c.finding.missingLines.some(line => lines.has(line))))
-      .sort((a, b) => a.start - b.start || a.episode - b.episode);
-    return continued.length ? continued[0].episode : this.newEpisode(observed);
+    if (!pending.length) return result;
+    const live = this.liveEpisodes(notePath, observed);
+    const parent = pending.map((_, i) => i);
+    const root = (i: number): number => parent[i] === i ? i : (parent[i] = root(parent[i]));
+    for (let i = 0; i < pending.length; i++) {
+      for (let j = i + 1; j < pending.length; j++) if (alertsLinked(pending[i].finding, pending[j].finding)) parent[root(j)] = root(i);
+    }
+    const groups = new Map<number, { alertId: string; finding: Finding }[]>();
+    pending.forEach((alert, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), alert]));
+    for (const members of groups.values()) {
+      const ids = new Set(members.map(m => m.alertId));
+      const continued = live.filter(c => !ids.has(c.alertId) && members.some(m => alertsLinked(m.finding, c.finding)))
+        .sort((a, b) => a.start - b.start || a.episode - b.episode);
+      const episode = continued.length ? continued[0].episode : this.newEpisode(observed);
+      for (const m of members) result.set(m.alertId, episode);
+    }
+    return result;
   }
 
   /**
@@ -538,6 +560,22 @@ export class SyncReconcilerLedger {
   observedNow(): number {
     const row = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_ms'`).get();
     return row ? Number(row.value) : 0;
+  }
+
+  /**
+   * Advance the observed clock by one process's step, already bounded by its own clocks, and never by more than the
+   * wall time since any process sharing this ledger last advanced it: two servers on one ledger do not add their steps.
+   */
+  advanceObservedShared(stepMs: number, wallMs: number): number {
+    const inTransaction = (this.db as { isTransaction?: boolean }).isTransaction === true;
+    const advance = () => {
+      const last = this.db.prepare(`SELECT value FROM sync_reconciler_meta WHERE key = 'observed_wall_ms'`).get();
+      const step = last ? Math.min(stepMs, wallMs - Number(last.value)) : stepMs;
+      this.db.prepare(`INSERT INTO sync_reconciler_meta (key, value) VALUES ('observed_wall_ms', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(Math.floor(wallMs));
+      return step > 0 ? this.advanceObserved(step) : this.observedNow();
+    };
+    return inTransaction ? advance() : this.transaction(advance);
   }
 
   /** Advance the observed clock by an elapsed time already bounded by the caller. */

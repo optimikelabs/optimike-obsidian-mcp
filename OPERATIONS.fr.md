@@ -972,9 +972,13 @@ après coup. Il n'applique jamais de réparation.
     à un épisode qui porte son début, et toutes les échéances se comptent
     depuis ce début. Une alerte qui se rouvre moins de 30 minutes observées
     après sa fermeture reste dans son épisode. Une nouvelle alerte de la note
-    qui partage l'opération ou une partie des lignes d'une alerte ouverte, ou
-    fermée depuis moins de 30 minutes observées, rejoint l'épisode de cette
-    alerte (une partie des lignes remise, d'autres citations). Après une
+    qui partage l'opération ou une ligne citée (perdue ou revenue) avec une
+    alerte ouverte, ou fermée depuis moins de 30 minutes observées, rejoint
+    l'épisode de cette alerte (une partie des lignes remise, d'autres
+    citations, une ligne de plus sur le serveur pendant un retard de Sync).
+    Les nouvelles alertes d'un même contrôle qui partagent l'opération ou une
+    ligne forment un seul groupe, quel que soit leur ordre, et rejoignent le
+    plus ancien de ces épisodes. Après une
     fermeture d'au moins 30 minutes observées, ou après qu'une personne a
     supprimé la note d'alerte, un nouvel épisode attend son propre délai.
     La note dit quelle note, ce qui a disparu, depuis quand, et comment
@@ -1158,7 +1162,10 @@ Comportements à connaître :
   et le temps observé ont tous deux atteint son échéance. Le temps observé est
   le temps que le réconciliateur a vu passer sur son horloge monotone et sur
   l'horloge murale, au plus une heure par passage, conservé d'un redémarrage à
-  l'autre (le temps d'arrêt n'est pas compté), et au moins la fenêtre elle-même
+  l'autre (le temps d'arrêt n'est pas compté), compté une seule fois quand
+  plusieurs processus du serveur partagent le registre (un passage ajoute au
+  plus le temps mural écoulé depuis la dernière avance, par n'importe lequel
+  d'entre eux), et au moins la fenêtre elle-même
   doit avoir été observée. Un saut d'horloge, dans un sens ou dans l'autre, ne
   ferme donc jamais une surveillance plus tôt : au pire, il la prolonge. Sync
   date ses versions avec sa propre horloge, à l'arrivée : toute heure comparée à
