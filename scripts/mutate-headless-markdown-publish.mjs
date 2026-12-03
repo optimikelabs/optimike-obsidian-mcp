@@ -27,6 +27,7 @@ const intentLate = `await pauseAt("after_exchange");
 // options.equivalent: why a survivor cannot change observable behaviour.
 const scope = operations + "headlessPublicationScope.js";
 const cases = [
+  ["prefix-comma-only", "publication-scope", "dist/config/index.js", "raw.split(/[\\r\\n,]+/u)", 'raw.split(",")', "prefixes"],
   ["prefix-case-sensitive", "publication-scope", scope, "resolveUniqueVaultDiskPath(root, prefix, true)",
     "resolveUniqueVaultDiskPath(root, prefix, false)", "prefixes", { insensitiveVolume: true }],
   ["prefix-without-boundary", "publication-scope", scope, "parent.startsWith(directory + path.sep)",

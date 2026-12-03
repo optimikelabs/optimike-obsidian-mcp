@@ -1780,7 +1780,7 @@ try {
     const prefix = insensitive ? scope + "/aGeNtS" : inside;
     const instance = await server({
       OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS: scope,
-      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: prefix + ",\n" + accent.normalize("NFD").replaceAll("/", "\\"),
+      OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: prefix + "\n" + accent.normalize("NFD").replaceAll("/", "\\"),
     });
     for (const empty of [undefined, ""]) {
       const closed = await server({ OBSIDIAN_HEADLESS_MARKDOWN_APPLY_ALLOWED_PATH_PREFIXES: empty });
