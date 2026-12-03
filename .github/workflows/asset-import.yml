@@ -44,7 +44,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: npm ci
+          cache: npm
+      - uses: ./.github/actions/npm-ci
       - run: git rev-parse HEAD
       - run: npm run test:assets
       - run: npm run test:profiles

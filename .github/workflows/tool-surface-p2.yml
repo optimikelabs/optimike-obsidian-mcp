@@ -41,7 +41,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-tool-profiles.mjs
       - run: node scripts/test-tool-profile-runtime.mjs
