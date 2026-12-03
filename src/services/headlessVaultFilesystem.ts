@@ -149,7 +149,7 @@ function noteSnapshot(
   let content: string;
   try {
     const data = bytes.subarray(0, length);
-    if (data.includes(0)) throw new TypeError("NUL in Markdown");
+    if (diskPath.toLowerCase().endsWith(".base") && data.includes(0)) throw new TypeError("NUL in Bases file");
     content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
   } catch {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Direct note reads require UTF-8 Markdown.", {

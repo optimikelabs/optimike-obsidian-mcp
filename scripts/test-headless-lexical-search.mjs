@@ -333,8 +333,18 @@ async function withScope(name, run) {
   }
 }
 
+test("literal and regex search serve a scope containing NUL in Markdown", () => withScope("EmbeddedNul", async directory => {
+  await writeFile(path.join(directory, "WithNul.md"), "\0Préface\r\nneedle\r\n\0");
+  await writeFile(path.join(directory, "Plain.md"), "needle");
+  await withClient(async client => {
+    for (const [query, useRegex] of [["needle", false], ["^needle$", true]]) {
+      const { results } = await good(client, { query, useRegex, searchInPath: "EmbeddedNul" });
+      assert.deepEqual(results.map(hit => hit.path).sort(), ["EmbeddedNul/Plain.md", "EmbeddedNul/WithNul.md"]);
+    }
+  });
+}));
+
 test("scope size is refused before a Markdown file is read", () => withScope("TooLarge", async directory => {
-  // If the aggregate preflight is removed, invalid UTF-8/NUL exposes the read.
   for (let i = 0; i < 9; i++) {
     const file = path.join(directory, i + ".md");
     await writeFile(file, "");
