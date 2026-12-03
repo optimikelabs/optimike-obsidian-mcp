@@ -33,6 +33,8 @@ const singleMutations = [
   ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup");', '', "setup failure survives"],
   ["stable files treated as unverifiable", compare, 'return { sameRevision: true };', 'return unknown("stat-error");', "revision attribution checks"],
   ["modified file treated as stable", compare, "if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt)", "if (false)", "revision attribution checks"],
+  ["directory link accepted as ordinary", compare, "if (!info.isDirectory())", "if (false)", "revision attribution checks"],
+  ["hard link accepted as ordinary", compare, " || info.nlink !== 1", "", "revision attribution checks"],
   ["invented paths excused as temporal", compare, "if (liveFiles.has(file))", "if (true)", "two hundred search"],
   ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT")', 'if (false)', "revision attribution checks"],
   ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],

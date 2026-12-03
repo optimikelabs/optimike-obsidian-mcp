@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { link, symlink, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -787,6 +787,15 @@ test("revision attribution checks the union of files including unchanged rows", 
     [query.name, { base_id: file.path }, { rows: [{file}] }],
     [tasks.name, {}, { tasks: [file] }],
   ]) assert.equal((await check(tool, args, data, data)).sameRevision, true, tool);
+  await mkdir(path.join(vault, "nested"));
+  await writeFile(path.join(vault, "nested", "real.md"), "fixture");
+  await symlink(path.join(vault, "nested"), path.join(vault, "alias"), "junction");
+  await link(path.join(vault, "0.md"), path.join(vault, "hard.md"));
+  for (const unsafe of ["alias/real.md", "hard.md"]) {
+    assert.equal((await check(search.name, {}, { results: [{ path: unsafe }] }, { results: [] })).revisionIssue,
+      "unsafe-path", unsafe);
+  }
+  await rm(path.join(vault, "hard.md"));
   await utimes(path.join(vault, "5.md"), new Date(), new Date());
   assert.equal((await searchDiff()).reason, "temporal");
   await rm(path.join(vault, "5.md"));
