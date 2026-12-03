@@ -16,7 +16,14 @@ const allowed = args.allowed.split("/").filter(Boolean);
 const stageDir = path.resolve(args.stage);
 const count = Number(args.count ?? 3000);
 const tag = args.tag ?? String(process.pid);
-mkdirSync(stageDir, { recursive: true });
+// The racer may hold the stage's parent elsewhere at this instant: retry, and
+// never create parents (that would recreate a renamed directory).
+for (const until = Date.now() + 10000; ;) {
+  try { mkdirSync(stageDir); break; } catch (error) {
+    if (error.code === "EEXIST") break;
+    if (error.code !== "ENOENT" || Date.now() > until) throw error;
+  }
+}
 
 function chain() {
   let current = vault;
