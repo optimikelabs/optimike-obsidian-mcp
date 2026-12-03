@@ -512,7 +512,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
         kind: "reconcile-publication", operationId: this.publicationId(plan), abandonUnstarted: abandonUnstarted && !hold,
         ...(hold ? { hold } : {}),
       }));
-    } catch { return { status: "pending" }; }
+    } catch (error) {
+      // A cleanup error leaves the publication open and names itself.
+      return error instanceof McpError && error.details?.reasonCode === HEADLESS_TRANSIENT_FILESYSTEM_ERROR
+        ? { status: "outcome_unknown", reason: HEADLESS_TRANSIENT_FILESYSTEM_ERROR } : { status: "pending" };
+    }
   }
 
   /** Explicit recovery: resume only with a fresh admission of the same seal,
