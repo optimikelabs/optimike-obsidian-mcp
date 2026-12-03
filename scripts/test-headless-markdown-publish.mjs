@@ -171,6 +171,15 @@ async function stages() {
     }
   };
   await walk("");
+  authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+  const privateDir = path.join(authorityDirectory, "recovery", authority.binding);
+  const privateNames = await readdir(privateDir).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of privateNames.filter(name => /^create-[a-f0-9]{64}-[a-f0-9-]{36}\.(tmp|quarantine)$/u.test(name))) {
+    found.push(path.relative(vault, path.join(privateDir, name)));
+  }
   return found;
 }
 
@@ -1070,7 +1079,7 @@ try {
           started.delete(holder.pid);
           if (point === "stage_created") {
             // The identity is recorded and the write was cut short: leave half of the sealed bytes.
-            const [stageName] = (await stages()).filter(name => name.startsWith(path.posix.dirname(relative) + "/.optimike-"));
+            const stageName = stageNameOf(relative);
             assert.ok(stageName, `${kind} ${point}: stage expected`);
             const content = Buffer.from(sealed(planned.body).nextContent);
             await writeFile(path.join(vault, stageName), content.subarray(0, Math.floor(content.length / 2)));
@@ -1727,7 +1736,7 @@ try {
       {
         let stageName;
         const { relative, body } = await stopAndResume(kind, "stage_created", "ForeignStage", async relative => {
-          [stageName] = (await stages()).filter(name => name.startsWith(path.posix.dirname(relative) + "/.optimike-"));
+          stageName = stageNameOf(relative);
           await replaceFile(stageName, "Foreign stage.\n");
         });
         assert.equal(body.outcome, "failed", JSON.stringify(body));
