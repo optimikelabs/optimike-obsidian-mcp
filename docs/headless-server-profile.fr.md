@@ -8,20 +8,24 @@ Docs liées : [README](../README.fr.md), [Guide d’exploitation](../OPERATIONS.
 
 Ce profil sert à valider un serveur dédié ou une copie Sync. Il garde une posture stable : lecture seule d’abord, écritures guarded seulement après preuve du profil en lecture seule.
 
-## Sélection Bases sur disque en option
+## Sélection Bases sur disque
 
-Définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` avec
-`OBSIDIAN_RUNTIME_MODE=headless-readonly`, un coffre configuré et le cache
-partagé activé pour que `bases_query` sélectionne directement sur disque.
-Le fichier Base et son inventaire sont relus dans le coffre. La sélection suit
-le gestionnaire natif `base:query` utilisé par le Bridge Bases en mode live.
-Seuls les fichiers Markdown, y compris les extensions `.MD` en majuscules,
-peuvent figurer dans les résultats. L’interface Bases peut aussi afficher des
-pièces jointes. Donner le chemin relatif exact du
-fichier `.base` et, si nécessaire, le nom exact de la vue. Sans nom, la
-première vue est utilisée. La liste et le schéma suivent leur parcours habituel.
+Sans Obsidian, `bases_query` relit la Base et son inventaire directement dans
+le coffre configuré en modes `headless-readonly`, `headless-guarded` et
+`headless-filesystem`. La sélection suit le gestionnaire natif `base:query`
+utilisé par le Bridge Bases en mode live. Seuls les fichiers Markdown, y compris
+les extensions `.MD` en majuscules, peuvent figurer dans les résultats.
+L’interface Bases peut aussi afficher des pièces jointes. Donner le chemin
+relatif exact du fichier `.base` et, si nécessaire, le nom exact de la vue.
+Sans nom, la première vue est utilisée. La liste et le schéma suivent leur
+parcours habituel.
 
-Une recherche explicite par propriété accepte le réglage d’évaluation par défaut si le cache sait appliquer les filtres de la Base, de la vue choisie et de la requête. Sans filtre de requête, demander un listing non évalué avec `evaluate: false`. Les filtres et tris de la requête acceptent les clés du frontmatter, comme `score` ou `note.score`. Le cache exige des valeurs scalaires de même type pour filtrer et des nombres finis sur les lignes retenues pour trier. Une vue inconnue, une sélection non prise en charge ou une propriété que le cache ne peut pas résoudre (dont `file.*` et `formula.*`) entraîne le refus `base_query_requires_obsidian`.
+Le cache partagé ne sert jamais de lignes de Base. Une réponse porte la page,
+le total et les valeurs exacts du sélecteur, ou un refus. Une requête que le
+sélecteur ne peut pas prouver renvoie `base_query_requires_obsidian`. En
+`headless-readonly`, définir `OBSIDIAN_HEADLESS_BASES_SELECTION=true` pour
+recevoir à la place le refus propre au sélecteur,
+`base_row_selection_requires_desktop`.
 
 Le sélecteur accepte les vues de type table, les comparaisons de chemin et
 d’extension, `file.inFolder()`, `file.path.startsWith("…")` et
@@ -44,7 +48,9 @@ naturel des chemins, puis le tri enregistré ou le tri par nom de fichier par
 défaut. Les tris enregistrés pris en charge utilisent le nom, le chemin ou des
 propriétés numériques, avec les valeurs manquantes à la fin. Lorsqu’il dépend
 de cet ordre, le sélecteur exige des chemins ASCII qui se départagent de la
-même manière dans les langues fournies avec Obsidian 1.15.1. Si l’ICU de
+même manière dans les langues fournies avec Obsidian 1.15.1. Des lignes à
+égalité dont le chemin contient au moins quatre chiffres consécutifs sous leur
+dossier commun exigent aussi Desktop. Si l’ICU de
 Node.js ne fournit pas l’une de ces langues, le sélecteur renvoie
 `base_order_locale_unavailable`. La pagination suit le tri. Sans taille de
 page explicite, le service prend la limite de vue bornée entre 1 et 500,

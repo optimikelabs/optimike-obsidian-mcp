@@ -326,8 +326,10 @@ semantic manifest/vector metadata are cached locally for faster warm refreshes.
 
 - `bases_list`: list `.base` definitions via Bases Bridge REST or local fallback.
 - `bases_get_schema`: inspect a `.base` schema via REST or local fallback.
-- `bases_query`: query Bases via REST, or simple local fallback filters in
-  headless modes. In live queries with Bases Bridge 1.3.2, Obsidian's engine
+- `bases_query`: query Bases via REST, or via the
+  [disk selector](headless-server-profile.md#filesystem-bases-selection) in
+  headless modes. The selector serves only a page it can prove and otherwise
+  returns `base_query_requires_obsidian`. In live queries with Bases Bridge 1.3.2, Obsidian's engine
   applies Base and view filters, view sort and view limit in both `evaluate`
   modes (`source: "engine"`). `evaluate: false` omits formula columns and
   `computed`. Obsidian still evaluates formulas needed by the view. Request

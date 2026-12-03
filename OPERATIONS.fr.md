@@ -189,11 +189,9 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 
 - Fallback local Bases
 
-  - disponible en modes headless pour `bases_list`, `bases_get_schema` et `bases_query`
-  - renvoie `source: "local-fallback"`
-  - supporte l’égalité directe, les arrays, `contains`, `in`, les comparaisons, le tri simple, la pagination et l’inspection de schéma
-
-  - Une recherche explicite par propriété accepte le réglage d’évaluation par défaut si le cache sait appliquer les filtres de la Base, de la vue choisie et de la requête. Sans filtre de requête, demander un listing non évalué avec `evaluate: false`. Une vue inconnue, une sélection non prise en charge ou une formule requise entraîne le refus `base_query_requires_obsidian`.
+  - disponible en modes headless pour `bases_list` et `bases_get_schema`
+  - renvoie `source: "local-fallback"` et lit le YAML des fichiers `.base` pour l’inspection de schéma
+  - `bases_query` relit plutôt la Base et ses lignes Markdown sur disque et renvoie `source: "filesystem-selection"` ; le cache partagé ne sert jamais de lignes de Base. Une page que le [sélecteur sur disque](docs/headless-server-profile.fr.md#sélection-bases-sur-disque) ne peut pas prouver, y compris avec des formules évaluées, renvoie `base_query_requires_obsidian`.
 
 - Smart Connections
   - requis pour la recherche sémantique

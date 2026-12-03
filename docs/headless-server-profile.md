@@ -6,19 +6,22 @@ Related docs: [README](../README.md), [Operations](../OPERATIONS.md), [Runtime C
 
 This profile is for a dedicated server or copied Sync vault. It keeps the stable release posture: read-only first, guarded writes only after the read-only profile is proven.
 
-## Optional filesystem Bases selection
+## Filesystem Bases selection
 
-Set `OBSIDIAN_HEADLESS_BASES_SELECTION=true` with `OBSIDIAN_RUNTIME_MODE=headless-readonly`
-and a configured vault with the shared cache enabled to use strict disk
-selection for `bases_query`. It reads the Base and inventory directly from
-the vault. The row set follows the native `base:query` handler used by the live
-Bases Bridge. Only Markdown files, including uppercase `.MD`, can be rows.
-The Bases interface can also display attachments.
+Without Obsidian, `bases_query` reads the Base and its inventory directly from
+the configured vault in `headless-readonly`, `headless-guarded` and
+`headless-filesystem`. The row set follows the native `base:query` handler used
+by the live Bases Bridge. Only Markdown files, including uppercase `.MD`, can be
+rows. The Bases interface can also display attachments.
 Give the exact vault-relative `.base` path and optionally an exact view name.
 An omitted name selects the first view. List and schema reads keep their
 existing behavior.
 
-An explicit property scan can use the default evaluation setting if the cache supports the Base, selected view and request filters. Request an unevaluated listing with `evaluate: false` when there is no request filter. Request filters and sorts accept frontmatter keys such as `score` or `note.score`. The cache requires a known property with consistent scalar values for filtering and finite numbers on matching rows for sorting. An unknown view, an unsupported selection or an unresolvable request property (including `file.*` and `formula.*`) returns `base_query_requires_obsidian`.
+The shared cache never serves Base rows. A reply carries the selector's exact
+page, total and values, or a refusal. A query the selector cannot prove returns
+`base_query_requires_obsidian`. In `headless-readonly`, set
+`OBSIDIAN_HEADLESS_BASES_SELECTION=true` to receive the selector's own
+refusal, `base_row_selection_requires_desktop`, instead.
 
 The disk selector supports table views, path and extension comparisons,
 `file.inFolder()`, literal `file.path.startsWith("…")` and
@@ -38,6 +41,8 @@ view sort, or the default filename sort. Supported saved sorts use filenames,
 paths or numeric properties with missing values last. The local selector
 requires an unambiguous ASCII path order that agrees across the checked Desktop
 collations shipped with Obsidian 1.15.1 when it relies on this ordering.
+Tied rows whose paths contain a run of four or more digits below the folder
+they share also require Desktop.
 Without an explicit request page size, the service uses the stored limit,
 clamped to 1–500, or 20 when the view has no limit.
 If Node.js ICU lacks any of those locales, the selector returns
