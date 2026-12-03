@@ -822,14 +822,14 @@ après coup. Il n'applique jamais de réparation.
     d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
     résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
     d'une personne envoyée dans la fenêtre après celle du serveur (réception
-    non prouvée) a changé les voisines de la ligne du serveur et contient cette
-    ligne à cet endroit (sa version précédente ne la contenait pas), mais pas
-    plus que la version du serveur, le constat porte
-    `reason: "reception_not_proven"`. Les octets ne distinguent pas ce cas
-    d'une personne qui ajoute une ligne à côté de celle du serveur juste après
-    l'avoir reçue : une partie de ces constats sont de fausses alertes. La
-    règle vaut sous toutes ses formes, jamais en silence : une écriture restée
-    non confirmée (signalée, jamais confirmée par ce constat) ; une version
+    non prouvée) a changé les voisines de la ligne du serveur et a ajouté un
+    exemplaire à cet endroit, le constat porte `reason: "reception_not_proven"`
+    s'il manque des exemplaires. Même un nombre supérieur d'exemplaires laisse
+    la réception non prouvée si la version précédente de la personne n'en
+    contenait aucun à cet endroit. Ajouter une ligne ou un exemplaire identique
+    à côté d'une ligne tout juste reçue peut encore déclencher une fausse
+    alerte. Le contrôle couvre aussi une écriture restée non confirmée (le
+    constat la laisse non confirmée) ; une version
     précédente de la personne plus ancienne que l'historique lu (comparée aux
     octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne
     montre plus l'envoi (un envoi serveur ultérieur qui porte ses lignes sert de
@@ -1121,6 +1121,10 @@ l'historique Sync et sa propre copie.
   envoyer une fusion périmée qui perd la ligne d'une autre personne. La perte
   est prise pour un geste volontaire. Si la ligne perdue avait été écrite par
   le serveur, elle est signalée.
+- Un appareil hors ligne peut insérer la même ligne au même endroit que le
+  serveur et l'envoyer après la fenêtre de réception de 12 secondes. Si Sync
+  ne garde qu'un exemplaire, le contrôle considère que l'envoi tardif avait
+  reçu la ligne du serveur et la fusion peut passer sans alerte.
 - Un appareil qui efface ou retape sa propre ligne : dans la fenêtre, ce geste
   est indiscernable d'une perte par Sync.
 - Une suppression volontaire de la ligne d'une personne, faite dans la fenêtre

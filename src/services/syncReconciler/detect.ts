@@ -959,10 +959,9 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
       w.operationId;
     // A person's version the server had not received: it adds occurrences to the synced bytes.
     const added = (r: HistoryVersion, p: Place) => Math.max(0, count(r.text!, p) - count(synced, p));
-    // If a person's version changed the neighbours of a place where the server inserted the line, holds the line there
-    // while its previous version did not, and holds no more of it than the server's version, an identical insertion may
-    // have collapsed (Sync keeps one copy of two). Its previous version: its own last one before, else any person's,
-    // else, when the history read shows none (older than the window), the bytes the server last synced.
+    // If a person's version changed the neighbours of a place where the server inserted the line, an identical
+    // insertion may have collapsed. Its previous version is its own last one before the upload, else any person's,
+    // else the bytes the server last synced when the history read shows no prior person's version.
     const unproven = (pubText: string, pubUid: number, candidates: HistoryVersion[]) => {
       for (const v of candidates) {
         const ownText = (versions.filter(x => x.uid < pubUid && x.device === v.device).at(-1) ??
@@ -972,9 +971,11 @@ function mergedInsertions(writes: LedgerWrite[], versions: HistoryVersion[], ser
         const concurrent = places.some(p => mine(p) > 0 && placeIntact(pubText, p) && !placeIntact(v.text!, p));
         for (const p of places) {
           if (!concurrent || mine(p) <= 0 || !placeIntact(pubText, p)) continue;
-          const theirs = count(v.text!, p) - count(ownText, p);
-          // Holding more than the server's version means the person received it and added their own.
-          if (theirs <= 0 || count(v.text!, p) > count(pubText, p)) continue;
+          const previous = count(ownText, p);
+          const current = count(v.text!, p);
+          const theirs = current - previous;
+          // With no previous copy here, the person may have independently typed more copies than the server.
+          if (theirs <= 0 || (current > count(pubText, p) && previous > 0)) continue;
           const want = count(pubText, p) + theirs;
           const have = count(headText, p) + kept(p, headText);
           const lost = Math.min(mine(p), theirs, want - have);
@@ -1587,7 +1588,8 @@ function classifyNoise(original: DetectionInput, input: DetectionInput, detectio
  * have typed the very line an unconfirmed write inserted, at the same place, and Sync kept one copy of two: that is
  * reported, never silenced, and confirms nothing (only the governed journal confirms). The same rule as for a confirmed
  * write: a person's version right after the write's upload (or, when Sync shows none, the newest after the write) that
- * changed the place's neighbours, holds the line while its previous version did not, and holds no more than the write.
+ * changed the place's neighbours and added the line. If its previous version had no copy there, it may have typed
+ * several independently.
  */
 function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Finding[] {
   const servers = input.serverDevices;
@@ -1618,8 +1620,10 @@ function unconfirmedReceptions(input: DetectionInput, head: HistoryVersion): Fin
       for (const p of places) {
         const mine = count(w.afterText, p) - count(w.beforeText, p);
         if (!concurrent || mine <= 0 || !placeIntact(w.afterText, p)) continue;
-        const theirs = count(v.text!, p) - count(ownText, p);
-        if (theirs <= 0 || count(v.text!, p) > count(w.afterText, p)) continue;
+        const previous = count(ownText, p);
+        const current = count(v.text!, p);
+        const theirs = current - previous;
+        if (theirs <= 0 || (current > count(w.afterText, p) && previous > 0)) continue;
         const lost = Math.min(mine, theirs, count(w.afterText, p) + theirs - count(head.text!, p));
         for (let n = 0; n < lost; n++) missingLines.push(p.line);
       }

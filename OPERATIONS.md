@@ -807,12 +807,13 @@ detects both cases after the fact. It never applies a repair.
     version before the next write, or when the server uploaded its result over
     a version it never received. When a person's version uploaded within the
     window after the server's (reception not proven) changed the neighbours of
-    the server's line, and holds that line there (its previous version did not)
-    but no more of it than the server's version, the finding carries `reason: "reception_not_proven"`. The bytes cannot tell
-    this from a person adding a line next to the server's right after
-    receiving it, so some of these are false alerts. The rule holds in every
-    form, never silent: a write left unconfirmed (reported, never confirmed by
-    it); a person's previous version older than the history read (compared
+    the server's line and added a copy there, the finding carries
+    `reason: "reception_not_proven"` if some of the expected copies are missing.
+    Even a higher copy count leaves reception unproven when the person's
+    previous version held no copy there. Adding a line or an identical copy
+    next to a line just received can still produce a false alert. The check
+    also covers a write left unconfirmed (the alert leaves it unconfirmed); a
+    person's previous version older than the history read (compared
     with the bytes the server last synced); a write whose upload Sync no longer
     shows (a later server upload holding its lines is used; with none, the
     newest person's version after the write is judged as if it came right after
@@ -1071,6 +1072,10 @@ and its own copy:
 - A person's device offline longer than the window may upload a stale merge
   that drops another person's line. The drop is taken as deliberate. If the
   dropped line was written by the server, it is reported.
+- An offline device can insert the same line at the same place as the
+  server and upload after the 12-second reception window. If Sync keeps only
+  one of the identical copies, the later upload is treated as having received
+  the server's line and the collapsed insertion can go unreported.
 - A device that deletes or retypes its own line. Inside the window, this is
   indistinguishable from Sync dropping it.
 - A deliberate deletion of a person's line within the window after receiving
