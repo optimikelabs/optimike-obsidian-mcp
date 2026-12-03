@@ -754,3 +754,29 @@ test("Delay episode: an expiring member's local copy is read before it leaves, e
   assert.equal(row.localLoss, true);
   assert.equal(row.note.state, "open");
 });
+
+test("Delay opt-out at startup: a reconciler without a writer lists no Sync delay grouping from its first read", async t => {
+  const f = fixture(t, "delay-startup");
+  for (const name of ["A.md", "B.md"]) {
+    const finding = delayedFinding(name);
+    f.writeLocal(name, finding.missingLines);
+    f.findings.set(name, [finding]);
+    await f.check(name);
+  }
+  assert.equal(mcpRows(f).filter(r => r.groupedIn).length, 2);
+  const history = { state: () => ({ state: "ready" }) };
+  const restarted = new SyncReconciler({ ledger: f.ledger, vaultRoot: f.vaultRoot, serverDevices: [], history });
+  const first = syncAlertsView(restarted, { state: "open" });
+  assert.equal(first.reconciler.alertNotes.folder, null);
+  assert.deepEqual(first.alerts.map(r => [r.path, r.groupedIn ?? null]), [["A.md", null], ["B.md", null]]);
+  // A writer still to come (the runtime sets it after start) keeps the grouping until it is set or refused.
+  const other = fixture(t, "delay-startup-pending");
+  const finding = delayedFinding("C.md");
+  other.writeLocal("C.md", finding.missingLines);
+  other.findings.set("C.md", [finding]);
+  await other.check("C.md");
+  const pending = new SyncReconciler({ ledger: other.ledger, vaultRoot: other.vaultRoot, serverDevices: [], history, alertWriterPending: true });
+  assert.ok(syncAlertsView(pending, { state: "open" }).alerts.find(r => r.path === "C.md").groupedIn);
+  pending.setAlertWriter(undefined);
+  assert.equal(syncAlertsView(pending, { state: "open" }).alerts.find(r => r.path === "C.md").groupedIn, undefined);
+});

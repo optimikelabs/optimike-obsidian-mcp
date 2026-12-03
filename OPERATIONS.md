@@ -1004,6 +1004,9 @@ detects both cases after the fact. It never applies a repair.
   An alert leaving the incident, and every later alert of its episode, gets an
   individual note at most 30 observed minutes after the episode began (at
   once if that time has passed; the stability delay if it is shorter).
+  Without an alert folder there is no delay incident: the reconciler drops the
+  grouping when it starts, before the MCP tool can read it, so the first call
+  after a restart lists no `groupedIn` member and no open delay incident.
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without

@@ -1041,7 +1041,11 @@ après coup. Il n'applique jamais de réparation.
   alerte qui quitte l'incident, et toute alerte suivante de son épisode,
   reçoit sa propre note au plus tard 30 minutes observées après le début de
   l'épisode (aussitôt si ce temps est passé ; au délai de stabilité s'il est
-  plus court). `/statusz` donne `openAlerts`,
+  plus court). Sans dossier d'alertes, il n'y a pas d'incident de retard : le
+  réconciliateur retire le regroupement dès son démarrage, avant que l'outil
+  MCP puisse le lire ; le premier appel après un redémarrage ne montre alors
+  aucun membre `groupedIn` ni incident de retard ouvert. `/statusz` donne
+  `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

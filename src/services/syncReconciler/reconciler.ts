@@ -46,6 +46,11 @@ export type SyncReconcilerOptions = {
   vaultKey?: string;
   /** Writes the alert notes (none: alerts stay recorded and readable through MCP only). */
   alertWriter?: AlertNoteWriter;
+  /**
+   * A writer will be set after construction (`setAlertWriter`): the Sync delay incident is kept meanwhile. Without a
+   * writer and without this, delivery is disabled from construction on, before anything reads the alerts.
+   */
+  alertWriterPending?: boolean;
   /** Observed time an alert stays open before its note is written (default 30 minutes). */
   alertStableMs?: number;
   now?: () => number;
@@ -154,6 +159,8 @@ export class SyncReconciler {
   private readonly pendingImportErrorsByOperation = new Map<string, string>();
   private readonly vaultKey: string | null;
   private alertWriter?: AlertNoteWriter;
+  /** active: a writer delivers notes. pending: a writer is expected. disabled: no notes, hence no Sync delay incident. */
+  private alertDelivery: "active" | "pending" | "disabled";
   private delayDisabledReconciled = false;
   private readonly alertStableMs: number;
 
@@ -177,11 +184,15 @@ export class SyncReconciler {
     this.vaultKey = options.vaultKey ?? null;
     this.alertWriter = options.alertWriter;
     this.alertStableMs = options.alertStableMs ?? ALERT_NOTE_STABLE_MS;
+    this.alertDelivery = options.alertWriter ? "active" : options.alertWriterPending ? "pending" : "disabled";
+    // Applied before the reconciler is exposed to MCP: a restart without an alert folder never lists stale grouping.
+    this.reconcileDisabledDelay();
   }
 
   /** Where alert notes are written; the reconciler never watches that folder (its own notes would alert on themselves). */
   setAlertWriter(writer: AlertNoteWriter | undefined): void {
     this.alertWriter = writer;
+    this.alertDelivery = writer ? "active" : "disabled";
     this.delayDisabledReconciled = false;
     this.reconcileDisabledDelay();
   }
@@ -221,7 +232,7 @@ export class SyncReconciler {
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
-    const grouping = Boolean(this.alertWriter);
+    const grouping = this.alertDelivery !== "disabled";
     const local = grouping && [...byId.values()].some(f => f.missingLines.length) ? await this.localAlertLines(notePath) : undefined;
     this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => {
       const present = this.localCitationsPresent(local, finding);
@@ -233,7 +244,7 @@ export class SyncReconciler {
   }
 
   private reconcileDisabledDelay(): void {
-    if (this.alertWriter || this.delayDisabledReconciled) return;
+    if (this.alertDelivery !== "disabled" || this.delayDisabledReconciled) return;
     this.options.ledger.clearDelayGrouping();
     this.syncAlertIncident(this.now(), "sync_delayed");
     this.delayDisabledReconciled = true;
