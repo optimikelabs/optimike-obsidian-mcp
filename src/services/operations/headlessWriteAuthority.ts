@@ -78,6 +78,7 @@ export type FilesystemWriteWorkerRequest = {
   holdMs: number;
 };
 export type FilesystemWriteWorkerMessage =
+  | { kind: "publication-alert"; reason: string; operationId: string }
   | { kind: "locked" }
   | { kind: "prepared" }
   | { kind: "ok"; value: FilesystemWriteResult | SyncWriteVerdict }
@@ -138,6 +139,12 @@ export function superviseFilesystemWrite(
       if (forceDue && prepared && !result) child.kill("SIGKILL");
     };
     child.on("message", (incoming: FilesystemWriteWorkerMessage) => {
+      if (incoming.kind === "publication-alert") {
+        process.emitWarning("Verify the publication directory and the created note.", {
+          code: incoming.reason, detail: incoming.operationId,
+        });
+        return;
+      }
       if (incoming.kind === "locked") {
         cooperativeTimer = setTimeout(() => {
           if (child.connected) child.send({ kind: "cancel" }, () => {});

@@ -54,13 +54,15 @@ let sequence = 0;
 const halfWritten = { count: 0, trials: 0 };
 
 async function server(overrides = {}, root = repository) {
+  let diagnostics = "";
   const transport = new StdioClientTransport({ command: process.execPath, args: [entry(root)], cwd: scratch,
-    env: { ...process.env, ...env, ...overrides }, stderr: "ignore" });
+    env: { ...process.env, ...env, ...overrides }, stderr: "pipe" });
+  transport.stderr?.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-16384); });
   const client = new Client({ name: "synthetic-markdown-publish", version: "1" });
   await client.connect(transport);
   const pid = transport.pid;
   started.add(pid);
-  return { client, pid, close: async () => { await client.close().catch(() => {}); started.delete(pid); } };
+  return { client, pid, diagnostics: () => diagnostics, close: async () => { await client.close().catch(() => {}); started.delete(pid); } };
 }
 
 async function call(instance, name, args) {
@@ -1820,6 +1822,21 @@ try {
         record("exclusive create " + label, true, "no replacement, private stage removed");
       } finally { await holder.close(); }
     }
+  }
+  if (section("operator-alert")) {
+    const dir = "Allowed/Notice";
+    await mkdir(path.join(vault, dir));
+    const holder = await pausing("after_exchange");
+    try {
+      const id = key("alert");
+      const planned = (await plan(holder, "create", dir + "/New.md", id)).body;
+      const reply = (await paused(holder, "create", planned, id, "after_exchange",
+        () => rename(path.join(vault, dir), path.join(vault, "MovedNotice")))).body;
+      assert.equal(reply.refusal?.reasonCode, "published_at_displaced_path");
+      await holder.close();
+      assert.ok(holder.diagnostics().includes("(node:" + holder.pid + ") [published_at_displaced_path]"), "operator alert missing from server stderr");
+      record("operator receives server warning", true);
+    } finally { await holder.close(); }
   }
   if (section("cleanup-retry")) {
     const marker = path.join(scratch, "deny-cleanup");

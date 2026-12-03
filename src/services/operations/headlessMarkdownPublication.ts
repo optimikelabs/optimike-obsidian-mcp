@@ -93,9 +93,7 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
     "displaced_private_stage").catch(() => "kept");
   }
   const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
-  process.emitWarning("Verify the publication directory and the created note.", {
-    code: reason, detail: row.id,
-  });
+  process.send?.({ kind: "publication-alert", reason, operationId: row.id });
   return result;
 }
 
