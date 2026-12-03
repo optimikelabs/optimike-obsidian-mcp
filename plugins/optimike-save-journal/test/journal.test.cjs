@@ -1811,6 +1811,71 @@ test("plugin writes report deactivated links and code indentation changes with e
   });
 });
 
+const reviewYaml = header => "---\n" + header + "\n---\nBody\n";
+const reviewTable = "| Object | State |\n| --- | --- |\n";
+const reviewFence = "```python\nif ok:\n    act()\n```\n";
+const reviewLargeValue = "large: " + "a".repeat(1024 * 1024);
+const reviewLongBody = "Decision data for each article in the new catalogue.\n".repeat(26_000);
+const reviewItems = Array.from({ length: 513 }, (_, id) => "  - {id: " + id + ", role: pilot}");
+
+for (const [label, before, after, expected] of [
+  ["1 overlapping wraps lose one saved occurrence", "alpha beta\nbeta gamma\n", "alpha\nbeta\ngamma\n", "beta gamma"],
+  ["1 exact lines also claim their words", "beta\nalpha beta\n", "beta\nalpha\n", "alpha beta"],
+  ["2 a Markdown link becomes multiline inline code", "Introduction\n[Client](target.md)\nConclusion\n",
+    "Introduction `code\n[Client](target.md)\nend` Conclusion\n", "[Client](target.md)"],
+  ["2 a wikilink becomes multiline inline code", "Introduction\n[[Client]]\nConclusion\n",
+    "Introduction `code\n[[Client]]\nend` Conclusion\n", "[[Client]]"],
+  ["2 an unmatched backtick stays literal", "Introduction\n[Client](target.md)\nConclusion\n",
+    "Introduction `code\n[Client](target.md)\nConclusion\n", null],
+  ["3 an unmanaged value disappears in a large header", reviewYaml("status: approved\n" + reviewLargeValue),
+    reviewYaml(reviewLargeValue), 'status: "approved"'],
+  ["3 a managed date changes in a large header", reviewYaml("modification: yesterday\n" + reviewLargeValue),
+    reviewYaml("modification: today\n" + reviewLargeValue), null],
+  ["3 a changed header exceeds the YAML budget", reviewYaml("status: approved\n" + reviewLargeValue + "a".repeat(2 * 1024 * 1024)),
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)), /YAML frontmatter/],
+  ["3 an unchanged opaque header permits a body comparison",
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)) + "Keep this\n",
+    reviewYaml(reviewLargeValue + "a".repeat(2 * 1024 * 1024)), "Keep this"],
+  ["4 enriched list exceeds the matching limit", reviewYaml("items:\n" + reviewItems.join("\n")),
+    reviewYaml("items:\n" + reviewItems.map((item, i) =>
+      i === 199 ? item.replace("role: pilot", "seen: true") : item.replace("}", ", seen: true}")).join("\n")), /collection/],
+  ["5 long prose exceeds the matching budget", reviewLongBody + "Decision important\n", reviewLongBody, /prose/],
+  ["6 shortening hyphens in a data cell removes content", reviewTable + "| A | ----- |\n",
+    reviewTable + "| A | --- |\n", "|A|-----|"],
+  ["6 lengthening the header delimiter is formatting", reviewTable + "| A | ----- |\n",
+    reviewTable.replaceAll("---", "------") + "| A | ----- |\n", null],
+  ["7 shifting an entire fence preserves the code", reviewFence,
+    reviewFence.replace(/^(?=.)/gm, "  "), null],
+  ["8 nonbreaking spaces between heading words are formatting", "## Final report\n",
+    "## Final\u00a0report\n", null],
+  ["9 repeated lines fit in one line", "Again\nAgain\n", "Again Again\n", null],
+  ["9 a reflow can choose between duplicate exact lines", "again\nagain tomorrow\n",
+    "again\ntomorrow\nagain\n", null],
+]) {
+  test("review 337." + label, t => {
+    const { open, put, save, read } = disappearanceFixture(t);
+    const journal = open();
+    const saved = save(journal, before);
+    const trigger = put(journal, after, { origin: "local" });
+    const findings = journal.checkDisappearances();
+    if (expected === null) {
+      assert.deepEqual(findings, []);
+      return;
+    }
+    assert.deepEqual(findings.map(f => [f.seq, f.triggerSeq]), [[saved.seq, trigger.seq]]);
+    const [finding] = findings;
+    if (typeof expected === "string") {
+      assert.deepEqual(finding.details?.missing, [expected]);
+      assert.equal(finding.comparisonWarning, undefined);
+    } else {
+      assert.equal(finding.kind, "verification-impossible");
+      assert.match(finding.reason, expected);
+    }
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, trigger.seq), Buffer.from(before));
+    assert.deepEqual([...read(journal.directory).disappearances()].map(f => f.triggerSeq), [trigger.seq]);
+  });
+}
+
 test("a plugin can extend a saved line before a later write removes Mike's words", t => {
   const { open, put, save } = disappearanceFixture(t);
   const journal = open();

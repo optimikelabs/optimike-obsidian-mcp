@@ -1,10 +1,11 @@
 const { isUtf8 } = require("node:buffer");
+const { sha256 } = require("./paths.cjs");
 const { load, CORE_SCHEMA } = require("./vendor-yaml.cjs");
 
 const DEFAULT_MANAGED = ["création", "modification"];
-const HEADER_LIMIT = 1024 * 1024;
+const HEADER_LIMIT = 2 * 1024 * 1024;
 const MARK = "\0";
-const OPAQUE = MARK + "opaque\n";
+const OPAQUE = MARK + "opaque ";
 const BREAK = MARK + "break\n";
 const MAX_CONTENT_WORK = 250_000;
 class ComparisonLimit extends Error {}
@@ -108,9 +109,42 @@ const INLINE = /`+|%%|<!--|-->/g;
 const BULLET = /^(?:[*+-]|\d+[.)])[ \t]+/;
 const BLOCK = /^(?:#{1,6}[ \t]|>|\||\[\^[^\]]+\]:)/;
 const ESCAPED_LINK = "\u0001";
+const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+function laterBackticks(lines) {
+  const result = new Map();
+  const last = new Map();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line || FENCE.test(line) || BULLET.test(line) || BLOCK.test(line)) {
+      last.clear();
+      continue;
+    }
+    for (const [run] of line.matchAll(/`+/g)) {
+      if (last.get(run.length) > i) {
+        if (!result.has(i)) result.set(i, new Set());
+        result.get(i).add(run.length);
+      }
+      last.set(run.length, i);
+    }
+  }
+  return result;
+}
+
+function tableCells(line) {
+  return line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/);
+}
+
+function tableSeparator(header, row) {
+  if (!header || !row || !header.includes("|") || BLOCK.test(header.trim()) && !header.trim().startsWith("|")) return false;
+  const cells = tableCells(row);
+  return cells.length === tableCells(header).length && cells.every(cell => /^:?-+:?$/.test(cell.trim()));
+}
 
 function* markdownLines(body) {
   let fence;
+  let fenceIndent;
+  let inTable = false;
   let comment;
   let inlineCode = 0;
   let indentedCode = false;
@@ -118,15 +152,18 @@ function* markdownLines(body) {
   let listIndent = 0;
   const lines = body.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  for (const raw of lines) {
-    const marker = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(raw);
+  const futureTicks = body.includes("`") ? laterBackticks(lines) : new Map();
+  for (const [index, raw] of lines.entries()) {
+    const marker = FENCE.exec(raw);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
         fence = undefined;
         blockStart = true;
         yield BREAK;
       } else {
-        yield MARK + "code " + raw + "\n";
+        // A fenced block removes up to its opening indent from each line.
+        const spaces = /^ */.exec(raw)[0].length;
+        yield MARK + "code " + raw.slice(Math.min(fenceIndent, spaces)) + "\n";
       }
       continue;
     }
@@ -143,25 +180,35 @@ function* markdownLines(body) {
     indentedCode &&= !trimmed;
     if (marker && !comment && !inlineCode) {
       fence = marker[1];
+      fenceIndent = Math.min(3, indentWidth);
+      inTable = false;
       yield BREAK;
       continue;
     }
     if (list) listIndent = indentWidth + list[0].length;
     blockStart = !trimmed;
-    const line = trimmed.normalize("NFC").replace(/^[*+-][ \t]+/, "- ")
-      .replace(/[\u00a0\u202f]+(?=[:;!?])/g, " ");
+    const line = trimmed.normalize("NFC").replace(/^[*+-][ \t]+/, "- ");
     if (!line) {
       inlineCode = 0;
+      inTable = false;
       yield BREAK;
       continue;
     }
     let normalized = "";
     let start = 0;
-    const table = !comment && !inlineCode && line.startsWith("|");
+    const separator = !inTable && !comment && !inlineCode && tableSeparator(lines[index - 1], line);
+    const tableHeader = !inTable && !comment && !inlineCode && tableSeparator(line, lines[index + 1]);
+    const table = !comment && !inlineCode && (line.startsWith("|") || separator || tableHeader || inTable && line.includes("|"));
+    inTable = separator || inTable && table;
     // Process inline delimiters and links in the same pass, so a comment
     // inside a code span (or a delimiter inside a link) is literal text.
     const tokens = new RegExp(LINK.source + "|" + INLINE.source, "g");
-    const plain = text => table && !comment && !inlineCode ? text.replace(/[ \t]*\|[ \t]*/g, "|") : text;
+    const plain = text => {
+      if (comment || inlineCode) return text;
+      text = text.replace(/[\u00a0\u202f]+(?=[:;!?])/g, " ")
+        .replace(/(?<=\S)[\u00a0\u202f](?=\S)/gu, " ");
+      return table ? text.replace(/[ \t]*\|[ \t]*/g, "|") : text;
+    };
     for (const match of line.matchAll(tokens)) {
       const token = match[0];
       normalized += plain(line.slice(start, match.index));
@@ -179,13 +226,19 @@ function* markdownLines(body) {
       else if (!escaped && token.startsWith("`")) {
         // An unmatched opener is ordinary text.
         const end = new RegExp("(^|[^`])`{" + token.length + "}(?!`)");
-        if (end.test(line.slice(match.index + token.length))) inlineCode = token.length;
+        if (end.test(line.slice(match.index + token.length)) || futureTicks.get(index)?.has(token.length)) {
+          inlineCode = token.length;
+        }
       }
       normalized += token;
       start = match.index + token.length;
     }
     normalized += plain(line.slice(start));
-    if (table) normalized = normalized.replace(/\|(:?)-{3,}(:?)(?=\|)/g, "|$1---$2");
+    if (separator || tableHeader || inTable) {
+      if (!normalized.startsWith("|")) normalized = "|" + normalized;
+      if (!normalized.endsWith("|")) normalized += "|";
+    }
+    if (separator) normalized = normalized.replace(/\|(:?)-+(:?)(?=\|)/g, "|$1---$2");
     yield (normalized.startsWith(MARK) ? MARK : "") + normalized + "\n";
   }
 }
@@ -204,12 +257,12 @@ function contentBytes(bytes, managed) {
     if (end) {
       const rawHeader = remainder.slice(0, end.index);
       try {
-        if (end.index > HEADER_LIMIT) throw new ComparisonLimit();
+        if (Buffer.byteLength(rawHeader) > HEADER_LIMIT) throw new ComparisonLimit();
         properties = propertyLines(rawHeader, managed);
       } catch (error) {
         // A resource limit leaves YAML unknown. Invalid YAML still has
         // literal content that can be compared line by line.
-        properties = error instanceof ComparisonLimit ? OPAQUE :
+        properties = error instanceof ComparisonLimit ? OPAQUE + sha256(rawHeader) + "\n" :
           rawHeader.split("\n").map(line => MARK + "YAML " + JSON.stringify(line) + "\n").join("");
       }
       body = remainder.slice(end.index + end[0].length);
@@ -221,9 +274,14 @@ function contentBytes(bytes, managed) {
 
 const PROPERTY = /^\0(\[(?:[^"\]]|"(?:\\.|[^"\\])*")*\]): /u;
 
-function proseTokens(text) {
+function proseTokens(text, spend) {
   const pattern = new RegExp(ESCAPED_LINK + "?(?:" + LINK.source + ")|[\\p{L}\\p{M}\\p{N}_]+|[^\\s]", "gu");
-  return text.match(pattern) ?? [];
+  const words = [];
+  for (const [word] of text.matchAll(pattern)) {
+    spend();
+    words.push(word);
+  }
+  return words;
 }
 
 function proseLine(text) {
@@ -320,11 +378,17 @@ function partialOccurrences(bytes) {
   let tokenIndex;
   let wrapIndex;
   let work = MAX_CONTENT_WORK;
-  const cachedProse = new Map();
+  let collectionWork = MAX_CONTENT_WORK;
+  const tokenRows = [];
+  const exactProse = new Map();
+  const proseCache = new WeakMap();
   const collectionCache = new WeakMap();
   function spend(amount = 1) {
     work -= amount;
     if (work < 0) throw new ComparisonLimit();
+  }
+  function spendCollection() {
+    if (--collectionWork < 0) throw new ComparisonLimit();
   }
   function indexProse() {
     tokenIndex = new Map();
@@ -333,13 +397,14 @@ function partialOccurrences(bytes) {
     function indexParagraph() {
       if (paragraph.length > 1) {
         const words = paragraph.flatMap(row => row.words);
+        const base = paragraph[0].offset;
         let offset = 0;
         for (const row of paragraph) {
           const lineEnd = offset + row.words.length;
           for (; offset < lineEnd; offset++) {
             const word = words[offset];
             if (!wrapIndex.has(word)) wrapIndex.set(word, []);
-            wrapIndex.get(word).push({ words, offset, lineEnd });
+            wrapIndex.get(word).push({ words, offset, lineEnd, base });
           }
         }
       }
@@ -351,10 +416,11 @@ function partialOccurrences(bytes) {
         indexParagraph();
         continue;
       }
-      const words = proseTokens(line);
-      spend(words.length);
-      const row = { line, words };
+      const words = proseTokens(line, spend);
+      const row = { line, words, offset: tokenRows.length };
+      exactProse.set(line, (exactProse.get(line) ?? 0) + 1);
       paragraph.push(row);
+      for (let i = 0; i < words.length; i++) tokenRows.push(row);
       for (const token of new Set(words)) {
         if (!tokenIndex.has(token)) tokenIndex.set(token, []);
         tokenIndex.get(token).push(row);
@@ -362,11 +428,142 @@ function partialOccurrences(bytes) {
     }
     indexParagraph();
   }
+
+  function matchProse(savedBytes) {
+    if (!tokenIndex) indexProse();
+    const saved = new Map();
+    for (const line of savedBytes.toString("utf8").split("\n")) {
+      spend();
+      if (proseLine(line)) saved.set(line, (saved.get(line) ?? 0) + 1);
+    }
+    const occupied = new Uint8Array(tokenRows.length);
+    const usedRows = new Map();
+    const usedLines = new Map();
+    const surplus = line => exactProse.get(line) - (saved.get(line) ?? 0);
+    function available(positions) {
+      // Only surplus exact lines can lend words. Which copies are used can
+      // vary with the reflow, but enough whole copies must remain available.
+      const touched = new Set();
+      const borrowed = new Map();
+      for (const position of positions) {
+        spend();
+        if (occupied[position]) return false;
+        const row = tokenRows[position];
+        if (usedRows.has(row) || touched.has(row)) continue;
+        touched.add(row);
+        const count = (borrowed.get(row.line) ?? 0) + 1;
+        if ((usedLines.get(row.line) ?? 0) + count > surplus(row.line)) return false;
+        borrowed.set(row.line, count);
+      }
+      return true;
+    }
+    function occupy(positions, direction) {
+      spend(positions.length);
+      for (const position of positions) {
+        const row = tokenRows[position];
+        const used = usedRows.get(row) ?? 0;
+        const next = used + direction;
+        occupied[position] = Number(direction > 0);
+        if (next) usedRows.set(row, next);
+        else usedRows.delete(row);
+        if (!used || !next) usedLines.set(row.line, (usedLines.get(row.line) ?? 0) + direction);
+      }
+    }
+    function* candidates(words) {
+      for (const row of tokenIndex.get(words[0]) ?? []) {
+        spend();
+        if (!usedRows.has(row) && (usedLines.get(row.line) ?? 0) >= surplus(row.line)) continue;
+        // Enumerate subsequences within an enriched line. Each position can
+        // supply one word, even if several saved lines contain that word.
+        const latest = new Array(words.length);
+        let unmatched = words.length;
+        for (let i = row.words.length - 1; i >= 0 && unmatched; i--) {
+          spend();
+          if (!occupied[row.offset + i] && row.words[i] === words[unmatched - 1]) latest[--unmatched] = i;
+        }
+        if (unmatched) continue;
+        const positions = [];
+        let offset = 0;
+        while (true) {
+          spend();
+          if (offset > latest[positions.length]) {
+            if (!positions.length) break;
+            offset = positions.pop() - row.offset + 1;
+            continue;
+          }
+          if (!occupied[row.offset + offset] && row.words[offset] === words[positions.length]) {
+            positions.push(row.offset + offset);
+            if (positions.length === words.length) {
+              yield [...positions];
+              positions.pop();
+            }
+          }
+          offset++;
+        }
+      }
+      // A soft wrap must cross a physical line ending in one paragraph.
+      for (const span of wrapIndex.get(words[0]) ?? []) {
+        spend();
+        if (span.offset + words.length <= span.lineEnd || span.offset + words.length > span.words.length) continue;
+        if (!words.every((word, i) => { spend(); return word === span.words[span.offset + i]; })) continue;
+        const positions = words.map((_, i) => span.base + span.offset + i);
+        if (available(positions)) yield positions;
+      }
+    }
+    const claims = [];
+    function add(words) {
+      const first = candidates(words).next().value;
+      if (first) {
+        occupy(first, 1);
+        claims.push({ words, positions: first });
+        return true;
+      }
+      if (!claims.length || !tokenIndex.has(words[0])) return false;
+      // Try a different allocation before declaring a contended occurrence
+      // missing. Restore the earlier allocation if all claims cannot fit.
+      for (const claim of claims) occupy(claim.positions, -1);
+      if (candidates(words).next().done) {
+        for (const claim of claims) occupy(claim.positions, 1);
+        return false;
+      }
+      if (claims.length >= 512) throw new ComparisonLimit();
+      const requests = [...claims.map(claim => claim.words), words];
+      const alternative = [];
+      function assign(index) {
+        if (index === requests.length) return true;
+        for (const positions of candidates(requests[index])) {
+          occupy(positions, 1);
+          alternative.push({ words: requests[index], positions });
+          if (assign(index + 1)) return true;
+          alternative.pop();
+          occupy(positions, -1);
+        }
+        return false;
+      }
+      if (assign(0)) {
+        claims.splice(0, claims.length, ...alternative);
+        return true;
+      }
+      for (const claim of claims) occupy(claim.positions, 1);
+      return false;
+    }
+
+    const counts = new Map();
+    for (const [line, count] of saved) {
+      const needed = count - (exactProse.get(line) ?? 0);
+      if (needed <= 0) continue;
+      const words = proseTokens(line, spend);
+      let matched = 0;
+      while (matched < needed && add(words)) matched++;
+      counts.set(line, matched);
+    }
+    return counts;
+  }
   return (key, savedBytes) => {
     const line = Buffer.from(key, "latin1").toString("utf8").replace(/\n$/, "");
     const property = propertyRow(line);
     if (!property && !proseLine(line)) return 0;
-    if (work < 0) return null;
+    if ((property ? collectionWork : work) < 0) return null;
     text ??= bytes.toString("utf8");
     try {
       if (property) {
@@ -379,7 +576,7 @@ function partialOccurrences(bytes) {
           });
           const saved = collectionCache.get(savedBytes);
           if (!saved.matches.has(id)) saved.matches.set(id, extraCollectionMatches(
-            saved.properties.get(id) ?? [], properties.get(id) ?? [], spend));
+            saved.properties.get(id) ?? [], properties.get(id) ?? [], spendCollection));
           return saved.matches.get(id).get(JSON.stringify(value)) ?? 0;
         }
         if (Array.isArray(value) && !value.length) return Number(properties.has(JSON.stringify([...path, null])));
@@ -389,30 +586,8 @@ function partialOccurrences(bytes) {
         }
         return 0;
       }
-      if (cachedProse.has(key)) return cachedProse.get(key);
-      if (!tokenIndex) indexProse();
-      const words = proseTokens(line);
-      let count = 0;
-      for (const row of tokenIndex.get(words[0]) ?? []) {
-        if (row.line === line) continue;
-        let matched = 0;
-        for (const token of row.words) {
-          spend();
-          if (token === words[matched] && ++matched === words.length) {
-            count++;
-            break;
-          }
-        }
-      }
-      // A soft wrap can only match across a physical line ending in
-      // the same paragraph. Exact lines were counted separately.
-      for (const span of wrapIndex.get(words[0]) ?? []) {
-        spend();
-        if (span.offset + words.length <= span.lineEnd || span.offset + words.length > span.words.length) continue;
-        if (words.every((word, i) => { spend(); return word === span.words[span.offset + i]; })) count++;
-      }
-      cachedProse.set(key, count);
-      return count;
+      if (!proseCache.has(savedBytes)) proseCache.set(savedBytes, matchProse(savedBytes));
+      return proseCache.get(savedBytes).get(line) ?? 0;
     } catch (error) {
       if (!(error instanceof ComparisonLimit)) throw error;
       return null;
@@ -425,7 +600,17 @@ function incompleteYaml(bytes) {
 }
 
 function isPropertyLine(line) {
-  return line.startsWith(MARK + "[") || line.startsWith(MARK + "YAML ") || line === OPAQUE;
+  return line.startsWith(MARK + "[") || line.startsWith(MARK + "YAML ") || line.startsWith(OPAQUE);
+}
+
+function yamlProjection(bytes) {
+  let offset = 0;
+  while (offset < bytes.length && bytes[offset] === 0) {
+    const end = bytes.indexOf(10, offset) + 1;
+    if (!end || !isPropertyLine(bytes.toString("utf8", offset, Math.min(end, offset + OPAQUE.length)))) break;
+    offset = end;
+  }
+  return bytes.subarray(0, offset);
 }
 
 function contentLabel(line) {
@@ -445,4 +630,4 @@ function contentLabel(line) {
   }
 }
 
-module.exports = { BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences };
+module.exports = { BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences, yamlProjection };

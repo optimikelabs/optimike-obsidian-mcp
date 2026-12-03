@@ -477,6 +477,9 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     const explain = reason => french ? ({
       "A comparison version is missing from the journal": "Une version nécessaire à la comparaison manque dans le journal.",
       "A version exceeds the 16 MiB comparison limit": "Une version dépasse la limite de comparaison de 16 Mio.",
+      "A YAML frontmatter comparison exceeded its resource limit": "La comparaison du frontmatter YAML a atteint sa limite de ressources.",
+      "A YAML collection comparison exceeded its resource limit": "La comparaison d’une collection YAML a atteint sa limite de ressources.",
+      "A Markdown prose comparison exceeded its resource limit": "La comparaison du texte Markdown a atteint sa limite de ressources.",
       "Journal blob failed its SHA-256 check": "La vérification SHA-256 d’une version enregistrée a échoué.",
     })[reason] ?? reason : reason;
     if (finding.kind === "verification-impossible") {

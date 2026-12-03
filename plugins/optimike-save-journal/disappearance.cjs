@@ -1,13 +1,20 @@
 const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
 const {
-  BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences,
+  BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences, yamlProjection,
 } = require("./content.cjs");
 
 const EXCERPT_LINES = 4;
 const EXCERPT_BYTES = 160;
 const MAX_COMPARISON_BYTES = 16 * 1024 * 1024;
 const EMPTY = Buffer.alloc(0);
+const YAML_LIMIT = "A YAML frontmatter comparison exceeded its resource limit";
+const COLLECTION_LIMIT = "A YAML collection comparison exceeded its resource limit";
+const PROSE_LIMIT = "A Markdown prose comparison exceeded its resource limit";
+
+function differentYaml(before, after) {
+  return !yamlProjection(before).equals(yamlProjection(after));
+}
 
 function lineCounts(bytes) {
   // A reversible byte key retains the entire line, so hash collisions in the
@@ -381,6 +388,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     const revived = [];
     let saved;
     let orderEvidence;
+    let comparisonWarning;
     if (entry.event === "delete") {
       if (contentOnly) continue;
       if (!hash || (beforeHeads && prior)) continue;
@@ -388,17 +396,21 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (hash === entry.sha256 && hash && !from) continue;
       if (beforeHeads && (priorFrom || !prior)) continue;
       if (beforeHeads && !from && hash) {
-        const { before, after, depleted } = context(entry.path);
+        const { before, after, depleted, old, current } = context(entry.path);
         if (!depleted.size) continue;
         saved = bytes(entry.sha256);
+        const savedContent = projection(entry.sha256, saved);
+        const unknownProperties = [savedContent, old, current].some(incompleteYaml);
+        if (unknownProperties && differentYaml(old, current)) comparisonWarning = YAML_LIMIT;
         // The rename may have survived a local properties update. Only bytes
         // still shared with that renamed version can disappear now.
-        for (const [line, count] of lineCounts(projection(entry.sha256, saved))) {
+        for (const [line, count] of lineCounts(savedContent)) {
+          if (unknownProperties && isPropertyLine(line)) continue;
           if ((after.get(line) ?? 0) >= Math.min(count, before.get(line) ?? 0)) continue;
           missing.push(effectExcerpt(line));
           if (missing.length === EXCERPT_LINES) break;
         }
-        if (!missing.length) continue;
+        if (!missing.length && !comparisonWarning) continue;
       }
     } else {
       if (!entry.sha256 || hash === entry.sha256 || (beforeHeads && !prior)) continue;
@@ -422,6 +434,13 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       if (delta.length && (!beforeHeads || !state.old.equals(state.current))) {
         const { before, after, revived: gained, beforePartial, afterPartial } = state;
         const unknownProperties = [savedContent, priorContentBytes, state.old, state.current].some(incompleteYaml);
+        if (unknownProperties && differentYaml(priorContentBytes, savedContent) &&
+            differentYaml(state.old, state.current)) comparisonWarning = YAML_LIMIT;
+        const partial = (compare, line, source) => {
+          const count = compare(line, source);
+          if (count === null) comparisonWarning ??= isPropertyLine(line) ? COLLECTION_LIMIT : PROSE_LIMIT;
+          return count;
+        };
         // Fingerprints shortlist potential losses. Exact keys and multiplicities
         // below decide them, including if two different lines hash alike.
         const relevant = delta.filter(([line, direction]) => {
@@ -442,15 +461,15 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           const newCount = after.get(line) ?? 0;
           if (direction > 0) {
             if (newCount >= limit) continue;
-            const extraAfter = afterPartial(line, savedContent);
+            const extraAfter = partial(afterPartial, line, savedContent);
             if (extraAfter === null || newCount + extraAfter >= limit) continue;
             if (beforeHeads && oldCount < limit) {
-              const extraBefore = beforePartial(line, savedContent);
+              const extraBefore = partial(beforePartial, line, savedContent);
               if (extraBefore === null || oldCount + extraBefore < limit) continue;
             }
           } else {
             if (contentOnly || newCount <= limit || oldCount > limit) continue;
-            const extraBefore = beforePartial(line, priorContentBytes);
+            const extraBefore = partial(beforePartial, line, priorContentBytes);
             if (extraBefore === null || oldCount + extraBefore > limit) continue;
           }
           if (externalHistory) {
@@ -468,8 +487,11 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       // cannot explain it (for example, identical texts with different EOLs).
       const returnedToPreimage = exactReversal && !changedLines(previous, saved).length &&
         (!contentOnly || Boolean(orderEvidence));
-      if (!missing.length && !revived.length && !orderEvidence && !returnedToPreimage) continue;
+      if (!missing.length && !revived.length && !orderEvidence && !returnedToPreimage && !comparisonWarning) continue;
     }
+    const evidence = comparisonWarning && (missing.length || revived.length || orderEvidence
+      ? { comparisonWarning }
+      : { kind: "verification-impossible", reason: comparisonWarning });
     const order = orderEvidence && {
       [orderEvidence.ambiguous ? "orderAmbiguous" : "reordered"]: orderEvidence.lines.map(line =>
         Buffer.from(line.slice(0, EXCERPT_BYTES), "latin1").toString("utf8") + (line.length > EXCERPT_BYTES ? "…" : "")),
@@ -478,6 +500,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       deviceId: entry.deviceId, actorId: entry.actorId, vaultId: entry.vaultId,
       seq: entry.seq, path: entry.path, savedAt: entry.savedAt, event: entry.event,
       sha256: entry.sha256, fromPath: entry.fromPath ?? null, headSha256: hash, fromHeadSha256: from,
+      ...evidence,
       details: { missing, revived, ...order, sourcePresent: Boolean(from),
         savedExcerpt: excerpt(saved ?? bytes(entry.sha256)) },
     };
