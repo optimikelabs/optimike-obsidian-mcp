@@ -50,7 +50,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
+          cache-dependency-path: |
+            package-lock.json
+            plugins/obsidian-bases-bridge/package-lock.json
+            plugins/obsidian-operon-bridge/package-lock.json
+            plugins/obsidian-atomic-write-bridge/package-lock.json
+      - uses: ./.github/actions/npm-ci
       - run: npm run build
       - run: node scripts/test-tool-profiles.mjs
       - run: node scripts/test-tool-routing-eval-corpus.mjs
@@ -59,13 +64,16 @@ jobs:
       - run: node scripts/test-tool-surface-profile-docs.mjs
       - run: node scripts/test-tool-routing-contract.mjs
       - name: Install Bases Bridge dependencies
-        working-directory: plugins/obsidian-bases-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-bases-bridge
       - name: Install Operon Bridge dependencies
-        working-directory: plugins/obsidian-operon-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-operon-bridge
       - name: Install Atomic Write Bridge dependencies
-        working-directory: plugins/obsidian-atomic-write-bridge
-        run: npm ci
+        uses: ./.github/actions/npm-ci
+        with:
+          working-directory: plugins/obsidian-atomic-write-bridge
       - run: npm run build:bridges
       - run: npm run test:package

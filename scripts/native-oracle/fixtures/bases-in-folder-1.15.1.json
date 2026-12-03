@@ -1,0 +1,247 @@
+{
+  "obsidianVersion": "1.15.1",
+  "appSha256": "31c39502ad7ca49b003ea3fb2fef5889b00160c0290e548e3cc5c6506b8c4d31",
+  "paths": [
+    "Team A/A.md",
+    "Team A/Nested/Z.MD",
+    "Team AB/W.md",
+    "Café/C.md",
+    "North West/N.md",
+    "Other.md"
+  ],
+  "probes": [
+    {
+      "folder": "Team A",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ]
+    },
+    {
+      "folder": "Team A",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ]
+    },
+    {
+      "folder": "Team A",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ]
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team​A",
+      "paths": []
+    },
+    {
+      "folder": "Team A",
+      "paths": [],
+      "nativeSyntax": "invalid",
+      "refusal": true
+    },
+    {
+      "folder": "Team A",
+      "paths": [],
+      "nativeSyntax": "invalid",
+      "refusal": true
+    },
+    {
+      "folder": "Team A",
+      "paths": []
+    },
+    {
+      "folder": "Team　A",
+      "paths": []
+    },
+    {
+      "folder": "Team﻿A",
+      "paths": []
+    },
+    {
+      "folder": "Team  A",
+      "paths": []
+    },
+    {
+      "folder": "Team\tA",
+      "paths": [],
+      "refusal": true
+    },
+    {
+      "folder": "team a",
+      "paths": []
+    },
+    {
+      "folder": "TEAM A",
+      "paths": []
+    },
+    {
+      "folder": "Team A/Nested",
+      "paths": [
+        "Team A/Nested/Z.MD"
+      ]
+    },
+    {
+      "folder": "Team A//Nested",
+      "paths": [
+        "Team A/Nested/Z.MD"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "/Team A",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "Team A/",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "/Team A/",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "Team A\\Nested",
+      "paths": [
+        "Team A/Nested/Z.MD"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD",
+        "Team AB/W.md",
+        "Café/C.md",
+        "North West/N.md",
+        "Other.md"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "/",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD",
+        "Team AB/W.md",
+        "Café/C.md",
+        "North West/N.md",
+        "Other.md"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "///",
+      "paths": [
+        "Team A/A.md",
+        "Team A/Nested/Z.MD",
+        "Team AB/W.md",
+        "Café/C.md",
+        "North West/N.md",
+        "Other.md"
+      ],
+      "refusal": true
+    },
+    {
+      "folder": "Café",
+      "paths": [
+        "Café/C.md"
+      ]
+    },
+    {
+      "folder": "Café",
+      "paths": [
+        "Café/C.md"
+      ]
+    },
+    {
+      "folder": "café",
+      "paths": []
+    },
+    {
+      "folder": "North West",
+      "paths": [
+        "North West/N.md"
+      ]
+    },
+    {
+      "folder": "North West",
+      "paths": [
+        "North West/N.md"
+      ]
+    },
+    {
+      "folder": "North West",
+      "paths": [
+        "North West/N.md"
+      ]
+    }
+  ],
+  "syntaxRefusals": [
+    " file.inFolder(\"Team A\")",
+    "! (file.inFolder(\"Team A\"))",
+    "!file.inFolder(\"Team A\") "
+  ]
+}
