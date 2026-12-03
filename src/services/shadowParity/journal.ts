@@ -1,3 +1,5 @@
+import { fingerprint } from "./fingerprint.js";
+import type { ShadowTarget } from "./target.js";
 import { constants } from "node:fs";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from "node:fs/promises";
@@ -156,6 +158,8 @@ async function recoveryCount(directory: string) {
 export async function appendShadowRecord(directory: string, record: ShadowRecord, limit = maxJournalBytes) {
   const line = JSON.stringify({
     at: record.at,
+    targetFingerprint: record.targetFingerprint,
+    catalogFingerprint: record.catalogFingerprint,
     tool: record.tool,
     argumentsHash: record.argumentsHash,
     paths: record.categories.includes("agreement") ? [] : record.paths.slice(0, 4),
@@ -199,12 +203,12 @@ export async function appendShadowRecord(directory: string, record: ShadowRecord
   }
 }
 
-export async function shadowReport(directory: string) {
+async function retainedReport(directory: string, cohort: string) {
   const tools = new Map<string, { samples: number; comparable: number; agreements: number }>();
   const categories = new Map<string, number>();
   const inconclusive = new Map<string, number>();
   const reasons = new Set(["budget", "worker", "payload", "live-error", "headless-error",
-    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "temporal", "unknown-revision", "headless-refusal"]);
+    "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "temporal", "unknown-revision", "headless-refusal", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch"]);
   const lag: number[] = [];
   for (const name of [archive, active]) {
     const file = path.join(directory, name);
@@ -217,7 +221,7 @@ export async function shadowReport(directory: string) {
     for (const line of lines) {
       let record: ShadowRecord;
       try { record = JSON.parse(line); } catch { continue; }
-      if (!record || !shadowTools.has(record.tool) || !Array.isArray(record.categories) ||
+      if (!record || (record.targetFingerprint ?? "legacy") !== cohort || !shadowTools.has(record.tool) || !Array.isArray(record.categories) ||
           !record.categories.length || !record.categories.every(category => outcomes.has(category))) continue;
       const counts = tools.get(record.tool) ?? { samples: 0, comparable: 0, agreements: 0 };
       counts.samples++;
@@ -240,19 +244,7 @@ export async function shadowReport(directory: string) {
     }
   }
   lag.sort((a, b) => a - b);
-  const snapshots = [];
-  for (const name of await readdir(directory).catch(error => {
-    if (absent(error)) return [];
-    throw error;
-  })) {
-    if (!/^campaign-[a-f0-9-]{36}\.json$/u.test(name)) continue;
-    const file = path.join(directory, name);
-    const info = await regularFile(file);
-    if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
-    snapshots.push(JSON.parse(await readFile(file, "utf8")));
-  }
   return {
-    campaign: campaignReport(snapshots),
     diagnosticScope: "retained-journal",
     tools: Object.fromEntries([...shadowTools].map(tool => {
       const counts = tools.get(tool) ?? { samples: 0, comparable: 0, agreements: 0 };
@@ -273,4 +265,39 @@ export async function shadowReport(directory: string) {
       max: lag.at(-1) ?? null,
     },
   };
+}
+
+export async function shadowReport(directory: string) {
+  type Snapshot = Parameters<typeof campaignReport>[0][number];
+  const groups = new Map<string, { target?: ShadowTarget; snapshots: Snapshot[] }>();
+  for (const name of await readdir(directory).catch(error => {
+    if (absent(error)) return [];
+    throw error;
+  })) {
+    if (!/^campaign-[a-f0-9-]{36}\.json$/u.test(name)) continue;
+    const file = path.join(directory, name);
+    const info = await regularFile(file);
+    if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
+    const data = JSON.parse(await readFile(file, "utf8"));
+    const tagged = Object.hasOwn(data, "target") || Object.hasOwn(data, "fingerprint");
+    if (tagged && (!data.tools || !data.target || data.fingerprint !== fingerprint(data.target))) {
+      throw new Error("Invalid shadow target fingerprint.");
+    }
+    const key = tagged ? data.fingerprint : "legacy";
+    const group = groups.get(key) ?? { target: data.target, snapshots: [] as Snapshot[] };
+    group.snapshots.push(tagged ? data.tools : data);
+    groups.set(key, group);
+  }
+  // Old retained journals can predate admission counters.
+  const legacy = await retainedReport(directory, "legacy");
+  if (Object.values(legacy.tools).some(row => row.samples) || !groups.size) {
+    if (!groups.has("legacy")) groups.set("legacy", { snapshots: [] });
+  }
+  const campaigns = await Promise.all([...groups].map(async ([id, group]) => ({
+    fingerprint: id, target: group.target ?? null, campaign: campaignReport(group.snapshots),
+    diagnostics: id === "legacy" ? legacy : await retainedReport(directory, id),
+  })));
+  const single = campaigns.length === 1 ? campaigns[0] : undefined;
+  return { campaigns, campaign: single?.campaign ?? null, ...(single?.diagnostics ?? {}),
+    target: single?.target ?? null, fingerprint: single?.fingerprint ?? null };
 }

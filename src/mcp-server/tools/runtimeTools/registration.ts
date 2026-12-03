@@ -39,7 +39,6 @@ import type { GovernedBaseFormulaRuntime } from "../../../services/baseFormulaPr
 import type { GovernedCanvasRuntime } from "../../../services/canvasProjectionRuntime.js";
 import { registerGovernedCanvasTools } from "../governedCanvasTools/index.js";
 import { configuredFilesystemOperonReads, filesystemOperonService } from "../../../services/operon/filesystemService.js";
-import { registerOperonTools } from "../operonTools/index.js";
 import { registerOperationCloseTool, registerOperationCockpitTool } from "../operationCockpitTools/index.js";
 import type { PendingOperationSource } from "../../../services/operationCockpit.js";
 import { mcpSchema } from "../../mcpSchema.js";
@@ -218,5 +217,4 @@ export async function registerRuntimeTools(
   await registerGovernedBaseFormulaTools(server, governedBaseFormulaRuntime);
   registerGovernedBaseConfigTools(server, governedBaseFormulaRuntime?.configPatch);
   await registerGovernedCanvasTools(server, governedCanvasRuntime);
-  await registerOperonTools(server, vaultCacheService);
 }

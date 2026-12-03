@@ -27,8 +27,11 @@ const singleMutations = [
   ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
   ["refusals excluded from headline", campaign, "agreementLowerBound: rate(exact)", "agreementLowerBound: exact / (sampled - headlessRefused)", "the campaign counts"],
   ["stable target errors escape attribution", compare, 'const revision = await attributeDifference(job, live, live, root);', 'const revision = { comparable: false, reason: "headless-error" };', "stable target errors"],
-  ["corrupt campaign ignored", journal, 'snapshots.push(JSON.parse(await readFile(file, "utf8")));',
-    'try { snapshots.push(JSON.parse(await readFile(file, "utf8"))); } catch {}', "truncated campaign"],
+  ["corrupt campaign ignored", journal, 'const data = JSON.parse(await readFile(file, "utf8"));',
+    'let data; try { data = JSON.parse(await readFile(file, "utf8")); } catch { continue; }', "truncated campaign"],
+  ["shared registration loses cache services", "dist/services/shadowParity/replayTarget.js",
+    "registerVaultReads(server, undefined, cache)", "registerVaultReads(server, undefined, undefined)", "worker follows the guarded"],
+  ["unverified cache treated as empty", worker, 'target.initialState.cache !== "empty"', "false", "different initial states"],
   ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
   ["shutdown deadline ignored", runner, "this.settings.closeBudgetMs ?? 1500", "60_000", "bounds a stalled"],
   ["abandoned samples unreported", runner, 'this.campaign.other(job.tool, "lostOnShutdown");', "", "bounds a stalled"],
@@ -78,8 +81,8 @@ const singleMutations = [
   ["live error status ignored", compare, "error: envelope.isError === true || ", "error: ", shapes],
 
   // Regressions specific to the corrections.
-  ["mixed list inventories admitted to replay", runner, 'if (job.tool === "obsidian_list_notes")', "if (false)", listScope],
-  ["list scope reason lost at source", runner, 'inconclusive("scope", "refusal")', 'inconclusive("unavailable", "refusal")', listScope],
+  ["mixed list inventories counted as comparable", worker, 'if (job.tool === "obsidian_list_notes")', "if (false)", listScope],
+  ["list scope reason lost at source", worker, 'inconclusive("scope")', 'inconclusive("unavailable")', listScope],
   ["list scope collapsed into unknown in the report", journal, '"sync", "hybrid", "scope"', '"sync", "hybrid"', listScope],
   ["legacy list agreements counted in report", journal, 'record.tool === "obsidian_list_notes" && record.comparable !== false', "false", report],
   ["project-wide read grant restored", runner, 'path.join(project, "dist"), path.join(project, "node_modules"),\n            path.join(project, "package.json"), replica',
@@ -95,7 +98,7 @@ cases.push(["journal accepted in vault", "shadow state is refused inside the vau
   [journal, "    check(expected);\n", ""],
   [journal, "    check(actual);\n", ""],
 ]]);
-cases.push(["worker reuses the live cache database", "public parity covers properties", [
+cases.push(["worker reuses the live cache database", "worker follows the guarded", [
   [runner, 'OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",', "OBSIDIAN_SHARED_CACHE_DB_PATH: config.obsidianSharedCacheDbPath,"],
   [worker, 'config.obsidianSharedCacheDbPath !== ":memory:" || ', ""],
   [guard, 'location !== ":memory:" || ', ""],

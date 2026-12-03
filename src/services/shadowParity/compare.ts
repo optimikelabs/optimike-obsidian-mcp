@@ -237,6 +237,7 @@ export function shadowArgumentPaths(args: Data) {
 // A capability, scope or safety refusal must come from the tool. A timeout,
 // unavailable cache or failed index build is an inconclusive replay.
 const headlessRefusals = new Set([
+  "operon_snapshot_missing", "operon_read_requires_bridge",
   "base_row_selection_requires_desktop", "base_order_locale_unavailable",
   "base_query_requires_obsidian", "base_query_unsupported_local_input",
   "link_index_version_newer", "link_snapshot_capacity", "path_normalization_collision",

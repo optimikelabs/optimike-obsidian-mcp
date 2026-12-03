@@ -1,3 +1,5 @@
+import type { ShadowTarget } from "./target.js";
+import { fingerprint } from "./fingerprint.js";
 import { randomUUID } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +11,7 @@ const buckets = () => ({
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
 type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; otherReasons?: Record<string, number>; setupFailures?: number };
-const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown"]);
+const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch"]);
 const keys = Object.keys(buckets()) as Bucket[];
 
 export function sampleBucket(record: ShadowRecord): Bucket {
@@ -26,6 +28,8 @@ export function sampleBucket(record: ShadowRecord): Bucket {
 // Each coordinator owns one small cumulative file. Atomic replacement lets
 // concurrent servers and restarts share a campaign without a read/modify/write race.
 export class CampaignCounts {
+  constructor(private readonly target?: ShadowTarget) {}
+
   private readonly name = "campaign-" + randomUUID() + ".json";
   private readonly tools = new Map<string, Snapshot>();
 
@@ -52,7 +56,9 @@ export class CampaignCounts {
 
   async save(directory: string) {
     const temporary = path.join(directory, ".shadow-" + randomUUID());
-    await writeFile(temporary, JSON.stringify(Object.fromEntries(this.tools)), { flag: "wx", mode: 0o600 });
+    const tools = Object.fromEntries(this.tools);
+    const snapshot = this.target ? { target: this.target, fingerprint: fingerprint(this.target), tools } : tools;
+    await writeFile(temporary, JSON.stringify(snapshot), { flag: "wx", mode: 0o600 });
     try { await rename(temporary, path.join(directory, this.name)); }
     catch (error) { await unlink(temporary); throw error; }
   }
@@ -71,6 +77,8 @@ function summarize(row: Snapshot) {
   if (unfinished) otherInconclusiveReasons.unfinished = unfinished;
   return { eligible: sampled + row.unsampled, sampled, comparable, exact, headlessRefused, inconclusive,
     temporal, engine, unknownRevision, unknownRevisionReasons: row.revisionReasons ?? {}, setupFailures: row.setupFailures ?? 0,
+    absentOnTarget: otherInconclusiveReasons.absentOnTarget ?? 0,
+    stateUnreproduced: (otherInconclusiveReasons["cache-unverified"] ?? 0) + (otherInconclusiveReasons["snapshot-unverified"] ?? 0),
     otherInconclusiveReasons, headlessRefusedRate: rate(headlessRefused), engineRate: rate(engine),
     indeterminateRate: rate(inconclusive), agreementLowerBound: rate(exact),
     agreementRateAmongComparable: comparable ? exact / comparable : null };

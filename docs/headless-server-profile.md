@@ -601,29 +601,32 @@ The client receives the usual response. The launcher's filesystem allowlist
 grants the worker read access to the selected vault or replica and the app's
 `dist/`, `node_modules/` and `package.json`. It grants no filesystem writes,
 and the worker skips dotenv and receives neither REST settings nor the journal
-key. The live SQLite connection stays in the server. The worker's cache and
-link index share a single guarded in-memory SQLite connection. Keep secrets
+key. The live SQLite connection stays in the server. The worker uses guarded in-memory SQLite storage. Keep secrets
 outside the readable locations and any symlink targets reachable from them.
 The [Node 24 permission model](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
 does not restrict network access or extend these process-level permissions to
 worker threads. The replay process and its search threads run trusted
 application code and dependencies.
 
-Notes use direct reads and the worker projects typed frontmatter from
-Markdown. `obsidian_list_notes` samples are inconclusive (`scope`).
-Live inventories can include files and directories that the Markdown-only
-replay omits. A Markdown extension filter alone cannot establish equal
-directory scope. Reports also exclude older inventory comparisons. Links and supported Operon list, query and saved-filter requests
-refresh their private cache before each replay. Bases uses strict filesystem
-selection. Search defaults to lexical with fresh reads. For an offline hybrid
-run, also set `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`,
-`SMART_ENV_GENERATION_POINTER`, `SMART_ENV_QUERY_FINGERPRINT` and the absolute
-`MCP_SHADOW_MODEL_ROOT` for a preloaded Transformers model matching the index.
-Keep the model and semantic index, including its generation pointer, within
-the selected vault or replica. Install the optional Transformers package and
-its native inference dependency from a trusted source. The model loader disables remote models and
-filesystem caching. A lexical fallback for a hybrid attempt is inconclusive.
-Operon finder and opaque continuation cursors are also inconclusive.
+The reference target uses the Docker under WSL settings: `headless-guarded`,
+the `operational` profile, cache enabled and `filesystem` as its source.
+Docker can load the same preset with `--env-file profiles/guarded-read-target.env`. The
+server and worker register reads through the same code. Note reads, search
+and local Bases use the cache and receive the original arguments. The target
+profile omits `obsidian_get_frontmatter` and `obsidian_note_links`. These calls
+remain in `sampled` and count as `absentOnTarget`. An inventory with uncertain
+scope still counts as `scope`. An Operon read requiring a missing snapshot or
+the live Bridge counts as a refusal.
+
+To model a target starting with an empty cache, declare
+`MCP_SHADOW_TARGET_INITIAL_CACHE=empty`. If it also has no Operon snapshot,
+declare `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`. Without that evidence,
+dependent calls count as `stateUnreproduced` with reason `cache-unverified` or
+`snapshot-unverified`. After worker loss, reads depending on the previous
+cache remain indeterminate. The replay does not import a remote database.
+The report identifies the version, effective settings, tool routes, declared
+initial state and fingerprint. Each entry in `campaigns` owns its counters
+and diagnostics. With multiple fingerprints the top-level `campaign` is null.
 
 By default the worker reads the live vault from disk. An absolute
 `MCP_SHADOW_REPLICA` can point at a separate copy. In that case the observation
@@ -633,15 +636,15 @@ running or changed receipt makes a sample inconclusive.
 These observations describe a bounded replay, not an atomic snapshot across
 Desktop and disk. Comparisons cover response fields such as note text,
 properties, link neighborhoods, members and order, ignoring backend-specific
-receipts, timestamps and other provenance fields. Missing data, refused reads,
-crashes and timeouts are excluded from the agreement rate.
+receipts, timestamps and other provenance fields. The headline rate includes every sampled request in its denominator.
 
 The default minimum gap is 15 seconds (`MCP_SHADOW_MIN_INTERVAL_MS`). At a zero
 gap the queue is bounded by `MCP_SHADOW_QUEUE_SIZE` (4 by default). Cold and warm
 budgets default to 30 and 5 seconds (`MCP_SHADOW_COLD_BUDGET_MS` and
 `MCP_SHADOW_BUDGET_MS`). The rate applies to requests with capacity, so the
 number compared can be smaller than the requested fraction under load. A
-worker is reused across samples and stops after five minutes idle.
+worker with a reproducible cache keeps its refresh timer across idle gaps. Other
+workers stop after five minutes idle.
 
 In an independent one-hour Windows run on 8,800 synthetic notes at 10% and
 the default gap, the previous 30-second idle limit caused 33 starts for 139

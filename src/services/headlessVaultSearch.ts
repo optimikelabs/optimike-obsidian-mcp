@@ -1,5 +1,5 @@
 import { MessageChannel, Worker, type MessagePort } from "node:worker_threads";
-import { config } from "../config/index.js";
+import { config, hybridSearchConfigured } from "../config/index.js";
 import type {
   ObsidianGlobalSearchInput, ObsidianGlobalSearchResponse,
 } from "../mcp-server/tools/obsidianGlobalSearchTool/logic.js";
@@ -162,7 +162,7 @@ export async function searchHeadless(
       slot.worker = worker;
     }
     worker.ref();
-    const hybrid = !!(headlessSearchEnabled() && plan.terms && process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true");
+    const hybrid = !!(headlessSearchEnabled() && plan.terms && hybridSearchConfigured(process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH));
     const job: SearchJob = {
       vault, scope, params, dates, plan, scanStartedAt: Date.now(),
       ...(hybrid && { hybrid: true, ...startSemanticSearch(params.query, normalizeVaultPathIdentity(scope)) }),

@@ -528,7 +528,7 @@ export class OperonService {
   }
 
   private openDb(): DatabaseSync {
-    mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    if (this.dbPath !== ":memory:") mkdirSync(path.dirname(this.dbPath), { recursive: true });
     const db = new DatabaseSync(this.dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
@@ -2276,7 +2276,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "No live Operon Bridge is configured and no persisted Operon snapshot exists.",
-        context,
+        { ...context, reasonCode: "operon_snapshot_missing" },
       );
     }
 
@@ -2542,7 +2542,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Saved Operon filters require the live Obsidian Desktop Bridge.",
-        this.requestContext("operonQuerySavedFilter"),
+        this.requestContext("operonQuerySavedFilter", { reasonCode: "operon_read_requires_bridge" }),
       );
     }
     // The status snapshot may be cold for this optional grant. Dispatch the
@@ -2590,7 +2590,7 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         `Operon ${operation} requires the live Obsidian Desktop Bridge.`,
-        this.requestContext(`operon_${operation}`),
+        this.requestContext(`operon_${operation}`, { reasonCode: "operon_read_requires_bridge" }),
       );
     }
     const status = await this.fetchLiveStatus();

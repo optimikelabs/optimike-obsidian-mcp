@@ -10,6 +10,8 @@ export type ShadowJob = {
   live: unknown;
   deliveredAt?: number;
   sameVault?: boolean;
+  cacheHistoryLost?: boolean;
+  targetFingerprint?: string;
 };
 
 export type ShadowCategory =
@@ -20,6 +22,8 @@ export type RevisionIssue = typeof revisionIssues[number];
 
 export type ShadowRecord = {
   at: string;
+  targetFingerprint?: string;
+  catalogFingerprint?: string;
   shapes?: [string, string];
   tool: string;
   argumentsHash: string | null;
@@ -28,7 +32,7 @@ export type ShadowRecord = {
   comparable?: false;
   sameRevision?: true;
   revisionIssue?: RevisionIssue;
-  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal";
+  reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal" | "absentOnTarget" | "cache-unverified" | "snapshot-unverified" | "target-mismatch";
   replica: {
     lastRefreshAt: number | null;
     upstreamSync: "current" | "lagging" | "stalled" | "error" | "unknown";

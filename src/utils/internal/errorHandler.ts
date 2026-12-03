@@ -276,6 +276,7 @@ const HEADLESS_SEARCH_MESSAGES = new Map([
 ]);
 
 const SAFE_PUBLIC_REASON_CODES = new Set<string>([
+  "operon_snapshot_missing", "operon_read_requires_bridge",
   ...HEADLESS_SEARCH_MESSAGES.keys(),
   "link_index_building",
   "link_index_refresh_failed",

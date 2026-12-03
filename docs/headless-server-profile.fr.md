@@ -651,32 +651,34 @@ client reçoit la réponse habituelle. Le lanceur donne au processus un accès
 en lecture au coffre ou à la copie choisie et à `dist/`, `node_modules/` et
 `package.json`. Il ne lui donne aucun droit d’écriture. Le processus ignore
 dotenv et ne reçoit ni les paramètres REST ni la clé du journal. La connexion
-SQLite live reste dans le serveur. Le cache et l’index de liens du processus
-utilisent la même connexion SQLite en mémoire, avec une garde chargée au
-démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
+SQLite live reste dans le serveur. Le processus utilise SQLite en mémoire avec une garde chargée au démarrage. Garder les secrets hors des emplacements lisibles et des cibles de
 liens symboliques accessibles depuis ces emplacements. Le
 [modèle de permissions de Node 24](https://nodejs.org/docs/latest-v24.x/api/permissions.html)
 ne restreint pas le réseau et ne transmet pas les permissions du processus
 aux threads de recherche. Le processus de rejeu et ses threads exécutent du
 code et des dépendances de confiance.
 
-Les notes sont lues directement et le processus extrait les propriétés typées
-du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
-(`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
-du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
-que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
-aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
-query et filtres enregistrés pris en charge, il rafraîchit son cache avant
-chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
-lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
-`OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
-`SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers
-un modèle Transformers déjà installé et compatible avec l’index. Le modèle,
-l’index sémantique et son pointeur de génération doivent se trouver dans le
-coffre ou la copie choisie. Installer le paquet Transformers facultatif et sa
-dépendance native depuis une source de confiance. Le chargement désactive les modèles distants et le cache disque.
-Un repli lexical d’une recherche hybride reste non concluant, comme le finder
-Operon et les curseurs opaques.
+La cible de référence emploie la configuration Docker sous WSL, avec
+`headless-guarded`, le profil `operational`, le cache activé et sa source
+`filesystem`. Docker peut charger ce même fichier avec
+`--env-file profiles/guarded-read-target.env`. Le serveur et le worker enregistrent les lectures avec le même
+code. La lecture de notes, la recherche et les Bases locales utilisent le
+cache. Les arguments sont transmis tels quels. Le profil cible ne publie ni
+`obsidian_get_frontmatter` ni `obsidian_note_links`. Ces appels restent dans
+`sampled` et dans `absentOnTarget`. Une liste de fichiers dont le périmètre
+est incertain reste classée `scope`. Une lecture Operon qui exige un snapshot
+absent ou le Bridge est un refus.
+
+Pour simuler une cible qui démarre avec un cache vide, déclarer
+`MCP_SHADOW_TARGET_INITIAL_CACHE=empty`. Si le snapshot Operon est également
+absent, déclarer `MCP_SHADOW_TARGET_INITIAL_SNAPSHOT=empty`. Sans attestation,
+les appels dépendants comptent dans `stateUnreproduced` avec la raison
+`cache-unverified` ou `snapshot-unverified`. Après la perte du worker, les
+lectures qui dépendent de son ancien cache restent indéterminées. Le rejeu
+n’importe aucune base du serveur distant. Le rapport donne la version, les
+réglages effectifs, la route de chaque outil, l’état initial déclaré et leur
+empreinte. Chaque entrée de `campaigns` possède ses propres compteurs et
+diagnostics. En présence de plusieurs empreintes, `campaign` vaut null.
 
 Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
 `MCP_SHADOW_REPLICA` peut désigner une copie séparée. Dans ce cas, il faut un
@@ -686,16 +688,15 @@ cours ou un reçu modifié rend l’échantillon non concluant.
 La mesure décrit un rejeu borné et les champs comparés comprennent le texte,
 les propriétés, les voisinages de liens, les éléments et leur ordre. Les reçus,
 horodatages et autres champs de provenance propres au moteur sont exclus de
-la comparaison. Les données manquantes, refus, plantages et délais dépassés
-sont exclus du taux d’accord.
+la comparaison. Le taux de référence inclut chaque appel échantillonné dans son dénominateur.
 
 L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
 vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est
 de 30 secondes au démarrage, puis de 5 secondes (`MCP_SHADOW_COLD_BUDGET_MS` et
 `MCP_SHADOW_BUDGET_MS`). Le taux s’applique aux requêtes pour lesquelles une
 place est disponible. La fraction effectivement comparée peut baisser sous
-charge. Le processus est réutilisé entre les échantillons et s’arrête après
-cinq minutes d’inactivité.
+charge. Le worker conserve son cache reproductible et son rafraîchissement entre les
+échantillons. Les autres workers s’arrêtent après cinq minutes d’inactivité.
 
 Lors d’une mesure indépendante d’une heure sous Windows sur 8 800 notes
 synthétiques, à 10 % et avec l’intervalle par défaut, l’ancienne limite

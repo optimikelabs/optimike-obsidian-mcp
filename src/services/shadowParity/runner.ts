@@ -1,12 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { realpath, stat, writeFile } from "node:fs/promises";
 import { constants, setPriority } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
 import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
 import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
+import { fingerprint, referenceReadEnvironment, shadowTarget } from "./target.js";
 import { CampaignCounts, sampleBucket } from "./campaign.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
@@ -45,7 +46,12 @@ export class ShadowRunner {
   private shutdownLosses = 0;
   private nextStart = 0;
   private idle?: NodeJS.Timeout;
-  private readonly campaign = new CampaignCounts();
+  private readonly environment = referenceReadEnvironment();
+  private readonly target = shadowTarget(process.env, this.environment);
+  private readonly targetFingerprint = fingerprint(this.target);
+  private readonly campaign = new CampaignCounts(this.target);
+  private starts = 0;
+  private priorCacheHistory?: boolean;
   private readonly reservations = new Map<string, number>();
   private unsavedSetup = false;
   private misses = new Map<string, number>();
@@ -151,17 +157,25 @@ export class ShadowRunner {
     this.unsavedSetup = false;
     if (!job) return;
     if (this.stopped) return this.recordShutdownLoss(job, directory);
+    if (this.priorCacheHistory === undefined) {
+      // Only the first coordinator in this cohort can reproduce its initial
+      // empty cache. This also covers a process restart and concurrent writers.
+      const marker = path.join(directory, "cache-start-" + this.targetFingerprint);
+      try {
+        await writeFile(marker, "", { flag: "wx", mode: 0o600 });
+        this.priorCacheHistory = false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        this.priorCacheHistory = true;
+      }
+    }
     const authenticate = await shadowAuthenticator(directory);
     const args = boundedJson(job.args);
     const argumentsHash = args === undefined ? null : authenticate("arguments", args);
     const base = { at: new Date().toISOString(), tool: job.tool, argumentsHash };
     this.nextStart = Date.now() + this.settings.intervalMs;
     let measurement = inconclusive(replica ? "payload" : "unavailable");
-    if (job.tool === "obsidian_list_notes") {
-      // The public live inventory includes non-Markdown files and may keep
-      // directories the headless reader omits, even with an extension filter.
-      measurement = inconclusive("scope", "refusal");
-    } else if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
+    if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
       try {
         if (!this.stopped) measurement = await this.measure(job, root, replica);
       } catch { measurement = inconclusive("worker"); }
@@ -171,7 +185,7 @@ export class ShadowRunner {
     if (await shadowPaused(directory)) return;
     if (this.stopped) return this.recordShutdownLoss(job, directory);
     this.pendingOutcome = false;
-    const record = { ...measurement, ...base, paths };
+    const record = { ...measurement, targetFingerprint: this.targetFingerprint, ...base, paths };
     const bucket = sampleBucket(record);
     if (bucket !== "otherInconclusive") {
       this.campaign.add(job.tool, "otherInconclusive", -1);
@@ -218,42 +232,23 @@ export class ShadowRunner {
     if (!(await stat(replica)).isDirectory()) throw new Error("Unavailable shadow replica.");
     const project = await realpath(config.projectRoot);
     if (inside(replica, project)) throw new Error("Shadow replica overlaps the application.");
-    const hybrid = process.env.OBSIDIAN_HEADLESS_HYBRID_SEARCH === "true";
-    const [pointer, model] = hybrid ? await Promise.all([
-      optionalReadPath(process.env.SMART_ENV_GENERATION_POINTER),
-      optionalReadPath(process.env.MCP_SHADOW_MODEL_ROOT),
-    ]) : [];
-    const offlineModel = Boolean(model && pointer && inside(replica, model) && inside(replica, pointer));
     const readRoots = [path.join(project, "dist"), path.join(project, "node_modules"),
       path.join(project, "package.json"), replica];
     if (this.stopped) throw new Error("Shadow parity stopped.");
     const child = spawn(process.execPath, [
       "--permission", "--allow-worker", "--max-old-space-size=384",
-      ...(offlineModel ? ["--allow-addons"] : []),
       ...readRoots.map(value => "--allow-fs-read=" + value),
       fileURLToPath(new URL("./workerBootstrap.js", import.meta.url)),
     ], {
       cwd: config.projectRoot,
       env: {
         SystemRoot: process.env.SystemRoot,
-        TZ: process.env.TZ,
-        OBSIDIAN_RUNTIME_MODE: "headless-readonly",
+        ...this.environment,
+        TZ: "UTC",
         OBSIDIAN_VAULT: replica,
-        OBSIDIAN_VAULT_EXCLUDE_PATTERNS: process.env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
-        OBSIDIAN_CACHE_SOURCE: "filesystem",
-        OBSIDIAN_CACHE_CONCURRENCY: "1",
         OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:",
-        OBSIDIAN_HEADLESS_DIRECT_READS: "true",
-        OBSIDIAN_HEADLESS_READ_PROVENANCE: "true",
-        OBSIDIAN_HEADLESS_SEARCH: "true",
-        OBSIDIAN_HEADLESS_OPERON_READS: "true",
-        OBSIDIAN_HEADLESS_HYBRID_SEARCH: hybrid ? "true" : undefined,
-        OBSIDIAN_HEADLESS_BASES_SELECTION: "true",
-        ENABLE_QUERY_EMBEDDING: offlineModel ? "true" : "false",
-        SMART_ENV_GENERATION_POINTER: offlineModel ? pointer : undefined,
-        SMART_ENV_QUERY_FINGERPRINT: offlineModel ? process.env.SMART_ENV_QUERY_FINGERPRINT : undefined,
-        MCP_SHADOW_MODEL_ROOT: offlineModel ? model : undefined,
-        OPERON_TIMEZONE: config.operonTimeZone,
+        MCP_SHADOW_TARGET_INITIAL_CACHE: this.target.initialState.cache,
+        MCP_SHADOW_TARGET_INITIAL_SNAPSHOT: this.target.initialState.snapshot,
         MCP_SHADOW_INTERNAL_WORKER: "1",
         MCP_WRITE_MODE: "readonly",
       },
@@ -268,6 +263,7 @@ export class ShadowRunner {
     }
     child.unref();
     child.channel?.unref();
+    this.starts++;
     this.mount = replica;
     return this.worker = child;
   }
@@ -289,7 +285,11 @@ export class ShadowRunner {
       const closed = () => finish(failed);
       const receive = (reply: WorkerReply) => {
         if (reply?.id !== id || failed === "budget") return;
-        this.idle = setTimeout(() => { void this.stopWorker(); }, workerIdleMs).unref();
+        // Keep a reproducible cache and its periodic refresh alive across idle
+        // gaps, just as on the target server. Other workers can be reclaimed.
+        if (this.target.initialState.cache !== "empty" || this.starts > 1 || this.priorCacheHistory) {
+          this.idle = setTimeout(() => { void this.stopWorker(); }, workerIdleMs).unref();
+        }
         finish(reply);
       };
       const deadline = setTimeout(() => {
@@ -298,7 +298,7 @@ export class ShadowRunner {
       }, warm ? this.settings.budgetMs : this.settings.coldBudgetMs);
       child.on("message", receive);
       child.once("close", closed);
-      try { child.send({ id, job }, error => { if (error) child.kill("SIGKILL"); }); }
+      try { child.send({ id, job: { ...job, cacheHistoryLost: this.starts > 1 || this.priorCacheHistory, targetFingerprint: this.targetFingerprint } }, error => { if (error) child.kill("SIGKILL"); }); }
       catch { child.kill("SIGKILL"); }
     });
   }

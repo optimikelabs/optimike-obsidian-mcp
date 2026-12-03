@@ -10,7 +10,7 @@ function refuseStartup() {
 // even if the ESM exports are synchronized successfully.
 const unexpectedFlag = process.execArgv.some(arg =>
   arg !== "--permission" && arg !== "--experimental-permission" &&
-  arg !== "--allow-worker" && !(arg === "--allow-addons" && process.env.MCP_SHADOW_MODEL_ROOT) && arg !== "--max-old-space-size=384" && !arg.startsWith("--allow-fs-read="));
+  arg !== "--allow-worker" && arg !== "--max-old-space-size=384" && !arg.startsWith("--allow-fs-read="));
 const loadList = (process as NodeJS.Process & { moduleLoadList?: readonly string[] }).moduleLoadList;
 if (unexpectedFlag || process.env.NODE_OPTIONS || !loadList || loadList.includes("NativeModule sqlite")) {
   refuseStartup();

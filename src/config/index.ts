@@ -152,6 +152,7 @@ const EnvSchema = z
       .transform((val) => val.toLowerCase() === "true")
       .default("true"),
     OBSIDIAN_HEADLESS_SEARCH: z.string().optional(),
+    OBSIDIAN_HEADLESS_HYBRID_SEARCH: z.string().optional(),
     OBSIDIAN_API_SEARCH_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -550,10 +551,46 @@ if (!restrictedShadow && !validatedLogsPath) {
   process.exit(1);
 }
 
-/**
- * Main application configuration object.
- */
+export function hybridSearchConfigured(value: string | undefined) {
+  return value === "true";
+}
+
+function readSettings(env: z.infer<typeof EnvSchema>) {
+  return {
+    obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
+    obsidianHeadlessNoteStatProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
+      env.OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE,
+    obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,
+    obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
+    obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
+    obsidianContentHotCacheLimit: env.OBSIDIAN_CONTENT_HOT_CACHE_LIMIT,
+    obsidianHeadlessHybridSearch: hybridSearchConfigured(env.OBSIDIAN_HEADLESS_HYBRID_SEARCH),
+    obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
+    obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
+    obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
+    obsidianHeadlessBasesTarget: env.OBSIDIAN_HEADLESS_BASES_TARGET === "true",
+    obsidianHeadlessBasesSelection: env.OBSIDIAN_HEADLESS_BASES_SELECTION === "true",
+    obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
+    obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
+    obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
+      env.OBSIDIAN_HEADLESS_READ_PROVENANCE === "true",
+    obsidianCacheConcurrency: env.OBSIDIAN_CACHE_CONCURRENCY,
+    obsidianVaultExcludePatterns: parseVaultExcludePatterns(
+      env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
+    ),
+    operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
+    operonTimeZone: env.OPERON_TIMEZONE || undefined,
+  };
+}
+
+export function resolveReadSettings(source: NodeJS.ProcessEnv) {
+  return readSettings(EnvSchema.parse(source));
+}
+
+export const packageVersion = pkg.version;
+
 export const config = {
+  ...readSettings(env),
   pkg,
   projectRoot,
   mcpServerName: env.MCP_SERVER_NAME || pkg.name,
@@ -577,31 +614,12 @@ export const config = {
   oauthAudience: env.OAUTH_AUDIENCE,
   oauthJwksUri: env.OAUTH_JWKS_URI,
   obsidianApiKey: env.OBSIDIAN_API_KEY,
-  obsidianRuntimeMode: env.OBSIDIAN_RUNTIME_MODE,
   headlessMarkdownPlanFamilies: (env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES ?? "").split(",").map(value => value.trim()),
   headlessMarkdownPlanAllowedPaths: [...new Set((env.OBSIDIAN_HEADLESS_MARKDOWN_PLAN_ALLOWED_PATHS ?? "")
     .split(",").map(value => value.trim()).filter(value => value && value.split("/").every(part =>
       part && !part.startsWith(".") && !/[\\:\x00-\x1f]/u.test(part))))].sort(),
-  obsidianHeadlessNoteStatProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
-    env.OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE,
   obsidianBaseUrl: env.OBSIDIAN_BASE_URL,
   obsidianVerifySsl: env.OBSIDIAN_VERIFY_SSL,
-  obsidianCacheRefreshIntervalMin: env.OBSIDIAN_CACHE_REFRESH_INTERVAL_MIN,
-  obsidianCacheEventsEnabled: env.OBSIDIAN_CACHE_EVENTS_ENABLED,
-  obsidianEnableCache: env.OBSIDIAN_ENABLE_CACHE,
-  obsidianHeadlessSearch: env.OBSIDIAN_HEADLESS_SEARCH === "true",
-  obsidianApiSearchTimeoutMs: env.OBSIDIAN_API_SEARCH_TIMEOUT_MS,
-  obsidianCacheSource: env.OBSIDIAN_CACHE_SOURCE,
-  obsidianHeadlessBasesTarget: env.OBSIDIAN_HEADLESS_BASES_TARGET === "true",
-  obsidianHeadlessBasesSelection: env.OBSIDIAN_HEADLESS_BASES_SELECTION === "true",
-  obsidianHeadlessLinkIndex: env.OBSIDIAN_HEADLESS_LINK_INDEX === "true",
-  obsidianHeadlessDirectReads: env.OBSIDIAN_HEADLESS_DIRECT_READS === "true",
-  obsidianHeadlessReadProvenance: env.OBSIDIAN_RUNTIME_MODE.startsWith("headless-") &&
-    env.OBSIDIAN_HEADLESS_READ_PROVENANCE === "true",
-  obsidianCacheConcurrency: env.OBSIDIAN_CACHE_CONCURRENCY,
-  obsidianVaultExcludePatterns: parseVaultExcludePatterns(
-    env.OBSIDIAN_VAULT_EXCLUDE_PATTERNS,
-  ),
   obsidianSharedCacheDbPath:
     env.OBSIDIAN_SHARED_CACHE_DB_PATH ||
     path.join(
@@ -612,7 +630,6 @@ export const config = {
       "optimike-mcp",
       "shared-cache.sqlite",
     ),
-  obsidianContentHotCacheLimit: env.OBSIDIAN_CONTENT_HOT_CACHE_LIMIT,
   obsidianStartupMaxRetries: env.OBSIDIAN_STARTUP_MAX_RETRIES,
   obsidianStartupRetryDelayMs: env.OBSIDIAN_STARTUP_RETRY_DELAY_MS,
   obsidianStartupBlocking: env.OBSIDIAN_STARTUP_BLOCKING,
@@ -695,8 +712,6 @@ export const config = {
   mcpProtectedFrontmatterKeys: env.MCP_PROTECTED_FRONTMATTER_KEYS.split(",")
     .map((key) => key.trim())
     .filter(Boolean),
-  operonHeadlessReads: env.OBSIDIAN_HEADLESS_OPERON_READS === "true",
-  operonTimeZone: env.OPERON_TIMEZONE || undefined,
   operonMutationsEnabled: env.OPERON_MUTATIONS_ENABLED,
   operonMutationAllowedPathPrefixes: (
     env.OPERON_MUTATION_ALLOWED_PATH_PREFIXES ?? ""

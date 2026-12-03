@@ -1,3 +1,4 @@
+import { registerVaultReads } from "./registerVaultReads.js";
 import { registerAssetImportTools } from "./tools/assetImportTools/registration.js";
 import { configuredSkillRegistry, installSkillsExtension } from "./resources/skillsExtension.js";
 import { resolveToolProfile } from "./toolProfileRuntime.js";
@@ -49,8 +50,6 @@ import type { ErrorContext } from "../utils/internal/errorHandler.js";
 import { ObsidianRestApiService } from "../services/obsidianRestAPI/index.js";
 // Import the Vault Cache service
 import { VaultCacheService } from "../services/obsidianRestAPI/vaultCache/index.js";
-import { HeadlessBaseSelectionService } from "../services/headlessBaseSelectionService.js";
-import { LocalBasesService } from "../services/localBasesService.js";
 import {
   extractMarkdownTags,
   VaultFileService,
@@ -73,21 +72,14 @@ import {
 } from "../services/vaultFormatCheck.js";
 // Import registration functions for specific resources and tools.
 import { registerObsidianDeleteNoteTool } from "./tools/obsidianDeleteNoteTool/index.js";
-import { headlessSearchEnabled } from "../services/headlessVaultSearch.js";
-import { registerObsidianGlobalSearchTool } from "./tools/obsidianGlobalSearchTool/index.js";
-import { registerObsidianListNotesTool } from "./tools/obsidianListNotesTool/index.js";
-import { registerObsidianNoteLinksTool } from "./tools/obsidianNoteLinksTool/index.js";
-import { registerObsidianReadNoteTool } from "./tools/obsidianReadNoteTool/index.js";
 import { registerObsidianSearchReplaceTool } from "./tools/obsidianSearchReplaceTool/index.js";
 import { registerObsidianUpdateNoteTool } from "./tools/obsidianUpdateNoteTool/index.js";
 import { registerObsidianManageFrontmatterTool } from "./tools/obsidianManageFrontmatterTool/index.js";
-import { registerObsidianGetFrontmatterTool } from "./tools/obsidianGetFrontmatterTool/registration.js";
 import { registerObsidianManageTagsTool } from "./tools/obsidianManageTagsTool/index.js";
 import { registerSemanticSearchTool } from "./tools/semanticSearchTool/index.js";
 import { registerBasesEngineTools } from "./tools/basesEngineTools/registration.js";
 import { registerBasesListTool } from "./tools/basesListTool/index.js";
 import { registerBasesGetSchemaTool } from "./tools/basesGetSchemaTool/index.js";
-import { registerBasesQueryTool } from "./tools/basesQueryTool/index.js";
 import { registerBasesUpsertRowsTool } from "./tools/basesUpsertRowsTool/index.js";
 import { registerBasesCreateTool } from "./tools/basesCreateTool/index.js";
 import { registerBasesUpsertConfigTool } from "./tools/basesUpsertConfigTool/index.js";
@@ -1905,13 +1897,6 @@ async function createMcpServerInstance(
     const isHeadlessGuarded = config.obsidianRuntimeMode === "headless-guarded";
     const isHeadlessFilesystem =
       config.obsidianRuntimeMode === "headless-filesystem";
-    const headlessBaseSelection = isHeadlessReadonly && (config.obsidianHeadlessBasesSelection || config.obsidianHeadlessBasesTarget) && config.obsidianVaultPath
-      ? new HeadlessBaseSelectionService(config.obsidianVaultPath, config.obsidianHeadlessBasesTarget)
-      : undefined;
-    const localBasesService = vaultCacheService
-      ? new LocalBasesService(vaultCacheService)
-      : undefined;
-
     let externalRootsService: ExternalRootsService | undefined;
     if (skillsActive) {
       externalRootsService = config.externalRootsFile
@@ -1921,39 +1906,12 @@ async function createMcpServerInstance(
     }
     registerToolRoutingResource(server, governedNoteReplaceRuntime?.planningOnly ? configuredHeadlessMarkdownPlans() : undefined);
 
-    // Register read/cache-friendly tools first. In headless-readonly, the REST
-    // service is intentionally absent and these tools must use the shared cache.
-    await registerObsidianListNotesTool(
-      server,
-      obsidianService,
-      vaultCacheService,
-    );
-    await registerObsidianReadNoteTool(
-      server,
-      obsidianService,
-      vaultCacheService,
-    );
-    if (vaultCacheService || headlessSearchEnabled()) {
-      await registerObsidianGlobalSearchTool(
-        server,
-        obsidianService,
-        vaultCacheService,
-      );
-    } else {
-      logger.warning(
-        "Skipping registration of 'obsidian_global_search' because the Vault Cache Service is disabled.",
-        context,
-      );
-    }
+    const localBasesService = await registerVaultReads(server, obsidianService, vaultCacheService);
     await registerSemanticSearchTool(
       server,
       obsidianService,
       vaultCacheService,
     );
-    if (!obsidianService && isHeadlessReadonly && config.obsidianHeadlessLinkIndex && config.obsidianCacheSource !== "rest" && vaultCacheService) {
-      vaultCacheService.enableHeadlessLinkIndex();
-      await registerObsidianNoteLinksTool(server, undefined, vaultCacheService);
-    }
     await registerListAllTasksTool(server, vaultCacheService);
     await registerQueryTasksTool(server, vaultCacheService);
     await registerRuntimeTools(
@@ -1989,9 +1947,7 @@ async function createMcpServerInstance(
       );
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
-      await registerBasesQueryTool(server, undefined, localBasesService);
     } else if (!isHeadlessReadonly && obsidianService) {
-      await registerObsidianNoteLinksTool(server, obsidianService);
       await registerObsidianDeleteNoteTool(
         server,
         obsidianService,
@@ -2012,7 +1968,6 @@ async function createMcpServerInstance(
         obsidianService,
         vaultCacheService,
       );
-      registerObsidianGetFrontmatterTool(server, obsidianService);
       await registerObsidianManageTagsTool(
         server,
         obsidianService,
@@ -2020,7 +1975,6 @@ async function createMcpServerInstance(
       );
       await registerBasesListTool(server, obsidianService);
       await registerBasesGetSchemaTool(server, obsidianService);
-      await registerBasesQueryTool(server, obsidianService);
       await registerBasesUpsertRowsTool(server, obsidianService);
       await registerBasesCreateTool(server, obsidianService);
       await registerBasesUpsertConfigTool(server, obsidianService);
@@ -2028,7 +1982,6 @@ async function createMcpServerInstance(
     } else if (isHeadlessReadonly && localBasesService) {
       await registerBasesListTool(server, undefined, localBasesService);
       await registerBasesGetSchemaTool(server, undefined, localBasesService);
-      await registerBasesQueryTool(server, undefined, localBasesService, headlessBaseSelection);
     } else {
       logger.info(
         "Skipping live/write/Bases tools because runtime mode is headless-readonly or Obsidian REST is unavailable.",

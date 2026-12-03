@@ -84,6 +84,7 @@
     "docs/operon-rest-contract.md",
     "docs/kairelys-cutover.fr.md",
     "profiles/elysia-tasks",
+    "profiles/guarded-read-target.env",
     "plugins/obsidian-bases-bridge/build",
     "plugins/obsidian-bases-bridge/manifest.json",
     "plugins/obsidian-bases-bridge/README.md",

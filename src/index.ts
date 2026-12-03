@@ -11,7 +11,7 @@ import { requestContextService, retryWithDelay } from "./utils/index.js";
 import { logger, McpLogLevel } from "./utils/internal/logger.js"; // Import logger instance early
 // Import Services
 import { ObsidianRestApiService } from "./services/obsidianRestAPI/index.js";
-import { VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService
+import { createReadCache, startReadCache, type VaultCacheService } from "./services/obsidianRestAPI/vaultCache/index.js";
 import { prewarmSemanticSearch } from "./mcp-server/tools/semanticSearchTool/registration.js";
 import {
   createGovernedNoteReplaceRuntime,
@@ -330,8 +330,8 @@ const start = async () => {
     }
     // --- End Status Check ---
 
-    if (config.obsidianEnableCache) {
-      vaultCacheService = new VaultCacheService(obsidianService); // REST service is optional in headless-readonly.
+    vaultCacheService = createReadCache(obsidianService);
+    if (vaultCacheService) {
       logger.info(
         "Vault cache is enabled and service is instantiated.",
         startupContext,
@@ -417,12 +417,7 @@ const start = async () => {
       // Tools needing the cache should check its readiness state.
       logger.info("Triggering background vault cache build...", startupContext);
       // No 'await' here - run in background
-      vaultCacheService
-        .buildVaultCache()
-        .then(() => {
-          // Once the initial build is done, start the periodic refresh
-          vaultCacheService?.startPeriodicRefresh();
-        })
+      startReadCache(vaultCacheService)
         .catch((cacheBuildError) => {
           // Log errors during the background build process
           logger.error("Error occurred during background vault cache build", {

@@ -13,7 +13,7 @@ const requests = 200;
 
 async function measure(sample, vault, state) {
   Object.assign(process.env, { OBSIDIAN_RUNTIME_MODE: "headless-readonly", OBSIDIAN_VAULT: vault,
-    OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:", MCP_SHADOW_STATE_DIR: state });
+    OBSIDIAN_SHARED_CACHE_DB_PATH: ":memory:", MCP_SHADOW_STATE_DIR: state, MCP_SHADOW_TARGET_INITIAL_CACHE: "empty" });
   const { ShadowRunner } = await import("../dist/services/shadowParity/runner.js");
   const runner = new ShadowRunner({ sample, queue: 1, intervalMs: 0, budgetMs: 30_000, coldBudgetMs: 30_000 });
   const usage = process.cpuUsage();

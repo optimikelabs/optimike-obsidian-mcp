@@ -155,6 +155,7 @@ async function bench(t) {
         MCP_WRITE_MODE: "readonly", MCP_TOOL_PROFILE: "full", MCP_TRANSPORT_TYPE: "stdio", MCP_PROTOCOL_MODE: "legacy",
         MCP_EXTERNAL_ROOTS_FILE: "", MCP_SKILLS_CONFIG_FILE: "", MCP_LOG_LEVEL: "error",
         SEMANTIC_SEARCH_PREWARM: "false", ENABLE_QUERY_EMBEDDING: "false",
+        MCP_SHADOW_TARGET_INITIAL_CACHE: "empty", MCP_SHADOW_TARGET_INITIAL_SNAPSHOT: "empty",
         MCP_SHADOW_STATE_DIR: state, MCP_SHADOW_SAMPLE_RATE: "1", MCP_SHADOW_MIN_INTERVAL_MS: "0",
         ...overrides,
       } };
@@ -261,7 +262,7 @@ test("list inventories with unproven scope are inconclusive even when visible fi
     assert.equal(record.comparable, false);
     assert.deepEqual(record.categories, ["refusal"]);
   }
-  await assert.rejects(stat(on.observed), { code: "ENOENT" });
+  assert.ok((await stat(on.observed)).isDirectory());
   const { tools, inconclusive } = await shadowReport(on.state);
   assert.deepEqual(tools[list.name], { samples: 2, comparable: 0, agreements: 0,
     inconclusive: 2, status: "never-comparable", agreementRateAmongComparable: null });
@@ -269,20 +270,15 @@ test("list inventories with unproven scope are inconclusive even when visible fi
 });
 
 test("an incomplete public read stays inconclusive through the real worker and report", { skip: !native }, async t => {
-  const rest = await bench(t);
-  rest.setLinksAvailable(false);
-  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true",
-    OBSIDIAN_CACHE_SOURCE: "filesystem" });
-  const { message } = await on.call(links);
-  assert.equal(message.result.isError, false);
-  assert.equal(JSON.parse(message.result.content[0].text).cache.available, false);
-  const { records: [record] } = await journal(on.state);
-  assert.equal(record.reason, "incomplete");
-  assert.equal(record.comparable, false);
-  assert.deepEqual(record.categories, ["refusal"]);
-  const report = await shadowReport(on.state);
-  assert.equal(report.tools[links.name].status, "never-comparable");
-  assert.equal(report.tools[links.name].agreements, 0);
+  const { ShadowRunner, state, job, vault } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 });
+  t.after(() => runner.close());
+  assert.ok(runner.reserve(job.tool));
+  runner.delivered({ ...job, live: { content: [{ text: JSON.stringify({ provenance: { partial: true }, content: markdown }) }] } });
+  await runner.waitForIdle();
+  assert.equal((await journal(state)).records[0].reason, "incomplete");
+  assert.equal((await shadowReport(state)).campaign.totals.comparable, 0);
 });
 
 test("the launched worker cannot read the root dotenv file or inherit REST settings", { skip: !native }, async t => {
@@ -315,7 +311,7 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
   assert.match(records[0].paths[0], /^[a-f0-9]{64}$/u);
   assert.match(records[0].argumentsHash, /^[a-f0-9]{64}$/u);
   assert.equal(records[1].comparable, false);
-  assert.deepEqual(records[1].categories, ["missing"]);
+  assert.deepEqual(records[1].categories, ["error"]);
   assert.equal(records[1].reason, "temporal");
   const report = await shadowReport(on.state);
   assert.deepEqual(report.tools[read.name], { samples: 2, comparable: 1, agreements: 0,
@@ -328,34 +324,52 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
   await assert.rejects(stat(path.join(rest.root, "live-cache.sqlite")), { code: "ENOENT" });
 });
 
-test("public parity covers properties, refreshes the link inventory and runs search and Bases", { skip: !native }, async t => {
+test("worker follows the guarded production catalog, cache and snapshot refusals", { skip: !native }, async t => {
+  const { ShadowRunner, vault, state, job } = await runnerFixture(t);
   const rest = await bench(t);
-  rest.setContent(markdown);
-  const settings = path.join(rest.vault, ".obsidian", "plugins", "operon");
-  await mkdir(settings, { recursive: true });
-  await writeFile(path.join(settings, "data.json"), JSON.stringify({
-    schemaVersion: 3, taxonomy: { pipelines: { pipelines: [] } },
-  }));
-  const on = await stdio(t, rest, { MCP_SHADOW_PARITY: "true", OBSIDIAN_ENABLE_CACHE: "true", OBSIDIAN_CACHE_SOURCE: "filesystem" });
-  let id = 0;
-  for (const params of [read, readKey, links, search, query, tasks]) {
-    const { message } = await on.call(params, ++id);
-    assert.equal(message.result?.isError, false, JSON.stringify({ message, requests: rest.calls }));
-    const { records } = await journal(on.state, id);
-    assert.equal(records.at(-1).tool, params.name);
-    assert.ok(records.at(-1).shapes, JSON.stringify(records.at(-1)));
-    assert.ok(records.at(-1).categories.includes("agreement"), JSON.stringify(records.at(-1)));
+  await writeFile(path.join(vault, note), markdown);
+  await writeFile(path.join(vault, base), "filters: 'note.label == \"private-property-value\"'\nviews:\n  - type: table\n    name: Select\n");
+  await writeFile(path.join(vault, "outside.md"), "different label");
+  const target = await stdio(t, rest, {
+    OBSIDIAN_RUNTIME_MODE: "headless-guarded", OBSIDIAN_CACHE_SOURCE: "filesystem", OBSIDIAN_ENABLE_CACHE: "true",
+    MCP_TOOL_PROFILE: "operational", OBSIDIAN_VAULT: vault, OBSIDIAN_API_KEY: undefined, TZ: "UTC",
+  });
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 10000, coldBudgetMs: 30000 });
+  t.after(() => runner.close());
+  const tools = (await target.exchange({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })).message.result.tools;
+  const sample = async (call, live) => {
+    assert.ok(runner.reserve(call.name));
+    runner.delivered({ tool: call.name, args: call.arguments, live });
+    await runner.waitForIdle();
+    return (await journal(state)).records.at(-1);
+  };
+  for (const call of [readKey, links]) {
+    assert.ok(!tools.some(tool => tool.name === call.name));
+    assert.equal((await sample(call, job.live)).reason, "absentOnTarget");
   }
-  await on.call({ ...query, arguments: { ...query.arguments, sort: [{ prop: "file.name" }] } }, ++id);
-  const refused = (await journal(on.state, id)).records.at(-1);
-  assert.equal(refused.comparable, false);
-  assert.deepEqual(refused.categories, ["refusal"]);
-  // Main's link reader consumes an index of the shared note cache. A link added
-  // after the first sample must be visible to the next shadow replay.
-  await writeFile(path.join(rest.vault, "New Note.md"), `[[${note.slice(0, -3)}]]\n`);
-  await on.call(links, ++id);
-  const { records } = await journal(on.state, id);
-  assert.ok(records.at(-1).categories.includes("value"), JSON.stringify(records.at(-1)));
+  for (const call of [read, { ...search, arguments: { query: "private", mode: "ranked" } }, query]) {
+    const live = (await target.call(call)).message.result;
+    assert.equal(live.isError, false, JSON.stringify(live));
+    assert.deepEqual((await sample(call, live)).categories, ["agreement"], call.name);
+  }
+  await writeFile(path.join(vault, note), "fresh bytes after cache build");
+  const stale = (await target.call(read)).message.result;
+  assert.equal(parseToolResult(stale).data.content, markdown);
+  assert.deepEqual((await sample(read, stale)).categories, ["agreement"]);
+  const snapshotError = (await target.call(tasks)).message.result;
+  assert.equal(snapshotError.isError, true);
+  assert.equal(parseToolResult(snapshotError).data.error.details.reasonCode, "operon_snapshot_missing");
+  const refusal = await sample(tasks, job.live);
+  assert.equal(refusal.reason, "headless-refusal", JSON.stringify(refusal));
+  const report = await shadowReport(state);
+  assert.equal(report.campaign.totals.absentOnTarget, 2);
+  assert.equal(report.target.profile, "operational");
+  const { shadowTools } = await import("../dist/services/shadowParity/contract.js");
+  const schemaDigest = list => createHash("sha256").update(JSON.stringify(list
+    .filter(tool => shadowTools.has(tool.name)).map(({ name, inputSchema, outputSchema, description, annotations, _meta }) =>
+      ({ name, inputSchema, outputSchema, description, annotations, _meta }))
+    .sort((a, b) => a.name.localeCompare(b.name)))).digest("hex");
+  assert.equal(refusal.catalogFingerprint, schemaDigest(tools));
 });
 
 for (const [fault, reason] of [["block", "budget"], ["crash", "worker"]]) {
@@ -413,7 +427,7 @@ test("a replica requires an available and current Sync receipt bound to that cop
   assert.deepEqual(records[2].categories, ["agreement"], JSON.stringify(records[2]));
   assert.equal(records[2].replica.upstreamSync, "current");
   await on.call({ ...search, arguments: { ...search.arguments, mode: "ranked" } }, 4);
-  assert.equal((await journal(on.state, 4)).records[3].reason, "hybrid");
+  assert.deepEqual((await journal(on.state, 4)).records[3].categories, ["agreement"]);
   assert.deepEqual(await readdir(replica), [note]);
 });
 
@@ -516,6 +530,8 @@ async function runnerFixture(t) {
   Object.assign(config, { obsidianVaultPath: vault, obsidianRuntimeMode: "live", upstreamSyncHeartbeatFile: undefined });
   t.after(() => Object.assign(config, previous));
   t.after(replaceEnv("MCP_SHADOW_STATE_DIR", state));
+  t.after(replaceEnv("MCP_SHADOW_TARGET_INITIAL_CACHE", "empty"));
+  t.after(replaceEnv("MCP_SHADOW_TARGET_INITIAL_SNAPSHOT", "empty"));
   const { ShadowRunner } = await import("../dist/services/shadowParity/runner.js");
   const job = { tool: read.name, args: read.arguments,
     live: { content: [{ type: "text", text: JSON.stringify({ content: markdown }) }] } };
@@ -569,7 +585,7 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   await sample({ ...job, args: { filePath: note }, live: { content: [{ text: JSON.stringify({ content: different }) }] } });
   await sample({ ...job, tool: search.name, args: search.arguments,
     live: { content: [{ text: JSON.stringify({ results: [{}], totalFilesFound: 1, totalMatchesFound: 1 }) }] } });
-  await sample({ ...job, tool: query.name, args: { ...query.arguments, sort: [{ prop: "file.name" }] } });
+  await sample({ ...job, tool: tasks.name, args: {} });
   await sample({ ...job, live: { isError: true } });
   await runner.close();
   // A second process can receive only misses. No later sample is required to flush them.
@@ -585,12 +601,12 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   assert.deepEqual(report.campaign?.totals, {
     eligible: 9, sampled: 7, comparable: 3, exact: 1, headlessRefused: 1, inconclusive: 3,
     temporal: 1, engine: 2, unknownRevision: 1, unknownRevisionReasons: { "missing-path": 1 }, setupFailures: 0,
-    otherInconclusiveReasons: { "live-error": 1 },
+    absentOnTarget: 0, stateUnreproduced: 0, otherInconclusiveReasons: { "live-error": 1 },
     headlessRefusedRate: 1 / 7, engineRate: 2 / 7, indeterminateRate: 3 / 7,
     agreementLowerBound: 1 / 7, agreementRateAmongComparable: 1 / 3,
   });
-  assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
-  assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
+  assert.equal(report.campaign.tools[tasks.name].headlessRefused, 1);
+  assert.equal(report.campaign.tools[tasks.name].agreementRateAmongComparable, null);
 });
 
 test("sampling, minimum gap and pause are enforced before a replay", async t => {
@@ -609,10 +625,11 @@ test("sampling, minimum gap and pause are enforced before a replay", async t => 
   await runner.waitForIdle();
   assert.deepEqual(await readdir(state), ["paused"]);
   await setShadowPaused(state, false);
-  assert.equal(runner.reserve(list.name), true);
-  runner.delivered({ ...job, tool: list.name });
-  await runner.waitForIdle();
-  assert.equal((await journal(state)).records[0].reason, "scope");
+  const dispatch = controlledWorkers(t);
+  const admitted = await dispatch(runner, { ...job, tool: list.name });
+  admitted.worker.reply(admitted.id);
+  await admitted.settled;
+  assert.equal((await journal(state)).records[0].tool, list.name);
   now += 14_999;
   assert.equal(runner.reserve(list.name), false);
   now++;
@@ -656,6 +673,7 @@ function controlledWorkers(t) {
 
 test("an idle worker stays warm across gaps, uses its warm deadline and is reaped", async t => {
   const { ShadowRunner, state, job } = await runnerFixture(t);
+  process.env.MCP_SHADOW_TARGET_INITIAL_CACHE = "unverified";
   const dispatch = controlledWorkers(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 200 });
@@ -683,6 +701,19 @@ test("an idle worker stays warm across gaps, uses its warm deadline and is reape
   assert.equal(stuck.worker.connected, false);
   await stuck.settled;
   assert.equal((await journal(state, 4)).records.at(-1).reason, "budget");
+});
+
+test("the verified target cache stays alive across long idle gaps", async t => {
+  const { ShadowRunner, job } = await runnerFixture(t);
+  const dispatch = controlledWorkers(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 200 });
+  t.after(() => runner.close());
+  const first = await dispatch(runner, job);
+  first.worker.reply(first.id);
+  await first.settled;
+  t.mock.timers.tick(60 * 60_000);
+  assert.equal(first.worker.connected, true);
 });
 
 test("a changed Sync receipt makes an otherwise successful replay inconclusive", async t => {
@@ -930,4 +961,43 @@ test("stable target errors including NOT_FOUND are wrong on the sampled denomina
     assert.deepEqual([report.totals.sampled, report.totals.engine, report.totals.agreementLowerBound], [100, 50, 0.5]);
     await rm(path.join(state, file));
   }
+});
+
+test("different initial states have separate counters and unverified state cannot agree", { skip: !native }, async t => {
+  const { ShadowRunner, state, job, vault } = await runnerFixture(t);
+  await writeFile(path.join(vault, note), markdown);
+  const settings = { sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 };
+  for (const initial of ["empty", "unverified"]) {
+    process.env.MCP_SHADOW_TARGET_INITIAL_CACHE = initial;
+    process.env.MCP_SHADOW_TARGET_INITIAL_SNAPSHOT = initial;
+    const runner = new ShadowRunner(settings);
+    try {
+      for (const sample of [job, { ...job, tool: tasks.name, args: {} }]) {
+        assert.ok(runner.reserve(sample.tool));
+        runner.delivered(sample);
+        await runner.waitForIdle();
+      }
+    } finally { await runner.close(); }
+  }
+  process.env.MCP_SHADOW_TARGET_INITIAL_CACHE = "empty";
+  process.env.MCP_SHADOW_TARGET_INITIAL_SNAPSHOT = "empty";
+  const restarted = new ShadowRunner(settings);
+  assert.ok(restarted.reserve(job.tool));
+  restarted.delivered(job);
+  await restarted.waitForIdle();
+  await restarted.close();
+  const report = await shadowReport(state);
+  assert.equal(report.campaign, null);
+  const groups = Object.fromEntries(report.campaigns.map(g => [g.target.initialState.cache, g]));
+  assert.notEqual(groups.empty.fingerprint, groups.unverified.fingerprint);
+  assert.equal(groups.empty.campaign.totals.exact, 1);
+  assert.equal(groups.empty.campaign.totals.headlessRefused, 1);
+  assert.equal(groups.unverified.campaign.totals.stateUnreproduced, 2);
+  assert.equal(groups.unverified.campaign.totals.agreementLowerBound, 0);
+  assert.deepEqual(groups.unverified.campaign.totals.otherInconclusiveReasons, {
+    "cache-unverified": 1, "snapshot-unverified": 1,
+  });
+  assert.equal(groups.empty.diagnostics.tools[read.name].samples, 2);
+  assert.equal(groups.empty.campaign.totals.otherInconclusiveReasons["cache-unverified"], 1);
+  assert.ok(!JSON.stringify(report).includes(vault));
 });
