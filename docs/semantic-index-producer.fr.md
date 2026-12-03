@@ -234,12 +234,16 @@ et `chunking` du producteur après vérification de leur sceau SHA-256
 `lockHash`. Chaque rôle contient son périphérique, le nom du runtime, le
 backend et le SHA-256 du binaire. Les rôles CPU utilisent `runtime_sha256`
 et le condensat des poids du modèle. Les rôles CUDA utilisent
-`gpu_worker_sha256` et `gpu_model_sha256`. Le producteur scelle toujours
-`threads` et `computeBatch`. Son client les lit dans les métadonnées de
-santé et ne les utilise ni pour choisir les entrées, ni pour appeler
-l’encodeur, ni pour contrôler les vecteurs. La comparaison à la requête
-les exclut. Le code du client ne démontre pas l’équivalence numérique
-entre différents réglages du serveur. Les notes et sections importées
+`gpu_worker_sha256` et `gpu_model_sha256`. Chaque rôle contient `blasSha256`,
+le condensat `openblas_dll_sha256` pour le CPU lorsqu’il est fourni et
+`null` dans les autres cas. Les deux rôles incluent `flashAttention` et
+`blasAttention` car ces options peuvent changer le chemin de calcul.
+Une option absente vaut `null`. Le producteur scelle toujours `threads`,
+`computeBatch` et `clearKvData`. La comparaison à la requête exclut ces
+réglages de santé. Le client ne les envoie pas à l’encodeur et ne les
+utilise ni pour choisir les entrées ni pour contrôler les vecteurs. Cela
+ne démontre pas l’équivalence numérique entre différents réglages du
+serveur. Les notes et sections importées
 conservent leur provenance `sc-hash32`.
 
 Pour chaque requête, appeler
@@ -250,7 +254,8 @@ identique à `--revision` côté producteur. L’adaptateur reprend la lecture
 de santé et les constantes du producteur pour le tokenizer, le pooling, la
 normalisation et le préfixe. Il lit `model`, `model_sha256`, `dims`,
 `max_tokens`, `query_context`, `document_device`, `query_device`,
-`gpu_model_sha256`, `gpu_worker_sha256`, `runtime_sha256`, `runtime` et
+`gpu_model_sha256`, `gpu_worker_sha256`, `runtime_sha256`,
+`openblas_dll_sha256`, `flash_attention`, `blas_attention`, `runtime` et
 `backend` sur `GET /health`. La comparaison porte sur les champs communs
 du modèle et le rôle requête. Les vecteurs de documents sont déjà enregistrés
 dans la génération.
@@ -271,7 +276,8 @@ principales suivent l’ordre `version`, `provider`, `model`, `dimensions`,
 `revision`, `modelSha256`, `tokenizer`, `pooling`, `normalization`, `query`.
 Dans `query`, l’ordre est `prefix`, `prefixApplications`, `context`,
 `truncation`, `weightsSha256`, `runtime`. Dans `runtime`, l’ordre est
-`runtime`, `backend`, `device`, `binarySha256`. Les chaînes suivent
+`runtime`, `backend`, `device`, `binarySha256`, `blasSha256`, `flashAttention`,
+`blasAttention`. Inclure les clés de valeur `null`. Les chaînes suivent
 l’échappement de `JSON.stringify`. Si le bridge fournit `profile_sha256`,
 ce condensat facultatif doit suivre cette représentation, y compris pour
 les clés imbriquées. Un écart donne `query_encoder_profile_mismatch`.

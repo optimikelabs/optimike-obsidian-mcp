@@ -63,6 +63,9 @@ const encodingRuntime = z.object({
   backend: nonempty,
   device,
   binarySha256: sha256Schema,
+  blasSha256: sha256Schema.nullable(),
+  flashAttention: z.boolean().nullable(),
+  blasAttention: z.boolean().nullable(),
 }).strict();
 const encodingRole = z.object({
   prefix: z.string(),
@@ -112,6 +115,9 @@ const producerProfileSchema = z.object({
     gpuModelSha256: z.unknown(),
     gpuWorkerSha256: z.unknown(),
     cpuRuntimeSha256: z.unknown(),
+    cpuBlasSha256: z.unknown(),
+    flashAttention: z.boolean().nullish(),
+    blasAttention: z.boolean().nullish(),
   }),
 });
 
@@ -146,9 +152,17 @@ export function projectBitNetEncoderProfile(raw: unknown): SemanticEncoderProfil
 function projectEncoderProfile({ model, identity }: z.infer<typeof producerProfileSchema>): SemanticEncoderProfile | undefined {
   function roleRuntime(roleDevice: "cpu" | "cuda") {
     const binary = sha256Schema.safeParse(roleDevice === "cuda" ? identity.gpuWorkerSha256 : identity.cpuRuntimeSha256);
-    return binary.success
-      ? { runtime: identity.runtime, backend: identity.backend, device: roleDevice, binarySha256: binary.data }
-      : undefined;
+    const blas = sha256Schema.nullable().safeParse(roleDevice === "cpu" ? identity.cpuBlasSha256 ?? null : null);
+    if (!binary.success || !blas.success) return undefined;
+    return {
+      runtime: identity.runtime,
+      backend: identity.backend,
+      device: roleDevice,
+      binarySha256: binary.data,
+      blasSha256: blas.data,
+      flashAttention: identity.flashAttention ?? null,
+      blasAttention: identity.blasAttention ?? null,
+    };
   }
 
   const documentRuntime = roleRuntime(identity.documentDevice);

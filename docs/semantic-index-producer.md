@@ -222,11 +222,14 @@ The reader derives `manifest.encoderProfile` from the producer's existing
 `model`, `identity` and `chunking` fields after verifying their SHA-256
 `lockHash`. The two roles record their device, runtime name, backend and
 binary SHA-256. CPU roles use `runtime_sha256` and the model weight digest.
-CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. The producer still
-seals `threads` and `computeBatch`. Its encoding client reads them as health
-metadata, never sends them to the encoder and never uses them to select inputs
-or validate vectors. They are outside the query compatibility check. This
-client code does not establish numerical equivalence across server settings.
+CUDA roles use `gpu_worker_sha256` and `gpu_model_sha256`. Each role includes
+`blasSha256`, the `openblas_dll_sha256` digest for CPU when reported and
+`null` otherwise. Both roles record `flashAttention` and `blasAttention`
+because these flags can change the computation path. An unreported flag is
+`null`. The producer still seals `threads`, `computeBatch` and `clearKvData`.
+The query compatibility check excludes these health settings. The client
+does not send them to the encoder or use them to select inputs or validate
+vectors. This does not establish numerical equivalence across server settings.
 Imported notes and sections keep their `sc-hash32` provenance.
 
 For each query, call
@@ -237,7 +240,8 @@ producer's `--revision`. The adapter uses the producer's health mapping and
 constants for the tokenizer, pooling, normalization and prefix. It reads
 `model`, `model_sha256`, `dims`, `max_tokens`, `query_context`,
 `document_device`, `query_device`, `gpu_model_sha256`, `gpu_worker_sha256`,
-`runtime_sha256`, `runtime` and `backend` from `GET /health`. Compatibility
+`runtime_sha256`, `openblas_dll_sha256`, `flash_attention`, `blas_attention`,
+`runtime` and `backend` from `GET /health`. Compatibility
 compares the common model fields and the query role. Document encodings
 already exist in the generation.
 
@@ -255,7 +259,8 @@ without spaces or a final newline. The top-level order is `version`,
 `provider`, `model`, `dimensions`, `revision`, `modelSha256`, `tokenizer`,
 `pooling`, `normalization`, `query`. Inside `query` the order is `prefix`,
 `prefixApplications`, `context`, `truncation`, `weightsSha256`, `runtime`.
-Inside `runtime` it is `runtime`, `backend`, `device`, `binarySha256`.
+Inside `runtime` it is `runtime`, `backend`, `device`, `binarySha256`,
+`blasSha256`, `flashAttention`, `blasAttention`. Include keys with `null` values.
 Use the JSON string escapes produced by `JSON.stringify`. A bridge that
 supplies the optional `profile_sha256` must use this representation, including
 the order of the nested keys. A disagreement returns

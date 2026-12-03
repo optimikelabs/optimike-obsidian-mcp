@@ -262,6 +262,9 @@ test("the opt-in reader pins and validates the producer's generation", async t =
 test("external query encoding requires a matching profile and validates every encoded input and vector", async t => {
   const f = await fixture(t);
   isolateReaderEnv(t, f.vault);
+  Object.assign(f.health, {
+    openblas_dll_sha256: "e".repeat(64), flash_attention: false, blas_attention: true, clear_kv_data: true,
+  });
   await f.put("Published.md", note("A synthetic vector."));
   const { generation: id } = await f.run();
   const manifest = await f.manifest(id);
@@ -271,7 +274,6 @@ test("external query encoding requires a matching profile and validates every en
   const { createBitNetQueryEncoder } = await import("../dist/adapters/embed/bitnet.js");
   const { verifyExternalSemanticQueryEncoder } = await import("../dist/services/externalSemanticQueryEncoder.js");
   const encoder = createBitNetQueryEncoder(f.endpoint, model, { revision: "fixture-revision" });
-  assert.ok(expected);
   const refuse = (call, reasonCode, retryable = false) =>
     assert.rejects(call, { name: "SemanticQueryEncoderError", reasonCode, retryable });
   const manifestFile = path.join(f.generation(id), "generation.json");
@@ -303,13 +305,55 @@ test("external query encoding requires a matching profile and validates every en
     [{ runtime: "new-runtime" }, "query_encoder_profile_mismatch"],
     [{ backend: "new-backend" }, "query_encoder_profile_mismatch"],
     [{ runtime_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ openblas_dll_sha256: "f".repeat(64) }, "query_encoder_profile_mismatch"],
+    [{ flash_attention: true }, "query_encoder_profile_mismatch"],
+    [{ blas_attention: false }, "query_encoder_profile_mismatch"],
   ]) {
     const original = Object.fromEntries(Object.keys(patch).map(key => [key, f.health[key]]));
     Object.assign(f.health, patch);
-    await refuse(() => verifyExternalSemanticQueryEncoder(expected, encoder), reasonCode);
+    await refuse(async () => {
+      const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
+      await embed("Synthetic query");
+    }, reasonCode);
+    assert.equal(f.queryRequests.length, 0, JSON.stringify(patch));
     Object.assign(f.health, original);
-    assert.equal(f.queryRequests.length, 0);
   }
+  // Recorded from the same fixture before changing the reader's profile projection.
+  assert.equal(manifest.lockHash, "38a4e7bfe58da3fc4baf74ac26ca07e5aaaef0e7ec378ce3a8bff754597e82d1");
+  assert.deepEqual(expected, {
+    version: 1,
+    provider: "ollama",
+    model,
+    dimensions: 2,
+    revision: "fixture-revision",
+    modelSha256: weights,
+    tokenizer: "GGUF Gemma 3 vocabulary, llama_tokenize with special tokens, BOS and EOS",
+    pooling: "last causal token (EOS)",
+    normalization: "L2",
+    document: {
+      prefix: "",
+      prefixApplications: 0,
+      context: 256,
+      truncation: "reject",
+      weightsSha256: "d".repeat(64),
+      runtime: {
+        runtime: "fixture", backend: "fixture", device: "cuda", binarySha256: "c".repeat(64),
+        blasSha256: null, flashAttention: false, blasAttention: true,
+      },
+    },
+    query: {
+      prefix: fixtureQueryPrefix,
+      prefixApplications: 1,
+      context: 128,
+      truncation: "reject",
+      weightsSha256: weights,
+      runtime: {
+        runtime: "fixture", backend: "fixture", device: "cpu", binarySha256: "b".repeat(64),
+        blasSha256: "e".repeat(64), flashAttention: false, blasAttention: true,
+      },
+    },
+  });
+  assert.deepEqual(expected, await encoder.readProfile());
   await refuse(() => verifyExternalSemanticQueryEncoder(alternate.manifest.encoderProfile, encoder),
     "query_encoder_profile_mismatch");
   f.health.query_device = "cuda";
@@ -324,6 +368,7 @@ test("external query encoding requires a matching profile and validates every en
 
   // The documents are already encoded. The live document device and its digests may change.
   Object.assign(f.health, { document_device: "cpu", gpu_worker_sha256: undefined, gpu_model_sha256: undefined });
+  f.health.clear_kv_data = false;
   const embed = await verifyExternalSemanticQueryEncoder(expected, encoder);
   const query = "Synthetic query";
   assert.deepEqual(await embed(query), [0, 1]);
