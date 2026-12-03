@@ -1166,6 +1166,72 @@ test("file actions require matching file-manager, adapter and Vault events", asy
   ]);
 });
 
+test("a folder deletion reads siblings and new children after one child moves during a snapshot", async t => {
+  const { installNativeCapture, observeVault } = require("../capture.cjs");
+  const config = fixture(t);
+  const events = new EventEmitter();
+  class File { constructor(path) { this.path = path; } }
+  class View { save() {} getViewData() {} }
+  const a = new File("Folder/A.md");
+  const b = new File("Folder/B.md");
+  const c = new File("Folder/C.md");
+  const folder = { path: "Folder", children: [a, b] };
+  const full = name => path.join(config.vault, name);
+  fs.mkdirSync(full(folder.path));
+  fs.writeFileSync(full(a.path), "A");
+  fs.writeFileSync(full(b.path), "Current B");
+  const adapter = {
+    files: { Folder: { type: "folder" } }, fsPromises: { writeFile() {} }, write() {},
+    getBasePath: () => config.vault, getFullPath: full,
+    trashLocal() {
+      fs.rmSync(full(folder.path), { recursive: true });
+      for (const file of folder.children) events.emit("delete", file);
+    },
+  };
+  const vault = { adapter, modify() {}, on: events.on.bind(events) };
+  const manager = { trashFile: item => adapter.trashLocal(item.path) };
+  const journal = openJournal(config);
+  const reader = openReader(journal.directory);
+  const saved = append(journal, "Old B", { path: b.path, origin: "editor-save" });
+  const deletion = [];
+  let first = true;
+  const capture = {
+    snapshot(read) {
+      const move = first;
+      first = false;
+      const result = read(() => {}).then(value => {
+        if (move) {
+          fs.renameSync(full(a.path), full("A.md"));
+          a.path = "A.md";
+          folder.children.shift();
+          fs.writeFileSync(full(c.path), "New child C");
+          folder.children.push(c);
+        }
+        return { value };
+      });
+      return { result, release() {} };
+    },
+    submit(entry, staged) {
+      if (staged) staged.consumed = true;
+      deletion.push((staged?.result ?? Promise.resolve({ value: null })).then(({ value }) =>
+        append(journal, value, entry)));
+    },
+    failed: assert.fail,
+  };
+  const native = installNativeCapture(vault, View.prototype, capture, manager);
+  observeVault(vault, File, capture, native);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await manager.trashFile(folder);
+    const receipts = await Promise.all(deletion);
+    assert.deepEqual(receipts.map(row => [row.path, row.previousSha256, row.contentSource, reader.restore(row.sha256)]), [
+      [b.path, saved.sha256, "captured", Buffer.from("Current B")],
+      [c.path, null, "captured", Buffer.from("New child C")],
+    ]);
+    assert.equal(fs.readFileSync(full(a.path), "utf8"), "A");
+  } finally { native.uninstall(); reader.close(); journal.close(); }
+});
+
 test("stalled preimages yield native saves, renames and folder deletes within one fixed budget", async t => {
   const { installNativeCapture } = require("../capture.cjs");
   const config = fixture(t);

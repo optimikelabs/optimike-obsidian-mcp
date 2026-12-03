@@ -181,7 +181,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
 
   async function* notesIn(folder, signal, turn = { until: performance.now() + 5 }) {
     if (!Array.isArray(folder?.children)) return;
-    for (const child of folder.children) {
+    // The Vault can remove or insert siblings while a read yields.
+    for (const child of folder.children.slice()) {
       if (signal.aborted) return;
       if (performance.now() >= turn.until) {
         await new Promise(resolve => setImmediate(resolve));
@@ -189,8 +190,26 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         if (signal.aborted) return;
       }
       if (Array.isArray(child.children)) yield* notesIn(child, signal, turn);
-      else if (isNote(child.path)) yield child.path;
+      else if (isNote(child.path)) yield child;
     }
+  }
+
+  async function* folderNotes(folder, source, signal) {
+    const visited = new Map();
+    const prefix = source + "/";
+    let found;
+    do {
+      found = false;
+      for await (const file of notesIn(folder, signal)) {
+        const name = file.path;
+        if (!name.startsWith(prefix) || visited.get(file) === name) continue;
+        visited.set(file, name);
+        found = true;
+        yield name;
+      }
+      // A new child or a replacement at a previously read path can arrive
+      // during a read. Recheck within the same operation deadline.
+    } while (found && !signal.aborted);
   }
 
   function belongsTo(file, folder) {
@@ -680,7 +699,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         if (!action && !localRename) return rename.call(this, source, destination, ...args);
         const folder = adapter.files[source]?.type === "folder";
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
-          const sources = folder ? notesIn(action?.file ?? vault.getAbstractFileByPath?.(source), signal)
+          const sources = folder ? folderNotes(action?.file ?? vault.getAbstractFileByPath?.(source), source, signal)
             : isNote(source) ? [source] : [];
           for await (const name of sources) {
             try {
@@ -731,11 +750,14 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const folder = adapter.files[name]?.type === "folder";
         const action = matchingAction("delete", name);
         const prepare = () => boundedPreimages(capture, async (snapshot, signal) => {
-          const names = folder ? notesIn(action?.file ?? vault.getAbstractFileByPath?.(name), signal) : [name];
+          const names = folder ? folderNotes(action?.file ?? vault.getAbstractFileByPath?.(name), name, signal) : [name];
           for await (const child of names) {
             if (signal.aborted) break;
             const staged = await snapshot(reserve => readSnapshot(adapter.getFullPath(child), reserve));
-            if (staged) deleted.set(child, staged);
+            if (staged) {
+              deleted.get(child)?.release();
+              deleted.set(child, staged);
+            }
           }
         }, message => capture.failed(message + ": " + name));
         const localDelete = consumeCall("delete", name);
