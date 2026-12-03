@@ -712,6 +712,9 @@ export function allowedInPublicationSession(entry: ToolSurfaceEntry | undefined,
   if (entry.annotationClass === "governed-plan") {
     return entry.family === "note-create";
   }
+  // A governed family is all or nothing: without its plan, its status alone
+  // would be an incomplete lifecycle, which the capability manifest refuses.
+  if (entry.lifecycleRole) return entry.family === "note-create" && entry.annotationClass !== "governed-mutation";
   return entry.annotationClass === "read-only" || entry.annotationClass === "read-only-open-world";
 }
 

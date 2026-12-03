@@ -18,6 +18,18 @@ export function atomicExchangeUnavailable() {
     { reasonCode: ATOMIC_EXCHANGE_UNAVAILABLE, mutationMayHaveApplied: false });
 }
 
+/** No mechanism sees a file renamed onto a removed name (macOS, or no FFI
+ * runtime): a publication could then lose a foreign file and still report
+ * `committed`, so it refuses before any intent. Not retryable: the operator
+ * must change the runtime. */
+export const REMOVAL_RACE_DETECTION_UNAVAILABLE = "headless_removal_race_detection_unavailable";
+
+export function removalRaceDetectionUnavailable() {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "This runtime cannot detect a file renamed onto a name the publication removes, so headless publication is refused.",
+    { reasonCode: REMOVAL_RACE_DETECTION_UNAVAILABLE, mutationMayHaveApplied: false, retryable: false });
+}
+
 let exchange: Exchange | null | undefined;
 
 /** Reuse the optional FFI runtime already shipped for native asset ingestion.
@@ -330,10 +342,15 @@ export function removalWriterDetection(root: string): { available: boolean; mech
  * How a removal sees a file renamed onto the removed name between its last
  * check and the removal, for the runtime diagnostics. Windows holds the name,
  * so no such rename can land; Linux watches the folder with inotify and never
- * reports such a removal as committed. Without either, the window stays open
- * and undetected.
+ * reports such a removal as committed. Without either (macOS, or no FFI
+ * runtime), the window would stay open and undetected, so headless
+ * publication refuses to start (`headless_removal_race_detection_unavailable`).
  */
 export function removalRaceDetection(): { available: boolean; mechanism: string; reason?: string } {
+  // Test seam, inert unless NODE_ENV=test: a platform without either mechanism.
+  if (process.env.NODE_ENV === "test" && process.env.OPTIMIKE_TEST_HEADLESS_NO_RACE_DETECTION === "1") {
+    return { available: false, mechanism: "none", reason: "disabled_for_test" };
+  }
   if (process.platform === "win32") {
     return nativeRemovalPin()
       ? { available: true, mechanism: "windows_exclusive_hold" }

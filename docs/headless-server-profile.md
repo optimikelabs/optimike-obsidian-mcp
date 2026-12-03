@@ -212,6 +212,19 @@ pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
 and line endings, and refuse notes over 16 MiB or with multiple hard links.
+With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
+as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
+The match with Desktop covers the text. Other non-Markdown files are reported
+as not found, and the cache route keeps refusing `.base` files.
+Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
+Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
+does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
+birthtime, as Desktop reports it on the same disk, or the change time where the
+filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Windows, the reported birthtime is used even when it is the epoch itself.
+The cache route keeps reporting the change time. With
+`OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
+the Frontmatter Date Manager property instead, in direct reads too (see below).
 A hard-linked file may still appear in a directory listing. If a change is
 detected during the read, the reader retries once and returns a conflict if
 the change persists. A writer that pauses on a partial file can leave an
@@ -526,8 +539,11 @@ after the unlink; the kernel queues the event inside the rename itself. The
 removal counts only when the one change to that name is the unlink; any other
 change to it (a rename onto it, a creation), a moved or removed folder, or a
 dropped event means the unlink may have removed another file. The publication
-then settles as a `conflict` with `removal_raced_external_change`, never
-`committed`, whether the removal ran on apply or on status. The file our
+then ends as `failed` with `removal_raced_external_change` and
+`mutationMayHaveApplied: true`, never `committed`, whether the removal ran on
+apply or on status, and even when the note itself was never published.
+The checked fallback move (below) removes names too: the undo of its link and
+a move back out of quarantine report a race the same way. The file our
 publication wrote is in place; the foreign file may be lost. A rename that lands
 just after the unlink is reported the same way, without loss. Checking the
 link count of our own file instead would not see it: the foreign rename drops
@@ -535,8 +551,14 @@ that link exactly as the unlink would. `obsidian_runtime_status` reports the
 mechanism under `headlessMarkdownPlans.removalRaceDetection`
 (`windows_exclusive_hold`, `linux_inotify`, or `available: false` with a reason).
 inotify sees only the changes made through this kernel, not those another
-machine makes on a network filesystem; macOS, and Linux without the FFI runtime,
-have no detection, and such a loss there can still be reported as `committed`.
+machine makes on a network filesystem. macOS, and Linux or Windows without the
+FFI runtime, have no detection, so publication refuses there before any intent:
+`rejected` with `headless_removal_race_detection_unavailable`,
+`mutationMayHaveApplied: false`, not retryable. The note is not changed. To
+publish without Obsidian, run the server on Linux or Windows with the optional
+`koffi` dependency installed (`obsidian_runtime_status` then reports
+`removalRaceDetection.available: true`), or apply the change through Obsidian
+Desktop.
 A watch that cannot be armed (for example when the inotify instance limit is
 reached) is an error like any other: `outcome_unknown` with
 `headless_transient_filesystem_error`, and status retries. A file that no longer matches is moved back to its name when
@@ -544,9 +566,13 @@ that name is free, or left under the quarantine name, and reported as
 `displaced_external_change`; such a publication is never `committed`. A file
 that cannot be moved is kept. Status also judges a file left under the
 quarantine name by an interruption, with the same rules. Any other file found
-under the stage name is kept and reported the same way. On macOS, and without
-the FFI runtime, there is no hold or lease: the same synchronous check and removal remain, and a
-writer that already held the file open loses what it writes after the check.
+under the stage name is kept and reported the same way. When the worker stops
+before its exchange or link (for example the note changed at the last check)
+and an error interrupts the removal of its stage, the same rule applies:
+`outcome_unknown` with `headless_transient_filesystem_error`, and the next
+status removes the stage and settles the publication as not published, with
+the original reason and `mutationMayHaveApplied: false`. The same holds for an
+error while a rolled-back exchange removes the staged file: status removes it.
 On a Linux filesystem that refuses leases (for example a network or 9p mount)
 the writer case stays open the same way. Without the native rename (no FFI
 runtime, or a filesystem that lacks it), the worker records the file identity,
@@ -575,17 +601,18 @@ after the operator restores access to the private journal.
 
 Set `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true` on the server to enable
 verified filesystem statistics for `obsidian_read_note` in a `headless-*` mode.
-The default is `false`. A JSON read or a Markdown read with `includeStat: true`
-then verifies the cache-matched note against disk. If that observation fails,
+The default is `false`. A JSON read (cache route only) or a Markdown read with
+`includeStat: true` then verifies the cache-matched note against disk. If that observation fails,
 the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time. `statProvenance` identifies it as local-only because Sync replicas
+change time when the birthtime is zero, on Windows too: only direct reads trust
+a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
 can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
-with minute or second precision. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
+with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
 timezone to the same zone. Missing settings, disabled tracking, excluded
 notes and invalid or ambiguous dates produce `N/A` with a reason. The read
 policy refreshes after two seconds.

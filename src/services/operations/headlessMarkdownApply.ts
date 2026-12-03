@@ -1,5 +1,6 @@
 import { PUBLICATION_SCOPE_MESSAGE } from "./headlessPublicationScope.js";
 import type { HeadlessMarkdownPlanner, HeadlessPublicationOutcome } from "./headlessMarkdownPlanner.js";
+import { REMOVAL_RACE_DETECTION_UNAVAILABLE } from "./filesystemAtomicExchange.js";
 import {
   AT_SEALED_PATH, CLEANUP_PENDING, DISPLACEMENT_SEARCH_INCOMPLETE, DISPLACEMENT_UNRESOLVED,
   HEADLESS_TRANSIENT_FILESYSTEM_ERROR, isPublicationDisplacement, OUTSIDE_PUBLICATION_SCOPE, OUTSIDE_SCOPE_CLEANUP_PENDING, SYNC_RUNNING_RETRY,
@@ -131,6 +132,14 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
         ? "The location search reached its directory limit. Request status to continue from where it stopped."
         : "The note may have moved. Its location could not be verified. Request status to locate it.",
       mutationMayHaveApplied: true, retryable: true };
+  }
+  if (plan.headlessMarkdown && plan.status === "rejected" && plan.failure === REMOVAL_RACE_DETECTION_UNAVAILABLE) {
+    return {
+      reasonCode: REMOVAL_RACE_DETECTION_UNAVAILABLE,
+      message: "This server cannot detect a file renamed onto a name the publication removes (macOS, or the optional native runtime is missing), so it does not publish without Obsidian. The note was not changed. Run the server on Linux or Windows with the native runtime installed (`npm install` keeps the optional `koffi` dependency), or apply the change through Obsidian Desktop.",
+      mutationMayHaveApplied: false,
+      retryable: false,
+    };
   }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
   const mutationMayHaveApplied = plan.status === "failed";

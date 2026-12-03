@@ -17,14 +17,17 @@ import {
 export const MAX_NOTE_BYTES = 16 * 1024 * 1024;
 const MAX_BASE_BYTES = 256 * 1024;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
+type CtimeObservation = {
+  milliseconds: number;
+  source: "filesystem-reported-birthtime" | "filesystem-change-time";
+};
 type FileSnapshot = {
   path: string;
   content: string;
   ctime: number;
-  ctimeObservation: {
-    milliseconds: number;
-    source: "filesystem-reported-birthtime" | "filesystem-change-time";
-  };
+  ctimeObservation: CtimeObservation;
+  // Direct reads answer as Desktop does, which trusts the Windows epoch birthtime.
+  directCtimeObservation: CtimeObservation;
   mtime: number;
   size: number;
   observedAt?: number;
@@ -153,19 +156,25 @@ function noteSnapshot(
       reasonCode: "headless_note_unsupported_encoding",
     });
   }
-  const hasBirthtime = after.birthtimeNs > 0n;
-  const observedCtimeNs = hasBirthtime ? after.birthtimeNs : after.ctimeNs;
-  // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
-  const observedCtimeMs = Number(observedCtimeNs / 1_000_000_000n) * 1_000 +
-    Number(observedCtimeNs % 1_000_000_000n) / 1_000_000;
+  const observe = (useBirthtime: boolean): CtimeObservation => {
+    const ns = useBirthtime ? after.birthtimeNs : after.ctimeNs;
+    // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+    const ms = Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000;
+    return {
+      milliseconds: Math.round(ms),
+      source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
+    };
+  };
+  // A zero birthtime means the filesystem keeps none. Windows always reports a
+  // creation time, the epoch included: only direct reads trust that epoch, the
+  // other routes keep their earlier answer.
+  const reported = after.birthtimeNs > 0n;
   return {
     path: "/" + diskPath,
     content,
     ctime: Math.round(Number(after.ctimeNs) / 1e6),
-    ctimeObservation: {
-      milliseconds: Math.round(observedCtimeMs),
-      source: hasBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
-    },
+    ctimeObservation: observe(reported),
+    directCtimeObservation: observe(reported || process.platform === "win32"),
     mtime: Math.round(Number(after.mtimeNs) / 1e6),
     size: Number(after.size),
   };
@@ -235,10 +244,17 @@ export class HeadlessVaultReader {
     return resolveUniqueVaultDiskPath(root, match);
   }
 
-  private async target(requested: string, directory: boolean, base = false) {
+  // "base" keeps the exact spelling the Bases selector reads from its inventory.
+  // "baseFile" is a note read of a Bases file: like a note, any letter case of
+  // the extension and a unique case-insensitive match are accepted.
+  private async target(requested: string, directory: boolean, kind: "note" | "base" | "baseFile" = "note") {
     const relative = relativeVaultPath(requested);
-    if (!this.visible(relative, directory) ||
-        (!directory && !(base ? relative.endsWith(".base") : /\.md$/iu.test(relative)))) throw missing();
+    // Lower-case comparison, not a Unicode case-insensitive pattern: that one
+    // also folds the long s (U+017F) onto "s" and would accept other extensions.
+    const allowed = kind === "base" ? relative.endsWith(".base")
+      : kind === "baseFile" ? relative.toLowerCase().endsWith(".base")
+      : relative.toLowerCase().endsWith(".md");
+    if (!this.visible(relative, directory) || (!directory && !allowed)) throw missing();
     const root = await (this.canonicalRoot ??= realpath(this.vault).then(root => {
       // Resolve an alias again on the next read, since it can be retargeted.
       if (path.relative(this.vault, root) !== "") this.canonicalRoot = undefined;
@@ -253,7 +269,7 @@ export class HeadlessVaultReader {
         entry = await observe(() => resolveUniqueVaultDiskPath(root, relative));
         if (!directory && !(await checkedStat(root, entry)).isFile()) throw missing();
       } catch (error) {
-        if (directory || base || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
+        if (directory || kind === "base" || !(error instanceof McpError) || error.code !== BaseErrorCode.NOT_FOUND) throw error;
         entry = await this.caseInsensitiveNote(root, relative);
       }
     }
@@ -267,13 +283,18 @@ export class HeadlessVaultReader {
   }
 
   readBase(requested: string): Promise<FileSnapshot> {
-    return retryChangedEntry(() => this.readSnapshot(requested, true));
+    return retryChangedEntry(() => this.readSnapshot(requested, "base"));
   }
 
-  private async readSnapshot(requested: string, base = false): Promise<FileSnapshot> {
-    const { root, entry, diskPath } = await this.target(requested, false, base);
+  /** A Bases file read as a note: same text and lookup rules as Desktop's note read. */
+  readBaseFile(requested: string): Promise<FileSnapshot> {
+    return retryChangedEntry(() => this.readSnapshot(requested, "baseFile"));
+  }
+
+  private async readSnapshot(requested: string, kind: "note" | "base" | "baseFile" = "note"): Promise<FileSnapshot> {
+    const { root, entry, diskPath } = await this.target(requested, false, kind);
     const version = await checkedStat(root, entry);
-    return this.readObservation({ root, entry, diskPath, version }, true, base ? MAX_BASE_BYTES : MAX_NOTE_BYTES);
+    return this.readObservation({ root, entry, diskPath, version }, true, kind === "note" ? MAX_NOTE_BYTES : MAX_BASE_BYTES);
   }
 
   // The bulk caller checks path membership for the whole inventory again after

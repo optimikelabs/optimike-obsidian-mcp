@@ -2,7 +2,7 @@ import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readdirSync, renameSync, unlinkSync, watch, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync, writeSync } from "node:fs";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +20,11 @@ import { readHeadlessPublicationIntents } from "../dist/services/operations/head
 //   node scripts/test-headless-markdown-publish.mjs [--only=inert,activation,...] [--baseline=<main checkout>]
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = argument("only")?.split(",");
-const section = name => !only || only.includes(name);
+const wanted = name => !only || only.includes(name);
+// Publication refuses where no mechanism sees a file renamed onto a removed
+// name (macOS, or no FFI runtime): only the sections that publish nothing run.
+const raceDetection = (await import("../dist/services/operations/filesystemAtomicExchange.js")).removalRaceDetection();
+const section = name => wanted(name) && (raceDetection.available || name === "inert" || name === "activation");
 const baseline = argument("baseline");
 const trials = Number(argument("trials") ?? 2);
 const raceTrials = Number(argument("race-trials") ?? 5);
@@ -1184,6 +1188,39 @@ try {
   /** Remove every staging or quarantine file left by a test case. */
   const clearLeftovers = async () => { for (const name of await stages()) await rm(path.join(vault, name)); };
 
+  // D0: without a mechanism that sees a file renamed onto a removed name,
+  // publication refuses before any intent, with a stable reason that is not
+  // retryable. Forced here by a test seam; on such a platform, also as is.
+  if (wanted("quarantine") || wanted("refusals")) {
+    const settings = [{ OPTIMIKE_TEST_HEADLESS_NO_RACE_DETECTION: "1" }, ...(raceDetection.available ? [] : [{}])];
+    for (const setting of settings) for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      await freshReceipt();
+      const relative = kind === "create" ? `Allowed/D0-${++sequence}.md` : await newNote("D0");
+      const before = await digestOf(relative);
+      const idempotencyKey = key("d0");
+      const blind = await server(setting);
+      let result, runtime;
+      try {
+        const planned = await plan(blind, kind, relative, idempotencyKey);
+        assert.ok(!planned.error, "D0 plan " + JSON.stringify(planned.body));
+        result = (await apply(blind, kind, planned.body, idempotencyKey)).body;
+        runtime = (await call(blind, "obsidian_runtime_status", {})).body;
+      } finally { await blind.close(); }
+      assert.equal(result.outcome, "rejected", "D0 " + kind + " " + JSON.stringify(result));
+      assert.equal(result.refusal?.reasonCode, "headless_removal_race_detection_unavailable", "D0 " + kind + " " + JSON.stringify(result));
+      assert.equal(result.refusal?.retryable, false, "D0 " + kind);
+      assert.equal(result.refusal?.mutationMayHaveApplied, false, "D0 " + kind);
+      assert.match(result.refusal?.message ?? "", /Linux or Windows/u, "D0: the refusal names the operator action");
+      assert.equal(runtime.headlessMarkdownPlans?.removalRaceDetection?.available, false, "D0 runtime " + JSON.stringify(runtime.headlessMarkdownPlans));
+      assert.equal(await digestOf(relative), before, "D0: the note is untouched");
+      assert.deepEqual(intents(relative), [], "D0: no publication intent");
+      assert.deepEqual(await stages(), [], "D0: nothing staged");
+      record("refusal D0 without removal race detection " + kind + (setting.OPTIMIKE_TEST_HEADLESS_NO_RACE_DETECTION ? " (forced)" : ""), true,
+        `${result.outcome}/${result.refusal.reasonCode}`);
+    }
+    if (!raceDetection.available) record("publishing sections", true, `skipped: publication refused here (${raceDetection.reason})`);
+  }
+
   if (section("quarantine")) {
     // Recovery checks a file under the stage name, then removes it. A writer
     // acting between the two must lose nothing: the file is moved to a
@@ -1670,10 +1707,6 @@ try {
       await clearLeftovers();
       record("quarantine V7p writer opening during the removal on the publishing path replace", true, "bytes kept, not committed");
     }
-    // Whether removals see a rename onto the removed name in the last step:
-    // Windows holds the name, Linux watches the folder (native runtime).
-    const raceDetection = (await import(pathToFileURL(path.join(repository, "dist/services/operations/filesystemAtomicExchange.js")).href))
-      .removalRaceDetection?.() ?? { available: process.platform === "win32" || (process.platform === "linux" && replaceable) };
     // W1: a foreign file renamed onto the quarantine name inside the last step,
     // between the last identity check and the removal, on a publication that
     // completes. A test seam renames it there, as a racing process could.
@@ -1751,6 +1784,206 @@ try {
       if (process.platform === "win32") assert.equal(lost, 0, `LIVE ${kind}: foreign files lost ${lost}/${raceTrials}`);
       record("quarantine LIVE watcher race on a completing publication " + kind, true,
         `${raceTrials} trials, ${lost} lost, ${lostCommitted} lost and committed, ${committed} committed, ${fired} renames fired`);
+    }
+    /** A fault seam that fires once, at the first pass through `step` (see faultAt). */
+    const faultOnce = (step, code) => {
+      const marker = path.join(scratch, `fault-${++sequence}`);
+      writeFileSync(marker, "1");
+      return { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: `${step}:${code}:${marker}`, marker };
+    };
+    const spareHolding = async content => {
+      const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+      await writeFile(spare, content);
+      return spare;
+    };
+    // C1: checked fallback move (no native rename). The removal of the old name
+    // meets an error, so the move undoes its link; a foreign file is renamed
+    // onto the new (quarantine) name inside that undo. The undo is a removal
+    // like any other: its race must not be dropped. Never committed with the
+    // foreign file lost; Linux reports the race, Windows holds the name.
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      await freshReceipt();
+      const content = `Foreign file renamed during the fallback undo ${kind}.\n`;
+      const spare = await spareHolding(content);
+      const relative = kind === "create" ? `Allowed/C1-${++sequence}.md` : await newNote("C1");
+      const idempotencyKey = key("c1");
+      const fault = faultOnce("last", "EBUSY");
+      const live = await server({ OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1", OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare,
+        OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      let first, final;
+      try {
+        const planned = await plan(live, kind, relative, idempotencyKey);
+        first = (await apply(live, kind, planned.body, idempotencyKey)).body;
+        final = await settled(live, kind, planned.body);
+      } finally { await live.close(); }
+      const survivors = (await holding(content)).length;
+      assert.ok(!existsSync(fault.marker), "C1: the fault fired");
+      assert.ok(survivors || final.outcome !== "committed", "C1 " + kind + ": a lost foreign file reported committed " + JSON.stringify(final));
+      if (process.platform === "win32") {
+        assert.equal(survivors, 1, "C1: the rename onto a held name is refused");
+      } else {
+        assert.equal(first.outcome, "failed", "C1 " + kind + " " + JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "removal_raced_external_change", "C1 " + kind + " " + JSON.stringify(first));
+        assert.equal(first.refusal?.mutationMayHaveApplied, true, "C1 " + kind);
+        assert.equal(final.outcome, "failed", "C1 " + kind + " final " + JSON.stringify(final));
+      }
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine C1 race during the fallback undo after an error " + kind, true,
+        `${first.outcome}/${first.refusal?.reasonCode ?? ""}, then ${final.outcome}, foreign ${survivors ? "kept" : "removed"}`);
+    }
+    // R2: a publication left open by an error at the last check, then a race
+    // during the status recovery. Never committed with the foreign file lost.
+    for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+      await freshReceipt();
+      const content = `Foreign file renamed during the recovery ${kind}.\n`;
+      const spare = await spareHolding(content);
+      const relative = kind === "create" ? `Allowed/R2-${++sequence}.md` : await newNote("R2");
+      const idempotencyKey = key("r2");
+      const fault = faultOnce("last", "EIO");
+      const first = await server({ OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      let planned, applied, final;
+      try {
+        planned = (await plan(first, kind, relative, idempotencyKey)).body;
+        applied = (await apply(first, kind, planned, idempotencyKey)).body;
+      } finally { await first.close(); }
+      assert.equal(applied.outcome, "outcome_unknown", "R2 " + kind + " " + JSON.stringify(applied));
+      assert.equal(applied.refusal?.reasonCode, "headless_transient_filesystem_error", "R2 " + kind + " " + JSON.stringify(applied));
+      const resumed = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+      try { final = await settled(resumed, kind, planned); } finally { await resumed.close(); }
+      const survivors = (await holding(content)).length;
+      if (process.platform === "win32") {
+        assert.equal(final.outcome, "committed", "R2 " + kind + " " + JSON.stringify(final));
+        assert.equal(survivors, 1, "R2: the rename onto a held name is refused");
+      } else {
+        assert.equal(final.outcome, "failed", "R2 " + kind + " " + JSON.stringify(final));
+        assert.equal(final.refusal?.reasonCode, "removal_raced_external_change", "R2 " + kind + " " + JSON.stringify(final));
+        assert.equal(final.refusal?.mutationMayHaveApplied, true, "R2 " + kind);
+      }
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine R2 race during the status recovery " + kind, true, `${final.outcome}/${final.refusal?.reasonCode ?? ""}`);
+    }
+    // R3: the same race when status moves a file that is not ours back from
+    // quarantine through the checked fallback, which removes the quarantine name.
+    if (replaceable && process.platform !== "win32") {
+      const content = "Foreign file renamed during the move back.\n";
+      const spare = await spareHolding(content);
+      const { planned, stageName } = await stopOnly("replace", "publish_before_clear_quarantined", "R3");
+      const quarantine = quarantineOf(stageName);
+      // The displaced original changes in place: same file, other bytes, so it is not removed.
+      await writeFile(path.join(vault, quarantine), foreign, { flag: "a" });
+      const resumed = await server({ OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1", OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+      let final;
+      try { final = await settled(resumed, "replace", planned); } finally { await resumed.close(); }
+      assert.equal(final.outcome, "failed", "R3 " + JSON.stringify(final));
+      assert.equal(final.refusal?.reasonCode, "removal_raced_external_change", "R3 " + JSON.stringify(final));
+      assert.ok((await bytes(stageName)).toString().endsWith(foreign), "R3: the changed original is back under its name");
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine R3 race while moving a kept file back from quarantine replace", true, `${final.outcome}/${final.refusal?.reasonCode}`);
+    }
+    // D1: the folder watch reports a dropped event queue as a race. The unlink
+    // event is queued first, then the queue overflows: events after it, such as
+    // a rename onto the name, may be lost, so the removal is never `removed`.
+    if (process.platform === "linux") {
+      const { nativeRemovalWatch } = await import(pathToFileURL(path.join(repository, "dist/services/operations/filesystemAtomicExchange.js")).href);
+      const watchFor = nativeRemovalWatch?.();
+      const limit = Number((await readFile("/proc/sys/fs/inotify/max_queued_events", "utf8").catch(() => "0")).trim());
+      if (watchFor && limit > 0 && limit <= 1_000_000) {
+        const folder = path.join(scratch, `overflow-${++sequence}`);
+        await mkdir(folder);
+        const name = ".optimike-00000000-0000-0000-0000-000000000000.quarantine";
+        writeFileSync(path.join(folder, name), "ours");
+        const watched = watchFor(folder);
+        let removedOnly;
+        try {
+          unlinkSync(path.join(folder, name));
+          // Each file adds a creation and a deletion event: enough to pass the queue limit.
+          for (let index = 0; index <= limit / 2 + 16; index++) {
+            const filler = path.join(folder, `f${index}`);
+            closeSync(openSync(filler, "w"));
+            unlinkSync(filler);
+          }
+          removedOnly = watched.removedOnly(name);
+        } finally { watched.close(); }
+        await rm(folder, { recursive: true, force: true });
+        assert.equal(removedOnly, false, "D1: an overflowed queue must count as a race");
+        record("quarantine D1 overflowed watch queue counts as a race", true, `queue limit ${limit}`);
+      } else record("quarantine D1 overflowed watch queue counts as a race", true, "skipped: no watch or queue limit");
+    }
+    // P1: an error before the exchange (the note changes at the last admission).
+    // The stage removal then meets (a) an error: the publication stays open,
+    // named, and status removes the stage and settles it as not published;
+    // (b) a race: a foreign file may be lost, so never a plain conflict.
+    for (const variant of ["error", "race"]) {
+      if (variant === "race" && (process.platform === "win32" || !raceDetection.available)) continue;
+      const kind = replaceable ? "replace" : "create";
+      await freshReceipt();
+      const content = `Foreign file renamed onto the stage quarantine ${variant}.\n`;
+      const spare = await spareHolding(content);
+      const relative = kind === "create" ? `Allowed/P1-${++sequence}.md` : await newNote("P1");
+      const idempotencyKey = key("p1");
+      const fault = faultOnce("last", "EIO");
+      const holder = await pausing("after_stage", variant === "error"
+        ? { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT }
+        : { OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+      let first, final, leftAfterApply;
+      try {
+        const planned = await plan(holder, kind, relative, idempotencyKey);
+        first = (await paused(holder, kind, planned.body, idempotencyKey, "after_stage",
+          () => writeFile(path.join(vault, relative), kind === "create" ? "Another writer.\n" : original + "External edit.\n"))).body;
+        leftAfterApply = await stages();
+        final = await settled(holder, kind, planned.body);
+      } finally { await holder.close(); }
+      if (variant === "error") {
+        assert.equal(first.outcome, "outcome_unknown", "P1 error " + JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "P1 error " + JSON.stringify(first));
+        assert.equal(first.refusal?.retryable, true, "P1 error " + JSON.stringify(first));
+        assert.equal(final.outcome, "conflict", "P1 error final " + JSON.stringify(final));
+        assert.equal(final.refusal?.reasonCode, kind === "create" ? "headless_create_target_exists" : "headless_markdown_plan_changed",
+          "P1 error final " + JSON.stringify(final));
+        assert.equal(final.refusal?.mutationMayHaveApplied, false, "P1 error final " + JSON.stringify(final));
+        assert.deepEqual(intents(relative).map(item => item.state), ["not_published"]);
+      } else {
+        assert.equal(first.outcome, "failed", "P1 race " + JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "removal_raced_external_change", "P1 race " + JSON.stringify(first));
+        assert.equal(first.refusal?.mutationMayHaveApplied, true, "P1 race " + JSON.stringify(first));
+        assert.equal(final.outcome, "failed", "P1 race final " + JSON.stringify(final));
+      }
+      assert.deepEqual(await stages(), [], "P1 " + variant + ": nothing left after status");
+      await rm(spare, { force: true });
+      await rm(fault.marker, { force: true });
+      await clearLeftovers();
+      record("quarantine P1 stage removal before the exchange meets " + (variant === "error" ? "an error" : "a race") + " " + kind, true,
+        `${first.outcome}/${first.refusal?.reasonCode}, then ${final.outcome}/${final.refusal?.reasonCode}, left after apply ${leftAfterApply.length}`);
+    }
+    // P2: a writer replaces the note between the last check and the exchange;
+    // the rollback then meets an error removing our staged file. The
+    // publication stays open, and status removes the file: nothing left.
+    if (replaceable) {
+      await freshReceipt();
+      const relative = await newNote("P2");
+      const idempotencyKey = key("p2");
+      const fault = faultOnce("last", "EIO");
+      const holder = await pausing("before_exchange", { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      const writer = "Writer bytes before the exchange.\n";
+      let first, final;
+      try {
+        const planned = await plan(holder, "replace", relative, idempotencyKey);
+        first = (await paused(holder, "replace", planned.body, idempotencyKey, "before_exchange", () => replaceFile(relative, writer))).body;
+        final = await settled(holder, "replace", planned.body);
+      } finally { await holder.close(); }
+      assert.ok(!existsSync(fault.marker), "P2: the fault fired");
+      assert.equal(first.outcome, "outcome_unknown", "P2 " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "P2 " + JSON.stringify(first));
+      assert.notEqual(final.outcome, "committed", "P2 final " + JSON.stringify(final));
+      assert.equal(final.refusal?.mutationMayHaveApplied, true, "P2 final " + JSON.stringify(final));
+      assert.equal((await bytes(relative)).toString(), writer, "P2: the writer's bytes are back in the note");
+      assert.deepEqual(await stages(), [], "P2: nothing left after status");
+      await clearLeftovers();
+      record("quarantine P2 rollback meets an error removing the staged file replace", true,
+        `${first.outcome}, then ${final.outcome}/${final.refusal?.reasonCode}`);
     }
     // N5b: N5 with the stop one step earlier: the stage still holds its name when
     // the recovery meets the read-only folder, so the error hits the move into
