@@ -331,8 +331,19 @@ with a fixed message. The served pairs are:
 
 Every other pair requires the Desktop Bridge, for example `isNot`, `endsWith`,
 `hasAnyValue` on text, list `allAre`, `isPinned` and project-tree
-`matchesTree`. `src/services/operon/filesystemFilters.ts` holds this list and
-names the capture that proves each entry. Saved filters also reject
+`matchesTree`. Group logic and sorts follow the same rule. The captures only
+use one root group with logic `all`, so a filter that uses `any`, `none` or a
+nested group requires the Desktop Bridge. A sort changes which tasks land on a
+truncated page, so only these sorts are served without Obsidian: no sort,
+`checkbox` (`asc`, `desc`), `description` (`asc`), `status` (`desc`),
+`priority` (`asc`), `dateDue` (`asc`), `datetimeStart` (`asc`) and
+`datetimeEnd` (`desc`). Any other sort key or order, for example
+`dateScheduled`, `datetimeModified`, `folders` or `priority` (`desc`), returns
+`operon_filesystem_desktop_required`, even when every condition is proven.
+Relative day filters (`exactlyDaysAgo` and similar) were captured with the value
+7 only. Other values use the same calculation without a dedicated capture.
+`src/services/operon/filesystemFilters.ts` holds these lists and names the
+capture that proves each entry. Saved filters also reject
 unsupported fields, sorts and runtime-only expressions. `operon_query_tasks`
 does not use this evaluator: its criteria (`statuses`, `fieldEquals`,
 `fieldIncludes`, `dates`, `search`...) keep their own rules. Ties use NFC path, source line and ID, so results

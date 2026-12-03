@@ -364,8 +364,19 @@ avec un message fixe. Les couples servis sont :
 
 Tout autre couple exige le Bridge Desktop, par exemple `isNot`, `endsWith`,
 `hasAnyValue` sur du texte, `allAre` sur une liste, `isPinned` et `matchesTree`
-(arbre de projet). `src/services/operon/filesystemFilters.ts` porte cette liste
-et nomme la capture qui prouve chaque entrée. Les filtres enregistrés refusent
+(arbre de projet). La logique de groupe et les tris suivent la même règle. Les
+captures n’utilisent qu’un groupe racine de logique `all` : un filtre qui
+utilise `any`, `none` ou un groupe imbriqué exige le Bridge Desktop. Un tri
+change les tâches qui tombent sur une page tronquée, donc seuls ces tris sont
+servis sans Obsidian : aucun tri, `checkbox` (`asc`, `desc`), `description`
+(`asc`), `status` (`desc`), `priority` (`asc`), `dateDue` (`asc`),
+`datetimeStart` (`asc`) et `datetimeEnd` (`desc`). Tout autre champ ou sens de
+tri, par exemple `dateScheduled`, `datetimeModified`, `folders` ou `priority`
+(`desc`), renvoie `operon_filesystem_desktop_required`, même si chaque condition
+est prouvée. Les filtres relatifs en jours (`exactlyDaysAgo` et voisins) n’ont
+été capturés qu’avec la valeur 7 : les autres valeurs suivent la même règle de
+calcul sans capture dédiée. `src/services/operon/filesystemFilters.ts` porte
+ces listes et nomme la capture qui prouve chaque entrée. Les filtres enregistrés refusent
 aussi les champs, tris et expressions propres à Desktop qui ne sont pas pris en
 charge. `operon_query_tasks` n’utilise pas cet évaluateur : ses critères
 (`statuses`, `fieldEquals`, `fieldIncludes`, `dates`, `search`…) gardent leurs

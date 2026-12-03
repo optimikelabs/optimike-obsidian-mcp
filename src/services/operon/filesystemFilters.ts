@@ -262,19 +262,69 @@ export const PROVEN_HEADLESS_FILTER_CONDITIONS: Readonly<Record<string, readonly
   ],
 };
 
-/** True when every condition of the saved filter uses a proven pair. */
-export function savedFilterConditionsProven(definition: Record<string, unknown>): boolean {
-  const visit = (input: unknown, depth: number): boolean => {
-    if (depth > 32) return false;
-    const node = object(input);
-    if (Array.isArray(node.children)) return node.children.every(child => visit(child, depth + 1));
+// Group logic served without Obsidian. Every capture above uses one root
+// group with logic "all" and no nested group: read-filters S01-S22
+// (matchLogic "all"), relative (rootGroup.logic "all"), scheduling (one
+// condition or none; test-operon-headless.mjs replays them under "all").
+// No capture uses "any", "none" or a nested group: such a filter is refused.
+export const PROVEN_HEADLESS_FILTER_LOGIC: readonly string[] = [
+  "all", // read-filters S01-S22; relative; scheduling
+];
+
+// Sorts served without Obsidian, as (field, order) pairs. A different sort
+// changes which tasks land on a truncated page, so a sort key that no capture
+// covers is refused like an unproven condition. No sort at all is the native
+// default order (read-filters S02-S14, S17-S19, S21; relative; scheduling
+// condition-0 to condition-5).
+export const PROVEN_HEADLESS_FILTER_SORTS: Readonly<Record<string, readonly ("asc" | "desc")[]>> = {
+  checkbox: [
+    "asc", // relative 0, 15, 30
+    "desc", // relative 2, 17, 32
+  ],
+  description: [
+    "asc", // read-filters S16, S22 (second key)
+  ],
+  status: [
+    "desc", // read-filters S15
+  ],
+  priority: [
+    "asc", // read-filters S20, S22; relative 0, 1, 15, 16, 30, 31
+  ],
+  dateDue: [
+    "asc", // read-filters S01
+  ],
+  datetimeStart: [
+    "asc", // scheduling start-asc
+  ],
+  datetimeEnd: [
+    "desc", // scheduling end-desc
+  ],
+};
+
+/**
+ * True when the saved filter uses only proven group logic, proven condition
+ * pairs and proven sorts. Anything else needs the Desktop Bridge.
+ */
+export function savedFilterHeadlessProven(definition: Record<string, unknown>): boolean {
+  const root = object(definition.rootGroup ?? { logic: definition.matchLogic, children: definition.conditions });
+  if (typeof root.logic !== "string" || !PROVEN_HEADLESS_FILTER_LOGIC.includes(root.logic) ||
+      !Array.isArray(root.children)) return false;
+  const conditionsProven = root.children.every(child => {
+    const node = object(child);
+    if (node.children !== undefined || node.logic !== undefined) return false; // nested group
     const { fieldType, operator } = node;
     return typeof fieldType === "string" && typeof operator === "string" &&
       Object.hasOwn(PROVEN_HEADLESS_FILTER_CONDITIONS, fieldType) &&
       PROVEN_HEADLESS_FILTER_CONDITIONS[fieldType].includes(operator);
-  };
-  const root = definition.rootGroup ?? { children: Array.isArray(definition.conditions) ? definition.conditions : [] };
-  return visit(root, 0);
+  });
+  if (!conditionsProven) return false;
+  let specs: unknown[];
+  try { specs = sortSpecs(definition); } catch { return false; }
+  return specs.every(raw => {
+    const { field, order } = object(raw);
+    return typeof field === "string" && Object.hasOwn(PROVEN_HEADLESS_FILTER_SORTS, field) &&
+      (PROVEN_HEADLESS_FILTER_SORTS[field] as readonly unknown[]).includes(order);
+  });
 }
 
 function sortSpecs(definition: Record<string, unknown>) {

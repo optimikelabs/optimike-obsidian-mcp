@@ -39,12 +39,10 @@ const pipeline = { id: "pipeline_cn", name: "CN", description: null, statuses };
 const dueFilter = {
   id: "fixture-open", name: "Open Tasks", icon: null,
   rootGroup: { logic: "all", children: [
+    // Only logic, conditions and sorts proven against native captures are
+    // served without Desktop: one root group "all", no nested group.
     { fieldType: "checkbox", field: "checkbox", operator: "isOpen" },
-    { logic: "any", children: [
-      // Only conditions proven against native captures are served without Desktop.
-      { fieldType: "date", field: "dateDue", operator: "before", value: "2100-01-01" },
-      { fieldType: "text", field: "description", operator: "is", value: "sYnthetic proJect" },
-    ] },
+    { fieldType: "text", field: "description", operator: "notContains", value: "sTart" },
   ] },
   sorts: [{ field: "dateDue", order: "asc" }],
 };
@@ -763,7 +761,7 @@ try {
     assert.equal(projectFilesystemTask(decoded[0], "Retained.md", { mtime: recentMtime }, cfg, "Europe/Paris").dates.modified, null);
     assert.equal(projectFilesystemTask(rawFile, "Clock.md", { mtime: 1 }, cfg).dates.created, null);
     assert.equal(clock.plainCheckboxProgress, undefined);
-    const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder, savedFilterConditionsProven } = await import("../dist/services/operon/filesystemFilters.js");
+    const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder, savedFilterHeadlessProven } = await import("../dist/services/operon/filesystemFilters.js");
     const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
     assert.throws(() => compileSavedFilter(filterSpec({ field: "progress", fieldType: "number", operator: "gt", value: "25" }),
       new Set(), cfg, new Date()), /unsupported field/);
@@ -881,7 +879,7 @@ try {
       const internalRefusals = [];
       const unproven = [];
       for (const { definition, ids } of fixture.cases) {
-        if (!savedFilterConditionsProven(definition)) unproven.push(definition.id);
+        if (!savedFilterHeadlessProven(definition)) unproven.push(definition.id);
         // Internal stored keys are absent from the projection: such a condition is refused, never answered.
         if (definition.conditions?.some(condition => condition.field === "repeatOccurrenceDate")) {
           assert.throws(() => compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone),
@@ -905,8 +903,15 @@ try {
       assert.deepEqual(unproven, ["S07-modified-today", "S08-modified-after-today", "S10-occurrence-date"]);
       for (const { filter } of JSON.parse(await readFile(new URL(
         "./native-oracle/fixtures/operon-read-relative-filters.json", import.meta.url), "utf8"))) {
-        assert.equal(savedFilterConditionsProven(filter), true, JSON.stringify(filter));
+        assert.equal(savedFilterHeadlessProven(filter), true, JSON.stringify(filter));
       }
+      // Legacy definitions follow the same logic and sort rules.
+      const legacy = { matchLogic: "all", conditions: [{ fieldType: "checkbox", field: "checkbox", operator: "isOpen" }] };
+      assert.equal(savedFilterHeadlessProven(legacy), true);
+      assert.equal(savedFilterHeadlessProven({ ...legacy, matchLogic: "any" }), false);
+      assert.equal(savedFilterHeadlessProven({ ...legacy, sortBy: "dateScheduled", sortOrder: "asc" }), false);
+      assert.equal(savedFilterHeadlessProven({ ...legacy, sortBy: "dateDue", sortOrder: "asc" }), true);
+      assert.equal(savedFilterHeadlessProven({ ...legacy, sorts: [{ field: "dateDue", order: "desc" }] }), false);
       console.log("Operon oracle: " + fullMatches + "/" + fixture.cases.length +
         " full-vault matches on projected tasks, 2 inline-scope matches for filters refused across file tasks, " +
         internalRefusals.length + " refused on an internal stored key.");
@@ -948,7 +953,7 @@ try {
       const byId = new Map(tasks.map(task => [task.operonId, task]));
       for (const [index, captured] of native.filters.entries()) {
         assert.equal(captured.ok, true, captured.id);
-        assert.equal(savedFilterConditionsProven({ matchLogic: "all", conditions: [], ...specs[index] }), true, captured.id);
+        assert.equal(savedFilterHeadlessProven({ matchLogic: "all", conditions: [], ...specs[index] }), true, captured.id);
         const compiled = compileSavedFilter({ matchLogic: "all", conditions: [], ...specs[index] }, null, configuration, new Date(native.instant), native.timeZone);
         if (decoded.some(row => [...row.unsupported].some(field => compiled.dateTimeFields.has(field)))) {
           assert.equal(zone.startsWith("review-"), true, captured.id + "/" + zone);
@@ -1250,23 +1255,33 @@ try {
         }
         assert.deepEqual(runs, [expectedPages, expectedPages, expectedPages]);
 
-        // A saved filter is served without Desktop only when every condition
-        // uses a pair proven against native captures. Otherwise the whole
+        // A saved filter is served without Desktop only when its logic, every
+        // condition and every sort were proven against native captures. Otherwise the whole
         // filter is refused with a fixed message.
         const endsWith = { fieldType: "text", field: "description", operator: "endsWith", value: "ture" };
         const unprovenFilter = { ...tieFilter, id: "fixture-unproven", rootGroup: { logic: "all", children: [endsWith] } };
         const mixedFilter = { ...tieFilter, id: "fixture-mixed", rootGroup: { logic: "all", children: [
           ...tieFilter.rootGroup.children, { logic: "any", children: [endsWith] },
         ] } };
+        // Group logic and sorts follow the same rule: captures only prove one
+        // root group "all" and the sort keys listed in filesystemFilters.ts.
+        const proven = tieFilter.rootGroup.children;
+        const refusedFilters = [unprovenFilter, mixedFilter,
+          { ...tieFilter, id: "fixture-any", rootGroup: { logic: "any", children: proven } },
+          { ...tieFilter, id: "fixture-none", rootGroup: { logic: "none", children: proven } },
+          { ...tieFilter, id: "fixture-nested", rootGroup: { logic: "all", children: [{ logic: "all", children: proven }] } },
+          ...[["datetimeModified", "desc"], ["dateScheduled", "asc"], ["folders", "asc"], ["priority", "desc"]].map(([field, order]) =>
+            ({ ...tieFilter, id: "fixture-sort-" + field, sorts: [{ field, order }] })),
+        ];
         await writeFile(configurationFile, JSON.stringify({ ...pluginData, views: { filters: {
-          filterIds: [tieFilter.id, unprovenFilter.id, mixedFilter.id],
-          itemsById: { [tieFilter.id]: tieFilter, [unprovenFilter.id]: unprovenFilter, [mixedFilter.id]: mixedFilter },
+          filterIds: [tieFilter.id, ...refusedFilters.map(filter => filter.id)],
+          itemsById: Object.fromEntries([tieFilter, ...refusedFilters].map(filter => [filter.id, filter])),
         } } }));
         const gateCache = new VaultCacheService();
         try {
           const service = new FilesystemOperonService(gateCache);
           assert.equal((await service.querySavedFilter({ filterSetId: tieFilter.id, forceRefresh: true })).total, 6);
-          for (const filter of [unprovenFilter, mixedFilter]) {
+          for (const filter of refusedFilters) {
             await assert.rejects(service.querySavedFilter({ filterSetId: filter.id }), error =>
               error.details.reasonCode === "operon_filesystem_desktop_required" && error.details.retryable === false &&
               error.message === "This Operon operation requires the live Obsidian Desktop Bridge.", filter.id);
