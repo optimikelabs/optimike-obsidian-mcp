@@ -10,7 +10,9 @@ import { NOTE_CREATE_PREFIX, NOTE_CREATE_MAX_BYTES, createPolicyDigest, noteCrea
 import { operationDigest } from "./contract.js";
 import { frontmatterEnvelope, inspectNativeFrontmatter, rejectNonCanonical } from "../obsidianFrontmatterFormat.js";
 import { configuredHeadlessMarkdownPublications, headlessMarkdownPolicy, headlessMarkdownPublishable } from "./headlessMarkdownPlanPolicy.js";
-import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown } from "./headlessMarkdownApply.js";
+import {
+  applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown, withoutPublicationObservation,
+} from "./headlessMarkdownApply.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { effectFenceEpoch, type AtomicWriteBackend } from "./obsidianNoteReplaceOperationAdapter.js";
 import { normalizeDateKey } from "./filesystemDatePolicy.js";
@@ -119,11 +121,11 @@ export class NoteCreateOperationAdapter {
       if (row) { this.sealed(row); if (row.idempotencyIdentity !== identity) bad("create_idempotency_conflict"); }
       return row;
     };
-    const old = winner(); if (old) return this.receipt(old);
+    const old = winner(); if (old) return this.receipt(withoutPublicationObservation(old));
     this.authorize("plan", input.path, input.content);
     let plan: NoteCreatePreflight;
     try { plan = WirePreflight.parse(await this.backend.preflight(input.path)); }
-    catch (error) { const existing = winner(); if (existing) return this.receipt(existing); throw error; }
+    catch (error) { const existing = winner(); if (existing) return this.receipt(withoutPublicationObservation(existing)); throw error; }
     if (plan.path !== input.path || createPolicyDigest(plan.policy) !== plan.policyDigest) bad("create_preflight_identity_mismatch");
     validateNoteCreate(input.path, input.content, plan.policy);
     plan = { ...plan, vaultBindingFingerprint: await this.vaultBindingForCreate(plan.bindingFingerprint) };
@@ -141,7 +143,7 @@ export class NoteCreateOperationAdapter {
       ...headlessMarkdown,
       bindingFingerprint: plan.bindingFingerprint, requestDigest: operationDigest({ ...plan, contentSha256: afterSha256, typeWarnings: format.warnings, ...headlessMarkdown }),
       projection: { contractVersion: 1, kind: KIND, publicIdempotencyKey: input.idempotencyKey, intentDigest: identity, proof: { preflight: plan, typeWarnings: format.warnings } } });
-    return this.receipt(row);
+    return this.receipt(withoutPublicationObservation(row));
   }
   async apply(ref: string, key: string) {
     let row = this.require(ref, key);
@@ -240,6 +242,9 @@ export class NoteCreateOperationAdapter {
   }
   private receipt(row: ObsidianNoteReplacePlan, postflight: "pending" | "verified" | "unverified" = "unverified") {
     const plan = this.sealed(row);
+    const refusal = headlessMarkdownRefusal(row);
+    const statusAvailable = ["applying", "outcome_unknown"].includes(row.status)
+      || (refusal && "retryable" in refusal && refusal.retryable);
     const applyAllowed = row.status === "planned" && (!row.headlessMarkdown || headlessMarkdownPublishable(row.headlessMarkdown));
     return { contractVersion: 1, operationKind: KIND, operationId: row.operationId, planRef: NOTE_CREATE_PREFIX + row.operationId,
       planDigest: row.requestDigest, path: row.path, phase: row.status === "planned" ? "planned" : row.status === "applying" ? "applying" : "terminal",
@@ -249,8 +254,8 @@ export class NoteCreateOperationAdapter {
       automaticDateFields: plan.policy.fields.map(field => ({ propertyName: field.propertyName, role: field.role })),
       typeWarnings: row.projection?.proof.typeWarnings ?? [],
       applyAllowed: applyAllowed, recoveryAllowed: false,
-      ...(headlessMarkdownRefusal(row) ? { refusal: headlessMarkdownRefusal(row) } : {}),
-      nextAction: row.status === "planned" ? applyAllowed ? "apply" : "none" : ["applying", "outcome_unknown"].includes(row.status) ? "status" : "none",
+      ...(refusal ? { refusal } : {}),
+      nextAction: row.status === "planned" ? applyAllowed ? "apply" : "none" : statusAvailable ? "status" : "none",
       indexing: "not_certified", authorAttribution: "not_proven", admittedAt: row.createdAt, updatedAt: row.updatedAt,
     };
   }

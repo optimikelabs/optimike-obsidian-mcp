@@ -378,10 +378,19 @@ Sync peut appliquer le déplacement d’un dossier effectué sur un autre appare
 Il ne crée pas de liens symboliques. Le serveur vérifie l’identité de chaque
 dossier autour de la création du lien et avant de confirmer. Le dossier peut
 bouger entre deux vérifications, et Sync peut déplacer la note après le reçu.
-Un déplacement détecté laisse l’opération non confirmée. Si le serveur retrouve
-le fichier créé ailleurs dans le coffre, le refus porte `published_at_displaced_path`
-et son chemin relatif observé dans `observedVaultPath`. Si le chemin reste inconnu, le statut signale
-`publication_displacement_unresolved` et relance la recherche. Le nettoyage reste en attente tant qu’un lien privé attribué subsiste. Sur un coffre de test APFS sous macOS, six appels ont pris de 0,43 à 0,58 ms
+Un déplacement détecté laisse l’opération non confirmée. Le statut vérifie
+l’inode et le SHA-256 scellé. Il vérifie d’abord le chemin scellé, puis
+poursuit dans un ordre fixe. La recherche accepte un autre nom dans les
+dossiers de publication configurés. Ailleurs dans le coffre, elle cherche
+uniquement le nom d’origine pour diagnostiquer les déplacements de dossiers.
+Le refus indique `observedVaultPath` et le motif `published_at_sealed_path` ou
+`published_at_displaced_path`, selon le chemin vérifié. Chaque appel de statut
+revérifie le chemin. Si aucun chemin ne peut être vérifié, le serveur retire
+l’ancienne observation et renvoie `publication_displacement_unresolved` pour
+permettre un nouvel appel de statut. Le nettoyage reste en attente tant qu’un
+lien privé attribué subsiste.
+
+Sur un coffre de test APFS sous macOS, six appels ont pris de 0,43 à 0,58 ms
 entre le début du lien et la fin du contrôle suivant. Cette mesure ne fixe
 aucune borne de durée. Sur douze déplacements coordonnés, les six créations
 déplacées ont été signalées et aucun reçu n’a confirmé à tort.

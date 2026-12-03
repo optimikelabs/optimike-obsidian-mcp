@@ -43,7 +43,9 @@ export function filesystemLockDirectory(root: string, binding: string, sharedSta
   return filesystemJournalPath(root, path.join(sharedStateDirectory, "locks", binding));
 }
 
-export type FilesystemWriteWorkerContext = { root: string; binding: string; journal: string };
+export type FilesystemWriteWorkerContext = {
+  root: string; binding: string; journal: string; publicationPathPrefixes?: string[];
+};
 type Replacement = { relativePath: string; expectedBefore: string; bytes: Uint8Array };
 /** One sealed Markdown publication, rechecked under the lock before any effect. */
 export type MarkdownPublication = {
@@ -67,6 +69,7 @@ export type FilesystemWriteCommand =
 export type FilesystemWriteResult = {
   operationId: string; phase: "committed" | "abandoned" | "conflict" | "rejected" | "idle"; reason?: string;
   publication?: "published" | "unconfirmed" | "not_published";
+  observedVaultPath?: string;
 };
 type SyncAdmissionCommand = { kind: "sync-admission"; file?: string; maximumAge: number };
 export type FilesystemWriteDeadlines = { waitMs?: number; holdMs?: number; forceAfterMs?: number };
@@ -193,7 +196,8 @@ export function superviseFilesystemWrite(
 
 /** Construction reads identity only. All profiles must use the same local
  * authority directory for a physical vault, even with separate profile state. */
-export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory()) {
+export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDirectory = defaultFilesystemAuthorityStateDirectory(),
+  publicationPathPrefixes?: string[]) {
   const root = realpathSync.native(vaultRoot);
   if (process.platform === "linux" && /microsoft|wsl/iu.test(os.release()) && /^\/mnt\/[a-z](?:\/|$)/iu.test(root)) {
     throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "Filesystem write authority cannot coordinate Windows-mounted vaults from WSL.");
@@ -216,7 +220,7 @@ export function createFilesystemWriteAuthority(vaultRoot: string, sharedStateDir
     throw new McpError(BaseErrorCode.CONFIGURATION_ERROR, "The headless recovery directory must be outside known synchronization roots.");
   }
   const lockDirectory = filesystemLockDirectory(root, binding, sharedStateDirectory);
-  const lock = new VaultWriteLock({ context: { root, binding, journal }, lockDirectory });
+  const lock = new VaultWriteLock({ context: { root, binding, journal, publicationPathPrefixes }, lockDirectory });
   return { root, binding, journal, lock };
 }
 

@@ -27,6 +27,13 @@ const intentLate = `await pauseAt("after_exchange");
 // options.equivalent: why a survivor cannot change observable behaviour.
 const scope = operations + "headlessPublicationScope.js";
 const cases = [
+  ["rename-same-basename-only", "status", publication, "(entry.name === basename || granted)", "(entry.name === basename)", "return-renamed"],
+  ["ignore-displacement-digest", "status", publication, "digest(bytes.subarray(0, offset)) !== afterSha256", "false", "return-renamed"],
+  ["rename-outside-grants", "status", publication, "(entry.name === basename || granted)", "true", "return-renamed"],
+  ["sealed-path-as-displaced", "status", publication, "reason: AT_SEALED_PATH, actual: observedPath(sealedParent, basename)",
+    "reason: AT_DISPLACED_PATH, actual: observedPath(sealedParent, basename)", "return-sealed"],
+  ["reuse-displacement-observation", "status", operations + "headlessMarkdownApply.js",
+    '!(plan.status === "failed" && isPublicationDisplacement(plan.failure))', "true", "refresh-alias"],
   ["moved-file-ignored", "status", publication, "if (chain && ownStage && current?.identity !== ownStage", "if (false && chain && ownStage && current?.identity !== ownStage", "moved-file"],
   ["hold-unlocated-reservation", "status", publication, 'const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);',
     'const result = reason === "publication_displacement_unresolved" ? { phase: "idle", operationId: row.id, reason } : settle(journal, row, "conflict", "unconfirmed", reason, actual);', "released-reservation"],

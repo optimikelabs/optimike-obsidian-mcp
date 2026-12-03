@@ -18,7 +18,9 @@ import { PATH_NORMALIZATION_COLLISION, uniqueVaultDiskName, vaultDirectoryName }
 import { operationDigest, type OperationProof } from "./contract.js";
 import { normalizeDateKey, readFilesystemDatePolicy, sealFilesystemDates } from "./filesystemDatePolicy.js";
 import { assertVaultBinding, filesystemIdentity } from "./filesystemVaultIdentity.js";
-import { publicationPlanDigest, SYNC_RUNNING_RETRY } from "./headlessMarkdownPublication.js";
+import {
+  DISPLACEMENT_UNRESOLVED, isPublicationDisplacement, publicationPlanDigest, SYNC_RUNNING_RETRY,
+} from "./headlessMarkdownPublication.js";
 import { HeadlessOperationJournal } from "./headlessOperationJournal.js";
 import type { FilesystemWriteAuthority, FilesystemWriteResult, MarkdownPublication } from "./headlessWriteAuthority.js";
 import { headlessMarkdownPolicy, headlessMarkdownPublishable, type HeadlessMarkdownFamily } from "./headlessMarkdownPlanPolicy.js";
@@ -365,19 +367,20 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           syncReceiptRenewed: intent.syncReceiptRenewed },
       } } : {}) };
     }
-    if (result.reason === "publication_private_cleanup_pending" || result.reason === "publication_displacement_unresolved") {
-      const observedVaultPath = new HeadlessOperationJournal(this.authority)
-        .transaction(tx => tx.publication(result.operationId)?.observedVaultPath);
-      return { status: "outcome_unknown", reason: result.reason, ...(observedVaultPath && { observedVaultPath }) };
+    const { observedVaultPath } = result;
+    if (result.reason === "publication_private_cleanup_pending") {
+      return { status: "outcome_unknown", reason: result.reason, observedVaultPath };
+    }
+    if (isPublicationDisplacement(result.reason) && !observedVaultPath) {
+      return { status: "outcome_unknown", reason: DISPLACEMENT_UNRESOLVED };
     }
     if (result.phase === "idle") return { status: "pending" };
     const publication = result.publication
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;
     const reason = result.reason ?? "publication_not_started";
     if (publication === "unconfirmed" || publication === "intent" || publication === "published") {
-      const observedVaultPath = reason === "published_at_displaced_path" ? new HeadlessOperationJournal(this.authority)
-        .transaction(tx => tx.publication(result.operationId)?.observedVaultPath) : undefined;
-      return { status: "failed", ...(observedVaultPath && { observedVaultPath }), reason: publication === "published" ? "publication_unconfirmed" : reason, mutationMayHaveApplied: true };
+      return { status: "failed", reason: publication === "published" ? "publication_unconfirmed" : reason,
+        mutationMayHaveApplied: true, observedVaultPath };
     }
     return { status: result.phase === "conflict" ? "conflict" : "rejected", reason, mutationMayHaveApplied: false };
   }

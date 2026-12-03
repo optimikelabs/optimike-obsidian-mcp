@@ -435,10 +435,10 @@ class HeadlessJournalTransaction {
       .run(observedPath ?? null, new Date().toISOString(), id);
   }
 
-  locateDisplacedPublication(id: string, observedPath: string) {
-    this.db.prepare(`UPDATE headless_markdown_publications SET reason = 'published_at_displaced_path',
-      observed_path = ?, updated_at = ? WHERE operation_id = ? AND state = 'unconfirmed'
-      AND reason = 'publication_displacement_unresolved'`).run(observedPath, new Date().toISOString(), id);
+  locateDisplacedPublication(id: string, reason: string, observedPath?: string) {
+    this.db.prepare(`UPDATE headless_markdown_publications SET reason = ?, observed_path = ?, updated_at = ?
+      WHERE operation_id = ? AND state = 'unconfirmed' AND (reason IS NOT ? OR observed_path IS NOT ?)`)
+      .run(reason, observedPath ?? null, new Date().toISOString(), id, reason, observedPath ?? null);
   }
 
   /** An intent only moves forward. A published intent is never downgraded,

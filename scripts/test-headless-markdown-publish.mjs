@@ -1942,8 +1942,8 @@ try {
     await writeFile(marker, "");
     const first = await server(options), second = await server(options);
     try {
-      const sealed = (await plan(first, "create", src, id)).body;
-      assert.equal((await apply(first, "create", sealed, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      const planned = (await plan(first, "create", src, id)).body;
+      assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
       const privateName = path.resolve(vault, stageNameOf(src));
       const inode = (await stat(privateName)).ino;
       const filed = "Filed-" + scenario;
@@ -1952,19 +1952,20 @@ try {
       if (movedFile) await rename(path.join(vault, src), path.join(vault, "Allowed/New.md"));
       else {
         await rename(path.join(vault, parent), path.join(vault, filed));
-        const located = (await status(first, "create", sealed)).body;
+        const located = (await status(first, "create", planned)).body;
         assert.equal(located.refusal.observedVaultPath.split(path.sep).join("/"), filed + "/New.md");
         await rename(path.join(vault, filed), external);
         if (scenario === "cleared-observation") {
-          const missing = (await status(second, "create", sealed)).body;
+          const missing = (await status(second, "create", planned)).body;
           assert.equal(missing.refusal?.reasonCode, "publication_private_cleanup_pending");
           assert.equal(missing.refusal.observedVaultPath, undefined);
+          assert.equal(sealed(planned).observedVaultPath, undefined);
           assert.equal(intents(src)[0].observedVaultPath, undefined);
         }
       }
       await rm(marker);
-      const replies = await Promise.all([status(first, "create", sealed), status(second, "create", sealed)]);
-      replies.push(await status(first, "create", sealed));
+      const replies = await Promise.all([status(first, "create", planned), status(second, "create", planned)]);
+      replies.push(await status(first, "create", planned));
       for (const { body } of replies) {
         assert.equal(body.refusal?.reasonCode, movedFile ? "published_at_displaced_path" : "publication_displacement_unresolved");
         if (movedFile) assert.equal(body.refusal.observedVaultPath.split(path.sep).join("/"), "Allowed/New.md");
@@ -1975,15 +1976,102 @@ try {
       const info = await stat(finalName);
       assert.equal(info.nlink, 1);
       assert.equal(info.ino, inode);
-      assert.equal(sha(await readFile(finalName)), sealed.expectedContentSha256);
+      assert.equal(sha(await readFile(finalName)), planned.expectedContentSha256);
       await assert.rejects(stat(privateName), { code: "ENOENT" });
       const next = key("other");
       const independent = (await plan(first, "create", parent + "-other.md", next)).body;
       assert.equal((await apply(first, "create", independent, next)).body.outcome, "committed", "independent creation");
       if (!movedFile) {
         await rename(external, path.join(vault, filed));
-        const recovered = (await status(second, "create", sealed)).body;
+        const recovered = (await status(second, "create", planned)).body;
         assert.equal(recovered.refusal.observedVaultPath.split(path.sep).join("/"), filed + "/New.md");
+      }
+      record(scenario, true);
+    } finally { await first.close(); await second.close(); }
+  }
+  for (const scenario of ["return-renamed", "return-sealed", "refresh-alias"]) {
+    if (!section(scenario)) continue;
+    const { marker, options } = await cleanupFixture();
+    const relative = "Allowed/" + scenario + "/New.md";
+    const absolute = name => path.join(vault, name);
+    const target = absolute(relative);
+    const outside = path.join(scratch, scenario + ".md");
+    await mkdir(path.dirname(target));
+    await writeFile(marker, "");
+    const first = await server(options), second = await server(options);
+    try {
+      const id = key(scenario);
+      const planned = (await plan(first, "create", relative, id)).body;
+      assert.equal((await apply(first, "create", planned, id)).body.refusal?.reasonCode, "publication_private_cleanup_pending");
+      const original = await readFile(target);
+      const inode = (await stat(target)).ino;
+      await rename(target, outside);
+      await rm(marker);
+      const check = instance => status(instance, "create", planned).then(({ body }) => body);
+      const missing = async (outcome = "outcome_unknown") => {
+        const body = await check(first);
+        assert.equal(body.outcome, outcome);
+        assert.equal(body.nextAction, "status");
+        assert.equal(body.refusal?.reasonCode, "publication_displacement_unresolved");
+        assert.equal(body.refusal.observedVaultPath, undefined);
+        assert.equal(sealed(planned).observedVaultPath, undefined);
+        assert.equal(intents(relative)[0].observedVaultPath, undefined);
+      };
+      const found = async (instance, name, reason = "published_at_displaced_path") => {
+        const body = await check(instance);
+        assert.equal(body.outcome, "failed");
+        assert.equal(body.refusal?.reasonCode, reason);
+        assert.equal(body.refusal.observedVaultPath.split(path.sep).join("/"), name);
+        assert.equal((await stat(absolute(name))).ino, inode);
+        assert.equal(sha(await readFile(absolute(name))), planned.expectedContentSha256);
+      };
+      await missing();
+      if (scenario === "return-renamed") {
+        await writeFile(target, original, { flag: "wx" });
+        const occupied = (await stat(target)).ino;
+        assert.notEqual(occupied, inode);
+        await mkdir(absolute("Allowed-other"), { recursive: true });
+        const ungranted = absolute("Allowed-other/New (returned).md");
+        await rename(outside, ungranted);
+        await missing();
+        const renamed = "Allowed/" + scenario + "/New (returned).md";
+        await rename(ungranted, absolute(renamed));
+        await writeFile(absolute(renamed), "Changed after publication.\n");
+        assert.equal((await stat(absolute(renamed))).ino, inode);
+        await missing();
+        await writeFile(absolute(renamed), original);
+        await found(first, renamed);
+        await found(second, renamed);
+        assert.equal((await stat(target)).ino, occupied);
+        assert.equal(sha(await readFile(target)), planned.expectedContentSha256);
+      } else {
+        const earlier = "Alias-A-" + scenario + "/New.md";
+        const later = "Alias-Z-" + scenario + "/New.md";
+        await mkdir(path.dirname(absolute(later)));
+        await mkdir(path.dirname(absolute(earlier)));
+        await link(outside, absolute(later));
+        await link(outside, absolute(earlier));
+        if (scenario === "return-sealed") {
+          await rename(outside, target);
+          await found(first, relative, "published_at_sealed_path");
+          await found(second, relative, "published_at_sealed_path");
+          await rename(target, outside);
+          await found(first, earlier);
+        } else {
+          const selected = (await check(first)).refusal?.observedVaultPath;
+          assert.ok([earlier, later].includes(selected));
+          await found(second, selected);
+          const survivor = selected === earlier ? later : earlier;
+          await rename(absolute(selected), outside + ".alias");
+          await found(second, survivor);
+          await rename(absolute(survivor), outside + ".survivor");
+          const replay = (await plan(second, "create", relative, id)).body;
+          assert.equal(replay.refusal?.observedVaultPath, undefined, "a plan replay cannot vouch for a saved path");
+          assert.equal(replay.nextAction, "status");
+          await missing("failed");
+          await rename(outside + ".survivor", absolute(survivor));
+          await found(second, survivor);
+        }
       }
       record(scenario, true);
     } finally { await first.close(); await second.close(); }

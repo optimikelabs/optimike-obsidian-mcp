@@ -958,7 +958,7 @@ export class ObsidianNoteReplaceJournal {
       ...(settlementEvidence
         ? { modifiedTimeSettlementEvidence: settlementEvidence }
         : {}),
-      ...(current.headlessMarkdown && next === "outcome_unknown" ? { observedVaultPath } : observedVaultPath && { observedVaultPath }),
+      ...(current.headlessMarkdown && (next === "outcome_unknown" || next === "failed") ? { observedVaultPath } : observedVaultPath && { observedVaultPath }),
       ...(effectProof ? { effectProof } : {}),
       ...(STABLE_TERMINAL.has(next) ? { nextContent: "" } : {}),
       ...(failure ? { failure } : { failure: undefined }),

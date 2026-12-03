@@ -59,31 +59,91 @@ function directoryChain(root: string, directory: string, expectedParent?: string
   return operationDigest(identities);
 }
 
-/** Best-effort diagnostic for a Sync directory rename. Never follow links or
- * use a discovered name for cleanup. A move out of the vault may be unlocatable. */
-async function displacedNote(root: string, basename: string, identity?: string | null) {
-  if (!identity) return undefined;
+export const DISPLACEMENT_UNRESOLVED = "publication_displacement_unresolved";
+const AT_DISPLACED_PATH = "published_at_displaced_path";
+export const AT_SEALED_PATH = "published_at_sealed_path";
+
+export function isPublicationDisplacement(reason?: string) {
+  return reason === DISPLACEMENT_UNRESOLVED || reason === AT_DISPLACED_PATH || reason === AT_SEALED_PATH;
+}
+
+/** A matching inode can have more than one name. Verify the bytes through a
+ * bounded handle read, then check that the name still refers to that file. */
+async function matchesDisplacedNote(root: string, filename: string, identity: string, afterSha256: string) {
+  try {
+    const entry = await lstat(filename, { bigint: true });
+    if (!entry.isFile() || filesystemIdentity(entry) !== identity || entry.size > MAX_RECOVERY_NOTE_BYTES) return false;
+    const directory = path.dirname(filename);
+    const chain = directoryChain(root, directory);
+    if (!chain) return false;
+    const same = (stat: BigIntStats) => stat.isFile() && filesystemIdentity(stat) === identity
+      && stat.size === entry.size && stat.mtimeNs === entry.mtimeNs && stat.ctimeNs === entry.ctimeNs;
+    const file = await open(filename, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+      if (!same(await file.stat({ bigint: true }))) return false;
+      const bytes = Buffer.alloc(Number(entry.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== Number(entry.size) || digest(bytes.subarray(0, offset)) !== afterSha256
+        || !same(await file.stat({ bigint: true }))) return false;
+    } finally { await file.close(); }
+    return same(lstatSync(filename, { bigint: true })) && directoryChain(root, directory) === chain;
+  } catch { return false; }
+}
+
+/** Diagnose a move without following links or using a found name for cleanup.
+ * Outside the configured grants retain only the original basename lookup for
+ * directory moves. Alternate names are considered only inside the grants. */
+async function displacedNote(context: FilesystemWriteWorkerContext, relative: string, identity: string, afterSha256: string) {
+  const { root, publicationPathPrefixes = [] } = context;
+  const basename = path.posix.basename(relative);
+  const parent = path.posix.dirname(relative);
+  const resolveDirectory = (name: string) => resolveUniqueVaultDiskPath(root, name, true).catch(() => undefined);
+  const sealedParent = parent === "." ? root : await resolveDirectory(parent);
+  const matches = (directory: string, name: string) => matchesDisplacedNote(root, path.join(directory, name), identity, afterSha256);
+  const observedPath = (directory: string, name: string) => path.relative(root, path.join(directory, name)).split(path.sep).join("/");
+  if (sealedParent && directoryChain(root, sealedParent)
+    && (await readdir(sealedParent).catch((): string[] => [])).includes(basename) && await matches(sealedParent, basename)) {
+    return { reason: AT_SEALED_PATH, actual: observedPath(sealedParent, basename) };
+  }
+
+  const grants = (await Promise.all(publicationPathPrefixes.map(resolveDirectory)))
+    .filter((directory): directory is string => directory !== undefined);
   const pending = [root];
   // Bound directory enumeration. A large flat folder costs one visit.
   let directories = 8192;
   while (pending.length && directories-- > 0) {
     const directory = pending.pop()!;
     if (await realpath(directory).catch(() => undefined) !== directory) continue;
-    const candidate = path.join(directory, basename);
-    const info = await lstat(candidate, { bigint: true }).catch(() => undefined);
-    if (info?.isFile() && filesystemIdentity(info) === identity) return path.relative(root, candidate);
+    const granted = grants.some(grant => directory === grant || directory.startsWith(grant + path.sep));
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) if (entry.isDirectory()) pending.push(path.join(directory, entry.name));
+    entries.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+    const children: string[] = [];
+    for (const entry of entries) {
+      if (entry.isDirectory()) children.push(path.join(directory, entry.name));
+      else if (entry.isFile() && (entry.name === basename || granted) && await matches(directory, entry.name)) {
+        const reason = directory === sealedParent && entry.name === basename ? AT_SEALED_PATH : AT_DISPLACED_PATH;
+        return { reason, actual: observedPath(directory, entry.name) };
+      }
+    }
+    for (const child of children.reverse()) pending.push(child);
   }
-  return undefined;
+  return { reason: DISPLACEMENT_UNRESOLVED, actual: undefined };
 }
 
 async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRow,
-  root: string, relative: string, identity?: string | null) {
-  const actual = await displacedNote(root, path.basename(relative), identity).catch(() => undefined);
-  const reason = actual ? "published_at_displaced_path" : identity ? "publication_displacement_unresolved" : DIRECTORY_CHANGED;
-  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id, actual));
-  const image = journal.transaction(tx => tx.beforeWrite(row.id), true);
+  context: FilesystemWriteWorkerContext, relative: string, identity?: string | null) {
+  const { image, publication } = journal.transaction(tx => {
+    const publication = tx.publication(row.id);
+    // Persist displacement before cleanup, which can be interrupted. The
+    // path is observed after cleanup so any move during it is accounted for.
+    if (identity && publication?.reason !== DISPLACEMENT_UNRESOLVED) tx.recordDisplacement(row.id);
+    return { image: tx.beforeWrite(row.id), publication };
+  }, true);
   if (identity && image && PRIVATE_STAGE.test(image.stageName)) {
     const privateStage = path.join(path.dirname(journal.recoveryPath()), image.stageName);
     const parked = quarantineName(privateStage);
@@ -95,9 +155,15 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
       observed.identity === identity && (observed.nlink === 2n || prefixOf(observed.bytes, image.after)),
     "displaced_private_stage").catch(() => "kept");
   }
+  assertVaultBinding(context.root, context.binding);
+  const { actual, reason } = identity && publication
+    ? await displacedNote(context, relative, identity, publication.afterSha256)
+    : { actual: undefined, reason: DIRECTORY_CHANGED };
+  assertVaultBinding(context.root, context.binding);
+  if (identity) journal.transaction(tx => tx.recordDisplacement(row.id, actual));
   const result = settle(journal, row, "conflict", "unconfirmed", reason, actual);
   process.send?.({ kind: "publication-alert", reason, operationId: row.id });
-  return result;
+  return { ...result, observedVaultPath: actual };
 }
 
 export function publicationPlanDigest(relativePath: string, expectedBefore: string | null, after: string) {
@@ -584,7 +650,7 @@ export async function publishMarkdown(
     return result;
   }
   if (chain && directoryChain(context.root, admitted.directory) !== chain)
-    return directoryAlert(journal, applying, context.root, command.relativePath, stagedIdentity);
+    return directoryAlert(journal, applying, context, command.relativePath, stagedIdentity);
   if (linkStarted !== undefined) appendFileSync(process.env.OPTIMIKE_TEST_HEADLESS_LINK_TIMING!,
     String(process.hrtime.bigint() - linkStarted) + "\n");
   await pauseAt("after_exchange");
@@ -592,7 +658,7 @@ export async function publishMarkdown(
   // From here the note may hold the publication. No path below may conclude
   // "never published"; a failure keeps the intent unconfirmed.
   const ownStage = stagedIdentity!;
-  if (chain && directoryChain(context.root, admitted.directory) !== chain) return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
+  if (chain && directoryChain(context.root, admitted.directory) !== chain) return directoryAlert(journal, applying, context, command.relativePath, ownStage);
   let removal: Removal = "absent";
   if (exchange) {
     const displaced = await inspect(stage, command.relativePath);
@@ -622,12 +688,12 @@ export async function publishMarkdown(
     assertVaultBinding(context.root, context.binding);
   } catch (error) {
     if (chain && directoryChain(context.root, admitted.directory) !== chain)
-      return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
+      return directoryAlert(journal, applying, context, command.relativePath, ownStage);
     throw error;
   }
   await pauseAt("after_check");
   if (chain && directoryChain(context.root, admitted.directory) !== chain)
-    return directoryAlert(journal, applying, context.root, command.relativePath, ownStage);
+    return directoryAlert(journal, applying, context, command.relativePath, ownStage);
   if (!published || published.digest !== after || published.identity !== ownStage || published.nlink !== 1n) {
     return settle(journal, applying, "conflict", "unconfirmed", PUBLICATION_UNCONFIRMED);
   }
@@ -673,8 +739,8 @@ export async function resolvePublication(
     || row.payload.planDigest !== publicationPlanDigest(publication.path, publication.beforeSha256, publication.afterSha256)) {
     return settle(journal, row, "conflict", "unconfirmed", "recovery_image_unavailable");
   }
-  if (publication.reason === "publication_displacement_unresolved")
-    return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
+  if (publication.reason === DISPLACEMENT_UNRESOLVED)
+    return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   const parts = image.relativePath.split("/");
   const parentRelative = parts.slice(0, -1).join("/");
   const chain = PRIVATE_STAGE.exec(image.stageName)?.[1];
@@ -682,14 +748,14 @@ export async function resolvePublication(
   try {
     directory = parentRelative ? await resolveUniqueVaultDiskPath(context.root, parentRelative, true) : context.root;
   } catch (error) {
-    if (chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
+    if (chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
     if (error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       return settle(journal, row, "conflict", "unconfirmed", "aborted_external_change");
     }
     throw error;
   }
   assertVaultBinding(context.root, context.binding);
-  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
+  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   const target = path.join(directory, parts.at(-1)!);
   const stage = path.join(chain ? path.dirname(journal.recoveryPath()) : directory, image.stageName);
   control.prepared();
@@ -697,7 +763,7 @@ export async function resolvePublication(
   let current = await inspect(target, image.relativePath);
   // The directory can be unchanged while Sync moves the note itself.
   if (chain && ownStage && current?.identity !== ownStage && privateLinkPending(stage, ownStage))
-    return directoryAlert(journal, row, context.root, image.relativePath, ownStage);
+    return directoryAlert(journal, row, context, image.relativePath, ownStage);
   const after = image.after;
   /** The rule a file under the stage or quarantine name must keep to be removed. */
   const ours = (found: Observed): ((observed: Observed) => boolean) | undefined => {
@@ -717,7 +783,7 @@ export async function resolvePublication(
   };
   // An old vault-local stage may now belong to a different directory.
   // Leave the names untouched when there is no durable chain witness.
-  if (!chain && publication.kind === "create") return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
+  if (!chain && publication.kind === "create") return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   const quarantine = quarantineName(stage);
   let parked = await inspect(quarantine, image.relativePath).catch(() => undefined);
   let witness = await inspect(stage, image.relativePath);
@@ -757,7 +823,7 @@ export async function resolvePublication(
     await syncDirectory(directory);
     current = await inspect(target, image.relativePath);
   }
-  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context.root, image.relativePath, publication.stageIdentity);
+  if (chain && directoryChain(context.root, directory) !== chain) return directoryAlert(journal, row, context, image.relativePath, publication.stageIdentity);
   if (current?.nlink === 1n && current.digest === publication.afterSha256) {
     // Matching bytes are attributed to the MCP only when the note is the file it staged.
     return ownStage !== null && current.identity === ownStage
@@ -786,15 +852,13 @@ export async function reconcilePublication(
     return { operationId, phase: "abandoned", reason: "publication_not_started", publication: "not_published" };
   }
   if (row.phase === "applying" && pending === row.id) return resolvePublication(context, journal, row, control);
-  // The private image is gone. Later status calls need only the retained identity.
-  if (row.phase === "conflict" && row.reason === "publication_displacement_unresolved" && publication?.stageIdentity) {
-    let observed = publication.observedVaultPath;
-    if (publication.reason !== "published_at_displaced_path") {
-      observed = await displacedNote(context.root, path.basename(publication.path), publication.stageIdentity);
-      if (observed) journal.transaction(tx => tx.locateDisplacedPublication(row.id, observed!));
-    }
-    return { operationId, phase: "conflict", publication: "unconfirmed",
-      reason: observed ? "published_at_displaced_path" : "publication_displacement_unresolved" };
+  // The private image is gone. Recheck the retained proof even after a
+  // location was reported, since that name may have moved again.
+  if (row.phase === "conflict" && isPublicationDisplacement(row.reason) && publication?.stageIdentity) {
+    const { actual, reason } = await displacedNote(context, publication.path, publication.stageIdentity, publication.afterSha256);
+    assertVaultBinding(context.root, context.binding);
+    journal.transaction(tx => tx.locateDisplacedPublication(row.id, reason, actual));
+    return { operationId, phase: "conflict", publication: "unconfirmed", reason, observedVaultPath: actual };
   }
   return { operationId, phase: row.phase === "applying" ? "idle" : row.phase as FilesystemWriteResult["phase"],
     ...(row.reason ? { reason: row.reason } : {}),
