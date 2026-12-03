@@ -193,25 +193,40 @@ vault-relative paths and extracted link text.
 ## Optional direct note reads
 
 Set `OBSIDIAN_HEADLESS_DIRECT_READS=true` in `headless-readonly` to have
-`obsidian_read_note` and `obsidian_list_notes` read Markdown and directories
-from the local filesystem. They work before the shared cache is ready. This
-setting leaves search, Tasks and Bases on their existing backends.
+`obsidian_read_note`, `obsidian_get_frontmatter` and `obsidian_list_notes` read
+from the local filesystem before the shared cache is ready.
 
 Lookups normalize Unicode NFC, NBSP and narrow NBSP. Note reads try the full
 case-sensitive path first, then accept a unique case-insensitive match. Multiple
 matches return a conflict asking for the exact path. The shared cache silently
-uses the first matching entry in its index. Directory lists include empty
-folders and omit symbolic links, hidden entries and exclusions.
+uses the first matching entry in its index. Local REST lists paths from
+`Vault.getFiles()`, including attachments of any extension and files without
+an extension. Folder entries come from descendant file paths, so empty folders
+are omitted even at depth zero. The same rule applies in direct listings over
+the visible local scope. Dot-prefixed entries, including `.obsidian`, are
+hidden. The direct reader also omits symbolic links and paths covered by
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` or the built-in MCP exclusions.
+Obsidian's **Excluded files** and **Show all file types** settings affect its UI
+and search features. Local REST does not apply those settings to its listing.
 `omittedAmbiguousEntries` counts entries omitted for normalization collisions
 across the directories visited, before response filters and pagination.
 
-Direct reads, listings and runtime status report `headlessRead.source` as
+`obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
 Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
 UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
+`obsidian_get_frontmatter` returns the Desktop key-read shape from Markdown.
+Plain YAML dates stay strings, and explicit or implicit null values stay null.
+An absent frontmatter or key yields a success response with no `value` field.
+The key input must be nonempty and `position` is reserved by Local REST.
+Malformed or unsupported YAML, unclosed frontmatter, and syntax for which the
+text and Desktop cache interpretations differ return `frontmatter_requires_obsidian`.
+Desktop can report `metadataCacheStale` when its cache lags the file. A disk-only
+read has no observation of that cache.
+
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported

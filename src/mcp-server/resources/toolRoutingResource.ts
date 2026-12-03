@@ -13,8 +13,8 @@ runtime- and profile-dependent; never infer that an absent tool can be emulated 
 ## Canonical priorities
 
 - Read, list and exact text search: use the dedicated read/search tools.
-- Frontmatter key reads: use \`obsidian_get_frontmatter\` in live/hybrid mode.
-  It is read-only and does not accept mutation inputs.
+- Frontmatter key reads: use \`obsidian_get_frontmatter\` where available.
+  It reads through Desktop or the optional direct Markdown reader and accepts only a path and a key.
 - Semantic search: use \`smart_semantic_search\`. It is the only registered
   semantic-search tool in 3.0.
 - Operon-managed tasks: use \`operon_list_tasks\` or \`operon_query_tasks\`. Use

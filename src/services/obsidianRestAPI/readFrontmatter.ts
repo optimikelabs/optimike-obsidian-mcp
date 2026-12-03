@@ -17,8 +17,12 @@ export function parseContentFrontmatter(content: string, filesystem = false): No
   const closing = CLOSING_FENCE.exec(afterOpening);
   if (!closing) return undefined;
 
+  return parseYamlFrontmatter(afterOpening.slice(0, closing.index), filesystem);
+}
+
+function parseYamlFrontmatter(yaml: string, filesystem = false): NoteJson["frontmatter"] | undefined {
   try {
-    const document = parseDocument(afterOpening.slice(0, closing.index), {
+    const document = parseDocument(yaml, {
       schema: "core",
       version: "1.2",
       logLevel: "error",
@@ -37,6 +41,23 @@ export function parseContentFrontmatter(content: string, filesystem = false): No
   } catch {
     return undefined;
   }
+}
+
+export function parseHeadlessFrontmatter(content: string): NoteJson["frontmatter"] | undefined {
+  // Vault.read (and the metadata worker's UTF-8 decoder) removes one BOM.
+  const restContent = content.replace(/^\uFEFF/u, "");
+  const frontmatter = parseContentFrontmatter(restContent);
+  if (!frontmatter) return undefined;
+
+  // Desktop's Markdown tokenizer normalizes line endings, accepts a closing
+  // line starting with "---", and leaves the preceding line break out of the
+  // YAML. The reconciler above reads the unmodified text with stricter fences.
+  // If those two interpretations differ, Desktop can return a cache signal.
+  const opening = /^\uFEFF?---(?:\r\n?|\n)/u.exec(restContent);
+  const body = opening ? restContent.slice(opening[0].length) : "";
+  const closing = /(?:^|\r\n?|\n)---/u.exec(body);
+  const cached = closing ? parseYamlFrontmatter(body.slice(0, closing.index).replace(/\r\n?/gu, "\n")) : {};
+  return isDeepStrictEqual(frontmatter, cached) ? frontmatter : undefined;
 }
 
 /** Reconcile the two sources in a single Local REST note response, for reads only. */

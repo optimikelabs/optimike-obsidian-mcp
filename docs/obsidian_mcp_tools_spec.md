@@ -87,7 +87,7 @@ The family is live/hybrid-live only and has no recover or undo operation. Missin
 - `obsidian_read_note`: read a vault note by path, with cache fallback and a
   top-level `sha256` of the returned Markdown encoded as UTF-8.
 - `obsidian_note_links`: live/hybrid-live only. Observe a bounded semantic neighborhood from Obsidian Desktop public `MetadataCache` APIs: outgoing links, embeds and frontmatter links with effective resolution; requested subpaths with heading/block validity when demonstrable; unresolved aggregates; and backlinks reconstructed from resolved relations. It reports provenance, truncation, explicit collection availability, a best-effort non-atomic snapshot and cache freshness as `unknown` when the public API cannot prove it. An unavailable source cache reports `coverage.outgoing.total: null` rather than fabricating zero links. It performs no write and makes no graph-preservation claim.
-- `obsidian_list_notes`: list notes and folders, using REST or cache/filesystem.
+- `obsidian_list_notes`: list vault files and folders using REST or cache/filesystem. The [direct reader](headless-server-profile.md#optional-direct-note-reads) includes attachments and derives folders from visible file paths.
 - `obsidian_global_search`: text/regex search across cached vault content.
 - `obsidian_update_note`: live REST note update for an explicit `filePath` or
   the live `activeFile`, or guarded headless append/prepend for an explicit
@@ -499,7 +499,7 @@ exact plugin engine semantics remains outside the current headless surface.
 
 ## Dedicated frontmatter reads and operational profile
 
-`obsidian_get_frontmatter`: read-only live/hybrid key access using filePath and key; no set/delete/value inputs. `operational` retains complete workflows while suppressing redundant direct note/frontmatter mutations and reserving whole-Base replacement for `full`. See [Tool Surface Profiles](tool-surface-profiles.md).
+`obsidian_get_frontmatter` reads one key using `filePath` and `key`. It is available through Desktop and through the optional [direct Markdown reader](headless-server-profile.md#optional-direct-note-reads) in `headless-readonly`. `operational` retains complete workflows while suppressing redundant direct note/frontmatter mutations and reserving whole-Base replacement for `full`. See [Tool Surface Profiles](tool-surface-profiles.md).
 
 
 ### Pin and batch update (Developer API V1)

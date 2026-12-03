@@ -1,11 +1,12 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import fs, { link, mkdir, mkdtemp, open, readFile, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { mock } from "node:test";
+import { mock, test } from "node:test";
 import { syncVaultBinding } from "../dist/services/syncVaultBinding.js";
 import { formatVaultTimestamp } from "../dist/utils/obsidian/timestampFormat.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -46,7 +47,7 @@ try {
   } = process.env;
   const readArgs = { filePath: "Team Note.md" };
   const listArgs = { dirPath: "/", recursionDepth: 0 };
-  async function run(direct, test, mode = "headless-readonly", provenance = false) {
+  async function run(direct, exercise, mode = "headless-readonly", provenance = false, restPort) {
     const client = new Client({ name: "headless-direct-reads-fixture", version: "1" });
     try {
       await client.connect(new StdioClientTransport({
@@ -59,8 +60,8 @@ try {
           OBSIDIAN_VAULT: vault,
           OBSIDIAN_CACHE_SOURCE: "filesystem",
           OBSIDIAN_ENABLE_CACHE: "false",
-          OBSIDIAN_API_KEY: "",
-          OBSIDIAN_BASE_URL: "http://127.0.0.1:1",
+          OBSIDIAN_API_KEY: restPort ? "synthetic-rest-key" : "",
+          OBSIDIAN_BASE_URL: "http://127.0.0.1:" + (restPort ?? 1),
           OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Excluded/",
           MCP_TRANSPORT_TYPE: "stdio",
           MCP_PROTOCOL_MODE: "legacy",
@@ -76,7 +77,7 @@ try {
           }),
         },
       }));
-      return await test(client);
+      return await exercise(client);
     } finally {
       await client.close();
     }
@@ -117,7 +118,7 @@ try {
     const capability = status.payload.capabilityManifest.capabilities.find(({ id }) => id === "vault-read");
     assert.equal(capability.available, true);
     assert.equal(capability.nextAction, "none");
-    assert.deepEqual(capability.preferredTools, ["obsidian_read_note", "obsidian_list_notes"]);
+    assert.deepEqual(capability.preferredTools, ["obsidian_read_note", "obsidian_list_notes", "obsidian_get_frontmatter"]);
     const freshness = status.payload.headlessRead;
     assert.equal(freshness.source, "filesystem-direct");
     assert.equal(freshness.freshness, "local-disk");
@@ -127,7 +128,8 @@ try {
     const responseFreshness = { ...freshness };
     delete responseFreshness.available;
     const published = (await client.listTools()).tools.map(tool => tool.name).sort();
-    assert.deepEqual(published, inactive, "the reader does not register additional tools");
+    assert.deepEqual(published, [...inactive, "obsidian_get_frontmatter"].sort(),
+      "the direct flag adds exactly the read-only frontmatter tool");
     assert.ok(!published.includes("obsidian_update_note") && !published.includes("obsidian_note_replace_apply"));
     const read = await client.callTool({ name: "obsidian_read_note", arguments: { ...readArgs, includeStat: true } });
     const text = read.content[0].text;
@@ -165,7 +167,7 @@ try {
     assert.equal(list.failed, false);
     assert.deepEqual(list.payload.headlessRead, responseFreshness);
     assert.equal(list.payload.omittedAmbiguousEntries, 0);
-    assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/", "Team Note.md"]);
+    assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Project Folder/", longS, "Other.canvas", "Team Note.md"]);
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
     assert.ok(nested.payload.entries.some(entry => entry.path === "Project Folder/Child.md"));
     const child = await call(client, "obsidian_read_note", { filePath: "project folder/child.md" });
@@ -223,7 +225,7 @@ try {
     assert.equal(conflict.payload.error.details.reasonCode, "path_normalization_collision");
     assert.ok(!JSON.stringify(conflict.payload).includes("fixture bytes"));
     const partialList = await call(client, "obsidian_list_notes", listArgs);
-    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Empty/", "Project Folder/"]);
+    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Project Folder/", longS, "Other.canvas"]);
     assert.equal(partialList.payload.omittedAmbiguousEntries, 2);
     assert.deepEqual(await readFile(physical), bytes);
     assert.equal(await readFile(colliding, "utf8"), "Distinct fixture bytes.");
@@ -286,6 +288,185 @@ try {
       assert.equal(unique.payload.content, "Only full match");
     }
   });
+  const listingFixtures = {
+    "/vault/Parity/": ["Assets/", "Types.md"],
+    "/vault/Parity/Assets/": ["Deep/", "Diagram.canvas", "Image.PNG", "Paper.pdf", "Readme", "Table.base", "record.unknown"],
+    "/vault/Parity/Assets/Deep/": ["Voice.m4a"],
+    "/vault/Policy/": ["Excluded/", "private.log"],
+    "/vault/Policy/Excluded/": ["Omitted.pdf"],
+  };
+  const noteFixtures = {
+    "Types.md": {
+      content: "\uFEFF---\r\n" + [
+        "date: 2026-03-01",
+        "timestamp: 2026-03-01T04:05:06+01:00",
+        "tags: [one, '#two']",
+        "list: [1, false, null, '', {nested: true}]",
+        "noValue:",
+        "explicitNull: null",
+        "literalEmpty: ''",
+        "'': empty key",
+        "position: reserved",
+        "constructor: real key",
+      ].join("\r\n") + "\r\n---\r\nBody with a NUL\0\r\n---\r\ndate: body text\r\n",
+      frontmatter: {
+        date: "2026-03-01", timestamp: "2026-03-01T04:05:06+01:00", tags: ["one", "#two"],
+        list: [1, false, null, "", { nested: true }], noValue: null, explicitNull: null,
+        literalEmpty: "", "": "empty key", constructor: "real key",
+      },
+    },
+    "Absent.md": { content: "# Body\n---\nkey: body\n---\n", frontmatter: {} },
+    "Empty.md": { content: "---\n# comment\n---\n", frontmatter: {} },
+    "DoubleBom.md": { content: "\uFEFF\uFEFF---\nkey: value\n---\n", frontmatter: { key: "value" } },
+    "Block.md": {
+      content: "---\nkey: |\n  line one\n  line two\n---\n", frontmatter: { key: "line one\nline two\n" },
+    },
+    "NullKey.md": { content: "---\nnull: own empty key\n3: number key\n---\n", frontmatter: { "": "own empty key", 3: "number key" } },
+    "Invalid.md": { content: "---\nPRIVATE_FIXTURE: [unclosed\n---\n", frontmatter: { date: "cache-only" } },
+    "Unclosed.md": { content: "---\ndate: unclosed\n", frontmatter: {} },
+    "Tagged.md": { content: "---\ndate: !!timestamp 2026-03-01\n---\n", frontmatter: { date: "2026-03-01T00:00:00.000Z" } },
+    "KeepBreaks.md": { content: "---\ndate: |+\n  line\n\n---\n", frontmatter: { date: "line\n" } },
+    "PrefixFence.md": { content: "---\ndate: value\n---prefix: true\n---\n", frontmatter: { date: "value" } },
+    "BareCr.md": { content: "---\rdate: value\r---\r", frontmatter: { date: "value" } },
+  };
+  const parity = path.join(vault, "Parity");
+  for (const folder of ["Assets/Deep", "Empty/Nested", ".dot", ".obsidian"]) {
+    await mkdir(path.join(parity, folder), { recursive: true });
+  }
+  for (const [file, { content }] of Object.entries(noteFixtures)) {
+    await writeFile(path.join(file === "Types.md" ? parity : vault, file), content);
+  }
+  for (const file of [
+    "Assets/Diagram.canvas", "Assets/Image.PNG", "Assets/Paper.pdf", "Assets/Readme",
+    "Assets/Table.base", "Assets/record.unknown", "Assets/Deep/Voice.m4a",
+    "Assets/.dotfile.png", ".dot/Hidden.pdf", ".obsidian/workspace.json",
+  ]) {
+    await writeFile(path.join(parity, file), "Synthetic file");
+  }
+  await mkdir(path.join(vault, "Policy/Excluded"), { recursive: true });
+  await writeFile(path.join(vault, "Policy/Excluded/Omitted.pdf"), "Synthetic excluded file");
+  await writeFile(path.join(vault, "Policy/private.log"), "Synthetic excluded log");
+  await symlink(scratch, path.join(parity, "External"), process.platform === "win32" ? "junction" : "dir");
+  // The stub supplies the Local REST 5.3.1 response shape, with cache values
+  // written independently of the MCP parser and a file-derived directory inventory.
+  const rest = createServer((request, response) => {
+    const url = decodeURIComponent(request.url);
+    if (request.method !== "GET") return response.writeHead(405).end();
+    const file = path.posix.basename(url);
+    const note = Object.hasOwn(noteFixtures, file) ? noteFixtures[file] : undefined;
+    const payload = url === "/" ? {
+      service: "Obsidian Local REST API", authenticated: true, ok: "OK",
+      versions: { obsidian: "1.15.1", self: "5.3.1" }, extensions: [],
+    } : Object.hasOwn(listingFixtures, url) ? { files: listingFixtures[url] }
+      : note && { path: url.slice(7), ...note, content: note.content.replace(/^\uFEFF/u, ""), tags: [] };
+    response.writeHead(payload ? 200 : 404, { "Content-Type": "application/json" }).end(JSON.stringify(payload ?? {}));
+  });
+  await new Promise(resolve => rest.listen(0, "127.0.0.1", resolve));
+  try {
+    await run(false, async desktop => {
+      await run(true, async direct => {
+        await test("frontmatter key reads match Desktop's MCP payload from the same Markdown", async () => {
+          const tool = "obsidian_get_frontmatter";
+          const advertised = (await direct.listTools()).tools.find(({ name }) => name === tool);
+          assert.equal(advertised?.annotations?.readOnlyHint, true, "direct mode must advertise the read-only tool");
+          for (const [file, keys] of [
+            ["Parity/Types.md", ["date", "timestamp", "tags", "list", "noValue", "explicitNull", "literalEmpty", "position", "constructor", "toString", "missing"]],
+            ["Absent.md", ["key"]],
+            ["Empty.md", ["key"]],
+            ["DoubleBom.md", ["key"]],
+            ["Block.md", ["key"]],
+            ["NullKey.md", ["null", "3"]],
+          ]) {
+            const { frontmatter } = noteFixtures[path.posix.basename(file)];
+            for (const key of keys) {
+              const args = { filePath: file, key };
+              const expected = {
+                success: true, message: `Successfully retrieved key '${key}' from frontmatter.`,
+                ...(Object.hasOwn(frontmatter, key) && { value: frontmatter[key] }),
+              };
+              const live = await call(desktop, tool, args);
+              assert.deepEqual(live, { failed: false, payload: expected }, JSON.stringify(args));
+              assert.deepEqual(await call(direct, tool, args), live, JSON.stringify(args));
+            }
+          }
+          const emptyKey = { filePath: "Parity/Types.md", key: "" };
+          const rejectedKeys = [];
+          for (const client of [desktop, direct]) {
+            const rejected = await call(client, tool, emptyKey);
+            assert.equal(rejected.failed, true);
+            const { code, message } = rejected.payload.error;
+            rejectedKeys.push({ code, message });
+          }
+          assert.deepEqual(rejectedKeys[0], rejectedKeys[1]);
+          const invalidArgs = { filePath: "Invalid.md", key: "date" };
+          assert.equal((await call(desktop, tool, invalidArgs)).payload.value, "cache-only");
+          for (const filePath of ["KeepBreaks.md", "PrefixFence.md", "BareCr.md"]) {
+            const live = await call(desktop, tool, { ...invalidArgs, filePath });
+            assert.ok(live.payload.metadataCacheStale, filePath);
+          }
+          for (const filePath of ["Invalid.md", "Unclosed.md", "Tagged.md", "KeepBreaks.md", "PrefixFence.md", "BareCr.md"]) {
+            const refused = await call(direct, tool, { ...invalidArgs, filePath });
+            assert.equal(refused.failed, true);
+            assert.equal(refused.payload.error.code, "SERVICE_UNAVAILABLE");
+            assert.equal(refused.payload.error.details.reasonCode, "frontmatter_requires_obsidian");
+            assert.doesNotMatch(JSON.stringify(refused.payload), /PRIVATE_FIXTURE|cache-only/);
+          }
+          for (const [filePath, code, reason] of [
+            ["Hardlink.md", "FORBIDDEN", "headless_note_hard_link"],
+            ["Large.md", "VALIDATION_ERROR", "headless_note_too_large"],
+            ["Latin1.md", "VALIDATION_ERROR", "headless_note_unsupported_encoding"],
+            ["Alias/Elsewhere.md", "FORBIDDEN"],
+            ["../Elsewhere.md", "VALIDATION_ERROR"],
+          ]) {
+            const refused = await call(direct, tool, { ...invalidArgs, filePath });
+            assert.equal(refused.failed, true, filePath);
+            assert.equal(refused.payload.error.code, code, filePath);
+            if (reason) assert.equal(refused.payload.error.details.reasonCode, reason, filePath);
+            assert.ok(!JSON.stringify(refused.payload).includes(scratch), filePath);
+          }
+        });
+
+        async function compareListing(request) {
+          const live = await call(desktop, "obsidian_list_notes", request);
+          assert.equal(live.failed, false, JSON.stringify(live.payload));
+          const disk = await call(direct, "obsidian_list_notes", request);
+          assert.equal(disk.failed, false, JSON.stringify(disk.payload));
+          const { headlessRead, omittedAmbiguousEntries, ...payload } = disk.payload;
+          assert.equal(headlessRead.source, "filesystem-direct");
+          assert.equal(omittedAmbiguousEntries, 0);
+          assert.deepEqual(payload, live.payload, JSON.stringify(request));
+        }
+
+        await test("filesystem listing includes Local REST's attachment paths", async () => {
+          await compareListing({ dirPath: "Parity/Assets", recursionDepth: 0 });
+        });
+
+        await test("filesystem listing matches Local REST's directory projection and response modes", async () => {
+          for (const args of [
+            { recursionDepth: 0 },
+            { recursionDepth: 1, limit: 3 },
+            { recursionDepth: 1, limit: 3, cursor: "3" },
+            { responseMode: "tree", recursionDepth: -1 },
+            { fileExtensionFilter: [".PNG", ".pdf"], recursionDepth: -1 },
+            { nameRegexFilter: "Voice", recursionDepth: -1 },
+          ]) {
+            await compareListing({ dirPath: "Parity", ...args });
+          }
+          await compareListing({ dirPath: "Parity/Empty", recursionDepth: -1 });
+          const scope = { dirPath: "Policy", recursionDepth: -1 };
+          const live = await call(desktop, "obsidian_list_notes", scope);
+          assert.equal(live.payload.totalEntries, 3, "Local REST does not apply the MCP filesystem policy");
+          const disk = await call(direct, "obsidian_list_notes", scope);
+          assert.equal(disk.failed, false);
+          assert.equal(disk.payload.totalEntries, 0, "configured exclusions and default log exclusion apply to attachments");
+        });
+      });
+    }, "live", false, rest.address().port);
+  } finally {
+    rest.closeAllConnections();
+    await new Promise(resolve => rest.close(resolve));
+  }
+
   const obsidian = path.join(vault, ".obsidian");
   const fdm = path.join(obsidian, "plugins", "frontmatter-date-manager");
   await mkdir(fdm, { recursive: true });

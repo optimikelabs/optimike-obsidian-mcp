@@ -209,21 +209,29 @@ liens extraits.
 ## Lecture directe facultative des notes
 
 Définir `OBSIDIAN_HEADLESS_DIRECT_READS=true` en mode `headless-readonly` pour
-que `obsidian_read_note` et `obsidian_list_notes` lisent les notes Markdown et
-les dossiers sur le disque, même avant que le cache partagé soit prêt. La
-recherche, Tasks et Bases gardent leurs sources actuelles.
+que `obsidian_read_note`, `obsidian_get_frontmatter` et `obsidian_list_notes`
+lisent sur le disque, même avant que le cache partagé soit prêt.
 
 La résolution applique Unicode NFC et ramène NBSP et NNBSP à l'espace
 ordinaire. La lecture cherche d'abord le chemin complet avec sa casse exacte,
 puis essaie sans tenir compte de la casse. Plusieurs correspondances donnent
 un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
 partagé choisit silencieusement la première correspondance dans son index.
-Les listes incluent les dossiers vides et ignorent les liens symboliques,
-les entrées cachées et les exclusions. `omittedAmbiguousEntries` compte les entrées écartées pour
+Local REST liste les chemins renvoyés par `Vault.getFiles()`, pièces jointes de
+toute extension et fichiers sans extension compris. Les dossiers de la liste
+viennent des chemins de leurs fichiers. Les dossiers vides sont donc écartés,
+même à la profondeur zéro. La liste directe applique la même règle dans son
+périmètre visible. Les entrées dont le nom commence par un point, dont
+`.obsidian`, sont cachées. Le lecteur direct écarte aussi les liens symboliques,
+les chemins visés par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` et les exclusions MCP
+par défaut. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+types de fichiers** concernent l'interface et la recherche. Local REST ne les
+applique pas à sa liste.
+`omittedAmbiguousEntries` compte les entrées écartées pour
 collision de normalisation dans les dossiers parcourus, avant les filtres de
 réponse et la pagination.
 
-Les lectures directes, les listes et le statut indiquent `headlessRead.source`
+`obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut
 être en retard sur Sync. Le reçu Sync facultatif décrit plus bas fournit la
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
@@ -231,7 +239,18 @@ dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 
 La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
 le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
-qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
+qui ont plusieurs liens physiques.
+`obsidian_get_frontmatter` reprend la forme de réponse Desktop pour une clé
+dans une note Markdown. Les dates YAML simples restent des chaînes et les
+valeurs nulles explicites ou implicites restent nulles. Si le frontmatter ou
+la clé manque, la lecture réussit et la réponse omet le champ `value`.
+La clé passée en entrée doit être non vide et Local REST réserve `position`.
+Le YAML invalide ou non pris en charge, le frontmatter non fermé et les cas où
+le texte et le cache Desktop interprètent le YAML différemment renvoient
+`frontmatter_requires_obsidian`. Desktop peut signaler un retard de son cache
+avec `metadataCacheStale`. La lecture sur disque ne peut pas observer ce cache.
+
+Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
 avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés

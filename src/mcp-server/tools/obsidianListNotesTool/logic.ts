@@ -350,11 +350,41 @@ export const processObsidianListNotes = async (
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
       if (directReader) {
+        // Local REST derives folder names from the paths returned by Vault.getFiles().
+        // Check for a visible descendant independently of caller filters and depth.
+        type DirectoryObservation = { entries: string[]; hasVisibleFile?: boolean };
+        const observed = new Map<string, DirectoryObservation>();
+        const observeDirectory = async (directory: string): Promise<DirectoryObservation> => {
+          const known = observed.get(directory);
+          if (known) return known;
+          const result = await directReader.listDirectory(directory);
+          omittedAmbiguousEntries += result.omittedAmbiguousEntries;
+          const listing = { entries: result.entries };
+          observed.set(directory, listing);
+          return listing;
+        };
+        const hasVisibleFile = async (directory: string): Promise<boolean> => {
+          const listing = await observeDirectory(directory);
+          if (listing.hasVisibleFile !== undefined) return listing.hasVisibleFile;
+          let found = listing.entries.some(name => !name.endsWith("/"));
+          if (!found) {
+            for (const name of listing.entries) {
+              if (await hasVisibleFile(path.posix.join(directory, name))) {
+                found = true;
+                break;
+              }
+            }
+          }
+          listing.hasVisibleFile = found;
+          return found;
+        };
         fileTree = await buildFileTree(
           effectiveDirPath, 0, params, buildTreeContext, async directory => {
-            const result = await directReader.listDirectory(directory);
-            omittedAmbiguousEntries += result.omittedAmbiguousEntries;
-            return result.entries;
+            const entries = [];
+            for (const name of (await observeDirectory(directory)).entries) {
+              if (!name.endsWith("/") || await hasVisibleFile(path.posix.join(directory, name))) entries.push(name);
+            }
+            return entries;
           },
           false,
         );

@@ -360,7 +360,7 @@ export class HeadlessVaultReader {
             previous.isFile() !== child.isFile()) throw changed();
         observed.delete(child.name);
       }
-      const listing = this.visibleChildren({ root, entry, diskPath }, children);
+      const listing = this.visibleChildren({ root, entry, diskPath }, children, "all");
       return {
         entries: listing.children.map(child =>
           normalizeVaultPathIdentity(path.basename(child.entry)) + (child.directory ? "/" : "")),
@@ -380,7 +380,7 @@ export class HeadlessVaultReader {
     const entries = readdirSync(directory.entry, { withFileTypes: true });
     const after = checkedDirectorySync(directory);
     if (!sameVersion(before, after)) throw changed();
-    return { ...this.visibleChildren(directory, entries, limit), version: after };
+    return { ...this.visibleChildren(directory, entries, "markdown", limit), version: after };
   }
 
   observeSearchFile(file: VaultEntry): VaultFileObservation {
@@ -400,6 +400,7 @@ export class HeadlessVaultReader {
   private visibleChildren(
     { root, entry, diskPath }: VaultEntry,
     entries: Dirent[],
+    files: "all" | "markdown",
     limit = Infinity,
   ) {
     const children: Array<VaultEntry & { directory: boolean }> = [];
@@ -408,7 +409,7 @@ export class HeadlessVaultReader {
     for (const child of entries) {
       if (invalidSegment(child.name)) continue;
       const directory = child.isDirectory();
-      if (!directory && !(child.isFile() && /\.md$/iu.test(child.name))) continue;
+      if (!directory && !(child.isFile() && (files === "all" || /\.md$/iu.test(child.name)))) continue;
       const relative = diskPath ? diskPath + "/" + child.name : child.name;
       if (!this.visible(relative, directory)) continue;
       if (collisions.has(child.name)) {

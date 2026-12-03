@@ -6,8 +6,10 @@ import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.
 import { requestContextService, ErrorHandler } from "../../../utils/index.js";
 import { configuredHeadlessVaultReader } from "../../../services/headlessVaultReader.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
-import { parseContentFrontmatter } from "../../../services/obsidianRestAPI/readFrontmatter.js";
-import { processObsidianManageFrontmatter } from "../obsidianManageFrontmatterTool/logic.js";
+import { parseHeadlessFrontmatter } from "../../../services/obsidianRestAPI/readFrontmatter.js";
+import {
+  frontmatterKeyResponse, processObsidianManageFrontmatter,
+} from "../obsidianManageFrontmatterTool/logic.js";
 
 const Input = z.object({
   filePath: z.string().min(1).describe("Vault-relative path of the note."),
@@ -19,7 +21,7 @@ export function registerObsidianGetFrontmatterTool(
   obsidianService?: ObsidianRestApiService,
 ): void {
   server.registerTool("obsidian_get_frontmatter", {
-    description: "Read one frontmatter key through Local REST. Read-only: no set/delete/value inputs and no note mutation. Use obsidian_frontmatter_patch_plan/apply/status for edits; obsidian_read_note remains the complete-note read path.",
+    description: "Read one frontmatter key through Local REST or a direct Markdown read when enabled. Use obsidian_frontmatter_patch_plan/apply/status for edits and obsidian_read_note for the complete note.",
     inputSchema: mcpSchema(Input),
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   }, async (params) => {
@@ -32,10 +34,16 @@ export function registerObsidianGetFrontmatterTool(
         const reader = configuredHeadlessVaultReader();
         if (!reader) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Filesystem reader unavailable.");
         const note = await reader.readNote(parsed.filePath);
-        const frontmatter = parseContentFrontmatter(note.content);
-        if (!frontmatter) throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Frontmatter unavailable.");
-        const value = Object.hasOwn(frontmatter, parsed.key) ? frontmatter[parsed.key] : undefined;
-        return { content: [{ type: "text", text: JSON.stringify({ success: true, value }) }], isError: false };
+        const frontmatter = parseHeadlessFrontmatter(note.content);
+        // Desktop can use or report a difference with its metadata cache.
+        if (!frontmatter) {
+          throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+            "This frontmatter requires Obsidian Desktop's metadata cache.", {
+              reasonCode: "frontmatter_requires_obsidian",
+            });
+        }
+        const response = frontmatterKeyResponse(frontmatter, parsed.key);
+        return { content: [{ type: "text", text: JSON.stringify(response) }], isError: false };
       }
       const response = await processObsidianManageFrontmatter(
         { ...parsed, operation: "get" }, context, obsidianService, undefined,

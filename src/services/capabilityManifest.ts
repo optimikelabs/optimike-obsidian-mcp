@@ -523,9 +523,13 @@ function localRestCapability(
 function vaultReadCapability(
   input: CapabilityManifestProjectionInput,
 ): CapabilityManifestEntry {
+  const directReadTools = ["obsidian_read_note", "obsidian_list_notes"];
+  if (input.directVaultReadAvailable && input.visibleToolNames.includes("obsidian_get_frontmatter")) {
+    directReadTools.push("obsidian_get_frontmatter");
+  }
   if (input.directVaultSearchAvailable) {
     const preferredTools = [
-      ...(input.directVaultReadAvailable || input.cacheReady ? ["obsidian_read_note", "obsidian_list_notes"] : []),
+      ...(input.directVaultReadAvailable || input.cacheReady ? directReadTools : []),
       "obsidian_global_search",
     ];
     return { ...entry(input, "vault-read", true, true, "ready", "none"), preferredTools };
@@ -536,7 +540,7 @@ function vaultReadCapability(
       ...entry(input, "vault-read", available, available,
         available ? "ready" : "vault_backend_unavailable",
         available ? "none" : "check_vault_filesystem"),
-      preferredTools: ["obsidian_read_note", "obsidian_list_notes"],
+      preferredTools: directReadTools,
     };
   }
   const restReady =
@@ -1543,6 +1547,7 @@ export async function collectCapabilityManifest(options: {
   const staticRequirements: ToolStaticRequirement[] = [];
   if (options.vaultCacheAvailable) staticRequirements.push("vault-cache");
   if (config.assetImportEnabled) staticRequirements.push("asset-policy");
+  if (options.directVaultReadAvailable !== undefined) staticRequirements.push("direct-vault-read");
   const profileToolNames = compileToolProfileNames({
     profile: options.profile,
     registrationMode: "live",
