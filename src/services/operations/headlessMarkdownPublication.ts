@@ -942,7 +942,7 @@ export async function recoverPublication(
     const located = await journaledTarget(context, publication.path);
     const current = located ? await inspect(located, publication.path) : undefined;
     const observed = current?.nlink === 1n && current.identity === publication.stageIdentity ? current.digest : undefined;
-    if (observed !== undefined && journal.transaction(tx => tx.confirmPublication(row.id, observed))) {
+    if (observed !== undefined && journal.transaction(tx => tx.confirmPublication(row.id, observed, true))) {
       return { operationId: row.id, phase: "committed", reason: "late_confirmation", publication: "published" };
     }
   }

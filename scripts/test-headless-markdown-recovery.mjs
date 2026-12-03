@@ -505,6 +505,49 @@ try {
       assert.equal(intents(relative)[0].state, "unconfirmed");
       assert.equal(confirmHeadlessPublication(authority, intent.operationId, intent.afterSha256), true);
       assert.equal(intents(relative)[0].state, "published");
+      // C1: an unknown operation is never confirmed, even with another intent's exact digest.
+      const unknownId = "0".repeat(64);
+      assert.ok(!readHeadlessPublicationIntents(authority).some(row => row.operationId === unknownId));
+      assert.equal(confirmHeadlessPublication(authority, unknownId, intent.afterSha256), false,
+        "C1: another operation's exact digest cannot confirm an unknown intent");
+      // C5: the next page starts strictly after the cursor rank.
+      const next = readHeadlessPublicationIntents(authority, intent.rank, 1);
+      assert.ok(next.every(row => row.rank > intent.rank), "C5: resuming after a publication rank must exclude that rank");
+      // C3: without the recovery opt-in no dispatch is journaled. The producer
+      // stops after its intent, before its exchange or link; another writer
+      // brings the sealed bytes. Status leaves it unattributed, and the exact
+      // digest confirms nothing: this producer never published. (With the
+      // opt-in, the unsent dispatch settles it as not published.)
+      const untracked = { OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY: "false" };
+      for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
+        const prep = await server(untracked);
+        let target, unsent, kUnsent;
+        try {
+          await freshReceipt();
+          target = kind === "create" ? `Allowed/Unsent-${++sequence}.md` : await newNote("Unsent");
+          kUnsent = key("unsent-" + kind);
+          unsent = await plan(prep, kind, target, kUnsent);
+        } finally { await prep.close(); }
+        const stopper = await pausing("after_intent", untracked);
+        const pendingApply = apply(stopper, kind, unsent, kUnsent).catch(() => undefined);
+        const worker = Number(await waitFor(stopper.marker));
+        kill(stopper.pid);
+        kill(worker);
+        await Promise.all([gone(stopper.pid), gone(worker), pendingApply]);
+        started.delete(stopper.pid);
+        const sealedBytes = Buffer.from(sealed(unsent).nextContent, "utf8");
+        assert.equal(sha(sealedBytes), sealed(unsent).afterSha256, `C3 ${kind}: the exact sealed bytes`);
+        await writeFile(path.join(vault, target + ".copy"), sealedBytes);
+        await rename(path.join(vault, target + ".copy"), path.join(vault, target));
+        const settled = await server(untracked);
+        try { await observed(settled, kind, unsent); } finally { await settled.close(); }
+        const [unsentIntent] = intents(target);
+        assert.equal(unsentIntent.state, "unconfirmed", `C3 ${kind}: ${JSON.stringify(unsentIntent)}`);
+        assert.equal(unsentIntent.reason, "matching_bytes_unattributed", `C3 ${kind}: ${JSON.stringify(unsentIntent)}`);
+        assert.equal(confirmHeadlessPublication(authority, unsentIntent.operationId, sha(sealedBytes)), false,
+          `C3 ${kind}: another writer's copy of the sealed bytes cannot confirm an undispatched publication`);
+        assert.equal(intents(target)[0].state, "unconfirmed", `C3 ${kind}: still unconfirmed`);
+      }
       // An intent proven not published is never confirmed, even with its exact digest.
       const never = `Allowed/Never-${++sequence}.md`;
       const kNever = key("never");
@@ -1255,7 +1298,7 @@ try {
     for (const recovery of [true, false]) {
       const overrides = recovery ? {} : { OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY: "false" };
       const { relative, planned, idempotencyKey } = await interrupted("revert", "N5a", "publish_before_clear_quarantined");
-      const { quarantine } = names(relative);
+      const { stage, quarantine } = names(relative);
       assert.ok(await bytes(quarantine), "N5a: the moved note is in quarantine");
       await block(quarantine);
       const resumed = await server(overrides);
@@ -1269,7 +1312,7 @@ try {
           : await observed(resumed, "revert", planned);
         assert.equal(second.outcome, "committed", `N5a after: ${JSON.stringify(second)}`);
         assert.equal(await bytes(relative), undefined, "N5a: the note stays removed");
-        assert.ok(!(await stages()).some(name => name.startsWith(names(relative).stage.replace(/\.tmp$/u, ""))), "N5a: nothing is left");
+        assert.ok(!(await stages()).some(name => name.startsWith(stage.replace(/\.tmp$/u, ""))), "N5a: nothing is left");
         await accounted("N5a");
       } finally { await unblock(); await resumed.close(); }
       record(`review3 N5a revert(create) transient error in quarantine (recovery ${recovery ? "on" : "off"})`, true,
@@ -1294,7 +1337,7 @@ try {
         const second = (await recover(resumed, "revert", planned, idempotencyKey)).body;
         assert.equal(second.outcome, "committed", `N5e after: ${JSON.stringify(second)}`);
         assert.equal(await bytes(relative), undefined, "N5e: the note stays removed");
-        assert.ok(!(await stages()).some(name => name.startsWith(names(relative).stage.replace(/\.tmp$/u, ""))), "N5e: nothing is left");
+        assert.ok(!(await stages()).some(name => name.startsWith(stage.replace(/\.tmp$/u, ""))), "N5e: nothing is left");
         await accounted("N5e");
       } finally { await unblock(); await resumed.close(); }
       record("review3 N5e revert(create) move into quarantine blocked", true, "named, left open, committed after");
@@ -1318,7 +1361,7 @@ try {
         const second = (await recover(resumed, "replace", planned, idempotencyKey)).body;
         assert.equal(second.outcome, "committed", `N5c after: ${JSON.stringify(second)}`);
         assert.equal(await digestOf(relative), sealed(planned).afterSha256, "N5c: the sealed bytes are published");
-        assert.ok(!(await stages()).some(name => name.startsWith(names(relative).stage.replace(/\.tmp$/u, ""))), "N5c: nothing is left");
+        assert.ok(!(await stages()).some(name => name.startsWith(stage.replace(/\.tmp$/u, ""))), "N5c: nothing is left");
         await accounted("N5c");
       } finally { await unblock(); await resumed.close(); }
       record("review3 N5c resume blocked by a transient error", true, "named, left open, resumed after");

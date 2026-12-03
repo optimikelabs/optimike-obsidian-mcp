@@ -98,6 +98,12 @@ const cases = [
     "reason: \"publication_unverified\"", recovery, "review3"],
   ["transient-refusal-hidden", applyModule, "if (plan.headlessMarkdown && plan.status === \"outcome_unknown\" && plan.failure === HEADLESS_TRANSIENT_FILESYSTEM_ERROR) {",
     "if (false) {", recovery, "review3"],
+  // Mutant calibration: C1, C5 and the attribution of a digest-only confirmation.
+  ["confirm-unknown-operation", journal, "if (!current || current.afterSha256 !== observedSha256 ||",
+    "if (!current) return !!this.db.prepare(\"SELECT 1 FROM headless_markdown_publications WHERE after_sha256 = ?\").get(observedSha256);\n        if (!current || current.afterSha256 !== observedSha256 ||", recovery, "confirmation"],
+  ["intent-page-includes-cursor", journal, "WHERE rank > ? ORDER BY rank", "WHERE rank >= ? ORDER BY rank", recovery, "confirmation"],
+  ["confirm-without-dispatch", journal, "if (!attributed && current.state !== \"published\" && this.dispatchState(id) !== \"sent\")",
+    "if (false)", recovery, "confirmation"],
 ];
 const only = process.argv.slice(2);
 const results = [];

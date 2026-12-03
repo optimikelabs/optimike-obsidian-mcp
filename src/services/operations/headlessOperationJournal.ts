@@ -475,10 +475,15 @@ class HeadlessJournalTransaction {
     if (Number(changes) !== 1) throw new McpError(BaseErrorCode.CONFLICT, "The verified removal could not be recorded.");
   }
 
-  /** Late proof of the exact published bytes: the intent and its row are confirmed. */
-  confirmPublication(id: string, observedSha256: string | null): boolean {
+  /** Late proof of the exact published bytes: the intent and its row are
+   * confirmed. A digest alone cannot tell the producer's file from another
+   * writer's copy of the same bytes: without `attributed` (the caller saw the
+   * very file the worker staged), it confirms only a publication whose
+   * dispatch, recorded just before the exchange or link, is journaled. */
+  confirmPublication(id: string, observedSha256: string | null, attributed = false): boolean {
     const current = this.publication(id);
     if (!current || current.afterSha256 !== observedSha256 || !["unconfirmed", "published"].includes(current.state)) return false;
+    if (!attributed && current.state !== "published" && this.dispatchState(id) !== "sent") return false;
     if (current.state !== "published") {
       this.db.prepare("UPDATE headless_markdown_publications SET state = 'published', reason = 'late_confirmation', updated_at = ? WHERE operation_id = ?")
         .run(new Date().toISOString(), id);
@@ -638,8 +643,11 @@ export function readHeadlessPublicationWitnesses(
 
 /**
  * Hook for the Sync reconciler: a version whose fingerprint is exactly the
- * written one proves the publication. Only that exact digest confirms an
- * intent; anything else leaves it unchanged. Returns whether it is confirmed.
+ * written one proves the publication, once the journal shows that the worker
+ * reached its exchange or link (its dispatch is recorded, with
+ * OBSIDIAN_HEADLESS_MARKDOWN_RECOVERY=true). Only that exact digest confirms an
+ * intent; anything else, including the same bytes brought by another writer
+ * before any dispatch, leaves it unchanged. Returns whether it is confirmed.
  */
 export function confirmHeadlessPublication(
   authority: Pick<FilesystemWriteAuthority, "root" | "journal" | "binding">, operationId: string, observedSha256: string,

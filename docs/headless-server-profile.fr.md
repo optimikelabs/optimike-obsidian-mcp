@@ -491,7 +491,10 @@ juge de nouveau les mêmes noms. Pour une publication non
 confirmée, la
 reprise n'écrit rien. Elle la confirme seulement si la note est de nouveau le
 fichier même préparé par le processus, avec exactement les octets scellés. Un
-réconciliateur Sync peut la confirmer avec le seul SHA-256 exact écrit. Une
+réconciliateur Sync peut la confirmer avec le seul SHA-256 exact écrit, et
+seulement si le journal a inscrit que le processus a atteint son échange ou
+son lien : les mêmes octets apportés par un tiers avant ce point ne
+confirment rien. Une
 intention prouvée non publiée n'est jamais confirmée.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` expose la famille

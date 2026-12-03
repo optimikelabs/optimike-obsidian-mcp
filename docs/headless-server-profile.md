@@ -443,7 +443,9 @@ file stays where it is, the operation stays `outcome_unknown` with
 the same names again. For an unconfirmed publication, recover writes nothing.
 It confirms the publication only if the note is again the very file the
 worker staged, with exactly the sealed bytes. A Sync reconciler can confirm it
-with only the exact written SHA-256. An intent proven not published is never
+with only the exact written SHA-256, and only when the journal recorded that
+the worker reached its exchange or link: the same bytes brought by another
+writer before that point confirm nothing. An intent proven not published is never
 confirmed.
 
 `OBSIDIAN_HEADLESS_MARKDOWN_REVERT=true` exposes the
