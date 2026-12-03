@@ -139,7 +139,7 @@ outils exclus disparaissent de `tools/list` et leurs appels directs via
 `tools/call` sont refusés.
 
 Sur le serveur en mode sans Obsidian, un appel fondé sur un catalogue périmé
-peut renvoyer les codes suivants.
+peut renvoyer ces refus via MCP direct ou le proxy stdio.
 
 | `reasonCode` | Action du client |
 | --- | --- |
@@ -147,12 +147,19 @@ peut renvoyer les codes suivants.
 | `tool_requires_obsidian` | Ouvrir Obsidian Desktop, se connecter au runtime live et actualiser `tools/list`. |
 | `tool_unknown` | Actualiser `tools/list` et vérifier le nom de l’outil. |
 
-Ces refus portent `retryable: false`. Avec le protocole historique, les champs
-figurent dans `error.details` de l’erreur d’outil, avec le code
+Ces refus au niveau de l’outil portent `retryable: false`. Avec le protocole
+historique, les champs figurent dans `error.details`, avec le code
 `SERVICE_UNAVAILABLE` pour un outil connu et `NOT_FOUND` pour un outil
-inconnu. En mode live, le protocole historique renvoie aussi `NOT_FOUND`
-pour un outil inconnu. En mode sans Obsidian, le protocole moderne renvoie
-le code JSON-RPC `-32602` et place les champs dans `error.data`.
+inconnu. En mode sans Obsidian, le protocole moderne renvoie le code JSON-RPC
+`-32602` et place les champs dans `error.data`. En mode live,
+`tool_not_exposed` s’applique aussi aux outils masqués par le profil ou la
+liste d’autorisation.
+
+En mode sans Obsidian et en lecture seule, activer l’index de liens avec un
+cache sur disque permet aussi d’utiliser `obsidian_note_links` sur les
+surfaces qui l’exposent. Côté Operon, un outil disponible peut renvoyer
+`operon_filesystem_desktop_required` (#353) au niveau de l’opération. Ce code
+indique que l’opération exige Desktop alors que l’outil est accessible.
 
 En mode sans Obsidian, `obsidian_runtime_status` indique
 `local_rest_not_used_headless` pour Local REST dans le manifeste des

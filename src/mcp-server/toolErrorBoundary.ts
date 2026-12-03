@@ -2,15 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   ProtocolError,
-  ProtocolErrorCode,
   type McpServer,
   type RegisteredTool,
   type RequestTypeMap,
 } from "@modelcontextprotocol/server";
-import { BaseErrorCode } from "../types-global/errors.js";
 import { ErrorHandler, publicMcpToolErrorPayload } from "../utils/index.js";
 import { withActiveToolName } from "../utils/internal/activeTool.js";
-import { getToolSurfaceEntry } from "./toolSurfaceRegistry.js";
+import {
+  classifyUnavailableTool,
+  TOOL_CALL_SURFACE_META,
+  toolCallRefusal,
+  type ToolCallSurface,
+} from "./toolCallRefusals.js";
 import { modernShadowCapture } from "./transports/shadowTransport.js";
 import { activeHttpRequestId } from "./transports/httpRequestState.js";
 
@@ -21,53 +24,6 @@ const applicationBoundaries = new WeakSet<McpServer>();
 
 type Callback = (...args: any[]) => any;
 type Registrar = (...args: any[]) => any;
-
-const TOOL_CALL_REFUSALS = {
-  tool_not_exposed: {
-    code: BaseErrorCode.SERVICE_UNAVAILABLE,
-    message: "This tool is unavailable on the current server surface. Refresh the tool list and choose an available tool.",
-  },
-  tool_requires_obsidian: {
-    code: BaseErrorCode.SERVICE_UNAVAILABLE,
-    message: "This tool requires Obsidian Desktop. Open Obsidian, connect to the live runtime and refresh the tool list.",
-  },
-  tool_unknown: {
-    code: BaseErrorCode.NOT_FOUND,
-    message: "Unknown tool. Refresh the tool list and check the tool name.",
-  },
-};
-
-type ToolCallRefusal = keyof typeof TOOL_CALL_REFUSALS;
-
-function classifyToolCall(
-  name: string,
-  handle: RegisteredTool | undefined,
-  headless: boolean,
-  modern: boolean,
-): ToolCallRefusal | undefined {
-  if (handle?.enabled || (!headless && modern)) return;
-  const tool = getToolSurfaceEntry(name);
-  if (!handle && !tool) return "tool_unknown";
-  if (!headless) return;
-  if (!handle && tool?.registrationModes.every((mode) => mode === "live" || mode === "hybrid-live")) {
-    return "tool_requires_obsidian";
-  }
-  return "tool_not_exposed";
-}
-
-function toolCallRefusal(reasonCode: ToolCallRefusal, modern: boolean) {
-  const requestId = activeHttpRequestId() ?? randomUUID();
-  const details = { reasonCode, retryable: false, requestId };
-  const { code, message } = TOOL_CALL_REFUSALS[reasonCode];
-  if (modern) throw new ProtocolError(ProtocolErrorCode.InvalidParams, message, details);
-  return {
-    content: [{
-      type: "text" as const,
-      text: JSON.stringify({ ok: false, requestId, error: { code, message, details } }),
-    }],
-    isError: true,
-  };
-}
 
 function opaqueSdkFailure() {
   const requestId = activeHttpRequestId() ?? randomUUID();
@@ -103,7 +59,9 @@ function opaqueSdkFailure() {
  */
 export function installMcpSdkToolErrorPrivacyBoundary(
   server: McpServer,
-  classify?: (name: string, modern: boolean) => ToolCallRefusal | undefined,
+  { refuseUnavailable }: {
+    refuseUnavailable?: (name: string, modern: boolean) => ReturnType<typeof toolCallRefusal> | undefined;
+  } = {},
 ): void {
   if (sdkBoundaries.has(server)) return;
   if (
@@ -127,8 +85,8 @@ export function installMcpSdkToolErrorPrivacyBoundary(
       ...args.slice(0, -1),
       async (request: RequestTypeMap["tools/call"], ...callbackArgs: any[]) => {
         const modern = server.server.getNegotiatedProtocolVersion() === "2026-07-28";
-        const refusal = classify?.(request.params.name, modern);
-        if (refusal) return toolCallRefusal(refusal, modern);
+        const refusal = refuseUnavailable?.(request.params.name, modern);
+        if (refusal) return refusal;
 
         return toolInvocation.run({ applicationError: false }, async () => {
           try {
@@ -173,17 +131,34 @@ export function installMcpSdkToolErrorPrivacyBoundary(
 /** Preserve the established application error envelope before SDK handling. */
 export function installMcpToolPublicErrorBoundary(
   server: McpServer,
-  surface?: { headless: boolean },
+  surface?: ToolCallSurface & { advertiseOnCatalogue?: boolean },
 ): void {
   if (applicationBoundaries.has(server)) return;
   // The profile gate updates these same SDK handles, including their enabled state.
   const handles = new Map<string, RegisteredTool>();
-  installMcpSdkToolErrorPrivacyBoundary(
-    server,
-    surface
-      ? (name, modern) => classifyToolCall(name, handles.get(name), surface.headless, modern)
-      : undefined,
-  );
+  if (surface?.advertiseOnCatalogue) {
+    const { advertiseOnCatalogue: _, ...metadata } = surface;
+    const setHandler = server.server.setRequestHandler.bind(server.server) as Registrar;
+    server.server.setRequestHandler = ((method: string, ...args: any[]) => {
+      if (method !== "tools/list") return setHandler(method, ...args);
+      const callback = args.at(-1) as Callback;
+      return setHandler(method, ...args.slice(0, -1), async (...parameters: any[]) => {
+        const result = await callback(...parameters);
+        return { ...result, _meta: { ...result._meta, [TOOL_CALL_SURFACE_META]: metadata } };
+      });
+    }) as typeof server.server.setRequestHandler;
+  }
+  installMcpSdkToolErrorPrivacyBoundary(server, {
+    refuseUnavailable: surface && ((name, modern) => {
+      const handle = handles.get(name);
+      if (handle?.enabled) return;
+      const reason = classifyUnavailableTool(name, Boolean(handle), surface);
+      // Keep modern Desktop's established generic protocol error for unknown names.
+      if (modern && reason === "tool_unknown" &&
+          (surface.registrationMode === "live" || surface.registrationMode === "hybrid-live")) return;
+      return toolCallRefusal(reason, modern, name, surface);
+    }),
+  });
   const register = server.registerTool.bind(server) as Registrar;
   server.registerTool = ((
     name: string,

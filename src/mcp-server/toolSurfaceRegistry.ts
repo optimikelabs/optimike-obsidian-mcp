@@ -684,6 +684,16 @@ export interface CompileToolSurfaceInput {
   planningOnlyFamilies?: readonly string[];
 }
 
+export function toolCanRegisterInMode(
+  entry: ToolSurfaceEntry,
+  registrationMode: ToolRegistrationMode,
+  planningOnlyFamilies: readonly string[] = [],
+): boolean {
+  return entry.registrationModes.includes(registrationMode) ||
+    (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
+      (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"));
+}
+
 function staticRequirementsSatisfied(
   entry: ToolSurfaceEntry,
   registrationMode: ToolRegistrationMode,
@@ -709,9 +719,7 @@ export function compileToolSurface({
   return TOOL_SURFACE_REGISTRY.filter(
     (entry) =>
       selectedGroups.has(entry.group) &&
-      (entry.registrationModes.includes(registrationMode) ||
-        (registrationMode === "headless-filesystem" && planningOnlyFamilies.includes(entry.family) &&
-          (entry.lifecycleRole === "plan" || entry.lifecycleRole === "status"))) &&
+      toolCanRegisterInMode(entry, registrationMode, planningOnlyFamilies) &&
       staticRequirementsSatisfied(
         entry,
         registrationMode,

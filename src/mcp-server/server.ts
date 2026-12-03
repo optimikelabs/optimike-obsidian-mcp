@@ -58,6 +58,7 @@ import {
   type VaultTagLocation,
 } from "../services/vaultFileService.js";
 import { assertWriteAllowed } from "../services/writePolicy.js";
+import { resolveToolRegistrationMode } from "../services/capabilityManifest.js";
 import { ExternalRootsService } from "../services/externalRootsService.js";
 import { NOTE_NAME_RULES_DESCRIPTION, NOTE_NAME_RULES_VERSION, checkNoteName } from "../services/noteNameRules.js";
 import type { GovernedBaseFormulaRuntime } from "../services/baseFormulaProjectionRuntime.js";
@@ -1888,8 +1889,14 @@ async function createMcpServerInstance(
   );
   installLegacyToolCatalog(server.server);
   installToolSearchHints(server);
+  const registrationMode = resolveToolRegistrationMode(obsidianService);
+  const headlessNoteLinks = !obsidianService && registrationMode === "headless-readonly" &&
+    config.obsidianHeadlessLinkIndex && config.obsidianCacheSource !== "rest" &&
+    vaultCacheService !== undefined;
   installMcpToolPublicErrorBoundary(server, {
-    headless: config.obsidianRuntimeMode.startsWith("headless-"),
+    registrationMode,
+    ...(headlessNoteLinks && { headlessNoteLinks: true }),
+    advertiseOnCatalogue: config.mcpTransportType === "http",
   });
   installVaultInstructionsGate(server, vaultInstructions);
 
@@ -1955,7 +1962,7 @@ async function createMcpServerInstance(
       obsidianService,
       vaultCacheService,
     );
-    if (!obsidianService && isHeadlessReadonly && config.obsidianHeadlessLinkIndex && config.obsidianCacheSource !== "rest" && vaultCacheService) {
+    if (headlessNoteLinks && vaultCacheService) {
       vaultCacheService.enableHeadlessLinkIndex();
       await registerObsidianNoteLinksTool(server, undefined, vaultCacheService);
     }
