@@ -795,6 +795,21 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   for (const x of r18) assert.deepEqual(x.violations, [], `${x.id}: ${JSON.stringify(x.violations)}`);
 }
 
+// A second generated range beside the workflow's seed 285: the alert-note oracle (I7) and every other invariant on
+// scenarios the alert episodes were not written against. GENERATED_EXTRA_SEED and GENERATED_EXTRA_COUNT override it.
+if (process.platform !== "win32") {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const seed = process.env.GENERATED_EXTRA_SEED ?? "91001000", count = process.env.GENERATED_EXTRA_COUNT ?? "600";
+  const output = mkdtempSync(join(tmpdir(), "sync-extra-range-"));
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./sync-reconciler-generator/run.mjs", import.meta.url)),
+    "--seed", seed, "--count", count, "--output", output], { encoding: "utf8", timeout: 900_000, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(child.status, 0, `generated range ${seed}+${count}: ${child.stdout.slice(-1500)} ${child.stderr?.slice(-1000)}`);
+}
+
 // Recovery identity (I3 review of ff64b775): only the very staged file confirms an intent after a crash; the same
 // bytes left by a tool during the downtime, in a new file or in place, leave it unconfirmed.
 {
@@ -851,4 +866,4 @@ assert.deepEqual(get("N29").repair.yaml, { a: { new: "serve-a" }, b: { new: "ser
   }
 }
 
-console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, recovery identity, alert notes)`);
+console.log(`sync reconciler cases: ok (${cases.length} W/X, ${results.length} N, R, V, B, D, G, J, F, L, v11 C/K/R/T/Z/E, v12 X/N/Z, v13 G/X/S/W/P/D, v14 IF/WN/BK, v15 OR/DF/AB/K/IFR, v16 generated, v17 final review, v18 extended generator, generated range, recovery identity, alert notes)`);
