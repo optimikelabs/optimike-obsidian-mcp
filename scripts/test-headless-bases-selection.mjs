@@ -604,6 +604,9 @@ test("the default route reads property values, frontmatter keys and identities f
   await assert.rejects(query(request), requiresObsidian("note_frontmatter"));
   await writeFile(path.join(root, "A.md"), note.replace("title: Été", "client name: Été"));
   assert.deepEqual(await firstRows(query, request), ["B.md"]);
+  // These unread single-line values need no proof until a query reads them.
+  await writeFile(path.join(root, "A.md"), note.replace("title: Été", "topics: [alpha, beta]\nsource: \"[[B]]\""));
+  assert.deepEqual(await firstRows(query, request), ["B.md"]);
   await writeFile(path.join(root, "A.md"), pilotNote(1).replace("type: pilot", "type: false"));
   assert.deepEqual(await query(request).then(result => [result.total, result.rows.map(row => row.file.path)]), [1, ["B.md"]]);
   await writeFile(path.join(root, "A.md"), pilotNote('"1"'));
