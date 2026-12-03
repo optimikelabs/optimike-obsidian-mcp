@@ -29,6 +29,16 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         else new Notice("Save journal is not ready.");
       },
     });
+    this.nativeWait = { count: 0, over100ms: 0, maxMs: 0 };
+    this.addCommand({
+      id: "native-write-diagnostics", name: this.french() ? "Afficher l’attente des écritures" : "Show native write wait",
+      callback: () => {
+        const { count, over100ms, maxMs } = this.nativeWriteDiagnostics();
+        new Notice(this.french()
+          ? `Journal de sauvegarde. Écritures mesurées : ${count}. Au-delà de 100 ms : ${over100ms}. Maximum : ${maxMs.toFixed(1)} ms.`
+          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`);
+      },
+    });
     this.downloads = new Map();
     this.queuedBytes = 0;
     this.snapshotBytes = 0;
@@ -60,6 +70,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
         failed: message => this.failed(message),
         degraded: () => this.useEventsOnly(),
         repairHooks: () => this.checkCaptureHooks(),
+        nativeWait: (elapsed, budget) => this.recordNativeWait(elapsed, budget),
         beginWrite: name => {
           this.nativeWrites.set(name, (this.nativeWrites.get(name) ?? 0) + 1);
           return () => {
@@ -139,6 +150,14 @@ module.exports = class OptimikeSaveJournal extends Plugin {
       this.failed("Journal worker unavailable. " + error.message);
     }
   }
+
+  recordNativeWait(elapsed, budget) {
+    this.nativeWait.count++;
+    if (elapsed > budget) this.nativeWait.over100ms++;
+    this.nativeWait.maxMs = Math.max(this.nativeWait.maxMs, elapsed);
+  }
+
+  nativeWriteDiagnostics() { return { ...this.nativeWait }; }
 
   useEventsOnly() {
     this.nativeCapture?.uninstall();

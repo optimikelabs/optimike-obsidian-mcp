@@ -67,6 +67,11 @@ async function readReconciliationSnapshot(vault, name, mode, { root, reserve = (
 async function boundedPreimages(capture, prepare, warn) {
   const controller = new AbortController();
   const { signal } = controller;
+  const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
+  const expired = () => {
+    if (!signal.aborted && performance.now() >= expiresAt) controller.abort();
+    return signal.aborted;
+  };
   let timer;
   const deadline = new Promise(resolve => {
     timer = setTimeout(() => {
@@ -75,17 +80,21 @@ async function boundedPreimages(capture, prepare, warn) {
     }, PREIMAGE_BUDGET_MS);
   });
   const snapshot = async read => {
+    if (expired()) return null;
     const staged = capture.snapshot(read);
     const release = () => staged.release();
     signal.addEventListener("abort", release, { once: true });
     try {
       await staged.result;
-      return signal.aborted ? null : staged;
+      return expired() ? null : staged;
     } finally { signal.removeEventListener("abort", release); }
   };
   try {
     const complete = await Promise.race([prepare(snapshot, signal), deadline]);
-    if (signal.aborted) warn?.("Pre-write journal check timed out");
+    if (expired()) {
+      warn?.("Pre-write journal check timed out");
+      return false;
+    }
     return complete !== false;
   } catch (error) {
     warn?.("Could not check the preimage. " + error.message);
@@ -508,7 +517,8 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
     const fs = Object.create(nativeFs);
     const vaultPath = adapter.getBasePath();
     fs.writeFile = async function (filename, data, options) {
-      const expiresAt = performance.now() + PREIMAGE_BUDGET_MS;
+      const started = performance.now();
+      const expiresAt = started + PREIMAGE_BUDGET_MS;
       const relative = typeof filename === "string" && inside(vaultPath, filename)
         ? path.relative(vaultPath, filename).split(path.sep).join("/") : null;
       const scope = operation.getStore();
@@ -525,6 +535,7 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         const { preimageCaptureId, latePreimage } = tracked ? await prepareWritePreimage(relative, filename, expiresAt) : {};
         let result;
         try {
+          if (tracked) capture.nativeWait?.(performance.now() - started, PREIMAGE_BUDGET_MS);
           result = await nativeFs.writeFile.call(nativeFs, filename, data, options);
         } catch (error) {
           latePreimage?.release();
@@ -641,10 +652,9 @@ function installNativeCapture(vault, markdownPrototype, capture, fileManager,
         throw error;
       }));
       let timer;
-      const deadline = new Promise(resolve => {
-        timer = setTimeout(resolve, Math.max(0, expiresAt - performance.now()), null);
-      });
-      const result = await Promise.race([staged.result, deadline]);
+      const remaining = expiresAt - performance.now();
+      const result = remaining <= 0 ? null : await Promise.race([staged.result,
+        new Promise(resolve => { timer = setTimeout(resolve, remaining, null); })]);
       clearTimeout(timer);
       if (result && !result.error && performance.now() < expiresAt) {
         const present = result.value !== null;

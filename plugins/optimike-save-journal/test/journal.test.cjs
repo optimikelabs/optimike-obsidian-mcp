@@ -1350,6 +1350,9 @@ test("stalled preimages yield native saves, renames and folder deletes within on
   const writes = [];
   const receipts = [];
   const warnings = [];
+  const waits = [];
+  let clock = 0;
+  t.mock.method(require("node:perf_hooks").performance, "now", () => clock);
   let entered;
   const adapter = {
     files: { "Note.md": { type: "file" }, Folder: { type: "folder" },
@@ -1386,6 +1389,7 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       if (latePreimage) void latePreimage.result.then(latePreimage.release);
     },
     failed: message => warnings.push(message),
+    nativeWait: (elapsed, budget) => waits.push({ elapsed, budget }),
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const hooks = installNativeCapture(vault, View.prototype, capture, manager);
@@ -1398,8 +1402,10 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       const began = new Promise(resolve => { entered = resolve; });
       const operation = run();
       await began;
+      clock += 99;
       t.mock.timers.tick(99);
       assert.equal(writes.length, index);
+      clock += index === 0 ? 55 : 1;
       t.mock.timers.tick(1);
       await operation;
       assert.equal(writes.length, index + 1);
@@ -1411,6 +1417,7 @@ test("stalled preimages yield native saves, renames and folder deletes within on
       assert.equal(started[index].release.mock.callCount(), 1);
     }
     assert.deepEqual(writes, ["save", "rename", "delete"]);
+    assert.deepEqual(waits, [{ elapsed: 154, budget: 100 }], "diagnostics retain the actual wait after a delayed renderer turn");
     assert.equal(warnings.length, 2, "the native save reports its gap with the durable capture");
     assert.deepEqual(receipts.map(([entry, bytes]) => [entry.origin, entry.preimageUnknown, bytes]),
       [["editor-save", true, "New editor bytes"]]);
