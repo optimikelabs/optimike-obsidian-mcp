@@ -69,7 +69,10 @@ function* orderScenarios() {
     yield { old, saved, before, after, route, extra };
     // Keep the original seeded cases and replay selected writes with an
     // additional occurrence of a shared line, which can fit both histories.
-    if (i % 24 === 0) yield { old, saved, before, after: [...after, old[0]], route, extra };
+    if (i % 24 === 0) {
+      yield { old, saved, before, after: [...after, old[0]], route, extra };
+      yield { old, saved, before: saved, after: [...saved, "Unrelated remote addition", ...old], route, extra: true };
+    }
   }
 }
 
@@ -87,7 +90,17 @@ function lostPairs({ old, saved, before, after }) {
       lines.filter(line => line === left || line === right));
     if ([original, change, prior, final].some(lines => !lines.includes(left) || !lines.includes(right))) continue;
     if (contains(prior, change) && !contains(prior, original) && contains(final, original)) {
-      pairs.push({ names: [left, right], ambiguous: contains(final, change),
+      const ambiguous = contains(final, change);
+      // The first affected line must belong to the intact block. A second
+      // copy after a competing old prefix is not evidence that it stayed put.
+      if (ambiguous) {
+        const first = line => line === left || line === right;
+        const start = after.findIndex(first) - saved.findIndex(first);
+        const intact = start >= 0 && saved.every((line, index) => line === after[start + index]);
+        const repeatedNonempty = [left, right].some(line => line && final.filter(value => value === line).length > 1);
+        if (intact || !repeatedNonempty) continue;
+      }
+      pairs.push({ names: [left, right], ambiguous,
         repeated: original.length > 2 || change.length > 2 || prior.length > 2 || final.length > 2,
         exact: contains(change, prior) && contains(original, final) });
     }
@@ -319,13 +332,15 @@ test("replayable preimage property for journaled, unseen and stale-editor writes
         failures.set(label, { i, ...scenario, expected: pairs, alerted: Boolean(order), flagged });
       }
     }
-    if (![...bySave.values()].some(({ pairs }) => pairs.length)) {
-      checks.orderSilent++;
-      if (findings.length) {
+    const expectsSilence = ![...bySave.values()].some(({ pairs }) => pairs.length);
+    if (expectsSilence) checks.orderSilent++;
+    const unexpected = findings.filter(finding => expectsSilence ||
+      (finding.details?.orderAmbiguous && !bySave.get(finding.seq)?.pairs.some(pair => pair.ambiguous &&
+        finding.details.orderAmbiguous.every(line => pair.names.includes(line)))));
+    if (unexpected.length) {
         checks.orderFalseAlerts++;
         const label = "e: an intact or intentionally changed order stays silent";
-        if (!failures.has(label)) failures.set(label, { i, ...scenario, findings });
-      }
+        if (!failures.has(label)) failures.set(label, { i, ...scenario, findings: unexpected });
     }
   }
   t.diagnostic("seed 0x" + seed.toString(16) + ", " + budget + " scenarios, checks " + JSON.stringify(checks));

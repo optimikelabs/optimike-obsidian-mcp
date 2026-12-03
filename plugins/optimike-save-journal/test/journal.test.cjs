@@ -1627,6 +1627,15 @@ test("a later write leaves persistent evidence for a lost or ambiguous saved ord
     ["extra occurrence fits both orders", "A\nB\n", "B\nA\n", "A\nB\nA\nExternal line.\n", "orderAmbiguous"],
     ["repeated lines fit both orders", "A\nB\nB\n", "B\nA\nB\n", "A\nB\nA\nB\nExternal line.\n", "orderAmbiguous"],
     ["unrelated addition preserves the saved order", "A\nB\n", "B\nA\n", "B\nA\nExternal line.\n"],
+    ["the saved block precedes the competing duplicate", "A\nB\n", "B\nA\n",
+      "B\nA\nB\nExternal line.\n"],
+    ["two full sections still form a block before the appended paragraph",
+      "# Plan\n\n## North\nBirds\n\n## South\nTrees\n",
+      "# Plan\n\n## South\nTrees\n\n## North\nBirds\n",
+      "# Plan\n\n## South\nTrees\n\n## North\nBirds\n\nA phone added this paragraph.\n"],
+    ["a repeated empty separator alone does not make the saved order uncertain",
+      "Early paragraph.\n\n", "\nEarly paragraph.\n",
+      "\nA phone added this paragraph.\nEarly paragraph.\n\n"],
     ["extra occurrence preserves only the saved order", "A\nB\n", "B\nA\n", "B\nA\nA\nExternal line.\n"],
   ];
   for (const [label, before, saved, after, component] of cases) await t.test(label, t => {

@@ -102,7 +102,7 @@ function* orderMayBeAffected(before, after, includeNewOccurrences = false) {
   return matched !== shorter.length;
 }
 
-function* repeatedPair(previous, saved, before, after) {
+function* repeatedPair(previous, saved, before, after, savedLines, headLines) {
   const shared = [];
   const repeated = [];
   const versions = [previous, saved, before, after];
@@ -137,6 +137,26 @@ function* repeatedPair(previous, saved, before, after) {
     }
     return matched === pattern.length;
   }
+  const first = position => Array.isArray(position) ? position[0] : position;
+  const blocks = new Map();
+  function* intactBlock(a, b) {
+    // Anchor the block at the first affected occurrence. A later copy can
+    // coexist with an old order at the start and does not settle the question.
+    const start = Math.min(first(a.positions[3]), first(b.positions[3])) -
+      Math.min(first(a.positions[1]), first(b.positions[1]));
+    if (start < 0 || start + savedLines.length > headLines.length) return false;
+    if (blocks.has(start)) return blocks.get(start);
+    let matched = 0;
+    for (; matched < savedLines.length; matched++) {
+      if ((++work & 2047) === 0) yield;
+      if (work > 2_000_000) throw new Error("A comparison exceeds the repeated-line order limit");
+      if (savedLines[matched] !== headLines[start + matched]) break;
+    }
+    const intact = matched === savedLines.length;
+    blocks.set(start, intact);
+    return intact;
+  }
+
   let ambiguous;
   for (const a of repeated) for (const b of shared) {
     if ((++work & 2047) === 0) yield;
@@ -153,7 +173,8 @@ function* repeatedPair(previous, saved, before, after) {
     const lines = kept[changed] === 0 ? [a.line, b.line] : [b.line, a.line];
     if (!(yield* contains(head, kept))) return { lines };
     // Both histories fit. Prefer a confirmed loss if another pair proves it.
-    ambiguous ??= { lines, ambiguous: true };
+    const repeatsContent = [a, b].some(row => row.line && Array.isArray(row.positions[3]));
+    if (repeatsContent && !(yield* intactBlock(a, b))) ambiguous ??= { lines, ambiguous: true };
   }
   return ambiguous ?? null;
 }
@@ -310,7 +331,7 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     if (!(yield* orderMayBeAffected(previousOrder, savedOrder))) return null;
     const positions = [previousOrder, savedOrder, context.before, context.after].map(version => version.positions);
     const lines = yield* reversedPair(...positions, context.before.lines.length);
-    return lines ? { lines } : yield* repeatedPair(...positions);
+    return lines ? { lines } : yield* repeatedPair(...positions, savedOrder.lines, context.after.lines);
   }
 
   for (const observed of externalHistory ? entries : [...entries].reverse()) {
