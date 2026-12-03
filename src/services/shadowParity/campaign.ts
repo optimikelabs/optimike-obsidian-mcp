@@ -9,7 +9,7 @@ const buckets = () => ({
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
 type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; otherReasons?: Record<string, number>; setupFailures?: number };
-const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope"]);
+const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown"]);
 const keys = Object.keys(buckets()) as Bucket[];
 
 export function sampleBucket(record: ShadowRecord): Bucket {
@@ -44,7 +44,7 @@ export class CampaignCounts {
     }
   }
 
-  other(tool: string, reason: NonNullable<ShadowRecord["reason"]>) {
+  other(tool: string, reason: NonNullable<ShadowRecord["reason"]> | "lostOnShutdown") {
     const row = this.tools.get(tool)!;
     const reasons = row.otherReasons ??= {};
     reasons[reason] = (reasons[reason] ?? 0) + 1;

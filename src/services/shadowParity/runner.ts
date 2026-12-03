@@ -15,6 +15,7 @@ type Settings = {
   queue: number;
   budgetMs: number;
   coldBudgetMs: number;
+  closeBudgetMs?: number;
   intervalMs: number;
 };
 type WorkerReply = {
@@ -40,6 +41,8 @@ export class ShadowRunner {
   private draining?: Promise<void>;
   private scheduled = false;
   private stopped = false;
+  private pendingOutcome = false;
+  private shutdownLosses = 0;
   private nextStart = 0;
   private idle?: NodeJS.Timeout;
   private readonly campaign = new CampaignCounts();
@@ -109,10 +112,11 @@ export class ShadowRunner {
       const misses = this.misses;
       this.misses = new Map();
       try {
+        this.pendingOutcome = Boolean(job);
         await this.record(job, misses);
       } catch {
         // The live response is already sent. No private diagnostic text escapes.
-      } finally { if (job) this.release(); }
+      } finally { this.pendingOutcome = false; if (job) this.release(); }
     }
   }
 
@@ -145,7 +149,8 @@ export class ShadowRunner {
     if (job) this.campaign.add(job.tool, "otherInconclusive");
     await this.campaign.save(directory);
     this.unsavedSetup = false;
-    if (!job || this.stopped) return;
+    if (!job) return;
+    if (this.stopped) return this.recordShutdownLoss(job, directory);
     const authenticate = await shadowAuthenticator(directory);
     const args = boundedJson(job.args);
     const argumentsHash = args === undefined ? null : authenticate("arguments", args);
@@ -161,9 +166,11 @@ export class ShadowRunner {
         if (!this.stopped) measurement = await this.measure(job, root, replica);
       } catch { measurement = inconclusive("worker"); }
     }
-    if (this.stopped) return;
+    if (this.stopped) return this.recordShutdownLoss(job, directory);
     const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
     if (await shadowPaused(directory)) return;
+    if (this.stopped) return this.recordShutdownLoss(job, directory);
+    this.pendingOutcome = false;
     const record = { ...measurement, ...base, paths };
     const bucket = sampleBucket(record);
     if (bucket !== "otherInconclusive") {
@@ -175,6 +182,13 @@ export class ShadowRunner {
     }
     await this.campaign.save(directory);
     await appendShadowRecord(directory, record);
+  }
+
+  private async recordShutdownLoss(job: ShadowJob, directory: string) {
+    this.pendingOutcome = false;
+    this.shutdownLosses++;
+    this.campaign.other(job.tool, "lostOnShutdown");
+    await this.campaign.save(directory);
   }
 
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
@@ -313,9 +327,22 @@ export class ShadowRunner {
     }
     this.reservations.clear();
     if (this.misses.size) this.schedule();
-    await this.stopWorker();
-    await this.waitForIdle();
-    if (this.unsavedSetup) await this.record(undefined, new Map());
+    const flush = async () => {
+      await this.stopWorker();
+      await this.waitForIdle();
+      if (this.unsavedSetup) await this.record(undefined, new Map());
+    };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([flush(), new Promise<{ diagnostic: string; lostOnShutdown: number }>(resolve => {
+        timer = setTimeout(() => {
+          const report = { diagnostic: "shadow-shutdown-timeout",
+            lostOnShutdown: this.shutdownLosses + this.queue.length + Number(this.pendingOutcome) };
+          process.stderr.write(JSON.stringify(report) + "\n");
+          resolve(report);
+        }, this.settings.closeBudgetMs ?? 1500);
+      })]);
+    } finally { clearTimeout(timer); }
   }
 }
 

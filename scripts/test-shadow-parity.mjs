@@ -828,6 +828,33 @@ test("clean close preserves queued, missed and undelivered calls", async t => {
   assert.equal(counts.sampled, 1);
 });
 
+test("clean close bounds a stalled campaign write and accounts for abandoned samples", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const { CampaignCounts } = await import("../dist/services/shadowParity/campaign.js");
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const save = CampaignCounts.prototype.save;
+  t.mock.method(CampaignCounts.prototype, "save", async function (...args) {
+    started.resolve();
+    await resume.promise;
+    return save.apply(this, args);
+  });
+  const runner = new ShadowRunner({ sample: 1, queue: 2, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100, closeBudgetMs: 30 });
+  for (let i = 0; i < 2; i++) {
+    assert.ok(runner.reserve(job.tool));
+    runner.delivered(job);
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  await started.promise;
+  try {
+    const result = await Promise.race([runner.close(), delay(350).then(() => "unbounded")]);
+    assert.deepEqual(result, { diagnostic: "shadow-shutdown-timeout", lostOnShutdown: 2 });
+  } finally { resume.resolve(); await runner.waitForIdle(); }
+  const { totals } = (await shadowReport(state)).campaign;
+  assert.equal(totals.otherInconclusiveReasons.lostOnShutdown, 2);
+  assert.equal(totals.sampled, 2);
+});
+
 test("setup failure survives recovery", async t => {
   const { ShadowRunner, state, config, vault, job } = await runnerFixture(t);
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });

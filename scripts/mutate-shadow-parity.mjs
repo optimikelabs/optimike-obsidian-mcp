@@ -30,6 +30,8 @@ const singleMutations = [
   ["corrupt campaign ignored", journal, 'snapshots.push(JSON.parse(await readFile(file, "utf8")));',
     'try { snapshots.push(JSON.parse(await readFile(file, "utf8"))); } catch {}', "truncated campaign"],
   ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
+  ["shutdown deadline ignored", runner, "this.settings.closeBudgetMs ?? 1500", "60_000", "bounds a stalled"],
+  ["abandoned samples unreported", runner, 'this.campaign.other(job.tool, "lostOnShutdown");', "", "bounds a stalled"],
   ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup");', '', "setup failure survives"],
   ["stable files treated as unverifiable", compare, 'return { sameRevision: true };', 'return unknown("stat-error");', "revision attribution checks"],
   ["modified file treated as stable", compare, "if (liveFiles.has(file) && info.mtimeMs > job.deliveredAt)", "if (false)", "revision attribution checks"],
