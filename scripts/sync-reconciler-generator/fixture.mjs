@@ -376,7 +376,11 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         return p.findings.filter(f => (!severity || (f.severity ?? "alert") === severity) && (!f.operationId || owners.has(f.operationId)))
           .flatMap(f => f.missingLines).filter(s => s === line).length;
       }
-      const lost = count(governed, line) - count(remote, line);
+      // A line the person already wrote (seedLine) has the server's text but is
+      // not the server's: only the occurrences governed writes added can be lost.
+      const added = [...published.values()].reduce((n, { write }) =>
+        n + Math.max(0, count(write.afterText ?? "", line) - count(write.beforeText ?? "", line)), 0);
+      const lost = Math.min(count(governed, line) - count(remote, line), added);
       // I7: a line the person's version still holds as often as the server's last governed text is not lost: no
       // alert cites it (an order the bytes cannot settle is indeterminate, never an alert). Only for an episode that
       // keeps the note (preserve), with the person's version as the head and nothing else changing the line: plain
