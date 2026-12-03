@@ -201,26 +201,48 @@ case-sensitive path first, then accept a unique case-insensitive match. Multiple
 matches return a conflict asking for the exact path. The shared cache silently
 uses the first matching entry in its index. Local REST lists paths from
 `Vault.getFiles()`, including attachments of any extension and files without
-an extension. Folder entries come from descendant file paths, so empty folders
-are omitted even at depth zero. The same rule applies in direct listings over
-the visible local scope. Dot-prefixed entries, including `.obsidian`, are
-hidden. The direct reader also omits symbolic links, names containing `:`,
-`\` or control characters, and paths covered by
-`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` or the built-in MCP exclusions. Desktop can
-list these entries: it follows a link whose target is outside the vault.
-`omittedUnsupportedEntries` counts, in each listed directory, those that give
-Local REST's listing an entry: a file, or a folder holding a file Desktop
-indexes (folders are only listed for their files). Links into the vault, links
-to folders without such a file and empty excluded folders add nothing, as on
-Desktop. Entries the response filters would drop from Desktop's listing too
-are not counted. A nonzero count marks the listing as partial. Deciding this
-for an omitted folder reads at most 4,096 entries over 32 levels per listed
-directory; beyond that, the listing returns `listing_requires_obsidian`
-instead of guessing.
+an extension. Folder entries come from descendant file paths, so a folder
+without a file at any depth is omitted, even at depth zero. Direct listings
+apply the same rule. Dot-prefixed entries, including `.obsidian`, are hidden on
+both routes.
+
+A direct listing lists the folder Local REST would list. The requested path is
+prepared by the same code as the live request: surrounding whitespace and
+slashes are removed, and `.` and `..` segments are resolved, so `" Space"`
+lists `Space` and `Scope/.` lists `Scope`. The folder found on disk must have
+exactly that key in Desktop's file index (NFC, NBSP folded, exact case and
+separators). Otherwise the listing returns `NOT_FOUND` when Desktop's index
+holds no such path, and `listing_requires_obsidian` when it might.
+
+The direct listing refuses the whole listing with `listing_requires_obsidian`,
+whatever the filters, when the requested scope, down to the requested depth,
+holds an entry it cannot show as Desktop does:
+
+- a symbolic link or junction;
+- a name containing `:`, `\` or a control character;
+- a path covered by `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` or the built-in MCP
+  exclusions, which Local REST lists;
+- a folder, in the scope or just below it, in which the reader finds no file
+  at any depth but finds such entries or name collisions: Desktop may or may
+  not list it.
+
+Links and such names are rare in ordinary vaults, so this refusal seldom
+applies to them. A folder or file matched by the MCP exclusions (`tmp`,
+`dist`, `build`, `*screenshots*`, `*.log` and the other built-in patterns) refuses
+any listing whose scope holds it: list a narrower folder, or use Desktop.
+
+To decide whether Desktop lists a folder below the requested depth, the reader
+looks for a file under it. This check reads at most 65,536 directory entries
+per request. Every directory read counts, including the reads that resolve a
+folder from the vault root, and a folder is read whole: once the count passes
+the budget, the listing returns `listing_requires_obsidian`. Folders within the
+requested depth are listed rather than probed and do not count.
+
 Obsidian's **Excluded files** and **Show all file types** settings affect its UI
 and search features. Local REST does not apply those settings to its listing.
 `omittedAmbiguousEntries` counts entries omitted for normalization collisions
-across the directories listed, before response filters and pagination.
+across the directories listed, before response filters and pagination. A
+nonzero count marks the listing as partial.
 
 `obsidian_read_note`, `obsidian_list_notes` and runtime status report `headlessRead.source` as
 `filesystem-direct` and `freshness` as `local-disk`. The local disk can be

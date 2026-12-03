@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- With `OBSIDIAN_HEADLESS_DIRECT_READS=true`, `headless-readonly` publishes the read-only `obsidian_get_frontmatter`. It reads one key from the Markdown with the response Desktop gives. It looks up the path Local REST would look up, and refuses with `frontmatter_requires_obsidian` when the result could differ from Desktop's metadata cache: invalid, oversized or costly YAML, duplicate keys, a closing fence the two parsers read differently, or a path Desktop indexes but the direct reader does not serve. (PR #361)
+
 ### Fixed
 
 - Bases Bridge queries use the saved view sort when its column is visible. A view limit can therefore return a different set of rows. The updated Bridge build is required for this change.
+- Direct listings (`obsidian_list_notes` with `OBSIDIAN_HEADLESS_DIRECT_READS=true`) list attachments of any extension and omit folders without a file, as Local REST does. They list the folder Local REST would list: `" Space"` lists `Space` and `Scope/.` lists `Scope`. A listing whose scope holds a symbolic link or junction, a name the reader refuses, an MCP exclusion, or a folder Desktop may or may not list is refused with `listing_requires_obsidian` whatever the filters. Checking whether Desktop lists a folder below the requested depth reads at most 65,536 directory entries per request. (PR #361)
 
 ## [3.23.4] - 2026-11-30
 

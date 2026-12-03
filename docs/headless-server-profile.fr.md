@@ -219,28 +219,52 @@ un conflit qui invite à utiliser le chemin avec sa casse exacte. Le cache
 partagé choisit silencieusement la première correspondance dans son index.
 Local REST liste les chemins renvoyés par `Vault.getFiles()`, pièces jointes de
 toute extension et fichiers sans extension compris. Les dossiers de la liste
-viennent des chemins de leurs fichiers. Les dossiers vides sont donc écartés,
-même à la profondeur zéro. La liste directe applique la même règle dans son
-périmètre visible. Les entrées dont le nom commence par un point, dont
-`.obsidian`, sont cachées. Le lecteur direct écarte aussi les liens symboliques,
-les noms contenant `:`, `\` ou un caractère de contrôle, les chemins visés par
-`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` et les exclusions MCP par défaut. Desktop
-peut lister ces entrées : il suit un lien dont la cible est hors du coffre.
-`omittedUnsupportedEntries` compte, dans chaque dossier listé, celles qui
-donnent une entrée à la liste de Local REST : un fichier, ou un dossier qui
-contient un fichier indexé par Desktop (un dossier n'y figure que pour ses
-fichiers). Les liens vers l'intérieur du coffre, les liens vers un dossier sans
-tel fichier et les dossiers exclus vides n'ajoutent rien, comme dans Desktop.
-Les entrées que les filtres de réponse retireraient aussi de la liste de
-Desktop ne sont pas comptées. Un compte non nul marque la liste comme
-partielle. Pour un dossier écarté, cette vérification lit au plus 4 096
-entrées sur 32 niveaux par dossier listé ; au-delà, la liste renvoie
-`listing_requires_obsidian` au lieu de deviner. Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
+viennent des chemins de leurs fichiers : un dossier sans fichier, à quelque
+profondeur que ce soit, est écarté, même à la profondeur zéro. La liste directe
+applique la même règle. Les entrées dont le nom commence par un point, dont
+`.obsidian`, sont cachées des deux côtés.
+
+La liste directe liste le dossier que Local REST listerait. Le chemin demandé
+est préparé par le même code que la requête live : espaces et barres obliques
+en tête et en fin retirés, segments `.` et `..` résolus. Ainsi `" Space"` liste
+`Space` et `Scope/.` liste `Scope`. Le dossier trouvé sur le disque doit avoir
+exactement cette clé dans l'index de fichiers de Desktop (NFC, NBSP ramené à
+l'espace, casse et séparateurs exacts). Sinon, la liste renvoie `NOT_FOUND`
+quand l'index de Desktop ne contient pas ce chemin, et
+`listing_requires_obsidian` quand il pourrait le contenir.
+
+La liste directe refuse la liste entière avec `listing_requires_obsidian`,
+quels que soient les filtres, quand la portée demandée, jusqu'à la profondeur
+demandée, contient une entrée qu'elle ne sait pas montrer comme Desktop :
+
+- un lien symbolique ou une jonction ;
+- un nom contenant `:`, `\` ou un caractère de contrôle ;
+- un chemin visé par `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` ou par les exclusions
+  MCP par défaut, que Local REST liste ;
+- un dossier, dans la portée ou juste en dessous, où le lecteur ne trouve
+  aucun fichier, à aucune profondeur, mais trouve de telles entrées ou des
+  collisions de noms : Desktop peut le lister ou non.
+
+Les liens et ces noms sont rares dans un coffre ordinaire : ce refus les
+concerne donc rarement. Un dossier ou un fichier visé par les exclusions MCP
+(`tmp`, `dist`, `build`, `*screenshots*`, `*.log` et les autres motifs par
+défaut) fait refuser toute liste dont la portée le contient : lister un dossier
+plus étroit, ou passer par Desktop.
+
+Pour savoir si Desktop liste un dossier situé sous la profondeur demandée, le
+lecteur y cherche un fichier. Cette vérification lit au plus 65 536 entrées de
+dossier par requête. Chaque lecture de dossier compte, y compris celles qui
+résolvent un dossier depuis la racine du coffre, et un dossier est lu en
+entier : dès que le compte dépasse ce budget, la liste renvoie
+`listing_requires_obsidian`. Les dossiers situés dans la profondeur demandée
+sont listés, pas sondés, et ne comptent pas.
+
+Les réglages d'Obsidian **Fichiers exclus** et **Afficher tous les
 types de fichiers** concernent l'interface et la recherche. Local REST ne les
 applique pas à sa liste.
 `omittedAmbiguousEntries` compte les entrées écartées pour
 collision de normalisation dans les dossiers listés, avant les filtres de
-réponse et la pagination.
+réponse et la pagination. Un compte non nul marque la liste comme partielle.
 
 `obsidian_read_note`, `obsidian_list_notes` et le statut indiquent `headlessRead.source`
 à `filesystem-direct` et `freshness` à `local-disk`. Le disque local peut

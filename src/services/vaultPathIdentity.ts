@@ -49,7 +49,9 @@ export function uniqueVaultDiskName(names: Iterable<string>, requested: string):
 }
 
 /** Look up the spelling of an existing path. Callers must still prove containment. */
-export async function resolveUniqueVaultDiskPath(root: string, relative: string): Promise<string> {
+export async function resolveUniqueVaultDiskPath(
+  root: string, relative: string, onRead?: (entries: number) => void,
+): Promise<string> {
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[:\\\x00-\x1f]/u.test(part))) {
     throw new McpError(BaseErrorCode.VALIDATION_ERROR, "Expected a decoded vault-relative path.");
@@ -58,6 +60,7 @@ export async function resolveUniqueVaultDiskPath(root: string, relative: string)
   let current = path.resolve(root);
   for (const part of parts) {
     const entries = await readdir(current);
+    onRead?.(entries.length);
     const name = uniqueVaultDiskName(entries, part);
     if (name === undefined) {
       throw new McpError(BaseErrorCode.NOT_FOUND, "Vault path could not be found.");

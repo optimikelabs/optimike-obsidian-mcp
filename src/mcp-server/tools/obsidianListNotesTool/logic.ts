@@ -10,6 +10,10 @@ import { z } from "zod/v3";
 import {
   configuredHeadlessVaultReader, directVaultFreshness, type DirectVaultFreshness,
 } from "../../../services/headlessVaultReader.js";
+import {
+  DIRECT_LISTING_PROBE_BUDGET, type HeadlessVaultReader,
+} from "../../../services/headlessVaultFilesystem.js";
+import { localRestVaultLookupPath, prepareVaultPath } from "../../../utils/obsidian/obsidianApiUtils.js";
 import type { NoteReadObservation } from "../noteReadResult.js";
 import { readConfiguredHeadlessSync } from "../../../services/upstreamSyncEvidence.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
@@ -128,7 +132,6 @@ interface CompactFileEntry {
 export interface ObsidianListNotesResponse {
   headlessRead?: DirectVaultFreshness;
   omittedAmbiguousEntries?: number;
-  omittedUnsupportedEntries?: number;
   directoryPath: string;
   tree?: string;
   entries?: CompactFileEntry[];
@@ -211,15 +214,6 @@ function flattenTree(
   return entries;
 }
 
-/** Whether the name and extension filters keep a file with this name. */
-function keptByFileFilters(
-  name: string,
-  { fileExtensionFilter, nameRegexFilter }: ObsidianListNotesInput,
-): boolean {
-  if (nameRegexFilter && nameRegexFilter.trim() !== "" && !new RegExp(nameRegexFilter).test(name)) return false;
-  return !fileExtensionFilter?.length || fileExtensionFilter.includes(path.posix.extname(name));
-}
-
 /**
  * Recursively builds a file tree by fetching directory contents from the Obsidian API.
  *
@@ -236,10 +230,10 @@ async function buildFileTree(
   currentDepth: number,
   params: ObsidianListNotesInput,
   context: RequestContext,
-  listDirectory: (path: string, context: RequestContext, depth: number) => Promise<string[]>,
+  listDirectory: (path: string, context: RequestContext) => Promise<string[]>,
   skipMissingDirectories = true,
 ): Promise<FileTreeNode[]> {
-  const { recursionDepth, nameRegexFilter } = params;
+  const { recursionDepth, fileExtensionFilter, nameRegexFilter } = params;
 
   // Stop recursion if max depth is reached (and it's not infinite)
   if (recursionDepth !== -1 && currentDepth > recursionDepth) {
@@ -248,7 +242,7 @@ async function buildFileTree(
 
   let fileNames;
   try {
-    fileNames = await listDirectory(dirPath, context, currentDepth);
+    fileNames = await listDirectory(dirPath, context);
   } catch (error) {
     if (skipMissingDirectories && error instanceof McpError && error.code === BaseErrorCode.NOT_FOUND) {
       logger.warning(
@@ -273,8 +267,14 @@ async function buildFileTree(
     const cleanName = isDirectory ? name.slice(0, -1) : name;
 
     // Apply filters
-    if (!isDirectory && !keptByFileFilters(cleanName, params)) {
+    if (!isDirectory && regex && !regex.test(cleanName)) {
       continue;
+    }
+    if (!isDirectory && fileExtensionFilter && fileExtensionFilter.length > 0) {
+      const extension = path.posix.extname(name);
+      if (!fileExtensionFilter.includes(extension)) {
+        continue;
+      }
     }
 
     const node: FileTreeNode = {
@@ -308,6 +308,101 @@ async function buildFileTree(
   });
 
   return treeNodes;
+}
+
+function listingRequiresObsidian(): McpError {
+  return new McpError(BaseErrorCode.SERVICE_UNAVAILABLE,
+    "This listing needs Obsidian Desktop's file index.", { reasonCode: "listing_requires_obsidian" });
+}
+
+/**
+ * The direct listing answers only where it can give Local REST's listing exactly.
+ * It lists the folder Local REST looks up, prepared by the same code as the
+ * live request, and refuses the whole listing when the requested scope holds an
+ * entry the reader cannot show as Desktop does: a symbolic link or junction, a
+ * name the reader refuses, an MCP exclusion, or a folder whose visibility in
+ * Desktop is unknown. Local REST derives folders from Vault.getFiles(), so a
+ * folder appears only when a file lies under it, at any depth.
+ */
+async function buildDirectFileTree(
+  reader: HeadlessVaultReader,
+  params: ObsidianListNotesInput,
+  context: RequestContext,
+  ambiguous: { entries: number },
+): Promise<FileTreeNode[]> {
+  const { dirPath, recursionDepth } = params;
+  const lookup = prepareVaultPath(dirPath) === "" ? "" : localRestVaultLookupPath(dirPath);
+  const notFound = () => new McpError(BaseErrorCode.NOT_FOUND, "The requested vault entry is unavailable.");
+  // "../" leaves the /vault/ route.
+  if (lookup === undefined) throw notFound();
+  type Listing = Awaited<ReturnType<HeadlessVaultReader["listDirectory"]>>;
+  const listings = new Map<string, Listing>();
+  let budget = DIRECT_LISTING_PROBE_BUDGET;
+  const spend = (entries: number) => {
+    budget -= entries;
+    if (budget < 0) throw listingRequiresObsidian();
+  };
+  // Folders below the requested depth are read only to learn whether Desktop lists them.
+  const level = (folder: string) => folder === lookup ? 0
+    : (lookup ? folder.slice(lookup.length + 1) : folder).split("/").length;
+  const listFolder = async (folder: string): Promise<Listing> => {
+    let listing = listings.get(folder);
+    if (!listing) {
+      const probed = recursionDepth !== -1 && level(folder) > recursionDepth;
+      listing = await reader.listDirectory(folder, probed ? spend : undefined);
+      listings.set(folder, listing);
+    }
+    return listing;
+  };
+
+  let root: Listing;
+  try {
+    root = await listFolder(lookup);
+  } catch (error) {
+    const unresolved = error instanceof McpError && [
+      BaseErrorCode.NOT_FOUND, BaseErrorCode.VALIDATION_ERROR, BaseErrorCode.FORBIDDEN,
+    ].includes(error.code);
+    if (!lookup || !unresolved) throw error;
+    root = { path: "", entries: [], omittedAmbiguousEntries: 0, unsupportedEntries: 0 };
+  }
+  // Local REST looks the folder up exactly in Desktop's file index (NFC, NBSP
+  // folded, exact case and separators). The reader also resolves an excluded
+  // folder, a link or a name it refuses as missing: Desktop may list those.
+  if (root.path !== lookup) {
+    throw await reader.desktopIndexEntry(lookup) === "absent" ? notFound() : listingRequiresObsidian();
+  }
+
+  type Visibility = "file" | "none" | "unknown";
+  const visibilities = new Map<string, Visibility>();
+  const visibility = async (folder: string): Promise<Visibility> => {
+    const known = visibilities.get(folder);
+    if (known) return known;
+    const listing = await listFolder(folder);
+    let result: Visibility = listing.entries.some(name => !name.endsWith("/")) ? "file"
+      : listing.unsupportedEntries || listing.omittedAmbiguousEntries ? "unknown" : "none";
+    for (const name of listing.entries) {
+      if (result === "file") break;
+      if (!name.endsWith("/")) continue;
+      const child = await visibility(path.posix.join(folder, name.slice(0, -1)));
+      if (child !== "none") result = child;
+    }
+    visibilities.set(folder, result);
+    return result;
+  };
+
+  return buildFileTree(lookup || "/", 0, params, context, async directory => {
+    const folder = directory.replace(/^\/+|\/+$/gu, "");
+    const listing = await listFolder(folder);
+    if (listing.unsupportedEntries) throw listingRequiresObsidian();
+    ambiguous.entries += listing.omittedAmbiguousEntries;
+    const entries = [];
+    for (const name of listing.entries) {
+      const shown = name.endsWith("/") ? await visibility(path.posix.join(folder, name.slice(0, -1))) : "file";
+      if (shown === "unknown") throw listingRequiresObsidian();
+      if (shown === "file") entries.push(name);
+    }
+    return entries;
+  }, false);
 }
 
 // ====================================================================================
@@ -351,72 +446,12 @@ export const processObsidianListNotes = async (
 
     let fileTree: FileTreeNode[];
     let omittedAmbiguousEntries = 0;
-    let omittedUnsupportedEntries = 0;
     const directReader = obsidianService ? undefined : configuredHeadlessVaultReader();
     try {
       if (directReader) {
-        // Local REST derives folder names from the paths returned by Vault.getFiles().
-        // Check for a visible descendant independently of caller filters and depth.
-        // Omissions count only in the directories whose entries are projected,
-        // so the totals do not depend on the order of the descendant probe.
-        type Visibility = "file" | "none" | "unknown";
-        type DirectoryObservation = Awaited<ReturnType<typeof directReader.listDirectory>> & {
-          visibility?: Visibility;
-        };
-        const observed = new Map<string, DirectoryObservation>();
-        const observeDirectory = async (directory: string): Promise<DirectoryObservation> => {
-          const known = observed.get(directory);
-          if (known) return known;
-          const listing: DirectoryObservation = await directReader.listDirectory(directory);
-          observed.set(directory, listing);
-          return listing;
-        };
-        // An omitted unsupported entry is counted only when Desktop lists a
-        // file under it, so Desktop lists this folder too: show it.
-        // "unknown": no visible file, but a name collision that Desktop may list.
-        const visibility = async (directory: string): Promise<Visibility> => {
-          const listing = await observeDirectory(directory);
-          if (listing.visibility) return listing.visibility;
-          let result: Visibility =
-            listing.entries.some(name => !name.endsWith("/")) || listing.omittedUnsupported.length ? "file"
-            : listing.omittedAmbiguousEntries ? "unknown" : "none";
-          for (const name of listing.entries) {
-            if (result === "file") break;
-            const child = await visibility(path.posix.join(directory, name));
-            if (child !== "none") result = child;
-          }
-          listing.visibility = result;
-          return result;
-        };
-        fileTree = await buildFileTree(
-          effectiveDirPath, 0, params, buildTreeContext, async (directory, _context, depth) => {
-            const listing = await observeDirectory(directory);
-            omittedAmbiguousEntries += listing.omittedAmbiguousEntries;
-            // An entry the response filters drop from Desktop's listing too is no omission.
-            // The extension filter keeps every folder; the name filter keeps a
-            // folder that matches or holds a kept entry within the listed levels.
-            const nameFilter = params.nameRegexFilter?.trim() ? new RegExp(params.nameRegexFilter) : undefined;
-            for (const entry of listing.omittedUnsupported) {
-              const kept = !entry.directory ? keptByFileFilters(entry.name, params)
-                : !nameFilter || nameFilter.test(entry.name) ||
-                  await directReader.desktopKeepsOmittedFolder(directory, entry.diskName, {
-                    file: name => keptByFileFilters(name, params),
-                    folder: name => nameFilter.test(name),
-                    levels: params.recursionDepth === -1 ? Infinity : params.recursionDepth - depth,
-                  });
-              if (kept) omittedUnsupportedEntries++;
-            }
-            const entries = [];
-            for (const name of listing.entries) {
-              const shown = name.endsWith("/") ? await visibility(path.posix.join(directory, name)) : "file";
-              if (shown === "file") entries.push(name);
-              // Desktop may list this folder for a file the reader cannot show.
-              else if (shown === "unknown") omittedUnsupportedEntries++;
-            }
-            return entries;
-          },
-          false,
-        );
+        const ambiguous = { entries: 0 };
+        fileTree = await buildDirectFileTree(directReader, params, buildTreeContext, ambiguous);
+        omittedAmbiguousEntries = ambiguous.entries;
       } else if (!obsidianService) {
         if (!vaultCacheService?.isReady()) {
           await vaultCacheService?.buildVaultCache();
@@ -478,7 +513,6 @@ export const processObsidianListNotes = async (
     const directMetadata = directReader ? {
       headlessRead: directVaultFreshness(readObservation ? readObservation.sync?.() : await readConfiguredHeadlessSync()),
       omittedAmbiguousEntries,
-      omittedUnsupportedEntries,
     } : undefined;
 
     // --- Step 2: Format the tree and count entries ---

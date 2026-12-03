@@ -12,7 +12,7 @@ import { formatVaultTimestamp } from "../dist/utils/obsidian/timestampFormat.js"
 import {
   HEADLESS_FRONTMATTER_LIMITS, MAX_HEADLESS_FRONTMATTER_LENGTH,
 } from "../dist/services/obsidianRestAPI/readFrontmatter.js";
-import { DESKTOP_LISTING_PROBE_LIMITS } from "../dist/services/headlessVaultFilesystem.js";
+import { DIRECT_LISTING_PROBE_BUDGET } from "../dist/services/headlessVaultFilesystem.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -22,15 +22,18 @@ try {
   const vault = path.join(scratch, "vault");
   await mkdir(vault);
   const heartbeat = path.join(scratch, "heartbeat.json");
-  for (const folder of ["Empty", "Project\u202fFolder", ".hidden", "Excluded"]) {
-    await mkdir(path.join(vault, folder));
+  // A direct listing refuses a scope that holds a link or an MCP exclusion:
+  // those read fixtures live in their own folder, next to a plain file.
+  for (const folder of ["Empty", "Project\u202fFolder", ".hidden", "Guarded/Excluded"]) {
+    await mkdir(path.join(vault, folder), { recursive: true });
   }
   const bytes = Buffer.from("\ufeff---\r\nlabel: fixture\r\n---\r\nRead fixture.\r\n\0Après\0\r\n", "utf8");
   const physical = path.join(vault, "Team\u00a0Note.md");
   await writeFile(physical, bytes);
   await writeFile(path.join(vault, "Project\u202fFolder", "Child.md"), "Nested fixture.");
   await writeFile(path.join(vault, ".hidden", "Hidden.md"), "Hidden fixture.");
-  await writeFile(path.join(vault, "Excluded", "Excluded.md"), "Excluded fixture.");
+  await writeFile(path.join(vault, "Guarded", "Excluded", "Excluded.md"), "Excluded fixture.");
+  await writeFile(path.join(vault, "Guarded", "Readme.md"), "Guarded fixture.");
   await writeFile(path.join(vault, "Other.canvas"), "{}");
   // The long s (U+017F) folds onto "s" in Unicode case-insensitive matching.
   const longS = "Other.ba" + String.fromCharCode(0x17f) + "e";
@@ -39,7 +42,7 @@ try {
   await writeFile(path.join(vault, "Project\u202fFolder", "Tasks.base"), baseBytes);
   await writeFile(path.join(vault, "Project\u202fFolder", "Upper.BASE"), baseBytes);
   await writeFile(path.join(scratch, "Elsewhere.md"), "Outside fixture.");
-  await symlink(scratch, path.join(vault, "Alias"), process.platform === "win32" ? "junction" : "dir");
+  await symlink(scratch, path.join(vault, "Guarded", "Alias"), process.platform === "win32" ? "junction" : "dir");
   // Rewrite the same bytes a second later: the change time moves, the birthtime stays.
   await new Promise(resolve => setTimeout(resolve, 1_100));
   await writeFile(physical, bytes);
@@ -171,11 +174,18 @@ try {
     assert.equal(list.failed, false);
     assert.deepEqual(list.payload.headlessRead, responseFreshness);
     assert.equal(list.payload.omittedAmbiguousEntries, 0);
-    // Local REST also lists the excluded folder; the link to an ancestor is skipped by both.
-    assert.equal(list.payload.omittedUnsupportedEntries, 1);
-    assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Project Folder/", longS, "Other.canvas", "Team Note.md"]);
+    assert.equal(list.payload.omittedUnsupportedEntries, undefined);
+    // "Guarded" holds a file: Desktop lists it, whatever lies next to that file.
+    assert.deepEqual(list.payload.entries.map(entry => entry.path), ["Guarded/", "Project Folder/", longS, "Other.canvas", "Team Note.md"]);
+    // One level deeper, the scope holds an excluded folder and a link: refused.
     const nested = await call(client, "obsidian_list_notes", { ...listArgs, recursionDepth: 1 });
-    assert.ok(nested.payload.entries.some(entry => entry.path === "Project Folder/Child.md"));
+    assert.equal(nested.failed, true);
+    assert.equal(nested.payload.error.code, "SERVICE_UNAVAILABLE");
+    assert.equal(nested.payload.error.details.reasonCode, "listing_requires_obsidian");
+    assert.ok(!JSON.stringify(nested.payload).includes(scratch));
+    const projectFolder = list.payload.entries.find(entry => entry.path.startsWith("Project")).path;
+    const project = await call(client, "obsidian_list_notes", { dirPath: projectFolder, recursionDepth: 0 });
+    assert.ok(project.payload.entries.some(entry => entry.path === projectFolder + "Child.md"), JSON.stringify(project.payload));
     const child = await call(client, "obsidian_read_note", { filePath: "project folder/child.md" });
     assert.equal(child.failed, false);
     assert.equal(child.payload.content, "Nested fixture.");
@@ -219,7 +229,7 @@ try {
       assert.match(result.payload.headlessRead.syncWarning, /local disk can be behind Obsidian Sync/i);
     }
 
-    for (const filePath of [".hidden/Hidden.md", "Excluded/Excluded.md", "Alias/Elsewhere.md", "../Elsewhere.md"]) {
+    for (const filePath of [".hidden/Hidden.md", "Guarded/Excluded/Excluded.md", "Guarded/Alias/Elsewhere.md", "../Elsewhere.md"]) {
       assert.equal((await call(client, "obsidian_read_note", { filePath })).failed, true, filePath);
     }
 
@@ -231,7 +241,7 @@ try {
     assert.equal(conflict.payload.error.details.reasonCode, "path_normalization_collision");
     assert.ok(!JSON.stringify(conflict.payload).includes("fixture bytes"));
     const partialList = await call(client, "obsidian_list_notes", listArgs);
-    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Project Folder/", longS, "Other.canvas"]);
+    assert.deepEqual(partialList.payload.entries.map(entry => entry.path), ["Guarded/", "Project Folder/", longS, "Other.canvas"]);
     assert.equal(partialList.payload.omittedAmbiguousEntries, 2);
     assert.deepEqual(await readFile(physical), bytes);
     assert.equal(await readFile(colliding, "utf8"), "Distinct fixture bytes.");
@@ -300,13 +310,14 @@ try {
     "/vault/Parity/Assets/Deep/": ["Voice.m4a"],
     "/vault/Policy/": ["Excluded/", "private.log"],
     "/vault/Policy/Excluded/": ["Omitted.pdf"],
-    // Windows refuses ":" in names and needs privileges for a file link.
-    // Links to an empty folder, or to one with only dot-prefixed files, and an
-    // empty excluded folder give Local REST no file: it does not list them.
-    "/vault/Unsupported/": [
-      "LinkedDir/", "Plain.pdf", ...(process.platform === "win32" ? [] : ["colon:name.pdf", "linked.md"]),
-    ],
-    "/vault/Unsupported/LinkedDir/": ["Outside.md", "Outside.png"],
+    // Local REST trims the requested folder: " Space" lists "Space".
+    "/vault/Space/": ["Normal.pdf", "Status.md", ...(process.platform === "win32" ? [] : ["Status.md "])],
+    "/vault/ Space/": ["Leading.pdf", "Status.md"],
+    // A link below the requested depth: Desktop lists "Sub" for its own file.
+    "/vault/Nest/": ["Sub/"],
+    "/vault/Nest/Sub/": ["File.pdf", "Link/"],
+    "/vault/Nest/Sub/Link/": ["Outside.md", "Outside.png"],
+    "/vault/Budget/": ["Plain.pdf"],
   };
   const noteFixtures = {
     "Parity/Types.md": {
@@ -413,7 +424,6 @@ try {
   await mkdir(path.join(vault, "Policy/Excluded"), { recursive: true });
   await writeFile(path.join(vault, "Policy/Excluded/Omitted.pdf"), "Synthetic excluded file");
   await writeFile(path.join(vault, "Policy/private.log"), "Synthetic excluded log");
-  await symlink(scratch, path.join(parity, "External"), process.platform === "win32" ? "junction" : "dir");
   // Obsidian follows a link whose target is outside the vault and lists names
   // with ":"; it skips a link into the vault. The direct reader counts the first two.
   const unsupported = path.join(vault, "Unsupported");
@@ -430,11 +440,13 @@ try {
   const dirLink = process.platform === "win32" ? "junction" : "dir";
   await symlink(outsideDir, path.join(unsupported, "LinkedDir"), dirLink);
   await symlink(parity, path.join(unsupported, "Inner"), dirLink);
-  for (const folder of ["OutsideEmpty", "OutsideHidden"]) await mkdir(path.join(scratch, folder));
-  await writeFile(path.join(scratch, "OutsideHidden", ".hidden.png"), "Synthetic file");
-  await symlink(path.join(scratch, "OutsideEmpty"), path.join(unsupported, "EmptyLink"), dirLink);
-  await symlink(path.join(scratch, "OutsideHidden"), path.join(unsupported, "HiddenLink"), dirLink);
-  await mkdir(path.join(unsupported, "Excluded", "Nested"), { recursive: true });
+  await writeFile(path.join(vault, "Space", "Normal.pdf"), "Synthetic file");
+  await writeFile(path.join(vault, " Space", "Leading.pdf"), "Synthetic file");
+  await mkdir(path.join(vault, "Nest", "Sub"), { recursive: true });
+  await writeFile(path.join(vault, "Nest", "Sub", "File.pdf"), "Synthetic file");
+  await symlink(outsideDir, path.join(vault, "Nest", "Sub", "Link"), dirLink);
+  await mkdir(path.join(vault, "Budget"));
+  await writeFile(path.join(vault, "Budget", "Plain.pdf"), "Synthetic file");
 
   // The stub supplies the Local REST 5.3.1 response shape, with cache values
   // written independently of the MCP parser and a file-derived directory inventory.
@@ -578,7 +590,7 @@ try {
             ["Large.md", "VALIDATION_ERROR", "headless_note_too_large"],
             ["Latin1.md", "VALIDATION_ERROR", "headless_note_unsupported_encoding"],
             // Desktop skips a link to an ancestor of the vault; "../" leaves the /vault/ route.
-            ["Alias/Elsewhere.md", "NOT_FOUND"],
+            ["Guarded/Alias/Elsewhere.md", "NOT_FOUND"],
             ["../Elsewhere.md", "NOT_FOUND"],
           ]) {
             const refused = await call(direct, tool, { ...invalidArgs, filePath });
@@ -594,11 +606,17 @@ try {
           assert.equal(live.failed, false, JSON.stringify(live.payload));
           const disk = await call(direct, "obsidian_list_notes", request);
           assert.equal(disk.failed, false, JSON.stringify(disk.payload));
-          const { headlessRead, omittedAmbiguousEntries, omittedUnsupportedEntries, ...payload } = disk.payload;
+          const { headlessRead, omittedAmbiguousEntries, ...payload } = disk.payload;
           assert.equal(headlessRead.source, "filesystem-direct");
           assert.equal(omittedAmbiguousEntries, 0);
-          assert.equal(omittedUnsupportedEntries, 0, "the link to an ancestor of the vault is skipped by Desktop too");
           assert.deepEqual(payload, live.payload, JSON.stringify(request));
+        }
+        async function refusedListing(request) {
+          const disk = await call(direct, "obsidian_list_notes", request);
+          assert.equal(disk.failed, true, JSON.stringify(request));
+          assert.equal(disk.payload.error.code, "SERVICE_UNAVAILABLE", JSON.stringify(request));
+          assert.equal(disk.payload.error.details.reasonCode, "listing_requires_obsidian", JSON.stringify(request));
+          assert.ok(!JSON.stringify(disk.payload).includes(scratch), JSON.stringify(request));
         }
 
         await test("filesystem listing includes Local REST's attachment paths", async () => {
@@ -616,54 +634,62 @@ try {
           ]) {
             await compareListing({ dirPath: "Parity", ...args });
           }
+          // A folder without a file is absent from Desktop's listing.
           await compareListing({ dirPath: "Parity/Empty", recursionDepth: -1 });
-          const scope = { dirPath: "Policy", recursionDepth: -1 };
-          const live = await call(desktop, "obsidian_list_notes", scope);
-          assert.equal(live.payload.totalEntries, 3, "Local REST does not apply the MCP filesystem policy");
-          const disk = await call(direct, "obsidian_list_notes", scope);
-          assert.equal(disk.failed, false);
-          assert.equal(disk.payload.totalEntries, 0, "configured exclusions and default log exclusion apply to attachments");
-          assert.equal(disk.payload.omittedUnsupportedEntries, 2, "the excluded folder and log are reported, not silently dropped");
         });
 
-        await test("filesystem listing reports entries Local REST lists but the reader skips", async () => {
-          // A link out of the vault and a name with a colon are counted once each;
-          // a link into the vault, links to folders without a visible file and
-          // an empty excluded folder add nothing to Local REST's listing.
-          const omitted = ["Unsupported/LinkedDir/", ...(process.platform === "win32" ? [] : ["Unsupported/colon:name.pdf", "Unsupported/linked.md"])];
-          for (const recursionDepth of [0, -1]) {
-            const scope = { dirPath: "Unsupported", recursionDepth };
-            const live = await call(desktop, "obsidian_list_notes", scope);
-            const disk = await call(direct, "obsidian_list_notes", scope);
-            assert.equal(disk.failed, false, JSON.stringify(disk.payload));
-            assert.deepEqual(disk.payload.entries.map(entry => entry.path), live.payload.entries.map(entry => entry.path)
-              .filter(entryPath => !omitted.some(prefix => entryPath.startsWith(prefix))));
-            assert.equal(disk.payload.omittedUnsupportedEntries, omitted.length, JSON.stringify(scope));
+        await test("filesystem listing looks up the folder Local REST lists", async () => {
+          // The same preparation as the live request: whitespace, slashes and dot segments.
+          for (const dirPath of [
+            " Space", "\tSpace", "\u00a0Space", "\ufeffSpace", " /Space", "Space ", "Space\t", "Space\n",
+            "Space/", "/Space", "./Space", "Space/.", "Space//", "Parity/../Space", "/ Space", "/ Space/",
+          ]) {
+            await compareListing({ dirPath, recursionDepth: 0 });
           }
-          const recursive = await call(desktop, "obsidian_list_notes", { dirPath: "Unsupported", recursionDepth: -1 });
-          assert.ok(recursive.payload.entries.some(entry => entry.path === "Unsupported/LinkedDir/Outside.png"));
-          // Filters drop entries from both listings: those are no omission.
-          await compareListing({ dirPath: "Unsupported", recursionDepth: -1, nameRegexFilter: "^Plain" });
-          const filtered = await call(direct, "obsidian_list_notes", {
-            dirPath: "Unsupported", recursionDepth: -1, nameRegexFilter: "^Outside",
-          });
-          assert.equal(filtered.payload.omittedUnsupportedEntries, 1, "the linked folder holds a matching file");
-          const root = await call(direct, "obsidian_list_notes", { dirPath: "/", recursionDepth: 0 });
-          assert.ok(root.payload.entries.some(entry => entry.path === "Unsupported/"));
-          // Past the probe's depth, an omitted folder without a file is refused, not guessed.
-          const deep = path.join(vault, "Probe", "Excluded", ...Array(DESKTOP_LISTING_PROBE_LIMITS.depth).fill("d"));
-          await mkdir(deep, { recursive: true });
-          try {
-            const probe = await call(direct, "obsidian_list_notes", { dirPath: "Probe", recursionDepth: 0 });
-            assert.equal(probe.payload.error?.code, "SERVICE_UNAVAILABLE");
-            assert.equal(probe.payload.error?.details?.reasonCode, "listing_requires_obsidian");
-            // One level less, the same empty folder is no omission.
-            await rm(deep, { recursive: true });
-            const shallow = await call(direct, "obsidian_list_notes", { dirPath: "Probe", recursionDepth: 0 });
-            assert.equal(shallow.payload.omittedUnsupportedEntries, 0, JSON.stringify(shallow.payload));
-          } finally {
-            await rm(path.join(vault, "Probe"), { recursive: true, force: true });
+          const trimmed = await call(direct, "obsidian_list_notes", { dirPath: " Space", recursionDepth: 0 });
+          assert.ok(trimmed.payload.entries.some(entry => entry.name === "Normal.pdf"), JSON.stringify(trimmed.payload));
+          await compareListing({ dirPath: "Parity/Assets/..", recursionDepth: -1 });
+          // Local REST finds only the exact key of Desktop's file index; "../" leaves the /vault/ route.
+          for (const dirPath of ["space", "Case\\", "../Space", "Nowhere"]) {
+            const disk = await call(direct, "obsidian_list_notes", { dirPath, recursionDepth: 0 });
+            assert.equal(disk.payload.error?.code, "NOT_FOUND", dirPath);
           }
+        });
+
+        await test("filesystem listing refuses a scope it cannot show as Desktop does", async () => {
+          // Local REST lists the MCP exclusions; the direct reader refuses instead of omitting them.
+          const policy = { dirPath: "Policy", recursionDepth: -1 };
+          assert.equal((await call(desktop, "obsidian_list_notes", policy)).payload.totalEntries, 3);
+          await refusedListing(policy);
+          // Links, junctions and names Desktop accepts but the reader refuses, with or without filters.
+          for (const filter of [{}, { nameRegexFilter: "^Plain" }, { nameRegexFilter: "^Outside" }, { fileExtensionFilter: [".md"] }]) {
+            for (const recursionDepth of [0, -1]) {
+              await refusedListing({ dirPath: "Unsupported", recursionDepth, ...filter });
+            }
+          }
+          // A link anywhere within the requested depth refuses the listing; below it, Desktop
+          // lists the folder for its own file and the link changes nothing.
+          await refusedListing({ dirPath: "Nest", recursionDepth: -1 });
+          await refusedListing({ dirPath: "Nest", recursionDepth: 1, nameRegexFilter: "^File" });
+          await compareListing({ dirPath: "Nest", recursionDepth: 0 });
+          // A folder whose only entries the reader cannot show: Desktop's answer is unknown.
+          await refusedListing({ dirPath: "/", recursionDepth: 0 });
+        });
+
+        await test("filesystem listing bounds the folder probe of a request", async () => {
+          // Every empty folder below the requested depth is read to learn that Desktop
+          // does not list it, each from the vault root: past the budget, refused.
+          const wide = path.join(vault, "Budget", "Wide");
+          const folders = Math.ceil(Math.sqrt(DIRECT_LISTING_PROBE_BUDGET)) + 1;
+          for (let index = 0; index < 8; index++) await mkdir(path.join(wide, "d" + index), { recursive: true });
+          await compareListing({ dirPath: "Budget", recursionDepth: 0 });
+          for (let index = 8; index < folders; index++) await mkdir(path.join(wide, "d" + index));
+          const started = performance.now();
+          await refusedListing({ dirPath: "Budget", recursionDepth: 0 });
+          assert.ok(performance.now() - started < 5_000, "the probe stops at the budget");
+          // Within the requested depth, the folders are listed, not probed: no budget applies.
+          await compareListing({ dirPath: "Budget", recursionDepth: -1 });
+          await rm(wide, { recursive: true });
         });
       });
     }, "live", false, rest.address().port);

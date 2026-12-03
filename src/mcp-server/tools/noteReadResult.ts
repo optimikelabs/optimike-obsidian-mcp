@@ -15,7 +15,6 @@ type NoteReadPayload = {
   observedAt?: number;
   mtime?: number;
   omittedAmbiguousEntries?: number;
-  omittedUnsupportedEntries?: number;
 };
 
 export async function noteReadResult<T extends object>(
@@ -45,7 +44,7 @@ export async function noteReadResult<T extends object>(
     isError = true;
   }
 
-  const { observedAt, mtime, headlessRead, omittedAmbiguousEntries, omittedUnsupportedEntries, ...result } = payload as NoteReadPayload;
+  const { observedAt, mtime, headlessRead, omittedAmbiguousEntries, ...result } = payload as NoteReadPayload;
   const after = cache?.getRefreshEvidence();
   const refreshing = before?.refreshing || after?.refreshing ||
     before?.generation !== after?.generation;
@@ -59,7 +58,7 @@ export async function noteReadResult<T extends object>(
   const cachedRead = headlessRead?.freshness === "cached" ? headlessRead : undefined;
   const freshness = direct
     ? {
-        partial: Boolean(cachedRead || omittedAmbiguousEntries || omittedUnsupportedEntries),
+        partial: Boolean(cachedRead || omittedAmbiguousEntries),
         ...(observedAt !== undefined && { observedAt, mtime }),
         ...(cachedRead && { observedAt: cachedRead.observedAt }),
       }
@@ -77,7 +76,6 @@ export async function noteReadResult<T extends object>(
     ...result,
     ...(headlessRead && { headlessRead: directVaultFreshness(evidence, cachedRead) }),
     ...(omittedAmbiguousEntries !== undefined && { omittedAmbiguousEntries }),
-    ...(omittedUnsupportedEntries !== undefined && { omittedUnsupportedEntries }),
     provenance: {
       source: isError ? "unknown" : direct ? "filesystem" : "shared-cache",
       ...evidence,

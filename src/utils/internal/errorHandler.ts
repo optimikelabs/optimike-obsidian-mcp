@@ -822,7 +822,7 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "frontmatter_requires_obsidian")
     return "The Markdown does not establish a matching frontmatter result. Use Obsidian Desktop to read its metadata cache.";
   if (reasonCode === "listing_requires_obsidian")
-    return "Comparing this listing with Obsidian Desktop's file index would read too much outside the listed entries. Use Obsidian Desktop for this listing.";
+    return "This listing holds an entry the direct reader cannot show as Obsidian Desktop does (a symbolic link, a name it refuses, an MCP exclusion), or checking which folders Desktop lists would read too much. Use Obsidian Desktop for this listing.";
   if (reasonCode === "base_query_requires_obsidian")
     return "This Base query cannot be served exactly without Obsidian. Use Obsidian for this selection.";
   if (code === BaseErrorCode.VALIDATION_ERROR && reasonCode === "base_query_invalid_filter")
