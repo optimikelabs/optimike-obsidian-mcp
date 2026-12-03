@@ -58,9 +58,19 @@ function projection(tool: string, data: Data): Projection {
   switch (tool) {
     case "obsidian_read_note": {
       const details = object(data.content);
-      return { value: typeof data.content === "string" ? data.content : {
-        content: details.content, frontmatter: details.frontmatter,
-        tags: array(details.tags).map(String).sort(),
+      const provenance = object(data.statProvenance);
+      return { value: {
+        content: typeof data.content === "string" ? data.content : {
+          content: details.content, frontmatter: details.frontmatter,
+          tags: array(details.tags).map(String).sort(),
+          path: relativePath(details.path) ?? details.path,
+          stat: details.stat,
+        },
+        sha256: data.sha256,
+        stats: data.stats,
+        // A filesystem fallback may return a local-only or unavailable creation date.
+        // Match the public claim as well as the value, even if the timestamps coincide.
+        creationProvenance: [provenance.ctime, provenance.createdTime],
       }};
     }
     case "obsidian_get_frontmatter":
@@ -75,13 +85,13 @@ function projection(tool: string, data: Data): Projection {
       }};
     case "obsidian_global_search":
       return {
-        value: [data.totalFilesFound, data.totalMatchesFound],
+        value: [data.totalFilesFound, data.totalMatchesFound, data.currentPage, data.pageSize, data.totalPages, data.hasMore],
         rows: fileRows(array(data.results), item => item.path),
         ordered: true,
       };
     case "bases_query":
       return {
-        value: data.total,
+        value: [data.total, data.page, data.evaluate],
         rows: fileRows(array(data.rows), item => object(item.file).path ?? item.path),
         ordered: true,
       };

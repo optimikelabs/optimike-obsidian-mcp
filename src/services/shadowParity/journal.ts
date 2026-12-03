@@ -241,18 +241,42 @@ export async function shadowReport(directory: string) {
   }
   lag.sort((a, b) => a - b);
   const snapshots = [];
-  for (const name of await readdir(directory).catch(error => {
+  let publishable = true;
+  const saveFailures = new Map<string, number>();
+  const entries = new Set(await readdir(directory).catch(error => {
     if (absent(error)) return [];
     throw error;
-  })) {
-    if (!/^campaign-[a-f0-9-]{36}\.json$/u.test(name)) continue;
+  }));
+  for (const name of entries) {
+    const match = /^(campaign-[a-f0-9-]{36})\.(json|pending|settled)$/u.exec(name);
+    if (!match) continue;
+    const [, id, kind] = match;
     const file = path.join(directory, name);
+    if (kind !== "json") {
+      const pending = kind === "pending";
+      if (pending || !entries.has(id + ".json")) publishable = false;
+      const marker = await regularFile(file);
+      if (!marker && pending) continue; // A close raced the directory listing.
+      if (!marker || marker.size > 16) throw new Error("Invalid shadow campaign marker.");
+      const text = await readFile(file, "utf8").catch(error => {
+        if (pending && absent(error)) return "";
+        throw error;
+      });
+      const n = Number(text);
+      if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(n)) {
+        if (pending) continue; // An incomplete marker still blocks publication.
+        throw new Error("Invalid shadow campaign save count.");
+      }
+      saveFailures.set(id, Math.max(n, saveFailures.get(id) ?? 0));
+      continue;
+    }
+    if (!entries.has(id + ".settled")) publishable = false;
     const info = await regularFile(file);
     if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
     snapshots.push(JSON.parse(await readFile(file, "utf8")));
   }
   return {
-    campaign: campaignReport(snapshots),
+    campaign: campaignReport(snapshots, publishable, [...saveFailures.values()].reduce((sum, n) => sum + n, 0)),
     diagnosticScope: "retained-journal",
     tools: Object.fromEntries([...shadowTools].map(tool => {
       const counts = tools.get(tool) ?? { samples: 0, comparable: 0, agreements: 0 };

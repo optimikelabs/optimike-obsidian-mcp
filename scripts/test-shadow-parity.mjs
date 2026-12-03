@@ -464,6 +464,77 @@ test("only complete public shapes are compared and the served order matters", ()
     ["missing", "extra"]);
 });
 
+test("note parity compares the digest, path and each served stat", () => {
+  const sha256 = createHash("sha256").update(markdown).digest("hex");
+  const stats = { createdTime: "08:00:00 AM | 01-01-2026", modifiedTime: "09:00:00 AM | 01-01-2026", tokenCountEstimate: 14 };
+  const md = { content: markdown, sha256, stats };
+  const json = { ...md, content: {
+    content: markdown, path: note, stat: { ctime: 1, mtime: 2, size: Buffer.byteLength(markdown) },
+    frontmatter: { label: "open" }, tags: ["fruit"],
+  }};
+  const wrong = [
+    ["markdown sha256", md, disk => { disk.sha256 = "0".repeat(64); }],
+    ["json sha256", json, disk => { delete disk.sha256; }],
+    ["note path", json, disk => { disk.content.path = "/another.md"; }],
+    ["raw size", json, disk => { disk.content.stat.size++; }],
+    ["raw modification time", json, disk => { disk.content.stat.mtime++; }],
+    ["raw creation time", json, disk => { delete disk.content.stat.ctime; }],
+    ["formatted creation time", json, disk => { disk.stats.createdTime = "N/A"; }],
+    ["formatted modification time", md, disk => { disk.stats.modifiedTime = "10:00:00 AM | 01-01-2026"; }],
+    ["token estimate", json, disk => { disk.stats.tokenCountEstimate++; }],
+    ["local-only creation time presented with the same numeric value", json, disk => {
+      disk.statProvenance = { ctime: { source: "filesystem-change-time", reliability: "local-only" } };
+    }],
+    ["unavailable creation date presented with the same formatted value", json, disk => {
+      disk.statProvenance = { createdTime: { source: "unavailable", reason: "missing" } };
+    }],
+  ];
+  for (const live of [md, json]) {
+    assert.deepEqual(compareShadow(read.name, live, structuredClone(live), read.arguments).categories, ["agreement"]);
+  }
+  const missed = wrong.flatMap(([label, live, mutate]) => {
+    const disk = structuredClone(live);
+    mutate(disk);
+    return compareShadow(read.name, live, disk, read.arguments).categories.includes("value") ? [] : [label];
+  });
+  assert.deepEqual(missed, []);
+});
+
+test("search and Bases parity compare each pagination and evaluation field", () => {
+  const searchPage = { results: [{ path: note }], totalFilesFound: 12, totalMatchesFound: 27,
+    currentPage: 2, pageSize: 1, totalPages: 12, hasMore: true };
+  const basePage = { rows: [{ file: { path: note }, props: { rank: 2 } }], total: 3, page: 2, evaluate: true };
+  for (const [tool, live, changes] of [
+    [search.name, searchPage, { currentPage: 1, pageSize: 2, totalPages: 1, hasMore: false }],
+    [query.name, basePage, { page: 1, evaluate: false }],
+  ]) {
+    assert.deepEqual(compareShadow(tool, live, structuredClone(live), {}).categories, ["agreement"]);
+    const missed = Object.entries(changes).flatMap(([field, value]) =>
+      compareShadow(tool, live, { ...live, [field]: value }, {}).categories.includes("value") ? [] : [field]);
+    assert.deepEqual(missed, [], tool);
+  }
+});
+
+test("projection detects tags, frontmatter, search totals and changed row bodies", () => {
+  const details = { content: markdown, tags: ["fruit"], frontmatter: { label: "open" } };
+  const searchPage = { results: [{ path: note, matchCount: 1 }], totalFilesFound: 1, totalMatchesFound: 1 };
+  const basePage = { total: 1, rows: [{ file: { path: note }, props: { rank: 2 } }] };
+  for (const [tool, live, disk] of [
+    [read.name, { content: details }, { content: { ...details, tags: [] } }],
+    [read.name, { content: details }, { content: { ...details, frontmatter: { label: "closed" } } }],
+    [search.name, searchPage, { ...searchPage, totalFilesFound: 2 }],
+    [search.name, searchPage, { ...searchPage, totalMatchesFound: 2 }],
+    [search.name, searchPage, { ...searchPage, results: [{ path: note, matchCount: 2 }] }],
+    [query.name, basePage, { ...basePage, rows: [{ file: { path: note }, props: { rank: 3 } }] }],
+  ]) assert.deepEqual(compareShadow(tool, live, disk, {}).categories, ["value"]);
+});
+
+test("canonical NFC paths identify rows and their diagnostic examples", () => {
+  const searchPage = { results: [{ path: note, matchCount: 1 }], totalFilesFound: 1, totalMatchesFound: 1 };
+  const disk = { ...searchPage, results: [{ path: note.normalize("NFD"), matchCount: 2 }] };
+  assert.deepEqual(compareShadow(search.name, searchPage, disk, {}), { categories: ["value"], paths: [note] });
+});
+
 test("the journal report never counts an incomplete sample as agreement", async t => {
   const state = await temporary(t, "optimike-shadow-count-");
   const base = { tool: read.name, at: "2026-01-01T00:00:00.000Z", paths: [], argumentsHash: null,
@@ -517,8 +588,9 @@ async function runnerFixture(t) {
   t.after(() => Object.assign(config, previous));
   t.after(replaceEnv("MCP_SHADOW_STATE_DIR", state));
   const { ShadowRunner } = await import("../dist/services/shadowParity/runner.js");
-  const job = { tool: read.name, args: read.arguments,
-    live: { content: [{ type: "text", text: JSON.stringify({ content: markdown }) }] } };
+  const job = { tool: read.name, args: read.arguments, live: { content: [{
+    type: "text", text: JSON.stringify({ content: markdown, sha256: createHash("sha256").update(markdown).digest("hex") }),
+  }] } };
   return { ShadowRunner, config, vault, state, job };
 }
 
@@ -591,6 +663,8 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   });
   assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
   assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
+  await second.close();
+  assert.equal((await shadowReport(state)).campaign.publishable, true);
 });
 
 test("sampling, minimum gap and pause are enforced before a replay", async t => {
@@ -619,6 +693,7 @@ test("sampling, minimum gap and pause are enforced before a replay", async t => 
   assert.equal(runner.reserve(list.name), true);
   runner.cancel(list.name);
   await runner.waitForIdle();
+  await runner.close();
 });
 
 function controlledWorkers(t) {
@@ -683,6 +758,7 @@ test("an idle worker stays warm across gaps, uses its warm deadline and is reape
   assert.equal(stuck.worker.connected, false);
   await stuck.settled;
   assert.equal((await journal(state, 4)).records.at(-1).reason, "budget");
+  await runner.close();
 });
 
 test("a changed Sync receipt makes an otherwise successful replay inconclusive", async t => {
@@ -707,6 +783,7 @@ test("a changed Sync receipt makes an otherwise successful replay inconclusive",
   assert.equal(record.reason, "sync");
   assert.equal(record.comparable, false);
   assert.equal(record.replica.upstreamSync, "current");
+  await runner.close();
 });
 
 test("modern HTTP samples a completed body and releases a cancelled one", { skip: !native }, async t => {
@@ -855,6 +932,57 @@ test("clean close bounds a stalled campaign write and accounts for abandoned sam
   assert.equal(totals.sampled, 2);
 });
 
+for (const recover of [true, false]) {
+  const outcome = recover ? "recovers missing admissions at close" : "marks a persistently unwritable campaign non-publishable";
+  test(`a campaign save failure ${outcome}`, async t => {
+    const { ShadowRunner, state, job } = await runnerFixture(t);
+    const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+    const sample = async () => {
+      assert.ok(runner.reserve(list.name));
+      runner.delivered({ ...job, tool: list.name });
+      await runner.waitForIdle();
+    };
+    await sample();
+    const fs = createRequire(import.meta.url)("node:fs/promises");
+    const rename = fs.rename;
+    let blocked = true;
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (blocked && path.dirname(to) === state && path.basename(to).startsWith("campaign-") && to.endsWith(".json")) {
+        throw Object.assign(new Error("synthetic private filesystem detail"), { code: "EROFS" });
+      }
+      return rename(from, to);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const diagnostics = [];
+    const stderr = process.stderr.write.bind(process.stderr);
+    t.mock.method(process.stderr, "write", (text, ...args) => {
+      if (typeof text !== "string" || !text.startsWith('{"diagnostic":"shadow-')) return stderr(text, ...args);
+      assert.ok(!text.includes("synthetic private filesystem detail"));
+      diagnostics.push(JSON.parse(text));
+      return true;
+    });
+    await sample();
+    await sample();
+    const during = (await shadowReport(state)).campaign;
+    blocked = !recover;
+    await Promise.all([runner.close(), runner.close()]);
+    const { campaign } = await shadowReport(state);
+    const attempts = diagnostics.filter(entry => entry.diagnostic === "shadow-save-failure");
+    assert.deepEqual(attempts.map(entry => entry.stage), recover ? ["admission", "admission"] : ["admission", "admission", "close"]);
+    assert.equal(during.publishable, false);
+    assert.equal(during.saveFailures, 2);
+    assert.equal(campaign.saveFailures, attempts.length);
+    assert.equal(campaign.publishable, recover);
+    if (recover) {
+      assert.equal(campaign.totals.sampled, 3);
+      assert.equal(campaign.totals.inconclusive, 3);
+    } else {
+      assert.ok(diagnostics.some(entry => entry.diagnostic === "shadow-campaign-unpublishable"));
+    }
+  });
+}
+
 test("setup failure survives recovery", async t => {
   const { ShadowRunner, state, config, vault, job } = await runnerFixture(t);
   const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
@@ -885,9 +1013,10 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   await writeFile(path.join(vault, note), markdown);
   for (let i = 0; i < 100; i++) {
     const results = i % 2 ? [{ path: note }] : [];
-    const live = { results, totalMatchesFound: results.length, totalFilesFound: results.length };
+    const paging = { currentPage: 1, totalPages: results.length, pageSize: 2, hasMore: false };
+    const live = { results, totalMatchesFound: results.length, totalFilesFound: results.length, ...paging };
     assert.ok(runner.reserve(search.name));
-    runner.delivered({ tool: search.name, args: search.arguments, live: { content: [{ text: JSON.stringify(live) }] } });
+    runner.delivered({ tool: search.name, args: { ...search.arguments, pageSize: 2 }, live: { content: [{ text: JSON.stringify(live) }] } });
     await runner.waitForIdle();
   }
   const { totals } = (await shadowReport(state)).campaign;
@@ -895,6 +1024,7 @@ test("fifty missing results in one hundred searches count as fifty disagreements
   assert.equal(totals.exact, 50);
   assert.equal(totals.agreementRateAmongComparable, 0.5);
   assert.equal(totals.agreementLowerBound, 0.5);
+  await runner.close();
 });
 
 test("equal note mtimes with different bytes count as engine", async t => {

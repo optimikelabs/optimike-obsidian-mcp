@@ -657,8 +657,10 @@ vault, replica and repository. For a seven-day campaign, start with a fresh
 private state directory and keep it across
 server restarts. Read `campaign.totals` for the whole run and `campaign.tools` for each
 allowlisted tool. Each coordinator atomically replaces its own small count file.
-The counters survive rotation of the detailed journal. A legacy-only or empty
-directory returns `campaign: null` because its eligible traffic is unknown.
+The counters survive rotation of the detailed journal. An empty directory or a
+directory with only legacy JSONL returns `campaign: null` because its eligible
+traffic is unknown. Counter files from earlier builds without a clean-shutdown
+marker give provisional totals.
 
 | Campaign count | What it measures |
 | --- | --- |
@@ -669,12 +671,27 @@ directory returns `campaign: null` because its eligible traffic is unknown.
 | `headlessRefused` | A recognized explicit refusal returned by the headless tool. Coordinator skips, live errors and incomplete results are excluded. |
 | `inconclusive` | Other sampled results, including unfinished measurements, temporal differences and differences with unknown revisions. |
 
+Publish only after a graceful stop of every coordinator and a report with
+`campaign.publishable: true`. While a coordinator is running or its final
+checkpoint failed, the report shows its last saved counts as provisional.
 Publish `agreementLowerBound = exact / sampled`. On the same sampled denominator,
 publish the refused (`headlessRefusedRate`), wrong (`engineRate`) and indeterminate
 (`indeterminateRate`) shares with reason counts. A target error, including NOT_FOUND
 on a stable note, counts as `engine`. Frequently changed files can conceal engine
 defects in `temporal`. The secondary `agreementRateAmongComparable = exact / (exact + engine)`
 is conditional. Each rate is null when its denominator is zero.
+
+For note reads, `sha256` protects hash-based write preconditions. The note
+path identifies the returned file and uses vault-relative NFC spelling. Raw
+`stat` includes the byte size, modification time and creation time. Formatted
+`stats` includes the dates as shown to the caller and the token estimate.
+The creation-time provenance qualifies the claim made by the value. A
+local-only or unavailable creation date cannot substitute for a live value
+with a different provenance, even if the date strings or numbers coincide.
+For search, page number, page size, total pages and `hasMore` govern page
+navigation. For Bases, `page` identifies the requested slice and `evaluate`
+indicates whether formulas were evaluated. A missing or different projected
+field is a value difference. Same-revision differences count as `engine`.
 
 On a difference, the worker checks files referenced by either response on the live
 mount. A missing live file or a live file with an mtime after delivery counts as `temporal`. A nonexistent path claimed only by the replay counts as an engine difference. If every
@@ -685,13 +702,23 @@ mtime check: an edit preserving the timestamp can go undetected.
 missing or unsafe paths, stat errors and legacy counts. A setup failure increments
 `setupFailures` for sampled inconclusive calls. If the state directory remains
 unavailable, stderr carries anonymous `shadow-setup-failure` counts. These overlap
-the report after recovery. An abrupt exit can precede the first checkpoint.
-Clean shutdown drains admissions.
+the report after recovery. Each failed save emits an anonymous
+`shadow-save-failure` diagnostic with its stage and increments
+`campaign.saveFailures`, an attempt count. Failed admissions remain sampled
+and inconclusive in memory. A later checkpoint or graceful shutdown retries
+the cumulative counters. The detailed journal stays best effort. If the
+counters still cannot be saved at shutdown, the coordinator emits
+`shadow-campaign-unpublishable` and leaves its pending marker. A shutdown
+timeout also keeps the marker until a complete flush. The report can understate
+`saveFailures` if storage also rejected marker updates. Keep stderr for the
+campaign, including startup when there may be no writable location for the
+first marker.
 
 Top-level `tools`, `differences`, `inconclusive` and `replicaLagMs` are diagnostics
 over the retained JSONL rows, including legacy rows. Their inconclusive counts include
 refusals. The former `agreementRate` field is now `agreementRateAmongComparable`.
-Share `campaign.totals` or `campaign.tools` for campaign results. For a detailed
+Share `campaign.publishable`, `campaign.saveFailures` and the relevant
+`campaign.totals` or `campaign.tools` for campaign results. For a detailed
 diagnostic, `shadow.jsonl` contains bounded shapes, outcome codes and keyed
 request and path fingerprints. The containing folder also has
 `fingerprint.key`, which must stay private. The `pause` and `resume` commands

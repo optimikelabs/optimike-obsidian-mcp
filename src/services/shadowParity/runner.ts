@@ -39,6 +39,7 @@ export class ShadowRunner {
   private mount?: string;
   private outstanding = 0;
   private draining?: Promise<void>;
+  private closing?: ReturnType<ShadowRunner["flushAndClose"]>;
   private scheduled = false;
   private stopped = false;
   private pendingOutcome = false;
@@ -47,7 +48,7 @@ export class ShadowRunner {
   private idle?: NodeJS.Timeout;
   private readonly campaign = new CampaignCounts();
   private readonly reservations = new Map<string, number>();
-  private unsavedSetup = false;
+  private unsavedCampaign = false;
   private misses = new Map<string, number>();
   private readonly queue: ShadowJob[] = [];
   resources?: WorkerReply["resources"];
@@ -129,14 +130,17 @@ export class ShadowRunner {
       const requested = process.env.MCP_SHADOW_REPLICA;
       replica = requested === undefined ? root : await optionalReadPath(requested);
       directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
-      if (await shadowPaused(directory)) { await this.stopWorker(); return; }
+      if (await shadowPaused(directory)) {
+        await this.stopWorker();
+        if (job || misses.size || !this.stopped) return;
+      }
     } catch {
       for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
       if (job) {
         this.campaign.add(job.tool, "otherInconclusive");
         this.campaign.detail(job.tool, "setup");
       }
-      this.unsavedSetup = true;
+      this.unsavedCampaign = true;
       if (job || misses.size) process.stderr.write(JSON.stringify({
         diagnostic: "shadow-setup-failure", sampled: Number(Boolean(job)),
         eligible: Number(Boolean(job)) + [...misses.values()].reduce((sum, n) => sum + n, 0),
@@ -147,8 +151,7 @@ export class ShadowRunner {
     // Persist admission before replay. A crash or interrupted replay leaves
     // a sampled, inconclusive observation, even without a terminal JSONL row.
     if (job) this.campaign.add(job.tool, "otherInconclusive");
-    await this.campaign.save(directory);
-    this.unsavedSetup = false;
+    if (!(await this.checkpoint(directory, !job && !misses.size ? "close" : "admission"))) return;
     if (!job) return;
     if (this.stopped) return this.recordShutdownLoss(job, directory);
     const authenticate = await shadowAuthenticator(directory);
@@ -180,15 +183,31 @@ export class ShadowRunner {
     } else if (record.reason) {
       this.campaign.other(job.tool, record.reason);
     }
-    await this.campaign.save(directory);
-    await appendShadowRecord(directory, record);
+    if (!(await this.checkpoint(directory, "outcome"))) return;
+    try { await appendShadowRecord(directory, record); }
+    catch { await this.saveFailure("journal"); }
+  }
+
+  private async checkpoint(directory: string, stage: "admission" | "outcome" | "close") {
+    this.unsavedCampaign = true;
+    try {
+      await this.campaign.begin(directory);
+      await this.campaign.save(directory);
+      this.unsavedCampaign = false;
+      return true;
+    } catch { await this.saveFailure(stage); return false; }
+  }
+
+  private async saveFailure(stage: "admission" | "outcome" | "journal" | "close") {
+    process.stderr.write(JSON.stringify({ diagnostic: "shadow-save-failure", stage }) + "\n");
+    await this.campaign.failedSave();
   }
 
   private async recordShutdownLoss(job: ShadowJob, directory: string) {
     this.pendingOutcome = false;
     this.shutdownLosses++;
     this.campaign.other(job.tool, "lostOnShutdown");
-    await this.campaign.save(directory);
+    await this.checkpoint(directory, "outcome");
   }
 
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
@@ -320,7 +339,11 @@ export class ShadowRunner {
     await this.draining;
   }
 
-  async close() {
+  close() {
+    return this.closing ??= this.flushAndClose();
+  }
+
+  private async flushAndClose() {
     this.stopped = true;
     for (const [tool, count] of this.reservations) {
       this.misses.set(tool, (this.misses.get(tool) ?? 0) + count);
@@ -330,7 +353,14 @@ export class ShadowRunner {
     const flush = async () => {
       await this.stopWorker();
       await this.waitForIdle();
-      if (this.unsavedSetup) await this.record(undefined, new Map());
+      if (this.unsavedCampaign) await this.record(undefined, new Map());
+      if (!this.unsavedCampaign) {
+        try { await this.campaign.finish(); return; }
+        catch { await this.saveFailure("close"); }
+      }
+      const report = { diagnostic: "shadow-campaign-unpublishable", saveFailures: this.campaign.saveFailures };
+      process.stderr.write(JSON.stringify(report) + "\n");
+      return report;
     };
     let timer: NodeJS.Timeout | undefined;
     try {
