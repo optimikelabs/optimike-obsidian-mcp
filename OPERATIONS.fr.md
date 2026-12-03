@@ -816,9 +816,9 @@ après coup. Il n'applique jamais de réparation.
   - Quand d'autres occurrences partageaient la place, celle qui manque peut
     être celle d'une personne : le constat porte
     `reason: "ambiguous_occurrence"`.
-  - Une fusion Sync ne garde qu'un exemplaire d'une même ligne insérée au même
-    endroit par deux auteurs, et aucune version ne montre l'autre. C'est
-    signalé avec la même raison quand la copie du serveur a fusionné la version
+  - Une fusion Sync peut réunir des exemplaires identiques d'une ligne insérée
+    au même endroit par deux auteurs. Les exemplaires perdus n'apparaissent
+    dans aucune version. La perte est signalée avec la même raison quand la copie du serveur a fusionné la version
     d'une personne avant l'écriture suivante, ou quand le serveur a envoyé son
     résultat par-dessus une version qu'il n'avait pas reçue. Quand la version
     d'une personne envoyée dans la fenêtre après celle du serveur (réception
@@ -829,8 +829,8 @@ après coup. Il n'applique jamais de réparation.
     contenait aucun à cet endroit. Ajouter une ligne ou un exemplaire identique
     à côté d'une ligne tout juste reçue peut encore déclencher une fausse
     alerte. Le contrôle couvre aussi une écriture restée non confirmée (le
-    constat la laisse non confirmée) ; une version
-    précédente de la personne plus ancienne que l'historique lu (comparée aux
+    constat la laisse non confirmée) ; une version précédente de la personne
+    plus ancienne que l'historique lu (comparée aux
     octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne
     montre plus l'envoi (un envoi serveur ultérieur qui porte ses lignes sert de
     référence ; sans lui, la version la plus récente de la personne après

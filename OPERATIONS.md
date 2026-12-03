@@ -801,9 +801,9 @@ detects both cases after the fact. It never applies a repair.
     An occurrence restored later at its place cancels the loss.
   - When other occurrences shared the place, the lost one may be a person's:
     the finding carries `reason: "ambiguous_occurrence"`.
-  - A Sync merge keeps a single copy of the same line inserted at the same
-    place by two writers, and no version shows the other copy. This is
-    reported with the same reason when the server copy merged a person's
+  - A Sync merge can collapse identical copies of a line inserted at the same
+    place by two writers. The missing copies appear in neither version. The
+    loss is reported with the same reason when the server copy merged a person's
     version before the next write, or when the server uploaded its result over
     a version it never received. When a person's version uploaded within the
     window after the server's (reception not proven) changed the neighbours of
