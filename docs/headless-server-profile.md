@@ -278,11 +278,20 @@ Responses identify the filesystem source and report cache freshness and
 incompleteness. The synchronized copy may lag behind Desktop. Operon settings
 and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
-Task lists and queries return `operon_filesystem_cache_partial` while the
-cache is incomplete. Task reads expose normalized recurrence in `recurrence`
-and omit its raw storage keys and stored graph counters from `fields`.
-Desktop-only reads, when listed in a headless profile, return
-`operon_filesystem_desktop_required`.
+Task lists, queries, single-task reads, saved filters and relationships return
+`operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
+building or changes during the read. Permanent inventory gaps in scope
+(invalid frontmatter, unsupported task syntax, unreadable notes or custom vault
+exclusions) return `operon_filesystem_inventory_incomplete` (`retryable: false`,
+with `affectedNoteCount` when known); run `operon_validate` or `operon_status`
+to inspect and fix the affected notes, or narrow the request scope to exclude
+them. Task lists and queries break ties by `operonId` as Desktop does. Task
+reads expose normalized recurrence in `recurrence` and omit internal stored
+fields (graph counters, raw recurrence keys, runtime duration/estimate/tracker
+fields, internal reminders and timezone) from `fields` before filtering and
+search, while keeping custom keys and unmanaged file-task YAML properties.
+Desktop-only reads, including `operon_query_saved_filter` when filesystem reads
+are disabled, return `operon_filesystem_desktop_required` (`retryable: false`).
 
 Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
 runtime-only expressions. Project-tree conditions can match tasks and their

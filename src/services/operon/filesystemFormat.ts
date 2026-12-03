@@ -159,17 +159,30 @@ type StoredTask = {
   id: string; description: string; line: number | null;
   fields: Record<string, OperonFieldValue>; tags: string[];
   unsupportedScheduleFields: ReadonlySet<ScheduleValueField>;
+  hiddenFields?: ReadonlySet<string>;
   checkbox?: OperonTask["checkbox"]; properties?: RecordValue;
 };
 
 const storedCounters = new Set(builtInKeys.filter(key => key === "progress" || /(?:Subtask|Descendant)Count$/u.test(key)));
 
-// Desktop projects recurrence separately and does not expose stored graph counters.
-const nonPublicTaskFields = new Set([...storedCounters, "repeat", "repeatSeriesId", "repeatOccurrenceDate"]);
+// Desktop projects recurrence separately and omits stored graph counters,
+// runtime tracker/duration/estimate aggregates, internal reminders and timezone.
+const nonPublicTaskFields = new Set([
+  ...storedCounters,
+  "repeat", "repeatSeriesId", "repeatOccurrenceDate", "datetimeRepeatEnd",
+  "duration", "totalDuration", "totalEstimate", "activeTracker", "trackers",
+  "reminderDatetimes", "reminderRules", "timezone",
+]);
+
+const publicManaged = new Set([...managed].filter(key => !nonPublicTaskFields.has(key)));
+
+export const internalStoredFields = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
 
 export function filesystemTaskForRead(task: OperonTask): OperonTask {
+  const hidden = internalStoredFields.get(task.fields);
   const fields = Object.fromEntries(
-    Object.entries(task.fields).filter(([key]) => !nonPublicTaskFields.has(key)),
+    Object.entries(task.fields).filter(([key]) =>
+      hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)),
   );
   return { ...task, fields };
 }
@@ -178,7 +191,10 @@ const runtimeFields = new Set(["activeTracker", "duration", "totalDuration", "to
   "locator", "representation", "pinned", "checkbox"]);
 
 export function supportsFilesystemField(field: string, configuration: FilesystemConfiguration): boolean {
-  if (field.startsWith("_") || storedCounters.has(field) || runtimeFields.has(field)) return false;
+  if (field.startsWith("_") || runtimeFields.has(field)) return false;
+  const custom = configuration.keys.find(key => key.canonicalKey === field && !key.isSystem);
+  if (custom) return custom.enabled && !custom.isInternal;
+  if (storedCounters.has(field)) return false;
   const mapping = configuration.keys.find(key => key.canonicalKey === field);
   if (mapping) return mapping.enabled && !mapping.isInternal;
   return managed.has(field) || field === "description" || field === "tags";
@@ -217,11 +233,13 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
   const mappings = new Map(configuration.keys.map(k => [k.visiblePropertyName, k]));
   const types = new Map(configuration.keys.map(k => [k.canonicalKey, k.type]));
   const fields: Record<string, OperonFieldValue> = Object.create(null);
+  const hiddenFields = new Set<string>();
   const unsupportedScheduleFields = new Set<ScheduleValueField>();
   let unsupportedStoredField = false;
   const yamlDisplayTitle = !inline && yamlDisplayTitleConfigurations.has(configuration);
   for (const [key, value] of entries) {
-    const canonical = mappings.get(key)?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
+    const mapping = mappings.get(key);
+    const canonical = mapping?.canonicalKey ?? (key === "dateCreated" ? "datetimeCreated" : key);
     if (!inline && (key === "tags" || key === "position" || key === "pinned" || key.startsWith("_") ||
         (key === "title" && canonical !== displayTitleField))) continue;
     if (yamlDisplayTitle && canonical === displayTitleField && typeof value !== "string") continue;
@@ -260,8 +278,14 @@ function readFields(entries: [string, unknown][], configuration: FilesystemConfi
     } else {
       fields[canonical] = decoded;
     }
+    const isCustomMapped = Boolean(mapping && !mapping.isSystem && !mapping.isInternal && mapping.enabled);
+    if (!isCustomMapped && nonPublicTaskFields.has(canonical)) {
+      hiddenFields.add(canonical);
+    } else {
+      hiddenFields.delete(canonical);
+    }
   }
-  return { fields, unsupportedScheduleFields, unsupportedStoredField };
+  return { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField };
 }
 
 const frontmatterEnvelope = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
@@ -394,7 +418,9 @@ export function parseOperonMarkdown(content: string, path: string, configuration
   const lines = content.split("\n");
   const tasks: StoredTask[] = [];
   let invalidFrontmatter = false;
+  let invalidFrontmatterId: string | null = null;
   let unknownTaskInventory = false;
+  const unknownTaskEntries: { source: "file" | "inline"; id: string | null }[] = [];
   const unsupportedLinkTaskIds: (string | null)[] = [];
   const frontmatter = frontmatterEnvelope.exec(content);
   if (frontmatter) {
@@ -408,29 +434,53 @@ export function parseOperonMarkdown(content: string, path: string, configuration
         // Include parsed keys for quoted YAML keys that use character escapes.
         invalidFrontmatter = isMap(yaml.contents) && yaml.contents.items.some(({ key }) =>
             isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+        if (invalidFrontmatter && isMap(yaml.contents)) {
+          const idPairs = yaml.contents.items.filter(({ key }) =>
+            isScalar(key) && typeof key.value === "string" && idNames.includes(key.value));
+          const idValues = idPairs.map(({ value }) =>
+            isScalar(value) && (typeof value.value === "string" || typeof value.value === "number")
+              ? String(value.value).trim()
+              : null);
+          const candidate = idValues.length === 1 && idValues[0] && validId.test(idValues[0]) ? idValues[0] : null;
+          const hasEscapesOrAliases = /[&*]|\\(?:u|x|U)/u.test(frontmatter[1]);
+          const idMentions = [...new Set(idNames)].reduce((count, name) => {
+            const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+            return count + (frontmatter[1].match(new RegExp(`\\b${escaped}\\b`, "gu"))?.length ?? 0);
+          }, 0);
+          if (candidate && !hasEscapesOrAliases && idMentions === 1) {
+            invalidFrontmatterId = candidate;
+          }
+        }
       }
       const raw = yaml.errors.length ? {} : object(yaml.toJS({ maxAliasCount: 0 }));
-      const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
+      const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(Object.entries(raw), configuration);
       const yamlId = raw.operonId;
       const directId = typeof yamlId === "string" || typeof yamlId === "number" ? String(yamlId) : "";
       const id = directId || Object.entries(raw).find(([key, value]) => typeof value === "string" &&
         (key === "operonId" || configuration.keys.some(mapping =>
           mapping.canonicalKey === "operonId" && mapping.visiblePropertyName === key)))?.[1];
-      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) unknownTaskInventory = true;
+      if (typeof id === "string" && validId.test(id) && unsupportedStoredField) {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "file", id });
+      }
       if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
-        const known = new Set([...managed, "tags", "cssclasses", "position",
-          ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
+        const known = new Set([...publicManaged, "tags", "cssclasses", "position",
+          ...configuration.keys.flatMap(k =>
+            k.isSystem || k.isInternal || !nonPublicTaskFields.has(k.canonicalKey)
+              ? [k.canonicalKey, k.visiblePropertyName]
+              : [k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
         const tagValues = typeof raw.tags === "string" ? raw.tags.split(/[;,]/u) : array(raw.tags);
         const tags = tagValues.map(tag => String(tag).trim()).filter(Boolean);
         tasks.push({
-          id, line: null, fields, unsupportedScheduleFields, tags,
+          id, line: null, fields, hiddenFields, unsupportedScheduleFields, tags,
           description: posix.basename(path).replace(/\.md$/iu, ""),
           properties: Object.keys(properties).length ? properties : undefined,
         });
       }
     } catch {
       invalidFrontmatter = true;
+      invalidFrontmatterId = null;
     }
   }
 
@@ -452,19 +502,26 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     if (parts.some(part => part.includes("{{"))) {
       // Unclosed or nested syntax beyond the decoder can hide an identifier.
       if (hasAngleLink) unsupportedLinkTaskIds.push(null);
-      else unknownTaskInventory = true;
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id: null });
+      }
       continue;
     }
-    const { fields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
+    const { fields, hiddenFields, unsupportedScheduleFields, unsupportedStoredField } = readFields(entries, configuration, true);
     const id = fields.operonId;
     if (typeof id !== "string" || !id) continue;
     if (unsupportedStoredField) {
       unknownTaskInventory = true;
+      unknownTaskEntries.push({ source: "inline", id });
       continue;
     }
     if (hasAmbiguousLinks(prose, parts, hasAngleLink)) {
       if (hasAngleLink) unsupportedLinkTaskIds.push(id);
-      else unknownTaskInventory = true;
+      else {
+        unknownTaskInventory = true;
+        unknownTaskEntries.push({ source: "inline", id });
+      }
       continue;
     }
     const tags: string[] = [];
@@ -472,9 +529,9 @@ export function parseOperonMarkdown(content: string, path: string, configuration
     for (const [key, value] of entries) {
       if (key === "tags") tags.push(...decodeInlineValue(value, false).split(/[;,]/u).map(tag => tag.trim().replace(/^#/u, "")).filter(Boolean));
     }
-    tasks.push({ id, checkbox, description, line: i + 1, fields, unsupportedScheduleFields, tags });
+    tasks.push({ id, checkbox, description, line: i + 1, fields, hiddenFields, unsupportedScheduleFields, tags });
   }
-  return { tasks, invalidFrontmatter, unknownTaskInventory, unsupportedLinkTaskIds,
+  return { tasks, invalidFrontmatter, invalidFrontmatterId, unknownTaskInventory, unknownTaskEntries, unsupportedLinkTaskIds,
     unsupportedTaskSyntax: unknownTaskInventory || unsupportedLinkTaskIds.length > 0 };
 }
 
@@ -494,6 +551,7 @@ export function projectFilesystemTask(
   stored: StoredTask, path: string, stat: { mtime: number; birthtime?: number }, configuration: FilesystemConfiguration, timeZone?: string,
 ): OperonTask {
   const fields = { ...stored.fields };
+  internalStoredFields.set(fields, stored.hiddenFields ?? new Set());
   const source = stored.line === null ? "file" : "inline";
   delete fields.operonId;
   if (stored.description) fields.description = stored.description;

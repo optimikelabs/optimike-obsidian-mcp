@@ -103,7 +103,7 @@ async function runTool(
           type: "text" as const,
           text: JSON.stringify(
             {
-              ...filesystem?.provenance(),
+              ...filesystem?.provenance(error),
               ...publicMcpToolErrorPayload(error, {
                 operation: toolName,
                 toolName,

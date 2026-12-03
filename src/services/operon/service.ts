@@ -2542,7 +2542,10 @@ export class OperonService {
       throw new McpError(
         BaseErrorCode.SERVICE_UNAVAILABLE,
         "Saved Operon filters require the live Obsidian Desktop Bridge.",
-        this.requestContext("operonQuerySavedFilter"),
+        this.requestContext("operonQuerySavedFilter", {
+          reasonCode: "operon_filesystem_desktop_required",
+          retryable: false,
+        }),
       );
     }
     // The status snapshot may be cold for this optional grant. Dispatch the

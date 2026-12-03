@@ -440,11 +440,51 @@ try {
         await writeFile(ambiguousMarkdown, "- [ ] [outer [inner #tag] label](target) {{operonId:: link001}}", "utf8");
         try {
           const inventory = await read("list_tasks", { forceRefresh: true }, true);
-          assert.equal(inventory.error?.details?.reasonCode, "operon_filesystem_cache_partial");
+          assert.equal(inventory.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
+          assert.equal(inventory.error?.details?.retryable, false);
+          assert.equal(inventory.error?.details?.affectedNoteCount, 1);
+          assert.equal(inventory.partial, true);
+          assert.equal(inventory.freshness, "uncertain");
           const partialFilter = await read("query_saved_filter", { filterSetId: dueFilter.id }, true);
-          assert.equal(partialFilter.error?.details?.reasonCode, "operon_filesystem_cache_partial");
+          assert.equal(partialFilter.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
+          assert.equal(partialFilter.error?.details?.retryable, false);
+          assert.equal(partialFilter.partial, true);
+          const scopedWithoutAmbiguous = await read("query_tasks", { pathExcludes: ["Ambiguous Markdown.md"] });
+          assert.equal(scopedWithoutAmbiguous.partial, false);
+          const validatedAmbiguous = await read("validate");
+          assert.equal(validatedAmbiguous.ok, false);
+          assert.ok(validatedAmbiguous.violations.some(v => v.code === "unsupported_task_syntax" && v.path === "Ambiguous Markdown.md"));
         } finally {
           await rm(ambiguousMarkdown);
+        }
+        const brokenFrontmatterPath = "Broken Frontmatter.md";
+        const brokenFrontmatterFile = path.join(vault, brokenFrontmatterPath);
+        await writeFile(brokenFrontmatterFile, "---\noperonId: badfm01\ntags: [unclosed\n---\nBody\n", "utf8");
+        try {
+          const inScopeList = await read("list_tasks", { forceRefresh: true }, true);
+          assert.equal(inScopeList.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
+          assert.equal(inScopeList.error?.details?.retryable, false);
+          assert.equal(inScopeList.error?.details?.affectedNoteCount, 1);
+          assert.equal(inScopeList.partial, true);
+          const inScopePath = await read("query_tasks", { pathIncludes: [brokenFrontmatterPath] }, true);
+          assert.equal(inScopePath.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
+          assert.equal(inScopePath.error?.details?.retryable, false);
+          const inScopeId = await read("get_task", { operonId: "badfm01" }, true);
+          assert.equal(inScopeId.error?.details?.reasonCode, "operon_filesystem_inventory_incomplete");
+          assert.equal(inScopeId.error?.details?.retryable, false);
+          const outOfScopePath = await read("query_tasks", { pathExcludes: [brokenFrontmatterPath] });
+          assert.equal(outOfScopePath.partial, false);
+          assert.ok(outOfScopePath.tasks.some(task => task.operonId === "root001"));
+          const outOfScopeId = await read("get_task", { operonId: "root001" });
+          assert.equal(outOfScopeId.partial, false);
+          assert.equal(outOfScopeId.task.operonId, "root001");
+          const outOfScopeSource = await read("list_tasks", { sources: ["inline"] });
+          assert.equal(outOfScopeSource.partial, false);
+          const validatedFm = await read("validate");
+          assert.equal(validatedFm.ok, false);
+          assert.ok(validatedFm.violations.some(v => v.code === "invalid_frontmatter" && v.path === brokenFrontmatterPath));
+        } finally {
+          await rm(brokenFrontmatterFile);
         }
         await writeFile(path.join(vault, notesPath), "\ufeff" + notes, "utf8");
         const anglePath = "Angle links.md";
@@ -912,12 +952,137 @@ try {
       // Both operon_list_tasks and operon_query_tasks use the same reader query.
       for (const input of [{ limit: 3 }, { checkboxes: ["open"], limit: 3 }]) {
         await assert.rejects(building.query(input), {
-          code: "SERVICE_UNAVAILABLE", details: { reasonCode: "operon_filesystem_cache_partial" },
+          code: "SERVICE_UNAVAILABLE", details: { reasonCode: "operon_filesystem_cache_partial", retryable: true },
         });
       }
       await assert.rejects(building.getTask({ operonId: "child01" }), error =>
-        error.details.reasonCode === "operon_filesystem_cache_partial");
+        error.details.reasonCode === "operon_filesystem_cache_partial" && error.details.retryable === true);
       assert.deepEqual(await building.configurationReadiness(), { configured: true, filesystemCache: false });
+
+      // Cache changed during read is transient (retryable: true) and its captured error provenance is never partial: false.
+      {
+        let prefixCalls = 0;
+        const changingEntry = { path: "/Race.md", content: "- [ ] Race {{operonId:: race001}}", mtime: 1, ctime: 1, hash: "h1" };
+        const racing = new FilesystemOperonService({
+          getStats: () => ({ status: "ready", freshness: "observed", refreshSource: "filesystem", lastRefreshAt: 1 }),
+          isReady: () => true,
+          getEntriesByPrefix: () => (++prefixCalls === 1 ? [changingEntry] : []),
+          getEntry: async () => changingEntry,
+        });
+        let raceError;
+        try {
+          await racing.query({ limit: 5 });
+        } catch (err) {
+          raceError = err;
+        }
+        assert.equal(raceError?.code, "SERVICE_UNAVAILABLE");
+        assert.equal(raceError?.details?.reasonCode, "operon_filesystem_cache_partial");
+        assert.equal(raceError?.details?.retryable, true);
+        assert.equal(racing.provenance(raceError).partial, true);
+        assert.equal(racing.provenance(raceError).freshness, "uncertain");
+      }
+
+      // Cache in permanent error state (unreadable file) refuses non-retryably and surfaces the note path in validate().
+      {
+        const errorCache = new FilesystemOperonService({
+          getStats: () => ({
+            status: "error", freshness: "uncertain", refreshSource: "filesystem",
+            lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: 1, lastRefreshAt: 1,
+          }),
+          isReady: () => false,
+          getEntriesByPrefix: () => [],
+          getLastRefreshFailedPaths: () => ["Locked.md"],
+        });
+        await assert.rejects(errorCache.query({ limit: 5 }), error =>
+          error.code === "SERVICE_UNAVAILABLE" &&
+          error.details?.reasonCode === "operon_filesystem_inventory_incomplete" &&
+          error.details?.retryable === false &&
+          error.details?.affectedNoteCount === 1);
+        const errValidate = await errorCache.validate();
+        assert.equal(errValidate.ok, false);
+        assert.equal(errValidate.cacheStatus, "error");
+        assert.ok(errValidate.violations.some(v => v.code === "unreadable_note" && v.path === "Locked.md"));
+      }
+
+      // Decision 3: all 19 internal stored keys stripped, custom key `progress` and unmanaged file YAML `progress` preserved,
+      // and search/fieldEquals run after projection.
+      {
+        const customCfgData = structuredClone(pluginData);
+        customCfgData.taxonomy.keyMappings.custom = [
+          { canonicalKey: "progress", visiblePropertyName: "Avancement", type: "text", enabled: true, isSystem: false },
+          { canonicalKey: "custom_client", visiblePropertyName: "Client", type: "text", enabled: true, isSystem: false },
+        ];
+        await writeFile(configurationFile, JSON.stringify(customCfgData), "utf8");
+        const projEntries = [
+          {
+            path: "/ProjInline.md", hash: "p1", mtime: 1, ctime: 1,
+            content: [
+              "- [ ] Builtin stripped {{operonId:: strip01}} {{État:: CN.Planifié}}" +
+                " {{progress:: 99}} {{directSubtaskCount:: 5}} {{directDoneSubtaskCount:: 2}} {{directOpenSubtaskCount:: 3}}" +
+                " {{treeDescendantCount:: 8}} {{treeDoneDescendantCount:: 3}} {{treeOpenDescendantCount:: 5}}" +
+                " {{repeat:: every week}} {{repeatSeriesId:: rsabc12}} {{repeatOccurrenceDate:: 2099-01-03}} {{datetimeRepeatEnd:: 2099-12-31T00:00:00}}" +
+                " {{duration:: 45}} {{totalDuration:: 90}} {{totalEstimate:: 120}} {{activeTracker:: trk1}} {{trackers:: s1; s2}}" +
+                " {{reminderDatetimes:: 2099-01-03T09:00:00}} {{reminderRules:: r1}} {{timezone:: Europe/Paris}} {{Client:: Acme}}",
+              "- [ ] Custom progress {{operonId:: cust001}} {{État:: CN.Planifié}} {{Avancement:: Phase 2}}",
+            ].join("\n"),
+          },
+          {
+            path: "/ProjFile.md", hash: "p2", mtime: 1, ctime: 1,
+            content: "---\noperonId: filep01\nÉtat: CN.Planifié\nprogress: Phase 3\nunmanaged: KeepMe\n---\nBody\n",
+          },
+        ];
+        const projSvc = new FilesystemOperonService({
+          getStats: () => ({ status: "ready", freshness: "observed", refreshSource: "filesystem", lastRefreshAt: 1 }),
+          isReady: () => true,
+          getEntriesByPrefix: () => projEntries,
+          getEntry: async p => projEntries.find(e => e.path === p),
+        });
+        const strippedTask = (await projSvc.getTask({ operonId: "strip01" })).task;
+        for (const hiddenKey of [
+          "progress", "directSubtaskCount", "directDoneSubtaskCount", "directOpenSubtaskCount",
+          "treeDescendantCount", "treeDoneDescendantCount", "treeOpenDescendantCount",
+          "repeat", "repeatSeriesId", "repeatOccurrenceDate", "datetimeRepeatEnd",
+          "duration", "totalDuration", "totalEstimate", "activeTracker", "trackers",
+          "reminderDatetimes", "reminderRules", "timezone",
+        ]) {
+          assert.equal(hiddenKey in strippedTask.fields, false, `${hiddenKey} must be stripped from fields`);
+        }
+        assert.equal(strippedTask.fields.custom_client, "Acme");
+        assert.deepEqual(strippedTask.recurrence, { repeating: true, seriesId: "rsabc12", occurrenceDate: "2099-01-03" });
+        const customTask = (await projSvc.getTask({ operonId: "cust001" })).task;
+        assert.equal(customTask.fields.progress, "Phase 2", "custom canonicalKey progress must survive");
+        const fileTask = (await projSvc.getTask({ operonId: "filep01", includeProperties: true })).task;
+        assert.equal("progress" in fileTask.fields, false);
+        assert.equal(fileTask.properties?.progress, "Phase 3", "unmanaged YAML progress property must survive");
+        // search and fieldEquals run after projection (hidden internal fields never match, custom progress matches)
+        assert.deepEqual((await projSvc.query({ sources: ["inline"], search: "99" })).tasks, []);
+        assert.deepEqual((await projSvc.query({ sources: ["inline"], search: "rsabc12" })).tasks, []);
+        assert.deepEqual((await projSvc.query({ sources: ["inline"], fieldEquals: { repeat: "every week" } })).tasks, []);
+        assert.deepEqual((await projSvc.query({ sources: ["inline"], fieldEquals: { progress: "Phase 2" } })).tasks.map(t => t.operonId), ["cust001"]);
+        await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
+      }
+
+      // Decision 2: operon_query_tasks / operon_list_tasks break ties by operonId.localeCompare as Desktop does,
+      // even when page 1 cuts a tie group whose path order opposes operonId order.
+      {
+        const tieEntries = [
+          { path: "/DeskTie/A.md", hash: "d1", mtime: 1, ctime: 1, content: "- [ ] Tied A {{operonId:: zzzz001}} {{priority:: A}} {{dateDue:: 2099-01-10}}" },
+          { path: "/DeskTie/B.md", hash: "d2", mtime: 1, ctime: 1, content: "- [ ] Tied B {{operonId:: cccc002}} {{priority:: A}} {{dateDue:: 2099-01-10}}" },
+          { path: "/DeskTie/M.md", hash: "d3", mtime: 1, ctime: 1, content: "- [ ] Tied M {{operonId:: bbbb003}} {{priority:: A}} {{dateDue:: 2099-01-10}}" },
+          { path: "/DeskTie/Z.md", hash: "d4", mtime: 1, ctime: 1, content: "- [ ] Tied Z {{operonId:: aaaa004}} {{priority:: A}} {{dateDue:: 2099-01-10}}" },
+        ];
+        const tieSvc = new FilesystemOperonService({
+          getStats: () => ({ status: "ready", freshness: "observed", refreshSource: "filesystem", lastRefreshAt: 1 }),
+          isReady: () => true,
+          getEntriesByPrefix: () => tieEntries,
+          getEntry: async p => tieEntries.find(e => e.path === p),
+        });
+        const tieQuery = { sort: [{ field: "priority", direction: "asc" }, { field: "due", direction: "asc" }], limit: 2 };
+        const p1 = await tieSvc.query(tieQuery);
+        const p2 = await tieSvc.query({ ...tieQuery, cursor: p1.nextCursor });
+        assert.deepEqual(p1.tasks.map(t => t.operonId), ["aaaa004", "bbbb003"]);
+        assert.deepEqual(p2.tasks.map(t => t.operonId), ["cccc002", "zzzz001"]);
+      }
       // The same tied group crosses pages with both cold cache insertion orders
       // and after SQLite reloads the metadata in path order.
       const tieFilter = { ...dueFilter, id: "fixture-ties",

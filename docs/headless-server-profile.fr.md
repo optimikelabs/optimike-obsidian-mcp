@@ -304,11 +304,24 @@ et les éventuelles lacunes du cache. La copie synchronisée peut être en retar
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
-Les listes et les requêtes de tâches renvoient `operon_filesystem_cache_partial`
-tant que le cache est incomplet. Les lectures de tâches renvoient la récurrence
-normalisée dans `recurrence` et omettent ses clés brutes et les compteurs
-stockés du graphe dans `fields`. Les lectures réservées à Desktop, lorsqu’elles
-figurent dans un profil sans Obsidian, renvoient `operon_filesystem_desktop_required`.
+Les listes, requêtes, lectures unitaires, filtres enregistrés et relations
+renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
+construction du cache ou lorsqu’il change pendant la lecture. Les lacunes
+permanentes dans le périmètre demandé (frontmatter invalide, syntaxe de tâche
+hors décodeur, notes illisibles ou exclusions personnalisées) renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`, avec
+`affectedNoteCount` quand il est connu) ; utiliser `operon_validate` ou
+`operon_status` pour repérer et corriger les notes concernées, ou restreindre
+la portée de la requête pour les exclure. Les listes et requêtes de tâches
+départagent les ex æquo par `operonId`, comme Desktop. Les lectures de tâches
+renvoient la récurrence normalisée dans `recurrence` et retirent les clés
+internes stockées (compteurs du graphe, clés brutes de récurrence, champs
+runtime de durée/estimation/suivi, rappels internes et fuseau horaire) de
+`fields` avant le filtrage et la recherche, tout en préservant les clés
+personnalisées et les propriétés YAML non gérées des tâches-fichiers. Les
+lectures réservées à Desktop, y compris `operon_query_saved_filter` lorsque les
+lectures filesystem sont désactivées, renvoient
+`operon_filesystem_desktop_required` (`retryable: false`).
 
 L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
 et expressions propres à Desktop qui ne sont pas pris en charge. Une condition

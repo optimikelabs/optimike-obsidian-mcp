@@ -165,6 +165,8 @@ for (const [name, text] of withDryRun) {
     });
     for (const [name, args] of [
       ["operon_find_tasks", { limit: 1 }],
+      ["operon_resolve_task", { selector: { kind: "operon-id", operonId: "task001" } }],
+      ["operon_query_saved_filter", { filterSetId: "fs_test" }],
       ["operon_get_diagnostics", {}],
       ["operon_get_timer_state", {}],
       ["operon_build_context", { purpose: "creation", projection: "creation-context" }],
@@ -198,5 +200,47 @@ assert.equal(
   pendingPin.error.details.reasonCode,
   "capability_pending_approval",
 );
+
+// Transient vs permanent incomplete-inventory refusals: safe count, no path leak.
+{
+  const transient = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "internal transient text", {
+      reasonCode: "operon_filesystem_cache_partial",
+      retryable: true,
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(transient.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(transient.error.details.reasonCode, "operon_filesystem_cache_partial");
+  assert.equal(transient.error.details.retryable, true);
+  assert.match(transient.error.message, /Retry when it is ready/u);
+
+  const permanent = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "secret/Broken.md raw text", {
+      reasonCode: "operon_filesystem_inventory_incomplete",
+      retryable: false,
+      affectedNoteCount: 2,
+      path: "secret/Broken.md",
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(permanent.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(permanent.error.details.reasonCode, "operon_filesystem_inventory_incomplete");
+  assert.equal(permanent.error.details.retryable, false);
+  assert.equal(permanent.error.details.affectedNoteCount, 2);
+  assert.match(permanent.error.message, /operon_validate/u);
+  assert.doesNotMatch(permanent.error.message, /retry/iu);
+  assert.doesNotMatch(JSON.stringify(permanent), /Broken\.md|secret/u);
+
+  const invalidCount = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "x", {
+      reasonCode: "operon_filesystem_inventory_incomplete",
+      retryable: false,
+      affectedNoteCount: -1,
+    }),
+    "operon_list_tasks",
+  );
+  assert.equal(invalidCount.error.details.affectedNoteCount, undefined);
+}
 assert.match(pendingPin.error.message, /Operon settings/u);
 assert.doesNotMatch(JSON.stringify(pendingPin), /private native text/u);

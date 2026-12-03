@@ -31,7 +31,9 @@ export const OPERON_REFUSAL_MESSAGES = {
   operon_filesystem_cache_unavailable:
     "Headless Operon reads require the shared vault cache.",
   operon_filesystem_cache_partial:
-    "The shared vault cache is incomplete. Retry when it is ready.",
+    "The shared vault cache is still building or changed during the read. Retry when it is ready.",
+  operon_filesystem_inventory_incomplete:
+    "The local Operon task inventory is incomplete for this scope (invalid frontmatter, unsupported task syntax, unreadable notes, or custom vault exclusions). Run operon_validate or operon_status to inspect and fix the affected notes, narrow the request scope, or use the Desktop Bridge.",
   operon_filesystem_cache_source_unverified:
     "Refresh the shared cache from the local filesystem before reading Operon.",
   operon_filesystem_configuration_invalid:
