@@ -192,7 +192,7 @@ The final server can expose different capabilities depending on which Obsidian p
   - available in headless modes for `bases_list`, `bases_get_schema`, and `bases_query`
   - returns `source: "local-fallback"`
   - supports direct equality, arrays, `contains`, `in`, comparisons, simple sorting, pagination, and schema inspection
-  - does not evaluate formulas, plugin filters, calculated properties, or exact UI view semantics
+  - An explicit property scan can use the default evaluation setting if the cache supports the Base, selected view and request filters. Request an unevaluated listing with `evaluate: false` when there is no request filter. An unknown view, unsupported selection or required formula returns `base_query_requires_obsidian`.
 
 - Smart Connections
   - required for semantic search

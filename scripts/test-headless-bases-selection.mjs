@@ -27,6 +27,9 @@ const { publicMcpToolErrorPayload } = await import("../dist/utils/internal/error
 const { HeadlessBaseSelectionService } = await import("../dist/services/headlessBaseSelectionService.js");
 const { HeadlessVaultReader } = await import("../dist/services/headlessVaultReader.js");
 
+import { compareSample, makeSample } from "./native-oracle/host-judge/cases.mjs";
+import { benchMarkers, prefix } from "./native-oracle/host-judge/fixtures.mjs";
+
 const oracle = new URL("./native-oracle/fixtures/", import.meta.url);
 const fixture = async file => JSON.parse(await readFile(new URL(file + ".json", oracle), "utf8"));
 const desktopRequired = "base_row_selection_requires_desktop";
@@ -577,7 +580,10 @@ const call = async (client, args) => {
 };
 
 test("the five runtime modes and every tool profile preserve the default Bases dispatch", async t => {
+  const sample = makeSample(Object.fromEntries(benchMarkers.map(file => [file, ""])), 0);
   const root = await vault(t, {
+    "Pilot.base": 'filters:\n  and:\n    - \'file.ext == "md"\'\nviews:\n  - type: table\n    name: Pilot\n',
+    "ViewFilter.base": 'views:\n  - type: table\n    name: Selected\n    filters: \'file.hasTag("outside")\'\n',
     "Rows.base": 'filters: \'file.path == "A.md"\'\nviews:\n  - type: table\n    name: Rows\n',
     "Empty.base": 'filters: \'file.path == "Missing.md"\'\nviews:\n  - type: table\n    name: Empty\n',
     "A.md": "---\nlabel: \"open\"\n---\n",
@@ -602,7 +608,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
   t.after(() => new Promise(resolve => fakeDesktop.close(resolve)));
   const env = { ...getDefaultEnvironment(), ...isolatedStateEnv() };
   const args = { base_id: "Rows.base", evaluate: false };
-  async function run(mode, profile, enabled, verify) {
+  async function run(mode, profile, enabled, verify, vaultPath = root) {
     // The next process can start before the preceding child fully exits on Windows.
     const database = path.join(root, ".scratch", [mode, profile, enabled].join("-") + ".sqlite");
     const client = new Client({ name: "bases-dispatch-fixture", version: "1" });
@@ -612,7 +618,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         env: {
           ...env,
           OBSIDIAN_RUNTIME_MODE: mode,
-          OBSIDIAN_VAULT: root,
+          OBSIDIAN_VAULT: vaultPath,
           OBSIDIAN_CACHE_SOURCE: "filesystem",
           OBSIDIAN_SHARED_CACHE_DB_PATH: database,
           OBSIDIAN_ENABLE_CACHE: "true",
@@ -636,6 +642,55 @@ test("the five runtime modes and every tool profile preserve the default Bases d
     }
   }
 
+  await t.test("cache property scans and views replay the host judge", async t => {
+    const judgeRoot = await vault(t, { ...sample.files,
+      "Combined.base": 'filters: \'note.judge_score > 1\'\nviews:\n  - type: table\n    name: Both\n    filters: \'note.judge_flag == true\'\n',
+    });
+    const entries = sample.bases.filter(base => base.entry);
+    const native = { notes: {}, bases: entries.map(({ path, view, entry }) =>
+      ({ path, view, status: "observed", paths: entry.expected.map(name => prefix + name) })) };
+    const results = {};
+    await run("headless-guarded", "operational", false, async client => {
+      await t.test("apply both stored filters to a wider client scan", async () => {
+        const { payload } = await call(client, { base_id: "Combined.base", filter: { judge_case: "parity_sample" } });
+        assert.deepEqual([payload.total, payload.rows], [0, []]);
+      });
+      for (const { id, args } of sample.requests.filter(item => /^(view|scan)-(score|label)$/u.test(item.id))) {
+        const { isError, payload } = await call(client, args);
+        results[id] = isError ? { refused: payload.error.details.reasonCode, code: payload.error.code } : { data: payload };
+      }
+    }, judgeRoot);
+    // Replay the dated oracle contract; its temporary expected refusals expire in production.
+    for (const { id, status } of compareSample(sample, native, results, "2026-11-30").filter(check => check.id in results)) {
+      await t.test(id, () => assert.equal(status, id.startsWith("scan-") ? "match" : "expected-refusal"));
+    }
+  });
+  await run("headless-readonly", "full", false, async client => {
+    const refusal = async args => {
+      const { payload } = await call(client, args);
+      assert.equal(payload.error?.details.reasonCode, "base_query_requires_obsidian", JSON.stringify(payload));
+      assert.equal(payload.rows, undefined);
+    };
+    await t.test("unsupported default view without an explicit view name", () => refusal({ base_id: "Empty.base" }));
+    await t.test("validate nested request filter before refusing selection", async () => {
+      const { payload } = await call(client, { base_id: "Empty.base", filter: { not: { status: { unsupported: "open" } } } });
+      assert.equal(payload.error.code, "VALIDATION_ERROR");
+      assert.equal(payload.error.details.reasonCode, "base_query_invalid_filter");
+      assert.equal(payload.error.details.filterNode, "filter.not.property[0]");
+    });
+    await t.test("unknown view with evaluation disabled", () => refusal({ ...args, view: "Missing" }));
+    await t.test("empty view with evaluation disabled", async () => {
+      const { payload } = await call(client, { base_id: "Empty.base", view: "Empty", evaluate: false });
+      if (payload.error) assert.equal(payload.error.details.reasonCode, "base_query_requires_obsidian");
+      else assert.deepEqual([payload.total, payload.rows], [0, []]);
+    });
+    await t.test("a client filter cannot mask an unsupported stored view filter", () =>
+      refusal({ base_id: "ViewFilter.base", filter: { label: "open" }, evaluate: false }));
+    await t.test("Markdown-only base and client property filter", async () => {
+      const { payload } = await call(client, { base_id: "Pilot.base", filter: { label: "open" } });
+      assert.deepEqual(payload.rows?.map(row => row.file.path), ["/A.md"]);
+    });
+  });
   for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
     await t.test("local fallback refuses evaluated rows in " + mode, () =>
       run(mode, "full", mode !== "headless-readonly", async client => {
@@ -654,9 +709,9 @@ test("the five runtime modes and every tool profile preserve the default Bases d
       const reply = await call(client, args);
       assert.equal(reply.isError, false, profile);
       assert.equal(reply.payload.source, "local-fallback", profile);
-      assert.equal(reply.payload.total, 2, profile);
+      assert.equal(reply.payload.total, 1, profile);
       assert.equal(reply.payload.freshness, undefined, profile);
-      assert.deepEqual(reply.payload.rows.map(row => row.file.path).sort(), ["/A.md", "/B.md"], profile);
+      assert.deepEqual(reply.payload.rows.map(row => row.file.path).sort(), ["/A.md"], profile);
     });
   }
   for (const mode of ["live", "hybrid", "headless-guarded", "headless-filesystem"]) {
@@ -667,7 +722,7 @@ test("the five runtime modes and every tool profile preserve the default Bases d
         const desktop = ["live", "hybrid"].includes(mode);
         assert.equal(reply.isError, false, mode);
         assert.equal(reply.payload.source, desktop ? "engine" : "local-fallback", mode);
-        assert.equal(reply.payload.total, desktop ? 1 : 2, mode);
+        assert.equal(reply.payload.total, 1, mode);
         if (desktop) assert.equal(reply.payload.rows[0].file.path, "Desktop.md");
       });
     }

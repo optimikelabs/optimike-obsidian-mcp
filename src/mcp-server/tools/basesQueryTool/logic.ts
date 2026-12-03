@@ -117,11 +117,6 @@ export async function processBasesQuery(
   }
   if (headlessBaseSelection) return headlessBaseSelection.queryBase(params.base_id, payload);
   if (localBasesService) {
-    if (params.evaluate) {
-      throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Evaluated Base queries require Obsidian.", {
-        reasonCode: "base_query_requires_obsidian",
-      });
-    }
     logger.debug("Querying base via local fallback", context);
     return localBasesService.queryBase(params.base_id, payload, context);
   }
