@@ -144,6 +144,20 @@ const receiptFile = path.join(isolatedStateDirectory, "mutation-qualification.js
 const baseline = spawnSync(process.execPath, ["scripts/qualify-shadow-parity.mjs", "--report", receiptFile], { encoding: "utf8" });
 assert.equal(baseline.status, 0, baseline.stderr);
 const proof = JSON.parse(readFileSync(receiptFile, "utf8"));
+const witness = target => spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
+  { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1", SHADOW_TEST_MUTATION_RECEIPT: receiptFile } });
+// Every witness must pass on pristine code in this exact mode. Otherwise a
+// mutant could be "caught" by a failure unrelated to the mutation.
+for (const target of new Set(cases.map(([, target]) => target))) {
+  const result = witness(target);
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !/^# pass [1-9]/mu.test(result.stdout)) {
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    throw new Error(`Witness fails on pristine code: ${target}`);
+  }
+}
+console.log("All witnesses pass on pristine code.");
 let caught = 0;
 for (const [description, target, patches] of cases) {
   const originals = new Map();
@@ -157,8 +171,7 @@ for (const [description, target, patches] of cases) {
     const rebound = { ...proof, instrument: await instrumentFingerprint() };
     rebound.signature = await signQualification(rebound, qualificationKeyPath());
     writeFileSync(receiptFile, JSON.stringify(rebound));
-    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", target, "scripts/test-shadow-parity.mjs"],
-      { encoding: "utf8", timeout: 240_000, env: { ...process.env, SHADOW_MUTATION_FAST: "1", SHADOW_TEST_MUTATION_RECEIPT: receiptFile } });
+    const result = witness(target);
     if (result.error) throw result.error;
     if (result.status !== 1 || !result.stdout.includes("ERR_ASSERTION")) {
       process.stdout.write(result.stdout);

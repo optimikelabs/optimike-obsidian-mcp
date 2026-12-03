@@ -13,11 +13,15 @@ export const isolatedStateDirectory = mkdtempSync(
 );
 process.env.LOCALAPPDATA = isolatedStateDirectory;
 process.env.XDG_STATE_HOME = isolatedStateDirectory;
+// One shadow qualification key for a whole process tree. A nested test run
+// keeps its parent's key, so a receipt signed by the parent still verifies.
+process.env.MCP_SHADOW_QUALIFICATION_KEY ??= path.join(isolatedStateDirectory, "shadow-qualification.key");
 
 /** For child processes started with an explicit `env` object. */
 export const isolatedStateEnv = () => ({
   LOCALAPPDATA: isolatedStateDirectory,
   XDG_STATE_HOME: isolatedStateDirectory,
+  MCP_SHADOW_QUALIFICATION_KEY: process.env.MCP_SHADOW_QUALIFICATION_KEY,
 });
 
 process.on("exit", () => {
