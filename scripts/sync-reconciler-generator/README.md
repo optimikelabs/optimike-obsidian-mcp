@@ -82,14 +82,26 @@ budget reaches them; their shapes follow production.
   `late_identical_insertion`. Both appear in the replay's `knownLimits` and
   in the run summary.
 
-The dimension `simultaneous` (family `ST`) makes both uploads arrive in the
-same instant, ordered by UID. The pending server upload only becomes visible
-to the poller when the person's version arrives. The person edits the version
-before the server's upload. With `typed`, the person independently inserts the
+The dimension `simultaneous` (family `ST`) models a person editing before
+receiving the server's upload. The two arrivals are 1 to 12,000 ms apart,
+with rare exact ties ordered by UID. No history read runs between these
+arrivals in the fixture. With `typed`, the person independently inserts the
 same lines and Sync retains the person's copies. `extra` repeats that insertion,
-and `late` instead uploads that edit after the reception window. Other variations
-move the first line to the end (`move`), retain the last `keep` versions on a
-purge, or start with a line the person already wrote (`seedLine`).
+`noAnnotation` leaves out the person's separate line, and `late` instead uploads
+the edit after the reception window. Other variations move the first line to
+the end (`move`), retain the last `keep` versions on a purge, or start with a
+line the person already wrote (`seedLine`). A quarter of seeds target the
+collision directly. The rest combine it with the other faults.
+
+For a non-tied arrival with one write and intact history, the summary counts
+scenarios and qualifying `reception_not_proven` findings by publication state
+and by evidence (an annotation or a repeated run alone). This measures the
+two observable paths without coupling the generator to detector line numbers.
+The 4,096-scenario CI budget requires inputs for all four combinations and a
+finding for each path supported by this branch. The current detector supports
+the annotated, confirmed path. #335 adds the remaining finding requirements.
+`--require-reception-coverage` also applies this gate to a shorter mutation
+run.
 
 Every deadline is measured on `real` and extended by the time the server was
 stopped or asleep after the delay started (no check can run then). A proposal belongs to the episode when it
