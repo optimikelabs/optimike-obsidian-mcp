@@ -150,8 +150,9 @@ peut renvoyer ces refus via MCP direct ou le proxy stdio.
 Ces refus au niveau de l’outil portent `retryable: false`. Avec le protocole
 historique, les champs figurent dans `error.details`, avec le code
 `SERVICE_UNAVAILABLE` pour un outil connu et `NOT_FOUND` pour un outil
-inconnu. En mode sans Obsidian, le protocole moderne renvoie le code JSON-RPC
-`-32602` et place les champs dans `error.data`. En mode live,
+inconnu. Avec le protocole moderne, en mode live comme sans Obsidian, le
+refus est une erreur JSON-RPC `-32602` dont `error.data` porte les champs,
+et non un résultat d’outil marqué `isError`. En mode live,
 `tool_not_exposed` s’applique aussi aux outils masqués par le profil ou la
 liste d’autorisation.
 

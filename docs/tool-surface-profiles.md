@@ -157,8 +157,9 @@ refusals through direct MCP and the stdio proxy:
 
 These tool-level refusals have `retryable: false`. On the legacy protocol
 the fields are in `error.details`, with code `SERVICE_UNAVAILABLE` for known
-tools and `NOT_FOUND` for unknown tools. On the modern headless protocol
-they are in `error.data` of JSON-RPC `-32602`. A live session also returns
+tools and `NOT_FOUND` for unknown tools. On the modern protocol, in live
+and headless sessions alike, they are in `error.data` of a JSON-RPC
+`-32602` error rather than in a tool result marked `isError`. A live session also returns
 `tool_not_exposed` for tools hidden by the profile or allowlist.
 
 In read-only headless mode, enabling the headless link index with a
