@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../../config/index.js";
 import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
-import { appendShadowRecord, registerShadowCoordinator, saveCoordinatorCounts, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
+import { appendShadowRecord, recordLateDelivery, registerShadowCoordinator, saveCoordinatorCounts, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
 import { CampaignCounts, sampleBucket } from "./campaign.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
@@ -18,6 +18,8 @@ type Settings = {
   coldBudgetMs: number;
   closeBudgetMs?: number;
   intervalMs: number;
+  // Minimum gap between two registration attempts of an unregistered coordinator.
+  registrationRetryMs?: number;
 };
 type WorkerReply = {
   id: string;
@@ -38,10 +40,15 @@ function inconclusive(
 //
 // The coordinator joins the campaign of its state directory before it can
 // sample: the campaign manifest and its own registration are flushed to disk
-// in the constructor. A coordinator that cannot register measures nothing.
-// Every delivered response is counted in memory at delivery, before any
-// await, so a pause, a shutdown or an error can end its replay but not
-// remove it from the denominator.
+// in the constructor. A coordinator that cannot register measures nothing,
+// counts the eligible calls it serves and retries its registration before
+// each of them, on a timer and at close. Its first successful registration
+// carries that count, which makes the campaign it joins unpublishable.
+// Every delivered response is counted in memory when it is handed to the
+// transport, before any await, so a pause, a shutdown or an error can end its
+// replay but not remove it from the denominator. Close seals the counts: the
+// final snapshot is taken synchronously and marked closed, and a response
+// handed over after that is recorded as a separate late-delivery mark.
 export class ShadowRunner {
   private worker?: ChildProcess;
   private mount?: string;
@@ -55,7 +62,11 @@ export class ShadowRunner {
   private nextStart = 0;
   private idle?: NodeJS.Timeout;
   private readonly campaign: CampaignCounts;
-  private readonly directory?: string;
+  private directory?: string;
+  private campaignId?: string;
+  private sealed = false;
+  private lastRegistration = 0;
+  private registrationTimer?: NodeJS.Timeout;
   private readonly reservations = new Map<string, number>();
   private countsChanged = false;
   private unmeasured = 0;
@@ -64,23 +75,49 @@ export class ShadowRunner {
   resources?: WorkerReply["resources"];
 
   constructor(private readonly settings: Settings) {
-    let registration: ReturnType<typeof registerShadowCoordinator> | undefined;
+    this.campaign = new CampaignCounts();
+    if (!this.register()) {
+      process.stderr.write(JSON.stringify({ diagnostic: "shadow-campaign-unavailable", coordinator: this.coordinatorId }) + "\n");
+    }
+  }
+
+  // Synchronous, so a registration happens before the call that triggered it
+  // is served. The registration carries the calls served before it.
+  private register() {
+    this.lastRegistration = Date.now();
     try {
       const root = realpathSync(config.obsidianVaultPath!);
       const requested = process.env.MCP_SHADOW_REPLICA;
       const replica = requested === undefined ? root : optionalReadPathSync(requested);
-      registration = registerShadowCoordinator(this.coordinatorId, [config.projectRoot, root, ...(replica ? [replica] : [])]);
-    } catch {
-      process.stderr.write(JSON.stringify({ diagnostic: "shadow-campaign-unavailable", coordinator: this.coordinatorId }) + "\n");
-    }
-    this.directory = registration?.directory;
-    this.campaign = new CampaignCounts(registration && { campaignId: registration.campaignId, coordinatorId: this.coordinatorId });
+      const registration = registerShadowCoordinator(this.coordinatorId,
+        [config.projectRoot, root, ...(replica ? [replica] : [])], this.unmeasured);
+      this.directory = registration.directory;
+      this.campaignId = registration.campaignId;
+      this.campaign.register({ campaignId: registration.campaignId, coordinatorId: this.coordinatorId });
+      clearInterval(this.registrationTimer);
+      this.registrationTimer = undefined;
+      if (this.unmeasured) {
+        process.stderr.write(JSON.stringify({ diagnostic: "shadow-late-registration", coordinator: this.coordinatorId,
+          unmeasured: this.unmeasured }) + "\n");
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  private unregisteredCall() {
+    this.unmeasured++;
+    this.registrationTimer ??= setInterval(() => {
+      if (this.stopped || this.directory) {
+        clearInterval(this.registrationTimer);
+        this.registrationTimer = undefined;
+      } else this.register();
+    }, Math.max(this.settings.registrationRetryMs ?? 1000, 10)).unref();
   }
 
   reserve(tool: string) {
     if (this.stopped) return false;
-    if (!this.directory) {
-      this.unmeasured++;
+    if (!this.directory && (Date.now() - this.lastRegistration < (this.settings.registrationRetryMs ?? 1000) || !this.register())) {
+      this.unregisteredCall();
       return false;
     }
     const capacity = this.settings.intervalMs > 0 ? 1 : this.settings.queue;
@@ -107,7 +144,8 @@ export class ShadowRunner {
   }
 
   cancel(tool: string) {
-    if (this.stopped) return;
+    // Reservations still open when the counts were sealed are already unsampled.
+    if (this.sealed) return;
     this.takeReservation(tool);
     this.release();
     this.miss(tool);
@@ -115,12 +153,17 @@ export class ShadowRunner {
 
   private release() { this.outstanding--; }
 
+  // A response handed to the transport. It is counted before anything else.
   delivered(job: ShadowJob) {
-    // Reservations still open at close were already counted as eligible.
-    if (this.stopped) return;
+    if (this.sealed) return this.lateDelivery(job.tool);
     this.takeReservation(job.tool);
     this.campaign.deliver(job.tool);
     this.countsChanged = true;
+    if (this.stopped) {
+      // Close has started: the final counts include it, without a replay.
+      this.release();
+      return this.lose(job);
+    }
     this.queue.push({ ...job, deliveredAt: Date.now() });
     this.schedule();
   }
@@ -237,6 +280,8 @@ export class ShadowRunner {
   // campaign unpublishable; the next save carries the failure count.
   private async checkpoint(stage: "admission" | "outcome" | "counts", known?: string) {
     this.countsChanged = false;
+    // Only the final, closed snapshot follows the seal.
+    if (this.sealed) return false;
     try {
       const directory = known ?? (await this.locate()).directory;
       await saveCoordinatorCounts(directory, this.campaign.snapshot());
@@ -247,17 +292,28 @@ export class ShadowRunner {
     }
   }
 
-  private saveFailure(stage: "admission" | "outcome" | "counts" | "journal" | "close") {
+  private saveFailure(stage: "admission" | "outcome" | "counts" | "journal" | "close" | "late-delivery") {
     this.campaign.saveFailures++;
     process.stderr.write(JSON.stringify({ diagnostic: "shadow-save-failure", stage, coordinator: this.coordinatorId }) + "\n");
   }
 
   private async recordShutdownLoss(job: ShadowJob, directory: string) {
-    this.shutdownLosses++;
     this.pendingOutcome = false;
+    this.lose(job);
+    await this.checkpoint("outcome", directory);
+  }
+
+  private lose(job: Pick<ShadowJob, "tool">) {
+    this.shutdownLosses++;
     this.campaign.other(job.tool, "lostOnShutdown");
     this.countsChanged = true;
-    await this.checkpoint("outcome", directory);
+  }
+
+  // The final counts are sealed and may already be on disk as closed. The mark
+  // is written synchronously, before the transport can complete the response.
+  private lateDelivery(tool: string) {
+    try { recordLateDelivery(this.directory!, { campaignId: this.campaignId!, coordinatorId: this.coordinatorId }, tool); }
+    catch { this.saveFailure("late-delivery"); }
   }
 
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
@@ -395,11 +451,10 @@ export class ShadowRunner {
 
   private async flushAndClose() {
     this.stopped = true;
-    for (const [tool, count] of this.reservations) {
-      this.campaign.add(tool, "unsampled", count);
-      this.countsChanged = true;
-    }
-    this.reservations.clear();
+    clearInterval(this.registrationTimer);
+    // A process that served traffic unregistered makes itself visible if the
+    // state directory has recovered.
+    if (!this.directory && this.unmeasured) this.register();
     const flush = async () => {
       await this.stopWorker();
       await this.waitForIdle();
@@ -411,6 +466,12 @@ export class ShadowRunner {
       // The clean-close marker: final cumulative counts, flagged closed.
       try {
         const { directory } = await this.locate();
+        await this.waitForIdle();
+        // Seal synchronously after the last drain. A reservation still open is
+        // eligible but was never handed over; a later hand-over is a late mark.
+        for (const [tool, count] of this.reservations) this.campaign.add(tool, "unsampled", count);
+        this.reservations.clear();
+        this.sealed = true;
         this.countsChanged = false;
         await saveCoordinatorCounts(directory, this.campaign.snapshot(true));
         if (!this.campaign.saveFailures) return;

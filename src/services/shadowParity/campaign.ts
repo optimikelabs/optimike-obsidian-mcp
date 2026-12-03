@@ -28,11 +28,17 @@ export function sampleBucket(record: ShadowRecord): Exclude<Bucket, "unsampled">
 }
 
 export type CampaignManifest = { version: 1; campaignId: string; startedAt: string };
-export type CoordinatorRegistration = { version: 1; campaignId: string; coordinatorId: string; startedAt: string };
+export type CoordinatorRegistration = {
+  version: 1; campaignId: string; coordinatorId: string; startedAt: string;
+  // Eligible calls this process served before it could register.
+  unmeasuredBeforeRegistration?: number;
+};
 export type CoordinatorCounts = {
   version: 1;
   campaignId: string;
   coordinatorId: string;
+  // Increases on every save, so equal texts mean an unchanged file.
+  sequence?: number;
   closed: boolean;
   closedAt?: string;
   saveFailures: number;
@@ -45,9 +51,14 @@ export type CoordinatorCounts = {
 // its terminal bucket or keeps an inconclusive reason.
 export class CampaignCounts {
   private readonly tools = new Map<string, Snapshot>();
+  private sequence = 0;
   saveFailures = 0;
 
-  constructor(private readonly registration?: Pick<CoordinatorRegistration, "campaignId" | "coordinatorId">) {}
+  constructor(private registration?: Pick<CoordinatorRegistration, "campaignId" | "coordinatorId">) {}
+
+  register(registration: Pick<CoordinatorRegistration, "campaignId" | "coordinatorId">) {
+    this.registration = registration;
+  }
 
   private row(tool: string) {
     let row = this.tools.get(tool);
@@ -88,7 +99,7 @@ export class CampaignCounts {
   snapshot(closed = false): CoordinatorCounts {
     if (!this.registration) throw new Error("Unregistered shadow coordinator.");
     return {
-      version: 1, ...this.registration, closed, ...(closed && { closedAt: new Date().toISOString() }),
+      version: 1, ...this.registration, sequence: ++this.sequence, closed, ...(closed && { closedAt: new Date().toISOString() }),
       saveFailures: this.saveFailures, tools: structuredClone(Object.fromEntries(this.tools)),
     };
   }
@@ -160,18 +171,28 @@ function accumulate(snapshot: Record<string, Snapshot>, rows: Map<string, Snapsh
   return uncounted;
 }
 
-// A campaign is publishable only when every registered coordinator closed
-// cleanly, no save failed and each delivery is in the sampled denominator.
-// A coordinator registers before it samples, so a running, killed or
-// unwritable coordinator always leaves the report provisional.
+// Invariant: a campaign is publishable only when its report is read at one
+// instant at which every coordinator registered in the campaign had closed
+// cleanly, and every eligible call any of them served was recorded and every
+// response handed to a transport was counted as delivered and classified.
+// A coordinator registers before it samples, so a running or killed
+// coordinator leaves the report provisional. A process that served traffic
+// before it could register, a response handed over after a coordinator sealed
+// its counts, a failed save or an unstable read each block publication.
 export function campaignReport(manifest: CampaignManifest,
-  coordinators: { registration: CoordinatorRegistration; counts?: CoordinatorCounts }[]) {
+  coordinators: { registration: CoordinatorRegistration; counts?: CoordinatorCounts; lateDeliveries?: number }[], stable = true) {
   const rows = new Map([...shadowTools].map(tool => [tool, buckets() as Snapshot]));
   const totals: Snapshot = buckets();
   let saveFailures = 0;
   let uncountedDeliveries = 0;
+  let unregisteredCalls = 0;
+  let lateDeliveries = 0;
   const registered = coordinators
-    .map(({ registration, counts }) => {
+    .map(({ registration, counts, lateDeliveries: late = 0 }) => {
+      const unmeasured = registration.unmeasuredBeforeRegistration ?? 0;
+      if (!count(unmeasured) || !count(late)) throw new Error("Invalid shadow coordinator registration.");
+      unregisteredCalls += unmeasured;
+      lateDeliveries += late;
       if (counts) {
         if (!count(counts.saveFailures) || typeof counts.closed !== "boolean") throw new Error("Invalid shadow coordinator counts.");
         saveFailures += counts.saveFailures;
@@ -186,6 +207,9 @@ export function campaignReport(manifest: CampaignManifest,
     ...(registered.some(entry => !entry.closedAt) ? ["unclosed-coordinators"] : []),
     ...(saveFailures ? ["save-failures"] : []),
     ...(uncountedDeliveries ? ["uncounted-deliveries"] : []),
+    ...(unregisteredCalls ? ["unregistered-calls"] : []),
+    ...(lateDeliveries ? ["late-deliveries"] : []),
+    ...(stable ? [] : ["unstable-read"]),
   ];
   return {
     id: manifest.campaignId,
@@ -195,6 +219,8 @@ export function campaignReport(manifest: CampaignManifest,
     unpublishableReasons,
     saveFailures,
     uncountedDeliveries,
+    unregisteredCalls,
+    lateDeliveries,
     totals: summarize(totals),
     tools: Object.fromEntries([...rows].map(([tool, row]) => [tool, summarize(row)])),
   };
