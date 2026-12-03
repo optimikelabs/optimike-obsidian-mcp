@@ -1456,12 +1456,14 @@ try {
       // replaced the note. The same bytes arriving later confirm nothing.
       if (replaceable && want("d1b")) {
         const instance = await pausing("after_dispatch");
-        let relative, planned, k;
+        let relative, planned, k, exact;
         try {
           await freshReceipt();
           relative = await newNote("D1b");
           k = key("d1b");
           planned = await plan(instance, "replace", relative, k);
+          // Read before the apply: the sealed content is not kept once the plan is settled.
+          exact = Buffer.from(sealed(planned).nextContent, "utf8");
           const result = await paused(instance, "replace", planned, k, async () => {
             await writeFile(path.join(vault, relative + ".other"), "Replaced by another writer.\n");
             await rename(path.join(vault, relative + ".other"), path.join(vault, relative));
@@ -1471,9 +1473,9 @@ try {
         assert.equal((await bytes(relative)).toString(), "Replaced by another writer.\n", "D1b: the exchange was undone");
         const [intent] = intents(relative);
         assert.equal(intent.state, "unconfirmed", `D1b: ${JSON.stringify(intent)}`);
-        const exact = Buffer.from(sealed(planned).nextContent, "utf8");
         await writeFile(path.join(vault, relative + ".copy"), exact);
         await rename(path.join(vault, relative + ".copy"), path.join(vault, relative));
+        assert.equal(sha(exact), intent.afterSha256, "D1b: the exact sealed bytes");
         authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
         const confirmed = confirmHeadlessPublication(authority, intent.operationId, sha(exact));
         wrong.cases++;
