@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { shadowTools, type ShadowRecord } from "./contract.js";
+import { revisionIssues, type RevisionIssue, shadowTools, type ShadowRecord } from "./contract.js";
 
 const buckets = () => ({
   unsampled: 0, exact: 0, engine: 0, temporal: 0, unknownRevision: 0, headlessRefused: 0, otherInconclusive: 0,
 });
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
+type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; setupFailures?: number };
 const keys = Object.keys(buckets()) as Bucket[];
 
 export function sampleBucket(record: ShadowRecord): Bucket {
@@ -24,12 +25,21 @@ export function sampleBucket(record: ShadowRecord): Bucket {
 // concurrent servers and restarts share a campaign without a read/modify/write race.
 export class CampaignCounts {
   private readonly name = "campaign-" + randomUUID() + ".json";
-  private readonly tools = new Map<string, Buckets>();
+  private readonly tools = new Map<string, Snapshot>();
 
   add(tool: string, bucket: Bucket, count = 1) {
     const row = this.tools.get(tool) ?? buckets();
     row[bucket] += count;
     this.tools.set(tool, row);
+  }
+
+  detail(tool: string, issue: RevisionIssue | "setup", count = 1) {
+    const row = this.tools.get(tool)!;
+    if (issue === "setup") row.setupFailures = (row.setupFailures ?? 0) + count;
+    else {
+      const reasons = row.revisionReasons ??= {};
+      reasons[issue] = (reasons[issue] ?? 0) + count;
+    }
   }
 
   async save(directory: string) {
@@ -40,20 +50,23 @@ export class CampaignCounts {
   }
 }
 
-function summarize(row: Buckets) {
+function summarize(row: Snapshot) {
   const { exact, engine, temporal, unknownRevision, headlessRefused } = row;
   const comparable = exact + engine;
   const inconclusive = temporal + unknownRevision + row.otherInconclusive;
+  const evaluated = comparable + temporal + unknownRevision;
   const sampled = comparable + headlessRefused + inconclusive;
   return { eligible: sampled + row.unsampled, sampled, comparable, exact, headlessRefused, inconclusive,
-    temporal, engine, unknownRevision, agreementRateAmongComparable: comparable ? exact / comparable : null };
+    temporal, engine, unknownRevision, unknownRevisionReasons: row.revisionReasons ?? {}, setupFailures: row.setupFailures ?? 0,
+    agreementLowerBound: evaluated ? exact / evaluated : null,
+    agreementRateAmongComparable: comparable ? exact / comparable : null };
 }
 
-export function campaignReport(snapshots: Record<string, Buckets>[]) {
+export function campaignReport(snapshots: Record<string, Snapshot>[]) {
   if (!snapshots.length) return null; // Legacy journals did not observe admission.
-  const totals = buckets();
+  const totals: Snapshot = buckets();
   const tools = Object.fromEntries([...shadowTools].map(tool => {
-    const row = buckets();
+    const row: Snapshot = buckets();
     for (const snapshot of snapshots) {
       if (!Object.hasOwn(snapshot, tool)) continue;
       for (const key of keys) {
@@ -62,6 +75,23 @@ export function campaignReport(snapshots: Record<string, Buckets>[]) {
         row[key] += value;
         totals[key] += value;
       }
+      const entry = snapshot[tool];
+      const details = entry.revisionReasons ?? { legacy: entry.unknownRevision };
+      if (Object.keys(details).some(key => !revisionIssues.includes(key as RevisionIssue)) ||
+          Object.values(details).reduce((sum, n) => sum + n, 0) !== entry.unknownRevision) throw new Error("Invalid revision counts.");
+      for (const issue of revisionIssues) {
+        const n = details[issue] ?? 0;
+        if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid revision counts.");
+        if (!n) continue;
+        for (const target of [row, totals]) {
+          const reasons = target.revisionReasons ??= {};
+          reasons[issue] = (reasons[issue] ?? 0) + n;
+        }
+      }
+      const failures = entry.setupFailures ?? 0;
+      if (!Number.isSafeInteger(failures) || failures < 0 || failures > entry.otherInconclusive) throw new Error("Invalid setup counts.");
+      row.setupFailures = (row.setupFailures ?? 0) + failures;
+      totals.setupFailures = (totals.setupFailures ?? 0) + failures;
     }
     return [tool, summarize(row)];
   }));

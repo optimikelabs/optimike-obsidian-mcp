@@ -164,6 +164,7 @@ export async function appendShadowRecord(directory: string, record: ShadowRecord
     comparable: record.comparable,
     reason: record.reason,
     sameRevision: record.sameRevision,
+    revisionIssue: record.revisionIssue,
     replica: {
       lastRefreshAt: record.replica.lastRefreshAt,
       upstreamSync: record.replica.upstreamSync,

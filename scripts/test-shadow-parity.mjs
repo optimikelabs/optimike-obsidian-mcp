@@ -316,9 +316,10 @@ test("same stdio wire bytes, real differences, missing reads and redaction", { s
   assert.match(records[0].argumentsHash, /^[a-f0-9]{64}$/u);
   assert.equal(records[1].comparable, false);
   assert.deepEqual(records[1].categories, ["missing"]);
+  assert.equal(records[1].reason, "temporal");
   const report = await shadowReport(on.state);
-  assert.deepEqual(report.tools[read.name], { samples: 2, comparable: 0, agreements: 0,
-    inconclusive: 2, status: "never-comparable", agreementRateAmongComparable: null });
+  assert.deepEqual(report.tools[read.name], { samples: 2, comparable: 1, agreements: 0,
+    inconclusive: 1, status: "compared", agreementRateAmongComparable: 0 });
   for (const marker of [note, markdown.trim(), "Missing On Disk.md", rest.root, "Private Markdown", "private-property-value", "Different Desktop bytes"]) {
     assert.ok(!text.includes(marker) && !JSON.stringify(report).includes(marker), "redaction retained a fixture marker");
   }
@@ -559,12 +560,15 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   // reader preserves the user property from the very same Markdown bytes.
   const sameBytes = "---\nposition: fixture\n---\n";
   await writeFile(file, sameBytes);
+  await utimes(file, new Date(delivered - 1000), new Date(delivered - 1000));
   rest.setContent(sameBytes);
   await sample(await jsonJob());
   const engine = (await journal(state, 3)).records[2];
   assert.deepEqual(engine.categories, ["value"]);
   assert.equal(engine.sameRevision, true);
-  await sample({ ...job, live: { content: [{ text: JSON.stringify({ content: different }) }] } }); // no revision evidence
+  await sample({ ...job, args: { filePath: note }, live: { content: [{ text: JSON.stringify({ content: different }) }] } });
+  await sample({ ...job, tool: search.name, args: search.arguments,
+    live: { content: [{ text: JSON.stringify({ results: [{}], totalFilesFound: 1, totalMatchesFound: 1 }) }] } });
   await sample({ ...job, tool: query.name, args: { ...query.arguments, sort: [{ prop: "file.name" }] } });
   await sample({ ...job, live: { isError: true } });
   await runner.close();
@@ -579,8 +583,9 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   const report = JSON.parse(stdout);
   t.diagnostic(JSON.stringify(report.campaign?.totals));
   assert.deepEqual(report.campaign?.totals, {
-    eligible: 8, sampled: 6, comparable: 2, exact: 1, headlessRefused: 1, inconclusive: 3,
-    temporal: 1, engine: 1, unknownRevision: 1, agreementRateAmongComparable: 0.5,
+    eligible: 9, sampled: 7, comparable: 3, exact: 1, headlessRefused: 1, inconclusive: 3,
+    temporal: 1, engine: 2, unknownRevision: 1, unknownRevisionReasons: { "missing-path": 1 }, setupFailures: 0,
+    agreementLowerBound: 0.2, agreementRateAmongComparable: 1 / 3,
   });
   assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
   assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
@@ -754,4 +759,104 @@ test("SQLite guard isolates native storage and does not expose database methods"
   await promisify(execFile)(process.execPath, [permission, "--allow-fs-read=" + project,
     "--allow-fs-read=" + root, "--import", guard, "--input-type=module", "-e", script], { cwd: root, env });
   assert.deepEqual(await readdir(root), []);
+});
+
+test("revision attribution checks the union of files including unchanged rows", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const old = Date.now() - 10_000;
+  const delivery = old + 5000;
+  const rows = [];
+  for (let i = 0; i < 6; i++) {
+    const name = i + ".md";
+    await writeFile(path.join(vault, name), "fixture");
+    await utimes(path.join(vault, name), new Date(old), new Date(old));
+    rows.push({ path: name });
+  }
+  const check = (tool, args, live, disk) => attributeDifference({
+    ...job, tool, args, sameVault: true, deliveredAt: delivery,
+  }, live, disk, vault);
+  const searchDiff = () => check(search.name, {}, { results: rows }, { results: rows.slice(1) });
+  assert.equal((await searchDiff()).sameRevision, true);
+  const file = { path: "0.md" };
+  for (const [tool, args, data] of [
+    [readKey.name, { filePath: file.path }, { value: "field" }],
+    [links.name, {}, { path: file.path, outgoing: [], backlinks: [] }],
+    [query.name, { base_id: file.path }, { rows: [{file}] }],
+    [tasks.name, {}, { tasks: [file] }],
+  ]) assert.equal((await check(tool, args, data, data)).sameRevision, true, tool);
+  await utimes(path.join(vault, "5.md"), new Date(), new Date());
+  assert.equal((await searchDiff()).reason, "temporal");
+  await rm(path.join(vault, "5.md"));
+  assert.equal((await searchDiff()).reason, "temporal");
+  assert.equal((await check(search.name, {}, { results: [{}] }, { results: [] })).revisionIssue, "missing-path");
+  assert.equal((await check(search.name, {}, { results: [{path:"../unsafe"}] }, { results: [] })).revisionIssue, "unsafe-path");
+});
+
+test("clean close preserves queued, missed and undelivered calls", async t => {
+  const { ShadowRunner, state, job } = await runnerFixture(t);
+  const runner = new ShadowRunner({ sample: 1, queue: 2, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  assert.ok(runner.reserve(job.tool));
+  runner.delivered(job);
+  assert.ok(runner.reserve(list.name));
+  assert.equal(runner.reserve(job.tool), false);
+  await runner.close();
+  const counts = (await shadowReport(state)).campaign?.totals;
+  assert.equal(counts?.eligible, 3);
+  assert.equal(counts.sampled, 1);
+});
+
+test("setup failure survives recovery", async t => {
+  const { ShadowRunner, state, config, vault, job } = await runnerFixture(t);
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 100, coldBudgetMs: 100 });
+  for (const failure of ["mount", "state"]) {
+    config.obsidianVaultPath = failure === "mount" ? path.join(vault, "absent") : vault;
+    process.env.MCP_SHADOW_STATE_DIR = failure === "state" ? vault : state;
+    assert.ok(runner.reserve(job.tool));
+    runner.delivered(job);
+    await runner.waitForIdle();
+  }
+  config.obsidianVaultPath = vault;
+  process.env.MCP_SHADOW_STATE_DIR = state;
+  await runner.close();
+  const counts = (await shadowReport(state)).campaign?.totals;
+  assert.equal(counts?.setupFailures, 2);
+  assert.equal(counts.inconclusive, 2);
+});
+test("truncated campaign blocks the report", async t => {
+  const dir = await temporary(t, "shadow-truncated-");
+  await writeFile(path.join(dir, "campaign-12345678-1234-1234-1234-123456789abc.json"), '{"');
+  await assert.rejects(shadowReport(dir));
+});
+
+test("fifty missing results in one hundred searches count as fifty disagreements", { skip: !native }, async t => {
+  const { ShadowRunner, state, vault } = await runnerFixture(t);
+  const runner = new ShadowRunner({ sample: 1, queue: 1, intervalMs: 0, budgetMs: 5000, coldBudgetMs: 30000 });
+  t.after(() => runner.close());
+  await writeFile(path.join(vault, note), markdown);
+  for (let i = 0; i < 100; i++) {
+    const results = i % 2 ? [{ path: note }] : [];
+    const live = { results, totalMatchesFound: results.length, totalFilesFound: results.length };
+    assert.ok(runner.reserve(search.name));
+    runner.delivered({ tool: search.name, args: search.arguments, live: { content: [{ text: JSON.stringify(live) }] } });
+    await runner.waitForIdle();
+  }
+  const { totals } = (await shadowReport(state)).campaign;
+  assert.equal(totals.engine, 50);
+  assert.equal(totals.exact, 50);
+  assert.equal(totals.agreementRateAmongComparable, 0.5);
+  assert.equal(totals.agreementLowerBound, 0.5);
+});
+
+test("equal note mtimes with different bytes count as engine", async t => {
+  const { attributeDifference } = await import("../dist/services/shadowParity/compare.js");
+  const { vault, job } = await runnerFixture(t);
+  const old = Date.now() - 10_000;
+  const file = path.join(vault, note);
+  await writeFile(file, "\uFEFFa");
+  await utimes(file, new Date(old), new Date(old));
+  const content = { path: note, stat: { mtime: old } };
+  const diff = await attributeDifference({ ...job, sameVault: true, deliveredAt: old + 5000 },
+    { content: { ...content, content: "a" } }, { content: { ...content, content: "\uFEFFa" } }, vault);
+  assert.equal(diff.sameRevision, true);
 });

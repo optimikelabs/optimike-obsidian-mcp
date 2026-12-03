@@ -669,19 +669,24 @@ directory returns `campaign: null` because its eligible traffic is unknown.
 | `headlessRefused` | A recognized explicit refusal returned by the headless tool. Coordinator skips, live errors and incomplete results are excluded. |
 | `inconclusive` | Other sampled results, including unfinished measurements, temporal differences and differences with unknown revisions. |
 
-`sampled = comparable + headlessRefused + inconclusive`.
-`agreementRateAmongComparable = exact / comparable` (null at zero); it measures
-conditional agreement. An autonomy rate would require evidence about the calls
-outside that denominator. Admission is recorded asynchronously; abrupt termination
-can lose work that has not reached its first checkpoint. Paused measurements are excluded.
+**Publish the lower bound** `agreementLowerBound = exact / (exact + engine + temporal + unknownRevision)`
+alongside its four counts and the six campaign denominators. Frequently modified files
+can conceal engine defects in `temporal`. This bound covers results with comparable
+public shapes. Refusals and other inconclusive attempts remain separate counts.
+`agreementRateAmongComparable = exact / (exact + engine)` is conditional.
+Both rates are null for an empty denominator.
 
-For JSON note reads the worker checks the resolved path and raw Markdown. Different
-projections of identical bytes count as `engine`. Different bytes on the same mount
-count as `temporal` when the older live mtime precedes or equals delivery and the
-new disk mtime falls between delivery and the direct disk observation. Other
-mismatches (including plain Markdown, multi-file reads and uncertain replica timing)
-enter `unknownRevision`. Both `temporal` and `unknownRevision` are inconclusive.
-A Sync heartbeat alone cannot identify the content revision.
+On a difference, the worker checks files referenced by either response on the live
+mount. A missing file or an mtime after delivery counts as `temporal`. If every
+file is regular and its mtime is at or before delivery, the difference counts as
+`engine`, including different bytes with equal mtimes. This is an operational
+mtime check: an edit preserving the timestamp can go undetected.
+`unknownRevisionReasons` breaks down separate replicas, absent delivery times,
+missing or unsafe paths, stat errors and legacy counts. A setup failure increments
+`setupFailures` for sampled inconclusive calls. If the state directory remains
+unavailable, stderr carries anonymous `shadow-setup-failure` counts. These overlap
+the report after recovery. An abrupt exit can precede the first checkpoint.
+Clean shutdown drains admissions.
 
 Top-level `tools`, `differences`, `inconclusive` and `replicaLagMs` are diagnostics
 over the retained JSONL rows, including legacy rows. Their inconclusive counts include

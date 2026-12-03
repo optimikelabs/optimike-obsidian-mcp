@@ -85,7 +85,12 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     replica = { ...unknownReplica, lastRefreshAt: usesCache ? cache!.getRefreshEvidence().lastRefreshAt : null };
     if (disk.error) {
       if (isExplicitRefusal(disk.data)) return inconclusive("headless-refusal");
-      return inconclusive("headless-error", object(disk.data.error).code === "NOT_FOUND" ? "missing" : "error");
+      if (object(disk.data.error).code === "NOT_FOUND") {
+        const revision = await attributeDifference(job, live.data, {}, config.obsidianVaultPath!);
+        if (revision.reason === "temporal") return inconclusive("temporal", "missing");
+        return inconclusive("headless-error", "missing");
+      }
+      return inconclusive("headless-error", "error");
     }
     const liveShape = responseShape(job.tool, live.data);
     const diskShape = responseShape(job.tool, disk.data);
@@ -93,7 +98,7 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     if (job.tool === "obsidian_global_search" && Object.hasOwn(disk.data, "hybridSearch") &&
         object(disk.data.hybridSearch).semanticStatus !== "ready") return inconclusive("hybrid");
     const result = compareShadow(job.tool, live.data, disk.data, job.args);
-    const revision = result.categories.includes("agreement") ? {} : attributeDifference(job, live.data, disk.data);
+    const revision = result.categories.includes("agreement") ? {} : await attributeDifference(job, live.data, disk.data, config.obsidianVaultPath!);
     return { ...result, ...revision, shapes: [liveShape, diskShape], replica };
   } catch { return inconclusive("headless-error", "error"); }
 }

@@ -726,21 +726,26 @@ du journal détaillé. Un dossier vide ou exclusivement ancien renvoie
 | `headlessRefused` | Refus explicites reconnus dans la réponse de l’outil headless. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
 | `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les écarts temporels et les écarts de révision inconnue. |
 
-`sampled = comparable + headlessRefused + inconclusive`.
-`agreementRateAmongComparable = exact / comparable` (null si le dénominateur est
-nul) mesure l’accord conditionnel. Un taux d’autonomie exigerait aussi des preuves
-sur les appels exclus de ce dénominateur. L’admission est enregistrée de manière
-asynchrone. Un arrêt brutal peut perdre les appels en attente de leur premier
-enregistrement. La période de pause est exclue.
+**Chiffre de référence à publier** : `agreementLowerBound = exact / (exact + engine + temporal + unknownRevision)`.
+Publier aussi les quatre comptes et les six dénominateurs. Une divergence du moteur
+peut se cacher dans `temporal` sur des fichiers souvent modifiés. Cette borne porte
+sur les résultats dont les projections ont pu être confrontées. Les refus et les
+autres mesures non concluantes restent visibles séparément.
+`agreementRateAmongComparable = exact / (exact + engine)` est le taux conditionnel.
+Les deux taux valent null si leur dénominateur est nul.
 
-Pour les lectures de notes au format JSON, le worker vérifie le chemin résolu et
-le Markdown brut. Des projections différentes d’octets identiques comptent dans
-`engine`. Des octets différents sur le même montage comptent dans `temporal`
-lorsque le mtime live précède ou égale la livraison et que le nouveau mtime disque
-se situe entre la livraison et l’observation directe. Les autres écarts (Markdown
-simple, lectures multifichiers, chronologie incertaine d’une copie) comptent dans
-`unknownRevision`. Les compteurs `temporal` et `unknownRevision` sont inclus dans
-les non-concluants. Un reçu Sync seul ne permet pas d’identifier la révision.
+Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
+l’une ou l’autre réponse. Un fichier absent ou modifié après la livraison donne
+`temporal`. Si tous sont ordinaires et ont un mtime antérieur ou égal à la livraison,
+l’écart compte dans `engine`, y compris si les octets diffèrent à mtime identique.
+Le mtime est un indice opérationnel : un changement qui préserve la date peut
+échapper à cette vérification. `unknownRevisionReasons` ventile les cas sans
+preuve (copie séparée, heure de livraison absente, chemin absent ou dangereux,
+échec du stat, anciens compteurs). Un échec de préparation est compté dans
+`setupFailures` et dans les non-concluants échantillonnés. Si le dossier d’état
+reste inaccessible, consulter les comptes anonymes `shadow-setup-failure` sur
+stderr. Ils recoupent le rapport après récupération. Un arrêt brutal peut précéder
+le premier enregistrement. L’arrêt propre vide la file.
 
 À la racine du rapport, `tools`, `differences`, `inconclusive` et `replicaLagMs`
 décrivent les lignes JSONL conservées, y compris les anciennes. Les non-concluants

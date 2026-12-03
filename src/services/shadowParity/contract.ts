@@ -15,6 +15,9 @@ export type ShadowJob = {
 export type ShadowCategory =
   | "agreement" | "missing" | "extra" | "value" | "order" | "refusal" | "error";
 
+export const revisionIssues = ["replica", "delivery-time", "missing-path", "unsafe-path", "stat-error", "legacy"] as const;
+export type RevisionIssue = typeof revisionIssues[number];
+
 export type ShadowRecord = {
   at: string;
   shapes?: [string, string];
@@ -24,6 +27,7 @@ export type ShadowRecord = {
   categories: ShadowCategory[];
   comparable?: false;
   sameRevision?: true;
+  revisionIssue?: RevisionIssue;
   reason?: "budget" | "worker" | "payload" | "live-error" | "headless-error" | "cursor" | "unavailable" | "incomplete" | "sync" | "hybrid" | "scope" | "temporal" | "unknown-revision" | "headless-refusal";
   replica: {
     lastRefreshAt: number | null;

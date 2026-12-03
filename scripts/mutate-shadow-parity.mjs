@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 // Exercise a local build. Each mutation is rebuilt from the original emitted
 // bytes and restored before the next test. Run without other dist consumers.
+const campaign = "dist/services/shadowParity/campaign.js";
 const compare = "dist/services/shadowParity/compare.js";
 const worker = "dist/services/shadowParity/worker.js";
 const receipt = "dist/services/upstreamSyncReceipt.js";
@@ -22,6 +23,16 @@ const listScope = "list inventories with unproven scope";
 const permissions = "the launched worker cannot read";
 const report = "the journal report never counts";
 const singleMutations = [
+  ["temporal counted as engine", campaign, 'return "temporal";', 'return "engine";', "the campaign counts"],
+  ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
+  ["unknown revision omitted from lower bound", campaign, 'const evaluated = comparable + temporal + unknownRevision;', 'const evaluated = comparable + temporal;', "the campaign counts"],
+  ["corrupt campaign ignored", journal, 'snapshots.push(JSON.parse(await readFile(file, "utf8")));',
+    'try { snapshots.push(JSON.parse(await readFile(file, "utf8"))); } catch {}', "truncated campaign"],
+  ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],
+  ["setup loss hidden", runner, 'this.campaign.detail(job.tool, "setup");', '', "setup failure survives"],
+  ["stable files treated as unverifiable", compare, 'return { sameRevision: true };', 'return unknown("stat-error");', "revision attribution checks"],
+  ["modified file treated as stable", compare, "if (info.mtimeMs > job.deliveredAt)", "if (false)", "revision attribution checks"],
+  ["absent file treated as unverifiable", compare, 'if (error.code === "ENOENT")', 'if (false)', "revision attribution checks"],
   ["activation flag ignored", transport, 'process.env.MCP_SHADOW_PARITY !== "true" || ', "", inactive],
   ["sample rate silently defaults to one", transport, 'Number(process.env.MCP_SHADOW_SAMPLE_RATE)', 'Number(process.env.MCP_SHADOW_SAMPLE_RATE ?? 1)', inactive],
   ["note text omitted from comparison", compare, '{ value: typeof data.content === "string" ? data.content :', '{ value: typeof data.content === "string" ? "" :', shapes],

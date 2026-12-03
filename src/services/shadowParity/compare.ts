@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import type { ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
+import { lstat } from "node:fs/promises";
+import path from "node:path";
+import type { RevisionIssue, ShadowCategory, ShadowJob, ShadowRecord } from "./contract.js";
 
 export type Data = Record<string, unknown>;
 export const object = (value: unknown): Data =>
@@ -163,27 +165,58 @@ export function compareShadow(
   };
 }
 
-// A content digest alone cannot date a change. JSON note reads additionally
-// identify the resolved file on both sides and expose the observed disk mtime.
-export function attributeDifference(job: ShadowJob, live: Data, disk: Data): Pick<ShadowRecord, "sameRevision" | "comparable" | "reason"> {
-  const unknown = { comparable: false, reason: "unknown-revision" } as const;
-  if (job.tool !== "obsidian_read_note") return unknown;
-  const a = object(live.content);
-  const b = object(disk.content);
-  // Drop only the API's optional leading slash. Distinct Unicode spellings
-  // can identify distinct files on a case-sensitive filesystem.
-  if (typeof a.path !== "string" || typeof b.path !== "string" ||
-      !relativePath(a.path) || a.path.replace(/^\//u, "") !== b.path.replace(/^\//u, "") ||
-      typeof a.content !== "string" || typeof b.content !== "string") return unknown;
-  if (a.content === b.content) return { sameRevision: true };
-  const oldTime = object(a.stat).mtime;
-  const newTime = object(b.stat).mtime;
-  const observed = object(disk.provenance).observedAt;
-  if (job.sameVault && typeof job.deliveredAt === "number" && typeof oldTime === "number" &&
-      typeof newTime === "number" && typeof observed === "number" &&
-      oldTime <= job.deliveredAt && job.deliveredAt < newTime && newTime <= observed)
-    return { comparable: false, reason: "temporal" };
-  return unknown;
+// Use the full union of referenced files; the four redacted journal examples
+// are deliberately truncated and cannot establish scope.
+function referencedFiles(tool: string, args: Data, data: Data): unknown[] {
+  switch (tool) {
+    case "obsidian_read_note": return [object(data.content).path ?? args.filePath];
+    case "obsidian_get_frontmatter": return [args.filePath];
+    case "obsidian_note_links": return [data.path,
+      ...array(data.backlinks).map(link => object(link).sourcePath),
+      ...array(data.outgoing).flatMap(link => {
+        const resolution = object(object(link).resolution);
+        return ["resolved", "attachment"].includes(String(resolution.status)) ? [resolution.targetPath] : [];
+      })];
+    case "obsidian_global_search": return array(data.results).map(row => object(row).path);
+    case "bases_query": return [args.base_id, ...array(data.rows).map(row => object(object(row).file).path ?? object(row).path)];
+    case "operon_find_tasks": return array(object(data.result).rows).map(row => object(object(object(row).task).locator).filePath);
+    default: return array(data.tasks).map(task => object(task).path ?? object(object(task).locator).filePath);
+  }
+}
+
+export async function attributeDifference(job: ShadowJob, live: Data, disk: Data, root: string):
+Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionIssue">> {
+  const unknown = (revisionIssue: RevisionIssue) => ({ comparable: false, reason: "unknown-revision", revisionIssue } as const);
+  if (!job.sameVault) return unknown("replica");
+  if (typeof job.deliveredAt !== "number" || !Number.isFinite(job.deliveredAt)) return unknown("delivery-time");
+  const files = new Set([...referencedFiles(job.tool, job.args, live), ...referencedFiles(job.tool, job.args, disk)]);
+  const temporal = { comparable: false, reason: "temporal" } as const;
+  let issue: RevisionIssue | undefined;
+  const directories = new Set<string>();
+  for (const file of files) {
+    if (typeof file !== "string" || !file) { issue ??= "missing-path"; continue; }
+    if (!relativePath(file)) { issue ??= "unsafe-path"; continue; }
+    let current = root;
+    const parts = file.replace(/^\//u, "").split("/");
+    try {
+      for (const part of parts.slice(0, -1)) {
+        current = path.join(current, part);
+        if (directories.has(current)) continue;
+        const info = await lstat(current);
+        if (!info.isDirectory()) { issue ??= "unsafe-path"; break; }
+        directories.add(current);
+      }
+      if (current !== root && !directories.has(current)) continue;
+      const info = await lstat(path.join(current, parts.at(-1)!));
+      if (!info.isFile() || info.nlink !== 1) { issue ??= "unsafe-path"; continue; }
+      if (info.mtimeMs > job.deliveredAt) return temporal;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return temporal;
+      issue ??= "stat-error";
+    }
+  }
+  if (!files.size || issue) return unknown(issue ?? "missing-path");
+  return { sameRevision: true };
 }
 
 export function shadowArgumentPaths(args: Data) {

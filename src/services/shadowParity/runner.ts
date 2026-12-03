@@ -43,6 +43,8 @@ export class ShadowRunner {
   private nextStart = 0;
   private idle?: NodeJS.Timeout;
   private readonly campaign = new CampaignCounts();
+  private readonly reservations = new Map<string, number>();
+  private unsavedSetup = false;
   private misses = new Map<string, number>();
   private readonly queue: ShadowJob[] = [];
   resources?: WorkerReply["resources"];
@@ -57,6 +59,7 @@ export class ShadowRunner {
       this.miss(tool);
       return false;
     }
+    this.reservations.set(tool, (this.reservations.get(tool) ?? 0) + 1);
     this.outstanding++;
     return true;
   }
@@ -66,15 +69,24 @@ export class ShadowRunner {
     this.schedule();
   }
 
+  private takeReservation(tool: string) {
+    const n = this.reservations.get(tool) ?? 0;
+    if (n <= 1) this.reservations.delete(tool);
+    else this.reservations.set(tool, n - 1);
+  }
+
   cancel(tool: string) {
+    if (this.stopped) return;
+    this.takeReservation(tool);
     this.release();
-    if (!this.stopped) this.miss(tool);
+    this.miss(tool);
   }
 
   private release() { this.outstanding--; }
 
   delivered(job: ShadowJob) {
-    if (this.stopped) { this.release(); return; }
+    if (this.stopped) return;
+    this.takeReservation(job.tool);
     this.queue.push({ ...job, deliveredAt: Date.now() });
     this.schedule();
   }
@@ -97,7 +109,6 @@ export class ShadowRunner {
       const misses = this.misses;
       this.misses = new Map();
       try {
-        if (this.stopped) continue;
         await this.record(job, misses);
       } catch {
         // The live response is already sent. No private diagnostic text escapes.
@@ -106,17 +117,35 @@ export class ShadowRunner {
   }
 
   private async record(job: ShadowJob | undefined, misses: Map<string, number>) {
-    const root = await realpath(config.obsidianVaultPath!);
-    const requested = process.env.MCP_SHADOW_REPLICA;
-    const replica = requested === undefined ? root : await optionalReadPath(requested);
-    const directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
-    if (await shadowPaused(directory)) { await this.stopWorker(); return; }
+    let root: string;
+    let replica: string | undefined;
+    let directory: string;
+    try {
+      root = await realpath(config.obsidianVaultPath!);
+      const requested = process.env.MCP_SHADOW_REPLICA;
+      replica = requested === undefined ? root : await optionalReadPath(requested);
+      directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
+      if (await shadowPaused(directory)) { await this.stopWorker(); return; }
+    } catch {
+      for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
+      if (job) {
+        this.campaign.add(job.tool, "otherInconclusive");
+        this.campaign.detail(job.tool, "setup");
+      }
+      this.unsavedSetup = true;
+      if (job || misses.size) process.stderr.write(JSON.stringify({
+        diagnostic: "shadow-setup-failure", sampled: Number(Boolean(job)),
+        eligible: Number(Boolean(job)) + [...misses.values()].reduce((sum, n) => sum + n, 0),
+      }) + "\n");
+      return;
+    }
     for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
     // Persist admission before replay. A crash or interrupted replay leaves
     // a sampled, inconclusive observation, even without a terminal JSONL row.
     if (job) this.campaign.add(job.tool, "otherInconclusive");
     await this.campaign.save(directory);
-    if (!job) return;
+    this.unsavedSetup = false;
+    if (!job || this.stopped) return;
     const authenticate = await shadowAuthenticator(directory);
     const args = boundedJson(job.args);
     const argumentsHash = args === undefined ? null : authenticate("arguments", args);
@@ -140,6 +169,7 @@ export class ShadowRunner {
     if (bucket !== "otherInconclusive") {
       this.campaign.add(job.tool, "otherInconclusive", -1);
       this.campaign.add(job.tool, bucket);
+      if (bucket === "unknownRevision") this.campaign.detail(job.tool, record.revisionIssue ?? "legacy");
       await this.campaign.save(directory);
     }
     await appendShadowRecord(directory, record);
@@ -276,10 +306,14 @@ export class ShadowRunner {
 
   async close() {
     this.stopped = true;
-    this.outstanding -= this.queue.length;
-    this.queue.length = 0;
+    for (const [tool, count] of this.reservations) {
+      this.misses.set(tool, (this.misses.get(tool) ?? 0) + count);
+    }
+    this.reservations.clear();
+    if (this.misses.size) this.schedule();
     await this.stopWorker();
-    // Closing a live server does not wait on lab state or mount I/O.
+    await this.waitForIdle();
+    if (this.unsavedSetup) await this.record(undefined, new Map());
   }
 }
 
