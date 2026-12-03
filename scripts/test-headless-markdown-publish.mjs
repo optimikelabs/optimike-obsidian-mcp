@@ -1274,36 +1274,49 @@ try {
       record("quarantine N9 name taken while quarantined create", true, "both kept");
     }
     const quarantineOf = stageName => stageName.replace(/\.tmp$/u, ".quarantine");
+    const privateStageDir = () => {
+      authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+      return path.join(authorityDirectory, "recovery", authority.binding);
+    };
+    /** Synthetic note and private staging names whose content includes `text`. */
+    const holding = async text => {
+      const found = [];
+      const names = (await readdir(path.join(vault, "Allowed"))).map(name => path.join("Allowed", name));
+      for (const name of [...names, ...await stages()]) {
+        const value = await readFile(path.join(vault, name)).catch(() => undefined);
+        if (value && value.toString().includes(text)) found.push(name);
+      }
+      return found;
+    };
     // N9d: the same race without any pause point. A watcher renames a foreign
     // file onto the stage name as soon as the quarantine name appears.
     {
-      let lost = 0, fired = 0;
+      let lost = 0, seen = 0, fired = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
         const label = `N9d-${trial}`;
         const content = foreign + trial + "\n";
+        const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
         let watcher;
         const { stageName } = await stopAndResume("create", "stage_written", label, async relative => {
           const stage = path.join(vault, stageNameOf(relative));
-          const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+          const stageDir = path.dirname(stage);
           await writeFile(spare, content);
           let done = false;
-          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+          watcher = watch(stageDir, (event, name) => {
             if (done || !String(name).endsWith(".quarantine")) return;
             done = true;
+            seen++;
             try { renameSync(spare, stage); fired++; } catch { /* Too late or too early: nothing was renamed. */ }
           });
         }).then(result => ({ ...result, stageName: stageNameOf(result.relative) }));
         watcher.close();
-        const survivors = [];
-        for (const name of await readdir(path.join(vault, "Allowed"))) {
-          const value = await readFile(path.join(vault, "Allowed", name)).catch(() => undefined);
-          if (value && value.toString() === content) survivors.push(name);
-        }
-        if (!survivors.length) lost++;
-        for (const name of await readdir(path.join(vault, "Allowed"))) if (name.startsWith("spare-")) await rm(path.join(vault, "Allowed", name));
+        if (!(await holding(content)).length) lost++;
+        await rm(spare, { force: true });
         await clearLeftovers();
         void stageName;
       }
+      assert.ok(seen > 0, "N9d: watcher saw no quarantine name in the private stage directory");
+      assert.ok(fired > 0, "N9d: no rename fired onto the private stage name");
       assert.equal(lost, 0, `N9d: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
       record("quarantine N9d watcher race without pause points create", true, `0/${raceTrials} lost, ${fired} renames fired`);
     }
@@ -1377,16 +1390,6 @@ try {
         record("quarantine Q1 name taken on the publishing path create", true, "not overwritten");
       } finally { await holder.close(); }
     }
-    /** Synthetic note and private staging names whose content includes `text`. */
-    const holding = async text => {
-      const found = [];
-      const names = (await readdir(path.join(vault, "Allowed"))).map(name => path.join("Allowed", name));
-      for (const name of [...names, ...await stages()]) {
-        const value = await readFile(path.join(vault, name)).catch(() => undefined);
-        if (value && value.toString().includes(text)) found.push(name);
-      }
-      return found;
-    };
     // V6g: a publication in a folder whose quarantine path passes 260
     // characters. Windows needs namespaced paths for the native rename and the
     // removal hold. The note ends committed, with one link, and stays editable.
@@ -1483,21 +1486,23 @@ try {
     // window left. It is counted. The creation stops before publishing here,
     // so W1 and LIVE below check the same race on publications that complete.
     {
-      let lost = 0, fired = 0, lostCommitted = 0;
+      let lost = 0, seen = 0, fired = 0, lostCommitted = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
         const content = foreign + "V6c " + trial + "\n";
         const spin = [0, 100, 300, 600, 1000][trial % 5];
         const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
         let watcher;
-        const { body } = await stopAndResume("create", "stage_written", `V6c-${trial}`, async () => {
+        const { body } = await stopAndResume("create", "stage_written", `V6c-${trial}`, async relative => {
+          const stageDir = path.dirname(path.join(vault, stageNameOf(relative)));
           await writeFile(spare, content);
           let done = false;
-          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+          watcher = watch(stageDir, (event, name) => {
             if (done || !String(name).endsWith(".quarantine")) return;
             done = true;
+            seen++;
             const end = process.hrtime.bigint() + BigInt(spin * 1000);
             while (process.hrtime.bigint() < end) { /* spin */ }
-            try { renameSync(spare, path.join(vault, "Allowed", String(name))); fired++; } catch { /* Held or gone: nothing renamed. */ }
+            try { renameSync(spare, path.join(stageDir, String(name))); fired++; } catch { /* Held or gone: nothing renamed. */ }
           });
         });
         watcher.close();
@@ -1508,6 +1513,8 @@ try {
         await rm(spare, { force: true });
         await clearLeftovers();
       }
+      assert.ok(seen > 0, "V6c: watcher saw no quarantine name in the private stage directory");
+      if (process.platform !== "win32") assert.ok(fired > 0, "V6c: no rename fired onto the private quarantine name");
       assert.equal(lostCommitted, 0, `V6c: a lost foreign file was reported committed (${lostCommitted})`);
       if (process.platform === "win32") assert.equal(lost, 0, `V6c: foreign files lost ${lost}/${raceTrials} (renames fired ${fired})`);
       record("quarantine V6c watcher race onto the quarantine name create", true,
@@ -1521,16 +1528,18 @@ try {
     // Q10: a writer that already holds the stage open appends as soon as the
     // quarantine name appears, after a short spin. Its bytes are never removed.
     if (nativeWriterPlatform) {
-      let lost = 0, wrote = 0;
+      let lost = 0, seen = 0, wrote = 0;
       for (let trial = 0; trial < raceTrials; trial++) {
         const late = `Late append from an open handle ${trial}.\n`;
         const spin = [0, 50, 200, 1000][trial % 4];
         let fd, watcher, done = false;
         const { body } = await stopAndResume("create", "stage_written", `Q10-${trial}`, async relative => {
-          fd = openSync(path.join(vault, stageNameOf(relative)), "a");
-          watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+          const stagePath = path.join(vault, stageNameOf(relative));
+          fd = openSync(stagePath, "a");
+          watcher = watch(path.dirname(stagePath), (event, name) => {
             if (done || !String(name).endsWith(".quarantine")) return;
             done = true;
+            seen++;
             const end = process.hrtime.bigint() + BigInt(spin * 1000);
             while (process.hrtime.bigint() < end) { /* spin */ }
             try { writeSync(fd, late); wrote++; } catch { /* Closed. */ }
@@ -1543,6 +1552,7 @@ try {
         if (!(await holding(late)).length) lost++;
         await clearLeftovers();
       }
+      assert.ok(seen > 0, "Q10: watcher saw no quarantine name in the private stage directory");
       assert.equal(lost, 0, `Q10: appends lost ${lost}/${raceTrials} (written ${wrote})`);
       record("quarantine Q10 writer holding the stage open create", true, `0/${raceTrials} lost`);
     }
@@ -1746,7 +1756,8 @@ try {
     // apply. Whatever the timing, a lost foreign file is never committed;
     // Windows loses nothing.
     for (const kind of replaceable ? ["create", "replace"] : ["create"]) {
-      let lost = 0, fired = 0, lostCommitted = 0, committed = 0;
+      let lost = 0, seen = 0, fired = 0, lostCommitted = 0, committed = 0;
+      const watchDir = kind === "create" ? privateStageDir() : path.join(vault, "Allowed");
       const live = await server();
       try {
         for (let trial = 0; trial < raceTrials; trial++) {
@@ -1760,12 +1771,13 @@ try {
           const idempotencyKey = key("live");
           const planned = await plan(live, kind, relative, idempotencyKey);
           let done = false;
-          const watcher = watch(path.join(vault, "Allowed"), (event, name) => {
+          const watcher = watch(watchDir, (event, name) => {
             if (done || !String(name).endsWith(".quarantine")) return;
             done = true;
+            seen++;
             const end = process.hrtime.bigint() + BigInt(spin * 1000);
             while (process.hrtime.bigint() < end) { /* spin */ }
-            try { renameSync(spare, path.join(vault, "Allowed", String(name))); fired++; } catch { /* Held or gone. */ }
+            try { renameSync(spare, path.join(watchDir, String(name))); fired++; } catch { /* Held or gone. */ }
           });
           const result = await apply(live, kind, planned.body, idempotencyKey);
           watcher.close();
@@ -1778,6 +1790,8 @@ try {
           await clearLeftovers();
         }
       } finally { await live.close(); }
+      assert.ok(seen > 0, `LIVE ${kind}: watcher saw no quarantine name in the stage directory`);
+      if (process.platform !== "win32") assert.ok(fired > 0, `LIVE ${kind}: no rename fired onto the quarantine name`);
       if (process.platform === "win32" || raceDetection.available) {
         assert.equal(lostCommitted, 0, `LIVE ${kind}: a lost foreign file was reported committed (${lostCommitted}/${lost} lost)`);
       }
@@ -1831,6 +1845,99 @@ try {
       await clearLeftovers();
       record("quarantine C1 race during the fallback undo after an error " + kind, true,
         `${first.outcome}/${first.refusal?.reasonCode ?? ""}, then ${final.outcome}, foreign ${survivors ? "kept" : "removed"}`);
+    }
+    // C1b: a crash during the fallback move leaves both private stage and
+    // private quarantine linked to the note; status recovery hits a race while
+    // removing the duplicate quarantine link. The remaining private link must
+    // never cause settle() to drop the race and let a later status commit.
+    {
+      await freshReceipt();
+      const content = "Foreign file renamed during linked recovery create.\n";
+      const spare = await spareHolding(content);
+      const relative = `Allowed/C1b-${++sequence}.md`;
+      const idempotencyKey = key("c1b");
+      const holder = await pausing("move_after_link", { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1" });
+      const planned = (await plan(holder, "create", relative, idempotencyKey)).body;
+      const pending = apply(holder, "create", planned, idempotencyKey).catch(() => undefined);
+      const worker = Number(await waitFor(holder.marker));
+      kill(holder.pid);
+      kill(worker);
+      await Promise.all([gone(holder.pid), gone(worker), pending]);
+      started.delete(holder.pid);
+      const resumed = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+      let first, final;
+      try {
+        first = (await status(resumed, "create", planned)).body;
+        final = await settled(resumed, "create", planned);
+      } finally { await resumed.close(); }
+      const survivors = (await holding(content)).length;
+      assert.ok(survivors || final.outcome !== "committed", "C1b create: a lost foreign file reported committed " + JSON.stringify(final));
+      if (process.platform === "win32") {
+        assert.equal(survivors, 1, "C1b: the rename onto a held name is refused");
+        assert.equal(final.outcome, "committed", "C1b " + JSON.stringify(final));
+      } else {
+        assert.equal(first.outcome, "failed", "C1b " + JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "removal_raced_external_change", "C1b " + JSON.stringify(first));
+        assert.equal(first.refusal?.mutationMayHaveApplied, true, "C1b");
+        assert.equal(final.outcome, "failed", "C1b final " + JSON.stringify(final));
+      }
+      await rm(spare, { force: true });
+      await clearLeftovers();
+      record("quarantine C1b race removing duplicate private link on recovery create", true,
+        `${first.outcome}/${first.refusal?.reasonCode ?? ""}, then ${final.outcome}, foreign ${survivors ? "kept" : "removed"}`);
+    }
+    // DA: private cleanup inside directoryAlert obeys the single removal
+    // classification — a race reports removal_raced_external_change (never
+    // swallowed) and a transient error reports headless_transient_filesystem_error
+    // until status cleans up on retry.
+    for (const variant of ["race", "error"]) {
+      await freshReceipt();
+      const dir = `Allowed/DA-${variant}-${++sequence}`;
+      const moved = `Moved-DA-${variant}-${sequence}`;
+      await mkdir(path.join(vault, dir));
+      const relative = `${dir}/Note.md`;
+      const idempotencyKey = key(`da-${variant}`);
+      const content = `Foreign file renamed during directoryAlert cleanup ${variant}.\n`;
+      const spare = variant === "race" ? await spareHolding(content) : undefined;
+      const fault = variant === "error" ? faultOnce("last", "EIO") : undefined;
+      const holder = await pausing("after_exchange", variant === "race"
+        ? { OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare }
+        : { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: fault.OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT });
+      let first, final;
+      try {
+        const planned = (await plan(holder, "create", relative, idempotencyKey)).body;
+        first = (await paused(holder, "create", planned, idempotencyKey, "after_exchange",
+          () => rename(path.join(vault, dir), path.join(vault, moved)))).body;
+        final = await settled(holder, "create", planned);
+      } finally { await holder.close(); }
+      if (variant === "race") {
+        const survivors = (await holding(content)).length;
+        if (process.platform === "win32") {
+          assert.equal(survivors, 1, "DA race: the rename onto a held name is refused");
+          assert.equal(first.refusal?.reasonCode, "publication_outside_scope_content_unverified", "DA race " + JSON.stringify(first));
+        } else {
+          assert.equal(first.outcome, "failed", "DA race " + JSON.stringify(first));
+          assert.equal(first.refusal?.reasonCode, "removal_raced_external_change", "DA race " + JSON.stringify(first));
+          assert.equal(first.refusal?.mutationMayHaveApplied, true, "DA race");
+          assert.equal(final.outcome, "failed", "DA race final " + JSON.stringify(final));
+          assert.equal(final.refusal?.reasonCode, "removal_raced_external_change", "DA race final " + JSON.stringify(final));
+        }
+        await rm(spare, { force: true });
+      } else {
+        assert.ok(!existsSync(fault.marker), "DA error: the fault fired");
+        assert.equal(first.outcome, "outcome_unknown", "DA error " + JSON.stringify(first));
+        assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "DA error " + JSON.stringify(first));
+        assert.equal(first.refusal?.retryable, true, "DA error");
+        assert.equal(final.outcome, "failed", "DA error final " + JSON.stringify(final));
+        assert.equal(final.refusal?.reasonCode, "publication_outside_scope_content_unverified", "DA error final " + JSON.stringify(final));
+        assert.equal(final.refusal?.observedVaultPath?.split(path.sep).join("/"), `${moved}/Note.md`, "DA error observed path");
+        assert.equal((await lstat(path.join(vault, moved, "Note.md"))).nlink, 1, "DA error: private link removed on retry");
+        assert.deepEqual(await stages(), [], "DA error: nothing left after retry");
+      }
+      await rm(path.join(vault, moved), { recursive: true, force: true });
+      await clearLeftovers();
+      record("quarantine DA directoryAlert private cleanup meets " + (variant === "race" ? "a race" : "an error") + " create", true,
+        `${first.outcome}/${first.refusal?.reasonCode ?? ""}, then ${final.outcome}/${final.refusal?.reasonCode ?? ""}`);
     }
     // R2: a publication left open by an error at the last check, then a race
     // during the status recovery. Never committed with the foreign file lost.

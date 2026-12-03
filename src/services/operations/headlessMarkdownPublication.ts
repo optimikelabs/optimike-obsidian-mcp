@@ -217,13 +217,15 @@ async function directoryAlert(journal: HeadlessOperationJournal, row: HeadlessRo
   if (identity && image && PRIVATE_STAGE.test(image.stageName)) {
     const privateStage = path.join(path.dirname(journal.recoveryPath()), image.stageName);
     const parked = quarantineName(privateStage);
-    await removeIfSame(parked, identity, async () => {
-      const file = await inspect(parked, relative);
-      return file?.identity === identity && (file.nlink === 2n || prefixOf(file.bytes, image.after));
-    }).catch(() => "kept");
-    await removeVerified(privateStage, relative, identity, observed =>
-      observed.identity === identity && (observed.nlink === 2n || prefixOf(observed.bytes, image.after)),
-    "displaced_private_stage").catch(() => "kept");
+    const parkedRemoval = await removeIfSame(parked, identity, async () => {
+      const file = await inspect(parked, relative).catch(foreignOnly);
+      return Boolean(file && file.identity === identity && (file.nlink >= 2n || prefixOf(file.bytes, image.after)));
+    }).catch((error: unknown) => classifyRemovalError(error, parked));
+    if (parkedRemoval === "raced") return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
+    const stageRemoval = await removeVerified(privateStage, relative, identity, observed =>
+      observed.identity === identity && (observed.nlink >= 2n || prefixOf(observed.bytes, image.after)),
+    "displaced_private_stage");
+    if (stageRemoval === "raced") return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);
   }
   assertVaultBinding(context.root, context.binding);
   const { actual, reason, cursor }: Displacement = identity && publication
@@ -729,7 +731,10 @@ function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   const finished = journal.transaction(tx => {
     const image = tx.beforeWrite(row.id);
     const identity = tx.publication(row.id)?.stageIdentity;
-    if (image && identity && PRIVATE_STAGE.test(image.stageName) &&
+    // A raced removal may have deleted a foreign file: settle it immediately
+    // even if another private link remains, so a later status can never forget
+    // the race and commit.
+    if (reason !== REMOVAL_RACED_EXTERNAL_CHANGE && image && identity && PRIVATE_STAGE.test(image.stageName) &&
         privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity)) return false;
     if (confirm) trace("commit_checking");
     if (confirm && !confirm()) {

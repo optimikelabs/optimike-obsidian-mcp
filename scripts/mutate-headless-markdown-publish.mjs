@@ -289,6 +289,10 @@ const cases = [
     '"publish_before_clear").catch(() => "kept") === "raced";', "quarantine", { posix: true }],
   ["publishes-without-race-detection", "review-9", publication,
     "        if (!removalRaceDetection().available)\n            throw removalRaceDetectionUnavailable();\n", "", "quarantine"],
+  ["private-link-drops-raced", "fix", publication, "reason !== REMOVAL_RACED_EXTERNAL_CHANGE && ", "", "quarantine", { posix: true }],
+  ["directory-alert-drops-race", "fix", publication,
+    '        if (stageRemoval === "raced")\n            return settle(journal, row, "conflict", "unconfirmed", REMOVAL_RACED_EXTERNAL_CHANGE);\n', "", "quarantine", { posix: true }],
+  ["directory-alert-swallows-error", "fix", publication, '"displaced_private_stage");', '"displaced_private_stage").catch(() => "kept");', "quarantine"],
 ];
 
 const fromIndex = process.argv.findIndex(value => value.startsWith("--from="));
