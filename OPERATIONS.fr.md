@@ -828,16 +828,16 @@ après coup. Il n'applique jamais de réparation.
     la réception non prouvée s'ils se suivent au même endroit et si la version
     précédente de la personne n'en contenait aucun à cet endroit. Dans la
     fenêtre, la réception peut rester non prouvée même si les lignes voisines
-    sont inchangées. Le contrôle couvre aussi une écriture restée non confirmée (le
-    constat la laisse non confirmée) ; une version précédente de la personne
-    plus ancienne que l'historique lu (comparée aux
-    octets que le serveur a synchronisés en dernier) ; une écriture dont Sync ne
-    montre plus l'envoi (un envoi serveur ultérieur qui porte ses lignes sert de
-    référence ; sans lui, la version la plus récente de la personne après
-    l'écriture est jugée comme si elle suivait l'envoi) ; et une chaîne
-    d'écritures (une version qui a changé les voisines d'une des places du
-    serveur met en doute toutes les lignes de la chaîne qu'elle contient alors
-    que sa version précédente ne les contenait pas).
+    sont inchangées. Une alerte sur une écriture non confirmée laisse son
+    statut de publication intact. Si la version précédente de la personne
+    précède l'historique lu, le contrôle la remplace par les octets que le
+    serveur a synchronisés en dernier. Si Sync ne montre plus l'envoi de
+    l'écriture, le contrôle utilise un envoi serveur ultérieur qui porte ses
+    lignes. Sans un tel envoi, les lignes voisines doivent avoir changé dans
+    la version la plus récente de la personne après l'écriture. Dans une
+    chaîne d'écritures, un changement de voisines à un endroit met en doute
+    chaque ligne de la chaîne que la personne a dans cette version et
+    qu'elle n'avait pas dans la précédente.
   - Une valeur n'est remplacée que si une écriture gouvernée l'a retirée (sa
     propre différence). Une autre valeur pour la même clé, même dans les octets
     d'une écriture suivante du serveur, ne prouve rien : elle peut venir d'une
@@ -1132,10 +1132,11 @@ l'historique Sync et sa propre copie.
 - Déplacer la seule ligne qui ancrait l'insertion du serveur, de l'avant
   vers l'après du bloc inséré, peut effacer l'indice que les insertions ont
   eu lieu au même endroit. Un exemplaire fusionné peut passer sans alerte.
-- Si la version de la personne contient deux exemplaires identiques séparés
-  par une autre ligne au point d'insertion (`R / Note. / R`), le contrôle
-  reste silencieux. Les mêmes octets peuvent aussi venir d'une personne qui a
-  reçu la ligne du serveur, puis ajouté la ligne intermédiaire et un exemplaire.
+- Si le serveur a inséré un exemplaire et que la version de la personne en
+  contient deux séparés par une autre ligne à cet endroit
+  (`R / Note. / R`), le contrôle reste silencieux. Les mêmes octets peuvent
+  aussi venir d'une personne qui a reçu la ligne du serveur, puis ajouté la
+  ligne intermédiaire et un exemplaire.
 - Dans la fenêtre, copier une ligne juste à côté d'un exemplaire reçu peut
   déclencher une fausse alerte, avec ou sans annotation distincte. Sans envoi
   intermédiaire prouvant la réception, un banc synthétique a produit cinq

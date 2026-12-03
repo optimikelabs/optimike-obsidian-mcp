@@ -811,15 +811,15 @@ detects both cases after the fact. It never applies a repair.
     `reason: "reception_not_proven"` if some of the expected copies are missing.
     A higher copy count can also leave reception unproven within the window,
     even with the same neighbouring lines, when the copies form a single run
-    and the person's previous version held none there. The check
-    also covers a write left unconfirmed (the alert leaves it unconfirmed); a
-    person's previous version older than the history read (compared
-    with the bytes the server last synced); a write whose upload Sync no longer
-    shows (a later server upload holding its lines is used; with none, the
-    newest person's version after the write is judged as if it came right after
-    the upload); and a chain of writes (a version that changed the neighbours
-    of one of the server's places puts in doubt every line of the chain it
-    holds while its previous version did not).
+    and the person's previous version held none there. An alert on an
+    unconfirmed write leaves its publication status unchanged. If the person's
+    previous version is older than the history read, the check compares with
+    the bytes the server last synced. If Sync no longer shows the write's
+    upload, the check uses a later server upload that holds its lines. With
+    no such upload, the person's newest version after the write must show
+    changed neighbours. In a chain of writes, changed neighbours at one site
+    put every line the person holds from the chain in doubt if their previous
+    version lacked that line.
   - A value is superseded only when a governed write removed it (its own
     diff). Another value for the same key, even in the server's later bytes,
     proves nothing: it may be a person's.
@@ -1083,10 +1083,10 @@ and its own copy:
 - Moving the only line that anchored the server's insertion from before the
   inserted run to after it can remove the evidence that the insertions share
   a place. A collapsed copy can go unreported.
-- When the person's version contains two identical copies separated by another
-  line at the insertion site (`R / Note. / R`), this check stays quiet. The
-  same bytes can also come from someone who received the server's line and
-  then added the intervening line and one copy.
+- When the server inserted one copy and the person's version contains two
+  copies separated by another line at that site (`R / Note. / R`), this check
+  stays quiet. The same bytes can also come from someone who received the
+  server's line and then added the intervening line and one copy.
 - Within the window, copying a line directly next to a copy just received can
   produce a false alert, with or without a separate annotation. In a
   synthetic run with no intermediate upload to establish receipt, these two
