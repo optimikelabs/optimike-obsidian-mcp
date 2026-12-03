@@ -185,6 +185,11 @@ export class SyncReconciler {
     return this.options.ledger.alertsPage({ ...(state !== "all" ? { state } : {}), after, limit });
   }
 
+  /** One alert by its note identifier, irrespective of its current state. */
+  alert(alertId: string): AlertRow | undefined {
+    return this.options.ledger.alert(alertId);
+  }
+
   /** Alerts recorded, newest first: open ones by default. */
   alerts(state: AlertState | "all" = "open", limit?: number): AlertRow[] {
     return this.options.ledger.alerts({ ...(state !== "all" ? { state } : {}), ...(limit ? { limit } : {}) });

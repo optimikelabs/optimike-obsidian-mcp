@@ -913,13 +913,23 @@ detects both cases after the fact. It never applies a repair.
   alert. Three words, three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
-    `state: "closed"` or `"all"`), with its identifier. Pages hold at most 200
-    alerts: pass `nextCursor` back as `cursor` until it is null. The cursor is
-    the paging key of the last alert served (open alerts in the order they
-    opened, closed ones in the order they closed), so the walk has no duplicate
-    and no gap even when alerts open or close between two pages (they come
-    later in it; a reopened alert comes again), and it resumes after a restart
-    of the client or of the server;
+    `state: "closed"` or `"all"`), with its identifier. Each list page holds up
+    to 200 alerts in the order they were first recorded. Pass `nextCursor`
+    unchanged as `cursor` with the same `state` until it is null. The walk
+    returns each identifier at most once and includes every alert that
+    matches the filter throughout. Each page uses the current state. An
+    unread alert that closes is skipped by an open-only list, and an alert
+    that starts matching after the cursor has passed it is visible on a new
+    walk. Newly recorded alerts can join the remaining pages. Cursors resume
+    after a client or server restart on the same ledger. After upgrading from
+    the previous cursor format, start a new walk without a cursor.
+
+    The list previews up to 20 lines from each citation array. To read all
+    citations, pass the note's `sync_alert_id` as `alertId`. Each page returns
+    only that alert, open or closed, with up to 20 entries each in
+    `missingLines` and `revivedLines`. Pass `nextCursor` with the same
+    `alertId` until it is null. The list's `limit` and `state` do not affect
+    a lookup. An unknown identifier returns an empty list;
   - **written in the note**: with `MCP_SYNC_RECONCILER_ALERT_FOLDER` set, an
     alert whose loss episode lasted `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
     (30 by default, observed time: the server's downtime is not counted) is

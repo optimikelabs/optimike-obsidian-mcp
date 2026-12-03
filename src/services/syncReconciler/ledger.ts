@@ -193,15 +193,13 @@ export class SyncReconcilerLedger {
       ["grouping", "INTEGER NOT NULL DEFAULT 0"], ["closed_observed_ms", "INTEGER"], ["note_receipt", "TEXT"], ["note_failures", "INTEGER NOT NULL DEFAULT 0"],
       ["note_key_seq", "INTEGER NOT NULL DEFAULT 0"], ["note_next_attempt_observed_ms", "INTEGER NOT NULL DEFAULT 0"],
     ] as const) ensureColumn(this.db, "sync_reconciler_alerts", column, `ALTER TABLE sync_reconciler_alerts ADD COLUMN ${column} ${ddl}`);
-    // Paging keys: `open_seq` grows each time an alert opens (or reopens), `closed_seq` each time one closes. A walk by
-    // one of them is stable: alerts that open or close meanwhile take new, larger keys, and never move an alert already
-    // behind the cursor nor hide one ahead of it.
-    ensureColumn(this.db, "sync_reconciler_alerts", "open_seq", "ALTER TABLE sync_reconciler_alerts ADD COLUMN open_seq INTEGER");
-    ensureColumn(this.db, "sync_reconciler_alerts", "closed_seq", "ALTER TABLE sync_reconciler_alerts ADD COLUMN closed_seq INTEGER");
-    this.db.exec(`UPDATE sync_reconciler_alerts SET open_seq = rowid WHERE open_seq IS NULL`);
-    this.db.exec(`UPDATE sync_reconciler_alerts SET closed_seq = rowid WHERE closed_seq IS NULL AND state = 'closed'`);
-    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_reconciler_alerts_open_seq ON sync_reconciler_alerts(open_seq)`);
-    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_reconciler_alerts_closed_seq ON sync_reconciler_alerts(closed_seq)`);
+    // All states share one permanent paging key. Legacy rows keep their insertion order, independent of any later
+    // open_seq or closed_seq. Store the key explicitly so even a SQLite VACUUM cannot change a cursor's meaning.
+    ensureColumn(this.db, "sync_reconciler_alerts", "created_seq", `
+      ALTER TABLE sync_reconciler_alerts ADD COLUMN created_seq INTEGER;
+      UPDATE sync_reconciler_alerts SET created_seq = rowid;
+      CREATE UNIQUE INDEX idx_sync_reconciler_alerts_created_seq ON sync_reconciler_alerts(created_seq);
+    `);
   }
 
   close(): void { this.db.close(); }
@@ -240,8 +238,8 @@ export class SyncReconcilerLedger {
             .run(grouping, JSON.stringify(finding), alertId);
         }
         if (!row) {
-          this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, open_seq)
-            VALUES (?, ?, ?, ?, 'open', ?, ?, ?, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping);
+          this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, created_seq)
+            VALUES (?, ?, ?, ?, 'open', ?, ?, ?, (SELECT COALESCE(MAX(created_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(alertId, notePath, finding.kind, JSON.stringify(finding), nowMs, start, grouping);
           opened.push(alertId);
         } else if (row.state === "closed") {
           // A note a person deleted counted as handled; the loss is back: a new note, under a new key (the old one committed).
@@ -250,8 +248,7 @@ export class SyncReconcilerLedger {
             observed - Number(row.closed_observed_ms) < ALERT_REOPEN_GRACE_MS;
           const reopenedAt = resumes ? Math.min(start, Number(row.opened_observed_ms)) : start;
           this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'open', revision = revision + 1, closed_at_ms = NULL,
-            closed_observed_ms = NULL, opened_observed_ms = ?,
-            open_seq = (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts)
+            closed_observed_ms = NULL, opened_observed_ms = ?
             ${renew ? ", note_state = 'none', note_revision = -1, note_path = NULL, note_key_seq = note_key_seq + 1, note_failures = 0, note_next_attempt_observed_ms = 0" : ""}
             WHERE alert_id = ?`).run(reopenedAt, alertId);
           opened.push(alertId);
@@ -259,8 +256,8 @@ export class SyncReconcilerLedger {
       }
       for (const row of this.db.prepare(`SELECT alert_id FROM sync_reconciler_alerts WHERE path = ? AND state = 'open'`).all(notePath)) {
         if (keepIds.has(String(row.alert_id))) continue;
-        this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?, closed_observed_ms = ?,
-          closed_seq = (SELECT COALESCE(MAX(closed_seq), 0) + 1 FROM sync_reconciler_alerts) WHERE alert_id = ?`).run(nowMs, observed, row.alert_id);
+        this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?, closed_observed_ms = ?
+          WHERE alert_id = ?`).run(nowMs, observed, row.alert_id);
       }
     });
     return opened;
@@ -276,8 +273,8 @@ export class SyncReconcilerLedger {
         ORDER BY path`).all();
       const open = this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE grouping = 2 AND state = 'open'`).get();
       if (!members.length) {
-        if (open) this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?,
-          closed_seq = (SELECT COALESCE(MAX(closed_seq), 0) + 1 FROM sync_reconciler_alerts) WHERE alert_id = ?`).run(nowMs, open.alert_id);
+        if (open) this.db.prepare(`UPDATE sync_reconciler_alerts SET state = 'closed', revision = revision + 1, closed_at_ms = ?
+          WHERE alert_id = ?`).run(nowMs, open.alert_id);
         return undefined;
       }
       const affected = [...new Set(members.map(m => String(m.path)))];
@@ -289,8 +286,8 @@ export class SyncReconcilerLedger {
         let alertId = identify(nowMs, collision);
         const exists = this.db.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE alert_id = ?`);
         while (exists.get(alertId)) alertId = identify(nowMs, ++collision);
-        this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, open_seq)
-          VALUES (?, '', 'check_unverified', ?, 'open', ?, ?, 2, (SELECT COALESCE(MAX(open_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(
+        this.db.prepare(`INSERT INTO sync_reconciler_alerts (alert_id, path, kind, finding_json, state, created_at_ms, opened_observed_ms, grouping, created_seq)
+          VALUES (?, '', 'check_unverified', ?, 'open', ?, ?, 2, (SELECT COALESCE(MAX(created_seq), 0) + 1 FROM sync_reconciler_alerts))`).run(
           alertId, JSON.stringify(finding), nowMs, this.observedNow());
         return this.alert(alertId);
       }
@@ -309,18 +306,17 @@ export class SyncReconcilerLedger {
   }
 
   /**
-   * One page of alerts after a paging key: open ones by `open_seq`, closed ones by `closed_seq`, all of them by
-   * `open_seq`. Returns the page and the key of its last row, or null when nothing follows.
+   * One page in insertion order, applying the state filter at read time. Both insert paths allocate the next key
+   * under an immediate transaction. Alert rows are retained, so new records always sort after existing ones.
    */
   alertsPage(filter: { state?: AlertState; after: number; limit: number }): { rows: AlertRow[]; last: number | null } {
-    const key = filter.state === "closed" ? "closed_seq" : "open_seq";
     const rows = filter.state
-      ? this.db.prepare(`SELECT *, ${key} AS page_key FROM sync_reconciler_alerts WHERE state = ? AND ${key} > ? ORDER BY ${key} LIMIT ?`)
+      ? this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE state = ? AND created_seq > ? ORDER BY created_seq LIMIT ?`)
         .all(filter.state, filter.after, filter.limit + 1)
-      : this.db.prepare(`SELECT *, ${key} AS page_key FROM sync_reconciler_alerts WHERE ${key} > ? ORDER BY ${key} LIMIT ?`)
+      : this.db.prepare(`SELECT * FROM sync_reconciler_alerts WHERE created_seq > ? ORDER BY created_seq LIMIT ?`)
         .all(filter.after, filter.limit + 1);
     const page = rows.slice(0, filter.limit);
-    return { rows: page.map(alertRow), last: rows.length > filter.limit ? Number(page.at(-1)!.page_key) : null };
+    return { rows: page.map(alertRow), last: rows.length > filter.limit ? Number(page.at(-1)!.created_seq) : null };
   }
 
   alert(alertId: string): AlertRow | undefined {

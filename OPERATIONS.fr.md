@@ -939,13 +939,24 @@ après coup. Il n'applique jamais de réparation.
   - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
     l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
     avec `state: "closed"` ou `"all"`), avec son identifiant. Une page contient
-    au plus 200 alertes : renvoyer `nextCursor` comme `cursor` jusqu'à ce qu'il
-    soit null. Le curseur est la clé de pagination de la dernière alerte servie
-    (les alertes ouvertes dans l'ordre de leur ouverture, les closes dans
-    l'ordre de leur fermeture) : le parcours n'a ni doublon ni trou, même quand
-    des alertes s'ouvrent ou se ferment entre deux pages (elles viennent plus
-    loin ; une alerte rouverte revient), et il reprend après un redémarrage du
-    client ou du serveur ;
+    jusqu'à 200 alertes, dans l'ordre de leur premier enregistrement. Renvoyer
+    `nextCursor` tel quel comme `cursor` avec le même `state` jusqu'à ce qu'il
+    soit nul. Chaque identifiant apparaît au plus une fois, et toute alerte
+    qui correspond au filtre pendant tout le parcours apparaît. Chaque page
+    utilise l'état courant. Une alerte qui se ferme avant sa lecture disparaît
+    de la liste des alertes ouvertes. Si une alerte commence à correspondre
+    au filtre après le passage du curseur, elle est visible lors d'un nouveau
+    parcours. Les nouvelles alertes peuvent rejoindre les pages restantes.
+    Le curseur reste valable après un redémarrage sur le même registre. Après
+    une mise à niveau depuis l'ancien format, repartir sans curseur.
+
+    La liste affiche jusqu'à 20 lignes de chaque tableau de citations. Pour
+    toutes les lire, passer le `sync_alert_id` de la note dans `alertId`.
+    Chaque page contient uniquement cette alerte, ouverte ou close, avec
+    jusqu'à 20 entrées dans chacun des tableaux `missingLines` et
+    `revivedLines`. Renvoyer `nextCursor` avec le même `alertId` jusqu'à ce
+    qu'il soit nul. Les paramètres `limit` et `state` de la liste sont sans
+    effet sur cette lecture. Un identifiant inconnu renvoie une liste vide ;
   - **écrite dans la note** : avec `MCP_SYNC_RECONCILER_ALERT_FOLDER` réglé,
     une alerte dont l'épisode de perte a duré
     `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps
