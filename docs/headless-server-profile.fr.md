@@ -686,28 +686,7 @@ Par défaut, le processus lit le coffre live sur disque. Un chemin absolu
 reçu `OBSIDIAN_SYNC_HEARTBEAT_FILE` courant, lié à la copie et stable pendant
 le rejeu. Le serveur lit le reçu en dehors du processus de rejeu. Un pull en
 cours ou un reçu modifié rend l’échantillon non concluant.
-La mesure décrit un rejeu borné, pas un instantané atomique de Desktop et du
-disque. La comparaison part de la réponse entière servie au client, objets et
-tableaux imbriqués compris : un champ ajouté plus tard à un outil est donc
-comparé par défaut. Seuls les champs ci-dessous sont écartés. La liste, avec
-une raison par champ, est `shadowComparisonExclusions` dans
-`src/services/shadowParity/compare.ts`. Un test échoue si un outil rejoué sert
-un champ ni comparé ni listé.
-
-| Outil | Champs écartés | Raison |
-| --- | --- | --- |
-| `obsidian_read_note` | `headlessRead`, `provenance` | Source de lecture et heure d’observation émises par le seul lecteur filesystem. Les lectures partielles sont refusées avant comparaison. |
-| `obsidian_get_frontmatter` | `message` | Texte de confirmation émis par le seul chemin Desktop. Il répète la clé demandée. |
-| `obsidian_note_links` | `backend`, `provenance`, `outgoing[].provenance`, `cache.freshness.observedAt`, `cache.freshness.reason`, `indexFreshness`, `indexCoverage` | Moteur servant, heure d’observation et avis de l’index de liens filesystem. Un index en retard ou incomplet est refusé avant comparaison. |
-| `obsidian_global_search` | `message`, `headlessRead`, `provenance`, `scanStartedAt`, `mode`, `hybridSearch`, `results[].diskPath`, `results[].score` | Texte de stratégie, avis filesystem et détails du classement. Les comptes, les pages, l’ordre et chaque champ des résultats sont comparés. La vérification de révision utilise `diskPath`. |
-| `bases_query` | `source`, `freshness`, `upstreamSync`, `baseSnapshot.bindingFingerprint` | Moteur servant et sa liaison. Le chemin, l’empreinte et la version de contrat de l’instantané sont comparés. |
-| Liste, requête et filtre enregistré Operon | `source`, `capabilities`, `limitations`, `settingsSignature`, `generation`, `snapshotSchemaVersion`, versions, heures d’instantané et de rafraîchissement, `freshness`, `cacheStatus`, `partial`, avis de fuseau horaire et, par tâche, `revision`, `sourceKind`, `sourceMtime`, `operonVersion`, `bridgeVersion` | Autorité de lecture et fraîcheur de chaque moteur, comme dans la vérification de parité headless d’Operon. Les champs et dates des tâches sont comparés. Les réponses partielles sont refusées avant comparaison. |
-
-Deux normalisations demeurent : le chemin d’une note est comparé dans sa forme
-NFC relative au coffre, et ses tags comme un ensemble. Les résultats de
-recherche, les lignes Bases et les tâches Operon sont appariés ligne à ligne :
-un écart nomme la ligne absente, en trop, modifiée ou déplacée.
-`obsidian_list_notes` et `operon_find_tasks` ne sont jamais comparés.
+[Shadow parity comparison rules](headless-server-profile.md#sample-live-reads-in-the-lab)
 
 L’intervalle minimal est de 15 secondes (`MCP_SHADOW_MIN_INTERVAL_MS`). S’il
 vaut zéro, `MCP_SHADOW_QUEUE_SIZE` borne la file (4 par défaut). Le délai est

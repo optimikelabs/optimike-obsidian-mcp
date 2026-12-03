@@ -28,102 +28,31 @@ function relativePath(value: unknown): string | undefined {
     ? relative : undefined;
 }
 
-// The comparison starts from the whole response served to the client. Only the
-// fields below are left out, each for the stated reason. Everything else is
-// compared, nested objects and arrays included, so a field added to a tool
-// later is compared by default. "a.b" names a nested field and "a[].b" that
-// field in every element of the array "a".
-const observedAt = "Time at which this request was observed. Two independent reads never share it.";
-const backend = "Names or describes the serving backend (Obsidian Desktop or the filesystem reader), so it differs by construction.";
-const filesystemNotice = "Freshness notice that only the filesystem reader emits. Desktop answers never carry it.";
-const operonAuthority = "Describes the read authority or the copy's mtime, as in the Operon headless parity check.";
-const operon = {
-  source: backend,
-  capabilities: "Capability set of the serving backend, so it differs by construction.",
-  limitations: "Limitations of the serving backend, so they differ by construction.",
-  settingsSignature: "Each backend signs its own view of the settings in its own format.",
-  generation: "Snapshot counter of the serving index. Each backend numbers its own snapshots.",
-  snapshotSchemaVersion: "Format version of the serving task snapshot. The Desktop saved-filter query has no snapshot envelope and a legacy Bridge snapshot reports version 1.",
-  operonVersion: operonAuthority,
-  bridgeVersion: operonAuthority,
-  snapshotAt: observedAt,
-  snapshotAgeMs: observedAt,
-  lastRefreshAt: observedAt,
-  lastRefreshCompletedAt: observedAt,
-  freshness: filesystemNotice,
-  cacheStatus: filesystemNotice,
-  partial: "Completeness flag of the filesystem cache. Partial answers are refused before comparison.",
-  timeZone: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  timeZoneSource: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  timeZoneWarning: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
-  "tasks[].revision": operonAuthority,
-  "tasks[].sourceKind": operonAuthority,
-  "tasks[].sourceMtime": operonAuthority,
-  "tasks[].operonVersion": operonAuthority,
-  "tasks[].bridgeVersion": operonAuthority,
-};
-export const shadowComparisonExclusions: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  obsidian_read_note: {
-    headlessRead: filesystemNotice,
-    provenance: "Read source and observation time that only the filesystem reader emits. Partial reads are refused before comparison.",
-  },
-  obsidian_get_frontmatter: {
-    message: "Confirmation prose that only the Desktop path emits. It restates the requested key.",
-  },
-  obsidian_note_links: {
-    backend,
-    provenance: backend,
-    "outgoing[].provenance": backend,
-    "cache.freshness.observedAt": observedAt,
-    "cache.freshness.reason": "Explains the freshness limit of the serving backend, so it differs by construction.",
-    indexFreshness: "Lag of the filesystem link index, emitted only by the filesystem reader. Lagging or degraded answers are refused before comparison.",
-    indexCoverage: "Completeness of the filesystem link index, emitted only by the filesystem reader. Incomplete answers are refused before comparison.",
-  },
-  obsidian_global_search: {
-    message: "Prose that names the search strategy. Its counts repeat compared fields.",
-    headlessRead: filesystemNotice,
-    provenance: "Read source that only the filesystem search emits. Partial answers are refused before comparison.",
-    scanStartedAt: observedAt,
-    mode: "Ranking flag that only the filesystem search emits. The result order is compared.",
-    hybridSearch: "Semantic ranker provenance that only the filesystem search emits. The replay is inconclusive unless it is ready.",
-    "results[].diskPath": "On-disk spelling that only the filesystem search emits when it differs from the display path. Revision checks use it.",
-    "results[].score": "Relevance score of the filesystem ranker, on a scale Desktop does not share. The result order is compared.",
-  },
-  bases_query: {
-    source: backend,
-    freshness: filesystemNotice,
-    upstreamSync: filesystemNotice,
-    "baseSnapshot.bindingFingerprint": "Binds the snapshot to the serving engine and mount, so it differs by construction. The path, hash and contract version are compared.",
-  },
-  operon_list_tasks: operon,
-  operon_query_tasks: operon,
-  operon_query_saved_filter: operon,
-};
-
-function remove(node: unknown, [head, ...rest]: string[]) {
-  if (!node || typeof node !== "object" || Array.isArray(node) || head === undefined) return;
-  const each = head.endsWith("[]");
-  const key = each ? head.slice(0, -2) : head;
-  const record = node as Data;
-  if (!Object.hasOwn(record, key)) return;
-  if (!rest.length) delete record[key];
-  else for (const child of each ? array(record[key]) : [record[key]]) remove(child, rest);
-}
-
-// The served response without its excluded fields. Two earlier rules remain:
-// a note path is compared as its vault-relative NFC spelling, and note tags
-// as a set.
+// Compare the complete JSON by default. Note tags are collected as a set
+// by extractTags. Sorting strings preserves membership, types and multiplicity.
 function served(tool: string, data: Data): Data {
   const copy = structuredClone(data);
-  for (const field of Object.keys(shadowComparisonExclusions[tool] ?? {})) remove(copy, field.split("."));
-  const content = copy.content;
-  if (tool === "obsidian_read_note" && content && typeof content === "object" && !Array.isArray(content)) {
-    const note = content as Data;
-    if (Object.hasOwn(note, "path")) note.path = relativePath(note.path) ?? note.path;
-    if (Array.isArray(note.tags)) note.tags = note.tags.map(String).sort();
+  if (tool === "obsidian_read_note") {
+    const note = object(copy.content);
+    if (Array.isArray(note.tags) && note.tags.every(tag => typeof tag === "string")) {
+      note.tags.sort();
+    }
   }
-  if (tool === "obsidian_note_links" && Object.hasOwn(copy, "path")) copy.path = relativePath(copy.path) ?? copy.path;
   return copy;
+}
+
+function freshFilesystemRead(data: Data): boolean {
+  const read = object(data.headlessRead);
+  return read.source === "filesystem-direct" && read.freshness === "local-disk";
+}
+
+// Independent fresh reads stamp their own observations of the same state.
+function compareObservationTime(a: Data, b: Data, key: "scanStartedAt" | "observedAt") {
+  const valid = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  if (valid(a[key]) && valid(b[key])) {
+    delete a[key];
+    delete b[key];
+  }
 }
 
 type Row = { id: string; path?: string; digest: string };
@@ -156,25 +85,49 @@ const rowLists: Record<string, { field: string; row: (entry: unknown) => Row }> 
 };
 
 export function parseToolResult(result: unknown) {
-  const envelope = object(result);
-  const text = object(array(envelope.content)[0]).text;
-  if (typeof text !== "string") return { data: {}, error: true };
+  const { content, structuredContent, ...envelope } = object(result);
+  const [first, ...rest] = array(content);
+  const { text, ...block } = object(first);
+  // The primary JSON is compared as data. A consistent structured copy has
+  // the same value, and its presence remains visible in the envelope.
+  const wire = { ...envelope, content: [block, ...rest],
+    ...(structuredContent !== undefined && { structuredContent: true }) };
   try {
-    const data = object(JSON.parse(text));
-    return { data, error: envelope.isError === true || data.ok === false || data.success === false };
-  } catch { return { data: {}, error: true }; }
+    const parsed: unknown = typeof text === "string" ? JSON.parse(text) : null;
+    const data = object(parsed);
+    return {
+      data, wire,
+      error: envelope.isError === true || parsed !== data || data.ok === false || data.success === false,
+      consistent: structuredContent === undefined || fingerprint(structuredContent) === fingerprint(data),
+    };
+  } catch { return { data: {}, wire, error: true, consistent: false }; }
+}
+
+export function compareToolResults(
+  tool: string, live: ReturnType<typeof parseToolResult>, disk: ReturnType<typeof parseToolResult>, args: Data,
+) {
+  const envelopeDiff = !live.consistent || !disk.consistent || fingerprint(live.wire) !== fingerprint(disk.wire);
+  return compareShadow(tool, live.data, disk.data, args, envelopeDiff);
 }
 
 export function compareShadow(
-  tool: string, live: Data, disk: Data, args: Data,
+  tool: string, live: Data, disk: Data, args: Data, envelopeDiff = false,
 ): { categories: ShadowCategory[]; paths: string[]; comparable?: false } {
   const a = served(tool, live);
   const b = served(tool, disk);
+  if (tool === "obsidian_global_search" && [a, b].every(freshFilesystemRead)) {
+    compareObservationTime(a, b, "scanStartedAt");
+  }
+  if (tool === "obsidian_read_note" && [a, b].every(data =>
+    freshFilesystemRead(data) && object(data.provenance).source === "filesystem")) {
+    compareObservationTime(object(a.provenance), object(b.provenance), "observedAt");
+  }
   const list = rowLists[tool];
+  const compareRows = list && Array.isArray(a[list.field]) && Array.isArray(b[list.field]);
   const rowsOf = (data: Data) => {
-    if (!list || !Array.isArray(data[list.field])) return [];
+    if (!compareRows || !Array.isArray(data[list.field])) return [];
     const rows = (data[list.field] as unknown[]).map(list.row);
-    data[list.field] = "compared by row";
+    delete data[list.field];
     return rows;
   };
   const left = rowsOf(a);
@@ -185,7 +138,7 @@ export function compareShadow(
     categories.add(category);
     if (path && paths.size < 4) paths.add(path);
   };
-  if (fingerprint(a) !== fingerprint(b)) mark("value", relativePath(args.filePath ?? args.base_id));
+  if (envelopeDiff || fingerprint(a) !== fingerprint(b)) mark("value", relativePath(args.filePath ?? args.base_id));
   const byIdentity = (entries: Row[]) => {
     const counts = new Map<string, number>();
     return new Map(entries.map(entry => {

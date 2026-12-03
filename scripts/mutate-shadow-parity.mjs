@@ -111,10 +111,46 @@ const singleMutations = [
     "off-page files and the Base snapshot"],
   ["a served key left out without a reason", compare, "const copy = structuredClone(data);",
     'const copy = structuredClone(data); if (tool === "obsidian_note_links") delete copy.coverage;', "every key a replayed tool serves"],
-  ["a field served by one backend compared", compare, "snapshotSchemaVersion: \"Format version", "snapshotSchemaVersionUnused: \"Format version",
+  ["only the second search filename omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_global_search" && copy.results?.[1]) delete copy.results[1].filename;',
     "every key a replayed tool serves"],
-  ["an exclusion without a reason", compare, '"Ranking flag that only the filesystem search emits. The result order is compared."', '""',
+  ["creation time omitted from search", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (tool === "obsidian_global_search") for (const item of copy.results ?? []) delete item.createdTime;',
     "every key a replayed tool serves"],
+  ["search disk path omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); for (const item of copy.results ?? []) delete item.diskPath;',
+    "public response witness: disk path"],
+  ["reported freshness omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.headlessRead) delete copy.headlessRead.freshness;',
+    "public response witness: freshness"],
+  ["note tags coerced to strings", compare,
+    'if (Array.isArray(note.tags) && note.tags.every(tag => typeof tag === "string")) {\n            note.tags.sort();',
+    'if (Array.isArray(note.tags)) {\n            note.tags = note.tags.map(String).sort();',
+    "public response witness: tag type"],
+  ["Base binding omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.baseSnapshot) delete copy.baseSnapshot.bindingFingerprint;',
+    "public response witness: Base binding"],
+  ["additional MCP block omitted", compare, "content: [block, ...rest]", "content: [block]",
+    "public response witness: additional MCP block"],
+  ["structured MCP content ignored", compare, "const { content, structuredContent, ...envelope } = object(result);",
+    "const { content, structuredContent: ignored, ...envelope } = object(result); const structuredContent = undefined;",
+    "public response witness: contradictory structured content"],
+  ...[
+    ["revision", "revision"],
+    ["sourceMtime", "mtime"],
+    ["sourceKind", "source kind"],
+  ].map(([field, label]) => [`task ${label} omitted`, compare, "const copy = structuredClone(data);",
+    `const copy = structuredClone(data); for (const task of copy.tasks ?? []) delete task.${field};`,
+    `public response witness: task ${label}`]),
+  ["update capability omitted", compare, "const copy = structuredClone(data);",
+    'const copy = structuredClone(data); if (copy.capabilities) delete copy.capabilities.update;',
+    "public response witness: task update capability"],
+  ["invalid or missing observation time accepted", compare, "valid(a[key]) && valid(b[key])",
+    "true", "fresh filesystem reads calibrate"],
+  ["scan timestamp required to match exactly", compare, 'compareObservationTime(a, b, "scanStartedAt");',
+    "", "fresh filesystem reads calibrate"],
+  ["note observation time required to match exactly", compare, 'compareObservationTime(object(a.provenance), object(b.provenance), "observedAt");',
+    "", "fresh filesystem reads calibrate"],
 ];
 const cases = singleMutations.map(([description, file, from, to, target]) => [description, target, [[file, from, to]]]);
 // The coordinator registers on its first save instead of before sampling.
@@ -159,6 +195,9 @@ for (const [description, target, patches] of cases) {
       process.stdout.write(result.stdout);
       process.stderr.write(result.stderr);
       throw new Error(`Mutation did not cause an assertion failure: ${description}`);
+    }
+    if (target.startsWith("public response witness:")) {
+      assert.match(result.stdout, /expected value, got agreement/u, `Mutation must restore a false agreement: ${description}`);
     }
     caught++;
     console.log(`Caught: ${description}`);
