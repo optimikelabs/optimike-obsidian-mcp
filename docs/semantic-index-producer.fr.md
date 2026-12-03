@@ -227,6 +227,67 @@ qui ouvrent un dossier fixe.
   restants. Pour un élagage manuel ou un retour arrière de `CURRENT`,
   arrêtez le service et attendez la fin des lectures.
 
+## Contrat interne de l’encodeur de requêtes
+
+Le lecteur dérive `manifest.encoderProfile` des champs `model`, `identity`
+et `chunking` du producteur après vérification de leur sceau SHA-256
+`lockHash`. Chaque rôle contient son périphérique, le nom du runtime, le
+backend et le SHA-256 du binaire. Les rôles CPU utilisent `runtime_sha256`
+et le condensat des poids du modèle. Les rôles CUDA utilisent
+`gpu_worker_sha256` et `gpu_model_sha256`. Chaque rôle contient `blasSha256`,
+le condensat `openblas_dll_sha256` pour le CPU lorsqu’il est fourni et
+`null` dans les autres cas. Les deux rôles incluent `flashAttention` et
+`blasAttention` car ces options peuvent changer le chemin de calcul.
+Une option absente vaut `null`. Le producteur scelle toujours `threads`,
+`computeBatch` et `clearKvData`. La comparaison à la requête exclut ces
+réglages de santé. Le client ne les envoie pas à l’encodeur et ne les
+utilise ni pour choisir les entrées ni pour contrôler les vecteurs. Cela
+ne démontre pas l’équivalence numérique entre différents réglages du
+serveur. Les notes et sections importées
+conservent leur provenance `sc-hash32`.
+
+Pour chaque requête, appeler
+`verifyExternalSemanticQueryEncoder(generation.manifest.encoderProfile, encoder)`
+avant d’invoquer l’encodeur renvoyé. Configurer l’adaptateur BitNet avec
+l’origine, le modèle et une révision du modèle configurée indépendamment,
+identique à `--revision` côté producteur. L’adaptateur reprend la lecture
+de santé et les constantes du producteur pour le tokenizer, le pooling, la
+normalisation et le préfixe. Il lit `model`, `model_sha256`, `dims`,
+`max_tokens`, `query_context`, `document_device`, `query_device`,
+`gpu_model_sha256`, `gpu_worker_sha256`, `runtime_sha256`,
+`openblas_dll_sha256`, `flash_attention`, `blas_attention`, `runtime` et
+`backend` sur `GET /health`. La comparaison porte sur les champs communs
+du modèle et le rôle requête. Les vecteurs de documents sont déjà enregistrés
+dans la génération.
+
+L’adaptateur ajoute le préfixe de requête une seule fois et envoie
+`{ model, input }` à `POST /bitnet/embed`. Le résultat unique doit contenir
+`prefix_applied: false` et `truncated: false`, un nombre de tokens positif
+et inférieur ou égal au contexte de requête, et un vecteur fini de norme L2
+unitaire à `1e-5` près. Le périphérique du résultat doit correspondre au
+rôle requête. Comme dans la voie native CPU du producteur, un périphérique
+omis signifie CPU. Si `input_sha256` est présent, il doit correspondre au
+SHA-256 du texte UTF-8 préfixé exact. La vérification de santé et l’encodage
+sont deux appels distincts au bridge de confiance.
+
+Le condensat du profil de requête est le SHA-256 de `JSON.stringify` en UTF-8,
+dans l’ordre du schéma, sans espaces ni retour à la ligne final. Les clés
+principales suivent l’ordre `version`, `provider`, `model`, `dimensions`,
+`revision`, `modelSha256`, `tokenizer`, `pooling`, `normalization`, `query`.
+Dans `query`, l’ordre est `prefix`, `prefixApplications`, `context`,
+`truncation`, `weightsSha256`, `runtime`. Dans `runtime`, l’ordre est
+`runtime`, `backend`, `device`, `binarySha256`, `blasSha256`, `flashAttention`,
+`blasAttention`. Inclure les clés de valeur `null`. Les chaînes suivent
+l’échappement de `JSON.stringify`. Si le bridge fournit `profile_sha256`,
+ce condensat facultatif doit suivre cette représentation, y compris pour
+les clés imbriquées. Un écart donne `query_encoder_profile_mismatch`.
+
+Les HTTP 429 et 503, délais dépassés et erreurs d’E/S passagères donnent
+`query_encoder_unavailable` avec `retryable: true`. Les profils inconnus
+ou différents, les réponses mal formées, les vecteurs invalides et la
+troncature donnent des refus non réessayables. Les refus utilisent les mêmes
+champs `reasonCode` et `retryable` que l’acquisition des générations.
+
 ## Lecteur de génération autonome
 
 Le code qui appelle `resolveExternalSemanticGeneration` peut activer le lecteur
