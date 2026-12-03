@@ -12,7 +12,8 @@ export function requiresDesktop(feature: string): never {
     { reasonCode: "base_row_selection_requires_desktop", feature });
 }
 
-const quote = String.raw`"[^"\\\u0000-\u001f]*"`;
+// The native formula parser rejects line separators inside its quoted strings.
+const quote = String.raw`"[^"\\\u0000-\u001f\u2028\u2029]*"`;
 const fileMethod = new RegExp(String.raw`^file\.(inFolder|path\.startsWith|hasProperty)\((${quote})\)$`, "u");
 const compare = new RegExp(String.raw`^file\.(path|ext)\s*(==|!=)\s*(${quote})$`, "u");
 const literal = String.raw`(?:null|true|false|-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,6})?|${quote})`;
@@ -26,6 +27,8 @@ const displayKeys = new Set(["columns", "indentProperties", "rowHeight", "image"
   "imageFit", "cardSize", "bullets", "default", "options", "markers", "separator", "summaries"]);
 const propertyDisplayKeys = new Set(["displayName", "name", "label", "kind", "key", "type", "valueType"]);
 const reservedIdentifiers = new Set(["note", "file", "formula", "this", "true", "false", "null", "and", "or", "not"]);
+// Keep whitespace the formula lexer cannot skip visible to the syntax checks.
+const trimFilterExpression = (value: string) => value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "");
 const checkLiteral = (value: string) => {
   if (value !== value.normalize("NFC")) requiresDesktop("non_nfc_path_literal");
 };
@@ -106,9 +109,9 @@ function compile(value: unknown, budget: { nodes: number }, keys: Set<string>,
   depth = 0, requiredFolders?: Set<string>): Predicate {
   checkFilterBudget(budget, depth);
   if (typeof value === "string" && value.length <= 1024) {
-    const expression = value.trim();
+    const expression = trimFilterExpression(value);
     if (expression.startsWith("!")) {
-      const operand = expression.slice(1).trim();
+      const operand = trimFilterExpression(expression.slice(1));
       const wrapped = operand.startsWith("(") && operand.endsWith(")");
       // An unwrapped comparison does not have the same precedence as !(a == b).
       if (!wrapped && !operand.startsWith("!") && !fileMethod.test(operand)) {

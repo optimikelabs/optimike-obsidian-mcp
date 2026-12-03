@@ -48,23 +48,26 @@ async function vault(t, files) {
 }
 
 test("inFolder and its negation match the pinned native operator", async () => {
-  // Captured with the Obsidian 1.15.1 inFolder operator over canonical file paths.
+  // Captured with the Obsidian 1.15.1 formula parser and inFolder operator over canonical paths.
   const capture = await fixture("bases-in-folder-1.15.1");
+  const base = expression => `filters: ${JSON.stringify(expression)}\nviews:\n  - type: table\n    name: Rows\n`;
   for (const { folder, paths, refusal } of capture.probes) {
     for (const negate of [false, true]) {
       const expression = `${negate ? "!" : ""}file.inFolder(${JSON.stringify(folder)})`;
-      const base = `filters: ${JSON.stringify(expression)}\nviews:\n  - type: table\n    name: Rows\n`;
       const label = `${expression}, ${Array.from(folder, char => char.codePointAt(0).toString(16)).join(" ")}`;
       if (refusal) {
-        assert.throws(() => compileHeadlessBaseSelection(base), requiresDesktop, label);
+        assert.throws(() => compileHeadlessBaseSelection(base(expression)), requiresDesktop, label);
         continue;
       }
       const expected = negate ? capture.paths.filter(file => !paths.includes(file)) : paths;
-      const selection = compileHeadlessBaseSelection(base);
+      const selection = compileHeadlessBaseSelection(base(expression));
       const actual = capture.paths.filter(file => selection.matches(file
         .replace("North West", "North\u00a0West").replace("Café", "Cafe\u0301")));
       assert.deepEqual(actual, expected, label);
     }
+  }
+  for (const expression of capture.syntaxRefusals) {
+    assert.throws(() => compileHeadlessBaseSelection(base(expression)), requiresDesktop, expression);
   }
 });
 

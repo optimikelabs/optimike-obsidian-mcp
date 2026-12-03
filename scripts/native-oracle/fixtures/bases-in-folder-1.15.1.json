@@ -85,11 +85,15 @@
     },
     {
       "folder": "Team A",
-      "paths": []
+      "paths": [],
+      "nativeSyntax": "invalid",
+      "refusal": true
     },
     {
       "folder": "Team A",
-      "paths": []
+      "paths": [],
+      "nativeSyntax": "invalid",
+      "refusal": true
     },
     {
       "folder": "Team A",
@@ -234,5 +238,10 @@
         "North West/N.md"
       ]
     }
+  ],
+  "syntaxRefusals": [
+    " file.inFolder(\"Team A\")",
+    "! (file.inFolder(\"Team A\"))",
+    "!file.inFolder(\"Team A\") "
   ]
 }
