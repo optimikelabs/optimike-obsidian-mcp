@@ -31,7 +31,7 @@ function settle(journal: ObsidianNoteReplaceJournal, plan: ObsidianNoteReplacePl
     return orReload(journal, plan, () => journal.commitAfterVerifiedProof(plan.operationId, ["applying", "outcome_unknown"],
       outcome.proof));
   }
-  if (outcome.status === plan.status) return plan;
+  if (outcome.status === plan.status && (outcome.status !== "outcome_unknown" || plan.failure === outcome.reason)) return plan;
   return orReload(journal, plan, () => journal.transition(plan.operationId, [plan.status], outcome.status, outcome.reason,
     plan.status === "applying" ? plan.executionOwner?.attemptId : undefined, "observedVaultPath" in outcome ? outcome.observedVaultPath : undefined));
 }
@@ -73,6 +73,10 @@ export function headlessMarkdownRefusal(plan: Pick<ObsidianNoteReplacePlan, "hea
       mutationMayHaveApplied: false,
       retryable: true,
     };
+  }
+  if (plan.headlessMarkdown && plan.status === "outcome_unknown" && plan.failure === "publication_private_cleanup_pending") {
+    return { reasonCode: plan.failure, message: "The private publication link still needs cleanup. Request status to retry.",
+      mutationMayHaveApplied: true, retryable: true };
   }
   if (!plan.headlessMarkdown || !plan.failure || !["conflict", "rejected", "failed"].includes(plan.status)) return undefined;
   const mutationMayHaveApplied = plan.status === "failed";

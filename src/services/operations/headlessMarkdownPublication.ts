@@ -432,12 +432,29 @@ function changedStage() {
   return refused("headless_publication_stage_changed", "The stage file changed identity while it was written.");
 }
 
+const CLEANUP_PENDING = "publication_private_cleanup_pending";
+
+function privateLinkPending(stage: string, identity: string) {
+  return [stage, quarantineName(stage)].some(name => {
+    try {
+      const entry = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+      return entry && filesystemIdentity(entry) === identity && entry.nlink > 1n;
+    } catch { return true; }
+  });
+}
+
 function settle(journal: HeadlessOperationJournal, row: HeadlessRow,
   phase: "committed" | "abandoned" | "conflict", publication: Settled, reason?: string, observedPath?: string): FilesystemWriteResult {
-  journal.transaction(tx => {
+  const finished = journal.transaction(tx => {
+    const image = tx.beforeWrite(row.id);
+    const identity = tx.publication(row.id)?.stageIdentity;
+    if (image && identity && PRIVATE_STAGE.test(image.stageName) &&
+        privateLinkPending(path.join(path.dirname(journal.recoveryPath()), image.stageName), identity)) return false;
     tx.finishWrite(row, phase, reason);
     tx.setPublicationState(row.id, publication, reason, observedPath);
+    return true;
   }, true);
+  if (!finished) return { operationId: row.id, phase: "idle", reason: CLEANUP_PENDING };
   return { operationId: row.id, phase, ...(reason ? { reason } : {}), publication };
 }
 

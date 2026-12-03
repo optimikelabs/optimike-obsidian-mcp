@@ -365,6 +365,8 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
           syncReceiptRenewed: intent.syncReceiptRenewed },
       } } : {}) };
     }
+    if (result.reason === "publication_private_cleanup_pending")
+      return { status: "outcome_unknown", reason: result.reason };
     if (result.phase === "idle") return { status: "pending" };
     const publication = result.publication
       ?? new HeadlessOperationJournal(this.authority).transaction(tx => tx.publication(result.operationId))?.state;

@@ -1821,6 +1821,46 @@ try {
       } finally { await holder.close(); }
     }
   }
+  if (section("cleanup-retry")) {
+    const marker = path.join(scratch, "deny-cleanup");
+    const preload = path.join(scratch, "cleanup-fault.mjs");
+    await writeFile(preload, [
+      'import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";',
+      'const link = fs.promises.link; fs.promises.link = async (from, to) => {',
+      ' if (to.endsWith(".quarantine") && fs.existsSync(process.env.TEST_DENY_CLEANUP))',
+      '   throw Object.assign(new Error("Fixture permission denied"), { code: "EACCES" });',
+      ' return link(from, to); }; syncBuiltinESMExports();',
+    ].join("\n"));
+    const options = { OPTIMIKE_TEST_HEADLESS_NO_NATIVE_RENAME: "1", TEST_DENY_CLEANUP: marker,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ") };
+    await writeFile(marker, "");
+    const relative = "Allowed/Recover.md";
+    const id = key("cleanup");
+    let instance = await server(options);
+    try {
+      const planned = (await plan(instance, "create", relative, id)).body;
+      const first = (await apply(instance, "create", planned, id)).body;
+      assert.equal(first.refusal?.reasonCode, "publication_private_cleanup_pending", JSON.stringify(first));
+      assert.equal(first.nextAction, "status");
+      const privateName = path.resolve(vault, stageNameOf(relative));
+      const target = path.join(vault, relative);
+      const inode = (await stat(target)).ino;
+      assert.equal((await stat(privateName)).ino, inode);
+      await instance.close();
+      instance = await server(options);
+      const blocked = (await status(instance, "create", planned)).body;
+      assert.equal(blocked.refusal?.reasonCode, first.refusal.reasonCode);
+      assert.equal((await stat(target)).nlink, 2);
+      await rm(marker);
+      const cleaned = (await status(instance, "create", planned)).body;
+      assert.equal(cleaned.outcome, "committed", JSON.stringify(cleaned));
+      assert.equal((await stat(target)).nlink, 1);
+      assert.equal((await stat(target)).ino, inode);
+      assert.equal(sha(await bytes(relative)), planned.expectedContentSha256);
+      await assert.rejects(lstat(privateName), {code: "ENOENT"});
+      record("cleanup permission restored after restart", true);
+    } finally { await instance.close(); }
+  }
   if (section("directory-move")) {
     const timings = path.join(scratch, "link-timings");
     let signalled = 0;
