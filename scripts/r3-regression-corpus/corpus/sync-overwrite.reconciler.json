@@ -1,0 +1,1034 @@
+[
+  {
+    "id": "285-v1-D4-valeur-remplacee-ensuite",
+    "class": "sync-overwrite",
+    "title": "A server value is overwritten, replaced by the server itself, then the final server value is lost",
+    "sources": [
+      "review contre-285/VERDICT.md §Défauts confirmés D4"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer wants no alert on the transient 130 € and one alert on the final 140 €; the corpus checks only the 140 € alert.",
+    "reviewerVerdict": "Fausse alerte sur 130 € (11 sur budget, statut et frontmatter) ; seule la dernière valeur perdue doit alerter, sans conflit.",
+    "versions": {
+      "v1": "Budget : 120 €\n",
+      "v2": "Budget : 130 €\n",
+      "v3": "Budget : 120 €\nNote.\n",
+      "v4": "Budget : 140 €\nNote.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 11000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 29000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 30000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 31000,
+        "upload": "v3",
+        "device": "node-l"
+      },
+      {
+        "at": 32000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Budget : 140 €"
+      ]
+    }
+  },
+  {
+    "id": "285-v1-D5-correction-propre-ligne-serveur",
+    "class": "sync-overwrite",
+    "title": "The server corrects its own line after Sync merged a human line in between",
+    "sources": [
+      "review contre-285/VERDICT.md §Défauts confirmés D5 (rafale serveur)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The server replaced its own line.",
+    "reviewerVerdict": "Fausse alerte (3 cas) ; la proposition remet l'ancienne ligne à côté de la corrigée.",
+    "versions": {
+      "v1": "Ligne S v1.\n",
+      "v2": "Ligne S v1.\nLigne humaine.\n",
+      "v3": "Ligne S v2.\nLigne humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": null,
+          "after": "v1",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 3000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 6000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 7000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "285-v3-P2-ancres-masquees",
+    "class": "sync-overwrite",
+    "title": "The person writes the same line under another heading with identical anchors; the server's line is lost",
+    "sources": [
+      "review contre-285-v3/VERDICT.md §3 P2 à P5"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte serveur silencieuse (5 cas sur vrai Sync). Une place doit être une suite d'ancres ; plusieurs places possibles → prendre le minimum.",
+    "versions": {
+      "v1": "## Lundi\n### Matin\n- café\n## Mardi\n### Matin\n- café\n",
+      "v2": "## Lundi\n### Matin\n- café\n## Mardi\n### Matin\n- Relire le contrat\n- café\n",
+      "v3": "## Lundi\n### Matin\n- Relire le contrat\n- café\n## Mardi\n### Matin\n- café\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "94d1e419"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 2000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 3000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "- Relire le contrat"
+      ]
+    }
+  },
+  {
+    "id": "285-v3-contenu-seulement-en-copie-conflit",
+    "class": "sync-overwrite",
+    "title": "Server content survives only in a conflict copy",
+    "sources": [
+      "review contre-285-v3/VERDICT.md §3 (voisine-7, voisine-5)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a second path for the conflict copy and the conflict_copy_pending outcome",
+    "reviewerVerdict": "Personne n'est prévenu alors que le contenu existe encore : produire conflict_copy_pending dès que du contenu serveur ne vit plus que dans une copie.",
+    "versions": {
+      "v1": "## B\nbeta\n",
+      "v2": "## B\n- À relire\nbeta\n",
+      "v3": "## B\nbeta\nNote de k.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 1500,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 2500,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v4-W11-voisines-reecrites-puis-ecriture",
+    "class": "sync-overwrite",
+    "title": "Neighbour lines rewritten around the server's line, then a second server write",
+    "sources": [
+      "review contre-285-v4/VERDICT.md §4 (W11, W13) et §5 F1"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte serveur sans constat ; à la place de released, compter le déficit ou émettre check_unverified / place_not_found.",
+    "versions": {
+      "v1": "alpha\nomega\n",
+      "v2": "alpha\n- Ligne serveur\nomega\n",
+      "v3": "alpha réécrit\nomega réécrit\n",
+      "v4": "alpha réécrit\nomega réécrit\n## D\nAutre ligne.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 59000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "- Ligne serveur"
+      ]
+    }
+  },
+  {
+    "id": "285-v5-X4-valeur-cle-remplacee",
+    "class": "sync-overwrite",
+    "title": "A lost server value is wrongly treated as replaced by a later server write",
+    "sources": [
+      "review contre-285-v5/VERDICT.md §2 (X4, X4d, X5, X5a) et §3 D1"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte sans constat (bloquant). N'appeler « remplacée » qu'une valeur qu'une écriture gouvernée a ajoutée après l'écriture perdue.",
+    "versions": {
+      "v1": "## A\n- Action : envoyer le devis\n## B\n## C\n",
+      "v2": "## A\n- Action : envoyer le devis\n## B\n- Action : relancer le client\n## C\n",
+      "v3": "## A\n- Action : envoyer le devis\n## B\nNote de l.\n## C\n",
+      "v4": "## A\n- Action : envoyer le devis\n## B\nNote de l.\n## C\nLigne serveur 2.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 10500,
+        "upload": "v3",
+        "device": "node-l"
+      },
+      {
+        "at": 59000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "- Action : relancer le client"
+      ]
+    }
+  },
+  {
+    "id": "285-v5-X2b-retrait-ailleurs",
+    "class": "sync-overwrite",
+    "title": "A governed removal of one occurrence hides the loss of another",
+    "sources": [
+      "review contre-285-v5/VERDICT.md §2 (X2b, X2c) et §3 D2"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte de l'occurrence de A sans constat (bloquant) ; le retrait doit porter sur la place suivie, sinon place_not_found.",
+    "versions": {
+      "v1": "## A\nx\ny\n## C\n- À relire\n",
+      "v2": "## A\nx\n- À relire\ny\n## C\n- À relire\n",
+      "v3": "## A\nx2\ny2\n## C\n- À relire\n",
+      "v4": "## A\nx2\ny2\n## C\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 59000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "- À relire"
+      ]
+    }
+  },
+  {
+    "id": "285-v6-N05-yaml-autre-parent",
+    "class": "sync-overwrite",
+    "title": "A YAML list item reappears under another parent key",
+    "sources": [
+      "review contre-285-v6/VERDICT.md §Défauts (contexte écarté : N05, N06)",
+      "v5 X6",
+      "v8 V10"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte sans constat (bloquant) ; parser le chemin YAML complet.",
+    "versions": {
+      "v1": "---\nworkflow:\n  qa:\n    - normal\n  prod:\n    - normal\n---\n",
+      "v2": "---\nworkflow:\n  qa:\n    - urgent\n  prod:\n    - normal\n---\n",
+      "v3": "---\nworkflow:\n  qa:\n    - normal\n  prod:\n    - urgent\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 2000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v12-X4-reprise-regle-conflict",
+    "class": "sync-overwrite",
+    "title": "The process dies during confirmation; recovery settles the intent as a conflict and erases it",
+    "sources": [
+      "review contre-285-v12/VERDICT.md §Défauts (X4, X4d, X4a, X1, X2)",
+      "PR #285 description (twelfth review)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a process crash during confirmation and startup recovery (intent lifecycle)",
+    "reviewerVerdict": "Perte sans constat ni notification (bloquant). Un règlement fait par la reprise doit garder l'intention et la livrer comme unconfirmed.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nRéécriture humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 60000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v11-C1-confirmation-en-echec",
+    "class": "sync-overwrite",
+    "title": "A locked ledger makes confirmation fail; nothing records the write",
+    "sources": [
+      "review contre-285-v11/VERDICT.md §Défauts (C1)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs an SQLite lock during confirmation (intent lifecycle)",
+    "reviewerVerdict": "Perte sans constat (bloquant). Ne jamais effacer une intention sauf après settleUnpublishedFilesystem.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nRéécriture humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 30000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 31000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v14-IF1f-intention-en-vol-muette",
+    "class": "sync-overwrite",
+    "title": "An intent stays in flight forever and its loss is never reported",
+    "sources": [
+      "review contre-285-v14/VERDICT.md §Défauts (IF1f, IF1g, IF5, IF2, IF1b)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a write lock from another process during confirmation (intent lifecycle)",
+    "reviewerVerdict": "Perte sans constat ni notification sans limite (haute). Juger une intention en vol comme non confirmée après un délai borné (30 min).",
+    "versions": {
+      "v1": "Texte A.\n",
+      "v2": "Texte B.\n",
+      "v3": "Texte humain.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": null,
+          "after": "v1",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v1",
+          "operation": "op3",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 120000,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 3720000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 3721000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v15-OR2-octets-restaures",
+    "class": "sync-overwrite",
+    "title": "Bytes restored outside MCP make a dead intent look published",
+    "sources": [
+      "review contre-285-v15/VERDICT.md §Défauts (OR2, OR3)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs an intent that dies before the exchange (intent lifecycle)",
+    "reviewerVerdict": "Perte de la ligne de B sans citation (haute) ; une écriture prouvée par l'ordre peut cesser d'être en vol mais doit rester non confirmée.",
+    "versions": {
+      "v1": "Texte A.\n",
+      "v2": "Texte B.\n",
+      "v3": "Texte humain.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": null,
+          "after": "v1",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v1",
+          "operation": "op3",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 240000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 241000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-finale-H1-ORX-octets-hors-registre",
+    "class": "sync-overwrite",
+    "title": "An unconfirmed intent's bytes already exist in an older Sync version",
+    "sources": [
+      "review finale-285/VERDICT.md §Défauts (H1-ORX, H1-ORXdev, H1-ORXdel, H1-ORXsusp)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs an intent that dies before the exchange (intent lifecycle)",
+    "reviewerVerdict": "Haute (préexistant, rare) : les octets d'une intention non confirmée ne confirment rien s'ils figurent dans une version Sync antérieure ou un texte connu du registre.",
+    "versions": {
+      "v1": "Base.\nLigne de la tablette.\n",
+      "v2": "Base.\nLigne de la tablette.\nL1\n",
+      "v3": "Base.\n",
+      "v4": "Texte humain.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v3",
+        "device": "tablet"
+      },
+      {
+        "at": 60000,
+        "upload": "v1",
+        "device": "tablet"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 240000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "operation": "op2",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "server"
+      },
+      {
+        "at": 360000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 361000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-I3-jamais-publiee-confirmee",
+    "class": "sync-overwrite",
+    "title": "A never-published intent ends confirmed by bytes an outside tool produced",
+    "sources": [
+      "PR #285 description §« Equal bytes never confirm (review of e30dea2, I3) » (témoin hors ligne de la graine 1744)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs an offline history, a purge and producer death (intent lifecycle)",
+    "reviewerVerdict": "Une intention jamais publiée ne doit jamais finir confirmée ; seuls le retour du producteur, l'accusé de publication ou la reprise vérifiée confirment.",
+    "versions": {
+      "v1": "Base.\nModif tablette.\n",
+      "v2": "Base.\nModif tablette.\nLigne serveur.\n",
+      "v3": "Base.\n",
+      "v4": "Texte humain.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v3",
+        "device": "tablet"
+      },
+      {
+        "at": 60000,
+        "upload": "v1",
+        "device": "tablet"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 420000,
+        "upload": "v4",
+        "device": "phone"
+      },
+      {
+        "at": 421000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v9-D11-modif-hors-ligne-retouche",
+    "class": "sync-overwrite",
+    "title": "A phone edits offline from the old base and overwrites the server's value an hour later",
+    "sources": [
+      "review contre-285-v9/VERDICT.md §Défauts (D01-D11) et §Rétrogradations (D11, D12)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Vraie perte rétrogradée (haute) ; exiger une preuve liée à l'appareil et à l'occurrence avant de traiter une retouche comme telle.",
+    "versions": {
+      "v1": "Montant : 12 €\n",
+      "v2": "Montant : 13 €\n",
+      "v3": "Montant : 15 €\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 3600000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 3601000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Montant : 13 €"
+      ]
+    }
+  },
+  {
+    "id": "cal-sync-overwrite-plain",
+    "class": "sync-overwrite",
+    "title": "Calibration: a phone overwrites the server's line five minutes after it reached Sync",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "calibration": true,
+    "reviewerVerdict": "Calibration: a plain loss every comparator must see.",
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nServer fact.\n",
+      "v3": "Intro.\nPhone text.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Server fact."
+      ]
+    }
+  }
+]

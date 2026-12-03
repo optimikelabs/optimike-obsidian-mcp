@@ -1,0 +1,1310 @@
+[
+  {
+    "id": "forme-saut-final-ajoute",
+    "class": "extension-exclusion",
+    "title": "Note sans saut final, A ajoute une ligne, un plugin ajoute le saut final.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F1)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "titre\nA",
+      "v1": "titre\nA\nB",
+      "v2": "titre\nA\nB\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-linter-espace-final",
+    "class": "extension-exclusion",
+    "title": "Linter retire l'espace final d'un titre tapé.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F2)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\n## Section \n",
+      "v2": "titre\n## Section\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-modification-apres-chaque-sauvegarde",
+    "class": "extension-exclusion",
+    "title": "Un plugin de dates met à jour `modification:` après chaque sauvegarde.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F3)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "---\nmodification: 1\n---\n",
+      "v1": "---\nmodification: 1\n---\ntexte\n",
+      "v2": "---\nmodification: 2\n---\ntexte\n",
+      "v3": "---\nmodification: 2\n---\ntexte\nsuite\n",
+      "v4": "---\nmodification: 3\n---\ntexte\nsuite\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-renommage-puis-frontmatter-plugin",
+    "class": "extension-exclusion",
+    "title": "Renommage local puis mise à jour d'un champ de frontmatter par un plugin.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F4)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "pendingDecision": "Le champ `m` n'est pas forcément un champ de date géré : la décision exclut les dates gérées, pas toute valeur de frontmatter changée par un plugin.",
+    "documentary": "a rename before the plugin's write",
+    "versions": {
+      "v0": "---\nm: 1\n---\ntexte\n",
+      "v2": "---\nm: 2\n---\ntexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "statement": "0 alerte."
+    }
+  },
+  {
+    "id": "geste-lien-mis-a-jour-apres-renommage",
+    "class": "extension-exclusion",
+    "title": "Obsidian met à jour un lien tapé par Lou après renommage de la cible.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F7)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "pendingDecision": "La décision Extensions protège les liens contre les extensions ; Lou n'a pas tranché explicitement le cas des gestes du cœur d'Obsidian (mise à jour de liens après renommage).",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nvoir [[Ancien]]\n",
+      "v2": "titre\nvoir [[Nouveau]]\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "obsidian:link-update"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-reordonnancement-puis-plugin-dates",
+    "class": "extension-exclusion",
+    "title": "Lou réordonne puis un plugin de dates change `m`.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F9)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "---\nm: 1\n---\na\nb\n",
+      "v1": "---\nm: 1\n---\nb\na\n",
+      "v2": "---\nm: 2\n---\nb\na\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-frappe-continue-puis-plugin",
+    "class": "extension-exclusion",
+    "title": "Frappe continue (sauvegardes automatiques) puis un plugin ajoute un frontmatter de date.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F10)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nBonjour le mo",
+      "v2": "t\nBonjour le monde\n",
+      "v3": "t\nBonjour le monde\nFin",
+      "v4": "---\nm: 1\n---\nt\nBonjour le monde\nFin"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-templater-puis-ecriture",
+    "class": "extension-exclusion",
+    "title": "Templater remplit la note créée, Lou écrit, puis un plugin ajoute la date.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F11)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "",
+      "v1": "# <% tp.file.title %>\n",
+      "v2": "# Note\n",
+      "v3": "# Note\ncontenu\n",
+      "v4": "---\nm: 1\n---\n# Note\ncontenu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-lou-efface-puis-plugin",
+    "class": "extension-exclusion",
+    "title": "Lou efface ce qu'il a écrit, puis un plugin de dates écrit.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F12)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nx\n",
+      "v2": "t\n",
+      "v3": "---\nm: 1\n---\nt\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-linter-puce-etoile-tiret",
+    "class": "extension-exclusion",
+    "title": "Linter réécrit une puce `*` en `-`.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F13)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\n* point\n",
+      "v2": "t\n- point\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-deplacement-local-puis-plugin",
+    "class": "extension-exclusion",
+    "title": "Déplacement local de la note puis un plugin de dates.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F14)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "documentary": "a local move (rename) before the plugin's write",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nx\n",
+      "v3": "---\nm: 1\n---\nt\nx\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v3",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "statement": "0 alerte."
+    }
+  },
+  {
+    "id": "date-frappe-sans-saut-final-puis-plugin",
+    "class": "extension-exclusion",
+    "title": "Frappe en fin de note sans saut final, puis un plugin de dates.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F15)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "---\nm: 1\n---\nt",
+      "v1": "---\nm: 1\n---\nt\nidée",
+      "v2": "---\nm: 2\n---\nt\nidée"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-linter-reel-lignes-vides",
+    "class": "extension-exclusion",
+    "title": "Le vrai Linter retire des lignes vides multiples et des espaces finaux.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue8-v6.mjs (G-linter)",
+      "résultats revue8-v6-G--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "GL\n\n\n\nligne   \nfin\n",
+      "v1": "GL\n\nligne\nfin\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:obsidian-linter"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-fdm-reel",
+    "class": "extension-exclusion",
+    "title": "Frontmatter Date Manager met à jour `modification` après une ligne modifiée par Lou.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue8-v6.mjs (G-fdm)",
+      "revue4/5 (F-fdm)",
+      "résultats revue8-v6-G--verified-v8.json",
+      "PR #337 (fixtures Linter, Templater, Frontmatter Date Manager)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte de date.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "documentary": "the user's save of the edited line is missing from the extraction",
+    "versions": {
+      "v0": "---\nmodification: 2020-01-01T00:00\ncréation: 2020-01-01T00:00\n---\nGF\nligne\n",
+      "v1": "---\nmodification: 2020-01-01T00:00\ncréation: 2020-01-01T00:00\n---\nGF\nligne modifiée par Lou\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "statement": "0 alerte de date."
+    }
+  },
+  {
+    "id": "date-quickadd-capture",
+    "class": "extension-exclusion",
+    "title": "QuickAdd ajoute une capture en tête et un frontmatter création/modification.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue8-v6.mjs (G-quickadd)",
+      "résultats revue8-v6-G--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "GQ\nligne 1\n",
+      "v1": "---\ncréation: 2026-12-02T10:32:08\nmodification: 2026-12-02T10:32:08\n---\n- capturé\nGQ\nligne 1\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:quickadd"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-equivalente-frontmatter-guillemets-cles",
+    "class": "extension-exclusion",
+    "title": "Réécriture équivalente du frontmatter (guillemets, ordre des clés, liste) sans perte de valeur.",
+    "sources": [
+      "PR #337, § Behavior et Evidence",
+      "property-base.out (« F4: equivalent formatting stays silent », i=16, mode « same », origine externe)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "pendingDecision": "La décision exclut la mise en forme faite par une extension ; ici l'écriture est d'origine externe : l'exclusion s'applique-t-elle aussi aux écritures de Sync ou d'origine inconnue ?",
+    "versions": {
+      "v0": "---\ncréation: 2026-12-01\nmodification: 2026-12-02\nstatus: 'active'\ntags: [one, two]\npriority: 1\n---\n\nCafé important\nAnother line\n[[Destination|link]]",
+      "v1": "---\npriority: 1\nstatus: active\ntags:\n  - one\n  - two\ncréation: 2026-12-01\nmodification: 2026-12-02\n---\n\nCafé important\nAnother line\n[[Destination|link]]"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-espaces-insecables",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : espaces remplacés par des espaces insécables (et inversement).",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "Une phrase normale.\n",
+      "v1": "Une phrase normale.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-renumerotation-liste",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : liste numérotée renumérotée.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "1. un\n2. deux\n3. trois\n",
+      "v1": "1. un\n1. deux\n1. trois\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-marqueurs-emphase",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : marqueurs d'emphase et de puce changés.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "Texte *important* et __fort__\n* point\n",
+      "v1": "Texte _important_ et **fort**\n- point\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-retour-ligne-paragraphe",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : paragraphe re-coupé sur plusieurs lignes.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "Une longue phrase qui tient sur une seule ligne du paragraphe.\n",
+      "v1": "Une longue phrase qui tient\nsur une seule ligne du paragraphe.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-unicode-equivalent",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : équivalent canonique Unicode (NFD au lieu de NFC).",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "Café\n",
+      "v1": "Café\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-syntaxe-lien",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : lien en ligne réécrit en lien de référence.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "Voir [le site](https://example.org).\n",
+      "v1": "Voir [le site][1].\n\n[1]: https://example.org\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-marqueurs-titre",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : titre ATX fermé ou souligné.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "## Titre\n",
+      "v1": "## Titre ##\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-cloture-et-indentation-code",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : caractères de clôture et indentation du bloc de code.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "```js\nlet a = 1;\n```\n",
+      "v1": "~~~js\nlet a = 1;\n~~~\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-padding-tableau",
+    "class": "extension-exclusion",
+    "title": "Une extension réécrit la note : remplissage des cellules de tableau.",
+    "sources": [
+      "PR #337, § Behavior (liste des réécritures qui rendent la même chose)",
+      "« Equivalent code fence indentation and nonbreaking spaces in headings stay silent »",
+      "micromark : 1 000 réécritures typographiques"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (rendu identique).",
+    "versions": {
+      "v0": "|a|b|\n|-|-|\n|1|2|\n",
+      "v1": "| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:formatteur"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "forme-sequence-type-prettier",
+    "class": "extension-exclusion",
+    "title": "Séquence de reformatages type Prettier sur une note ; 200 sauvegardes ordinaires de bruit.",
+    "sources": [
+      "PR #337, § Round 2, « Witness replay » (séquence type Prettier, 200 sauvegardes ordinaires)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 fausse alerte.",
+    "versions": {
+      "v0": "# Titre\n\n* a\n* b\n",
+      "v1": "# Titre\n\n- a\n- b\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:prettier-like"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "date-gros-frontmatter-2-mio",
+    "class": "extension-exclusion",
+    "title": "Frontmatter au-dessus de 2 Mio : seules des lignes de dates gérées de premier niveau changent ; variante : une autre valeur change, ou une ligne semblable dans une valeur entre guillemets.",
+    "sources": [
+      "PR #337, § « Round 2: parser-based projection », point 7 (test qui échoue sur ad63c23, passe sur c21ae9e)",
+      "§ Follow-up verification"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Dates gérées seules : silence ; tout autre changement : avertissement persistant « vérification impossible » avec les octets sauvés.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "documentary": "a 2 MiB frontmatter (abbreviated in the extraction)",
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nnotes: \"…2 Mio…\"\n---\nTexte\n",
+      "v1": "---\nmodification: 2026-12-03\nnotes: \"…2 Mio…\"\n---\nTexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "statement": "Dates gérées seules : silence ; tout autre changement : avertissement persistant « vérification impossible » avec les octets sauvés."
+    }
+  },
+  {
+    "id": "date-gros-frontmatter-valeur-perdue",
+    "class": "extension-exclusion",
+    "title": "Gros frontmatter : un changement de date gérée doit rester muet, une valeur perdue doit alerter.",
+    "sources": [
+      "PR #337, § « Follow-up verification »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte pour la valeur perdue, aucune pour la date.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nstatut: actif\n---\nTexte\n",
+      "v1": "---\nmodification: 2026-12-03\n---\nTexte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:frontmatter-date-manager"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "date-champs-geres-premier-niveau",
+    "class": "extension-exclusion",
+    "title": "Seuls les champs `managedDateFields` de premier niveau sont exemptés ; un champ homonyme imbriqué ne l'est pas.",
+    "sources": [
+      "PR #337 § Behavior (managedDateFields)",
+      "test « the configured managed date list replaces defaults and applies only to top-level YAML »"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Date de premier niveau : silence ; valeur imbriquée perdue : alerte.",
+    "managedKeys": [
+      "modification",
+      "création",
+      "m"
+    ],
+    "documentary": "a nested managed key (the managed-field setting names top-level keys only)",
+    "versions": {
+      "v0": "---\nmodification: 2026-12-01\nprojet:\n  modification: 2026-11-01\n---\n",
+      "v1": "---\nmodification: 2026-12-02\nprojet: {}\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:plugin"
+      }
+    ],
+    "expect": {
+      "statement": "Date de premier niveau : silence ; valeur imbriquée perdue : alerte."
+    }
+  }
+]

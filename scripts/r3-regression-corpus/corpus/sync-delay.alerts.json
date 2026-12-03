@@ -1,0 +1,356 @@
+[
+  {
+    "id": "delay-copy-added-above",
+    "class": "sync-delay",
+    "title": "During a Sync delay a copy of the server's line is added at the top; the server line is intact and in order",
+    "sources": [
+      "#331/#346 recheck VERDICT-331-346.md section 2 (B1)",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P1)",
+      "recheck-r3-fixes VERDICT.md section 2.1"
+    ],
+    "decisions": [
+      "2026-12-03/delay-incident",
+      "2026-12-03/real-loss-immediate"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Task.md",
+    "versions": {
+      "v1": "Alpha.\nBeta.\nGamma.\n",
+      "v2": "Alpha.\nBeta.\nGamma.\n- [ ] Review checklist\n",
+      "v3": "- [ ] Review checklist\nAlpha.\nBeta.\nGamma.\n- [ ] Review checklist\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Task.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Task.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Task.md"
+        }
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "extension:templater",
+        "path": "Notes/Task.md"
+      }
+    ],
+    "expect": {
+      "grouping": {
+        "individual": 0
+      },
+      "timing": "after-confirmation",
+      "lines": [
+        "- [ ] Review checklist"
+      ]
+    }
+  },
+  {
+    "id": "delay-steady-4h-over-8h",
+    "class": "sync-delay",
+    "title": "A steady 4-hour Sync delay over 8 hours of server writes: one delay incident, no individual alert",
+    "sources": [
+      "PR #346 description, third review D4",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P6)"
+    ],
+    "decisions": [
+      "2026-12-03/delay-incident"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/D4.md",
+    "alerts": {
+      "horizonMs": 600000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nHour 0 entry.\n",
+      "v3": "Intro.\nHour 0 entry.\nHour 1 entry.\n",
+      "v4": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\n",
+      "v5": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\nHour 3 entry.\n",
+      "v6": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\nHour 3 entry.\nHour 4 entry.\n",
+      "v7": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\nHour 3 entry.\nHour 4 entry.\nHour 5 entry.\n",
+      "v8": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\nHour 3 entry.\nHour 4 entry.\nHour 5 entry.\nHour 6 entry.\n",
+      "v9": "Intro.\nHour 0 entry.\nHour 1 entry.\nHour 2 entry.\nHour 3 entry.\nHour 4 entry.\nHour 5 entry.\nHour 6 entry.\nHour 7 entry.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 3720000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 7380000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 11040000,
+        "serverWrite": {
+          "before": "v4",
+          "after": "v5",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 14640000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 14700000,
+        "serverWrite": {
+          "before": "v5",
+          "after": "v6",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 18300000,
+        "upload": "v3",
+        "device": "server",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 18360000,
+        "serverWrite": {
+          "before": "v6",
+          "after": "v7",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 21960000,
+        "upload": "v4",
+        "device": "server",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 22020000,
+        "serverWrite": {
+          "before": "v7",
+          "after": "v8",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 25620000,
+        "upload": "v5",
+        "device": "server",
+        "path": "Notes/D4.md"
+      },
+      {
+        "at": 25680000,
+        "serverWrite": {
+          "before": "v8",
+          "after": "v9",
+          "path": "Notes/D4.md"
+        }
+      },
+      {
+        "at": 29280000,
+        "upload": "v6",
+        "device": "server",
+        "path": "Notes/D4.md"
+      }
+    ],
+    "expect": {
+      "grouping": {
+        "individual": 0,
+        "incidents": 1
+      },
+      "timing": "after-confirmation"
+    }
+  },
+  {
+    "id": "delay-single-line-over-6h",
+    "class": "sync-delay",
+    "title": "One server line stays absent from Sync for 6.5 hours",
+    "sources": [
+      "PR #346 description, third review D4b",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P7)"
+    ],
+    "decisions": [
+      "2026-12-03/delay-incident"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "pendingDecision": "The reviewer expects a second incident note (Sync late by more than 6 hours). No decision sets a 6-hour bound, nor says whether the single delay incident must then stay the only note.",
+    "note": "Notes/D4b.md",
+    "alerts": {
+      "horizonMs": 23400000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nStuck line.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/D4b.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/D4b.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/D4b.md"
+        }
+      }
+    ],
+    "expect": {
+      "grouping": {
+        "individual": 0,
+        "incidents": 2
+      }
+    }
+  },
+  {
+    "id": "delay-3h-no-loss",
+    "class": "sync-delay",
+    "title": "Sync is three hours late on several governed writes and nothing is lost: one incident, no individual note",
+    "sources": [
+      "#331 review of 8654518 (revue-331-v2-temoins VERDICT.md section 3)",
+      "PR #331 description, bench after fixes"
+    ],
+    "decisions": [
+      "2026-12-03/delay-incident"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Delay3h.md",
+    "alerts": {
+      "horizonMs": 600000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nEntry 0.\n",
+      "v3": "Intro.\nEntry 0.\nEntry 1.\n",
+      "v4": "Intro.\nEntry 0.\nEntry 1.\nEntry 2.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Delay3h.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Delay3h.md"
+      },
+      {
+        "at": 300000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Delay3h.md"
+        }
+      },
+      {
+        "at": 600000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "path": "Notes/Delay3h.md"
+        }
+      },
+      {
+        "at": 900000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "path": "Notes/Delay3h.md"
+        }
+      },
+      {
+        "at": 11700000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/Delay3h.md"
+      },
+      {
+        "at": 11700000,
+        "upload": "v3",
+        "device": "server",
+        "path": "Notes/Delay3h.md"
+      },
+      {
+        "at": 11700000,
+        "upload": "v4",
+        "device": "server",
+        "path": "Notes/Delay3h.md"
+      }
+    ],
+    "expect": {
+      "grouping": {
+        "individual": 0,
+        "incidents": 1
+      },
+      "timing": "after-confirmation"
+    }
+  }
+]

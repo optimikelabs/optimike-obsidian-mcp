@@ -1,0 +1,287 @@
+[
+  {
+    "id": "gemini-date-geree-extension",
+    "class": "extension-exclusion",
+    "title": "An extension updates a managed date 45 s after a governed write",
+    "sources": [
+      "review recheck-r3-gemini/independent-gen-333-335.mjs (normal_usage / managed_date_extension)",
+      "review recheck-r3-gemini/VERDICT-333-335.md §3"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "managedKeys": [
+      "modification"
+    ],
+    "reviewerVerdict": "Aucune alerte (bruit nul exigé en usage normal).",
+    "versions": {
+      "v1": "---\nmodification: 2026-12-03T09:00\n---\nSummary line.\nIntro line.\n",
+      "v2": "---\nmodification: 2026-12-03T09:00\n---\nSummary line.\nIntro line.\nAlpha checklist item.\n",
+      "v3": "---\nmodification: 2026-12-03T10:02\n---\nSummary line.\nIntro line.\nAlpha checklist item.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 105000,
+        "upload": "v3",
+        "device": "desktop"
+      },
+      {
+        "at": 106000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "285-v1-D8-cle-de-date-dans-le-corps",
+    "class": "extension-exclusion",
+    "title": "A body line starting like a managed date key is lost to a concurrent version",
+    "sources": [
+      "review contre-285/VERDICT.md §Défauts confirmés D8 (cas U10)",
+      "v6 N14"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "managedKeys": [
+      "updated_at",
+      "updated"
+    ],
+    "reviewerVerdict": "Perte sans constat (gravité faible) ; limiter l'exclusion aux vrais champs gérés du frontmatter.",
+    "versions": {
+      "v1": "---\nupdated_at: 2026-11-30\n---\nCorps.\n",
+      "v2": "---\nupdated_at: 2026-11-30\n---\nCorps.\nupdated: la livraison passe au 12 décembre\n",
+      "v3": "---\nupdated_at: 2026-11-30\n---\nCorps.\nNote humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 11000,
+        "upload": "v3",
+        "device": "node-l"
+      },
+      {
+        "at": 12000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "updated: la livraison passe au 12 décembre"
+      ]
+    }
+  },
+  {
+    "id": "285-v8-V09-commentaire-date-geree",
+    "class": "extension-exclusion",
+    "title": "A comment the server wrote on the managed date line disappears when an extension rewrites the date",
+    "sources": [
+      "review contre-285-v8/VERDICT.md §Défauts (V01, V09)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "managedKeys": [
+      "modification"
+    ],
+    "reviewerVerdict": "Perte sans constat ; limiter l'exclusion à la valeur de date gérée.",
+    "versions": {
+      "v1": "---\nmodification: 2026-12-01\n---\nCorps.\n",
+      "v2": "---\nmodification: 2026-12-01 # revu avec le client\n---\nCorps.\n",
+      "v3": "---\nmodification: 2026-12-01T10:00\n---\nCorps.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 40000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 41000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v4-W3b-tri-frontmatter-par-extension",
+    "class": "extension-exclusion",
+    "title": "An extension sorts frontmatter keys after receiving the server's value",
+    "sources": [
+      "review contre-285-v4/VERDICT.md §4 (W3, W3b) et §5 F2"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Is sorting keys by an extension pure formatting (excluded by 03/12) or a lost change of order (a disappearance by 02/12)? The user has not settled it.",
+    "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
+    "versions": {
+      "v1": "---\nstatut: actif\npriorite: 3\n---\nCorps.\n",
+      "v2": "---\nstatut: clos\npriorite: 3\n---\nCorps.\n",
+      "v3": "---\npriorite: 3\nstatut: clos\n---\nCorps.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 20000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 21000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "285-extension-reecrit-lignes-serveur",
+    "class": "extension-exclusion",
+    "title": "A linter changes case and table spacing of lines the server wrote",
+    "sources": [
+      "PR #285 description §Unverified behavior (Linter / formatter)",
+      "review contre-285-v8/VERDICT.md §Défauts (B02-B06, B08, B10-B15, B18 : bruit)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "The user has not said which extension rewrites are pure formatting (case, table spacing, punctuation) and which remove content.",
+    "reviewerVerdict": "v8 : 13 notifications de bruit pour des transformations connues ; rendre visible la différence entre disparition, équivalence de format et retouche plausible, et présenter le choix avant réinsertion.",
+    "versions": {
+      "v1": "- [ ] tache serveur\n| a | b |\n",
+      "v2": "- [ ] Tâche serveur\n| a   | b   |\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": null,
+          "after": "v1",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 30000,
+        "upload": "v2",
+        "device": "desktop"
+      },
+      {
+        "at": 31000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  }
+]

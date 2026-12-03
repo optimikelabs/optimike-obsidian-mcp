@@ -1,0 +1,377 @@
+[
+  {
+    "id": "order-lost-real-loss-immediate",
+    "class": "confirmation-delay",
+    "title": "A phone swaps two lines the server wrote: a lost order is a real loss, alerted at detection, not a Sync delay",
+    "sources": [
+      "PR #346 description, third review D1 (M1)",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P4)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order",
+      "2026-12-03/real-loss-immediate"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/D1.md",
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nFirst.\nSecond.\nThird.\n",
+      "v3": "Intro.\nSecond.\nFirst.\nThird.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/D1.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/D1.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/D1.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/D1.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "B",
+        "path": "Notes/D1.md"
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "path": "Notes/D1.md",
+        "author": "B"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "timing": "on-detection",
+      "grouping": {
+        "incidents": 0
+      }
+    }
+  },
+  {
+    "id": "real-loss-during-delay",
+    "class": "confirmation-delay",
+    "title": "A real loss on one note while another note waits for a delayed Sync upload: one immediate loss alert, one delay incident",
+    "sources": [
+      "PR #346 description, third review D2",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P5)"
+    ],
+    "decisions": [
+      "2026-12-03/real-loss-immediate",
+      "2026-12-03/delay-incident"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Late1.md",
+    "alerts": {
+      "horizonMs": 2400000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nLine A.\n",
+      "v3": "Intro.\nLine B.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Late1.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Late1.md"
+      },
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Late2.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Late2.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Late1.md"
+        }
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v3",
+          "path": "Notes/Late2.md"
+        }
+      },
+      {
+        "at": 360000,
+        "device": "server",
+        "write": "v1",
+        "by": "extension:cleaner",
+        "path": "Notes/Late1.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Line A."
+      ],
+      "timing": "on-detection",
+      "grouping": {
+        "individual": 1,
+        "incidents": 1
+      }
+    }
+  },
+  {
+    "id": "loss-in-sync-late-download",
+    "class": "confirmation-delay",
+    "title": "A phone drops the server's line in Sync; the server's disk receives that version two hours later: the loss is alerted when the history shows it",
+    "sources": [
+      "PR #346 description, third review D6 (M4)",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P8)"
+    ],
+    "decisions": [
+      "2026-12-03/real-loss-immediate",
+      "2026-12-03/sync-history-explains"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/D6.md",
+    "alerts": {
+      "horizonMs": 600000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nServer fact.\n",
+      "v3": "Intro.\nPhone stale.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/D6.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/D6.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/D6.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/D6.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "B",
+        "path": "Notes/D6.md"
+      },
+      {
+        "at": 7380000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "path": "Notes/D6.md",
+        "author": "B"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Server fact."
+      ],
+      "timing": "on-detection",
+      "grouping": {
+        "incidents": 0
+      }
+    }
+  },
+  {
+    "id": "delay-member-real-loss",
+    "class": "confirmation-delay",
+    "title": "During a Sync delay one of the delayed lines disappears from the server's disk: it leaves the incident as a real loss, alerted at once",
+    "sources": [
+      "#331/#346 recheck witness partial (346-partial.log)",
+      "PR #346 findings of acbb0588 point 3"
+    ],
+    "decisions": [
+      "2026-12-03/real-loss-immediate",
+      "2026-12-03/delay-incident"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Partial.md",
+    "alerts": {
+      "horizonMs": 2400000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nLine A.\nLine B.\n",
+      "v3": "Intro.\nLine A.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Partial.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Partial.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Partial.md"
+        }
+      },
+      {
+        "at": 660000,
+        "device": "server",
+        "write": "v3",
+        "by": "extension:cleaner",
+        "path": "Notes/Partial.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Line B."
+      ],
+      "timing": "on-detection"
+    }
+  },
+  {
+    "id": "real-loss-not-delayed-by-setting",
+    "class": "confirmation-delay",
+    "title": "One delayed line reaches Sync, the other vanishes from disk and Sync: one alert at detection, not two notes after the confirmation delay",
+    "sources": [
+      "PR #346 description, findings of acbb0588 point 2a",
+      "#331/#346 recheck real-partial.mjs --loss (real-loss.log)"
+    ],
+    "decisions": [
+      "2026-12-03/real-loss-immediate",
+      "2026-12-03/unique-alert-id"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/RealPartial.md",
+    "alerts": {
+      "horizonMs": 2400000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nLine A.\nLine B.\n",
+      "v3": "Intro.\nLine A.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/RealPartial.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/RealPartial.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/RealPartial.md"
+        }
+      },
+      {
+        "at": 1740000,
+        "upload": "v3",
+        "device": "server",
+        "path": "Notes/RealPartial.md"
+      },
+      {
+        "at": 1800000,
+        "device": "server",
+        "write": "v3",
+        "by": "extension:cleaner",
+        "path": "Notes/RealPartial.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Line B."
+      ],
+      "timing": "on-detection",
+      "grouping": {
+        "individual": 1
+      }
+    }
+  }
+]

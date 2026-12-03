@@ -1,0 +1,117 @@
+[
+  {
+    "id": "285-v4-W3-tri-sans-reception",
+    "class": "extension-removal",
+    "title": "An extension sorts keys from a copy that never received the server's value: 'statut: clos' is lost",
+    "sources": [
+      "review contre-285-v4/VERDICT.md §4 (W3, W3b) et §5 F2"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "calibration": true,
+    "reviewerVerdict": "W3b : fausse alerte à éviter et réparation invalide ; W3 : alerte correcte mais réparation invalide.",
+    "versions": {
+      "v1": "---\nstatut: actif\npriorite: 3\n---\nCorps.\n",
+      "v2": "---\nstatut: clos\npriorite: 3\n---\nCorps.\n",
+      "v3": "---\npriorite: 3\nstatut: actif\n---\nCorps.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 20000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 21000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "statut: clos"
+      ]
+    }
+  },
+  {
+    "id": "cal-date-plus-value",
+    "class": "extension-removal",
+    "title": "Calibration: an extension updates the managed date and drops a tag value the server added",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/extensions"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "calibration": true,
+    "managedKeys": [
+      "modification"
+    ],
+    "reviewerVerdict": "Calibration: a plain loss every comparator must see.",
+    "versions": {
+      "v1": "---\nmodification: 2026-12-01\ntags: [a]\n---\nBody.\n",
+      "v2": "---\nmodification: 2026-12-01\ntags: [a, b]\n---\nBody.\n",
+      "v3": "---\nmodification: 2026-12-02\ntags: [a]\n---\nBody.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": []
+    }
+  }
+]

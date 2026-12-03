@@ -1,0 +1,609 @@
+[
+  {
+    "id": "revue335-D2-hors-ligne-12s",
+    "class": "disappearance",
+    "title": "An offline phone types the server's line at the same place one minute later; Sync keeps one copy",
+    "sources": [
+      "review recheck-333-335/revue-335/VERDICT.md §Défauts D2 (témoin temoins/V2-hors-ligne.json)",
+      "limite late_identical_insertion de #335"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-02/residual-windows"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "The reviewer calls it a realistic silent disappearance and asks only to document the 12 s limit; closing it costs noise. The user has not said whether to close it or accept it as a measured residual window.",
+    "reviewerVerdict": "Disparition muette réaliste. Correction minimale demandée : écrire la limite dans OPERATIONS.md (EN et FR) ; la fermer demande une décision de l'utilisateur sur le coût en bruit.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nHuman annotation.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 240000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 241000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "gemini-N2-suppression-gouvernee",
+    "class": "disappearance",
+    "title": "A later confirmed governed write deliberately removes a line an unconfirmed write had added",
+    "sources": [
+      "review recheck-r3-gemini/VERDICT-333-335.md §2 N2 (E2E_SUSPECT_C)",
+      "review recheck-r3-gemini/probe-333-335.mjs SUSPECT_C",
+      "PR #335 « Follow-up: review of be7e197a » N2"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. Here the removal is the server's own governed write.",
+    "reviewerVerdict": "Aucune alerte attendue (gravité moyenne) : une place vidée par une écriture gouvernée confirmée ultérieure est relâchée, comme pour une écriture confirmée (témoin confirmé : 0 alerte).",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nHuman note.\n",
+      "v4": "Project inventory.\nHuman note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 30000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "w1-unconfirmed",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 31000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 34000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 59000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "w2-deliberate-delete"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "r3-F2-retrait-partiel",
+    "class": "disappearance",
+    "title": "A governed write removes one of two copies after a concurrent version already lost copies",
+    "sources": [
+      "review recheck-r3-fixes/VERDICT.md §1.2 F2",
+      "review recheck-r3-fixes/adversarial-335.mjs ADV3",
+      "witness-335-e2e.mjs E2E_ADV3",
+      "PR #335 « Follow-up: review of 72f76a86 » F2"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Copies perdues citées attendues (2 dans le rapport), comme pour une écriture confirmée et conformément à OPERATIONS.md (« a place emptied… ») : seule une place vidée est relâchée. Gravité moyenne, régression de 4d04786d.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nReserve the training room.\nHuman note.\n",
+      "v4": "Project inventory.\nReserve the training room.\nHuman note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1",
+          "unconfirmed": true
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 1000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 4000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 63000,
+        "serverWrite": {
+          "before": "v3",
+          "after": "v4",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 64000,
+        "upload": "v4",
+        "device": "server"
+      },
+      {
+        "at": 65000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "333-I1-ligne-de-la-personne",
+    "class": "disappearance",
+    "title": "A device restores an older version, removing both its own seeded line and the server's copy",
+    "sources": [
+      "PR #333 description (I1 seedLine)",
+      "review recheck-r3-gemini/VERDICT-333-335.md §1 I1",
+      "banc review recheck-333-335/revue-335/temoins/voisins.mjs (seedLine)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer counts only the governed copy (one citation, not two).",
+    "reviewerVerdict": "Oracle corrigé : I1 ne compte que les copies ajoutées par des écritures gouvernées (attendu 1 citation, pas 2).",
+    "versions": {
+      "v1": "Reserve the training room.\nProject inventory.\n",
+      "v2": "Reserve the training room.\nProject inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v3",
+        "device": "desktop"
+      },
+      {
+        "at": 60000,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 180000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 240000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "285-v1-D7-renommage-immediat",
+    "class": "disappearance",
+    "title": "The person renames the note less than a second after the server write",
+    "sources": [
+      "review contre-285/VERDICT.md §Défauts confirmés D7 (cas U7)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs rename tracking (deleted head at the original path, new path); the fixtures have no rename link",
+    "reviewerVerdict": "Perte serveur sans constat ; la doc l'annonçait (« n'est pas jugée »). Concurrence réelle non reproduite (écriture refusée « not found »).",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 900,
+        "upload": null,
+        "device": "node-k"
+      },
+      {
+        "at": 1900,
+        "device": "server",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v7-R20-destination-renommage",
+    "class": "disappearance",
+    "title": "A rename followed by an overwrite at the destination",
+    "sources": [
+      "review contre-285-v7/VERDICT.md §Défauts (R20, R01)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs rename tracking across paths",
+    "reviewerVerdict": "Perte sans constat ; suivre les liens avec une limite et lire la tête finale avant la copie locale.",
+    "versions": {
+      "v1": "Note A.\n",
+      "v2": "Note A.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 5000,
+        "upload": "v2",
+        "device": "node-k"
+      },
+      {
+        "at": 20000,
+        "upload": "v1",
+        "device": "node-l"
+      },
+      {
+        "at": 21000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v1-suppression-volontaire-3s",
+    "class": "disappearance",
+    "title": "The person receives a server line and deletes it 3 s later",
+    "sources": [
+      "review contre-285/VERDICT.md §Par scénario (Suppression 3 s / 20 s)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The reviewer calls the 6 alerts at 3 s a known limit (clean at 20 s).",
+    "reviewerVerdict": "Relecteur : 6 fausses alertes à 3 s, « limite connue » ; 20 s propre.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 3000,
+        "upload": "v1",
+        "device": "node-k"
+      },
+      {
+        "at": 4000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "285-v6-N22-retrait-en-grace",
+    "class": "disappearance",
+    "title": "A governed removal visible in Sync during the grace of the second write",
+    "sources": [
+      "review contre-285-v6/VERDICT.md §Nouveaux cas (N22) et §Vérification du chemin"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "Conflict to settle: the decision 'every disappearance, human or agent, is reported' contradicts the reviewer, who judges that this case must not alert. The removal is the server's own governed write.",
+    "reviewerVerdict": "Fausse alerte ; la grâce ne doit pas masquer une écriture déjà visible.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 29000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v1",
+          "operation": "op2"
+        }
+      },
+      {
+        "at": 30000,
+        "upload": "v1",
+        "device": "server"
+      },
+      {
+        "at": 31000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "285-v6-N08-suppression-recreation",
+    "class": "disappearance",
+    "title": "The note is deleted then recreated at the same path without the server line",
+    "sources": [
+      "review contre-285-v6/VERDICT.md §Nouveaux cas (N08)",
+      "v7 R04"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "N08 : alerte, ligne remise dans la nouvelle note (correct). R04 : récapitulatif.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note recréée.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 5000,
+        "upload": null,
+        "device": "node-k"
+      },
+      {
+        "at": 9000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 10000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Ligne serveur."
+      ]
+    }
+  },
+  {
+    "id": "285-v15-DF-saut-horloge-avant",
+    "class": "disappearance",
+    "title": "The wall clock jumps 8 days forward for 5 minutes, then back; a phone overwrites the server's line one hour later",
+    "sources": [
+      "review contre-285-v15/VERDICT.md §Défauts (DF)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte sans constat (moyenne, préexistante) ; ne pas supprimer une surveillance sur la seule foi de l'heure murale.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 1000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 120000,
+        "clockJumpMs": 691200000
+      },
+      {
+        "at": 420000,
+        "clockJumpMs": -691200000
+      },
+      {
+        "at": 3600000,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 3660000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Ligne serveur."
+      ]
+    }
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "order-ab-ba-ab",
+    "class": "line-order",
+    "title": "A saved B/A reorder is undone by a Sync write that puts back A/B",
+    "sources": ["PR #334 description, exact preimage reversal"],
+    "decisions": ["2026-12-02/line-order", "2026-12-03/alert-versions-recoverable"],
+    "views": ["journal"],
+    "versions": { "v0": "A\nB\n", "v1": "B\nA\n", "v2": "A\nB\n" },
+    "events": [
+      { "at": 0, "device": "A", "write": "v0", "by": "sync" },
+      { "at": 1000, "device": "A", "write": "v1", "by": "A" },
+      { "at": 5000, "device": "A", "write": "v2", "by": "sync" }
+    ],
+    "expect": { "alert": true, "lost": ["v1"], "recoverable": ["v1"] }
+  }
+]

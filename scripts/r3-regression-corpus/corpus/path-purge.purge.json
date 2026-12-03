@@ -1,0 +1,146 @@
+[
+  {
+    "id": "255-N2-bak-chemin-repris",
+    "class": "path-purge",
+    "title": "A failed write keeps the only copy of the prior image (.bak); the note disappears and another note takes its path",
+    "sources": [
+      "review contre-verif-255/REVIEW.md « New findings » N2",
+      "probes/probe.mjs (cas Replaced.md) ; corrigé dans PR #255 (description, point non-committed .bak)"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Le .bak et la ligne doivent rester : le contenu au chemin n'a rien à voir avec l'opération (durcir : hash de la note dans keptHashes ou égal à before/after). Observé sur 1df567c : listé pour suppression (contrôle d'existence seulement).",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Le .bak et la ligne doivent rester : le contenu au chemin n'a rien à voir avec l'opération (durcir : hash de la note dans keptHashes ou égal à before/after). Observé sur 1df567c : listé pour suppression (contrôle d'existence seulement)."
+    }
+  },
+  {
+    "id": "255-F3-bak-garde-note-absente",
+    "class": "path-purge",
+    "title": "Uncommitted .bak files: note missing, renamed after a conflict, or an outcome_unknown divergence",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 3 (tableau)",
+      "probes/probe.mjs"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Note manquante, renommée, ou divergence note manquante : .bak et ligne gardés (backup_is_only_vault_copy). Divergence réglée note présente : .bak et ligne supprimés.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Note manquante, renommée, ou divergence note manquante : .bak et ligne gardés (backup_is_only_vault_copy). Divergence réglée note présente : .bak et ligne supprimés."
+    }
+  },
+  {
+    "id": "255-F3-committed-note-absente-supprime",
+    "class": "path-purge",
+    "title": "A committed write whose note later disappeared: the sweep deletes the .bak and the row after 30 days",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 3, ligne « committed, note missing »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": ".bak et ligne supprimés, comme prévu par le code.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "pendingDecision": "La purge ne consulte pas le ledger d'alertes Sync : si la disparition de la note a ouvert une alerte non traitée, la décision 03/12 (version liée récupérable) l'interdit, mais rien ne relie les deux journaux ; à trancher ou à confirmer",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": ".bak et ligne supprimés, comme prévu par le code."
+    }
+  },
+  {
+    "id": "255-F1-purge-auto-temoins",
+    "class": "path-purge",
+    "title": "Automatic 30-day purge of filesystem rows: a row without disk witness goes, a row with a .removed copy stays",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 1",
+      "probes/probe.mjs (F1 purge …)"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Gone.md purgée ; Removed only.md gardée ; planned, applying et outcome_unknown non réglé (ou displacedEditRecoverable) jamais purgés.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Gone.md purgée ; Removed only.md gardée ; planned, applying et outcome_unknown non réglé (ou displacedEditRecoverable) jamais purgés."
+    }
+  },
+  {
+    "id": "255-N4-autre-identite-coffre",
+    "class": "retention",
+    "title": "After a vault move with the same journal, rows of the old vault identity are never purged nor listed",
+    "sources": [
+      "review contre-verif-255/REVIEW.md N4",
+      "probes « other binding never purged/listed »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "pendingDecision": "« Versions ordinaires gardées 30 jours » : durée minimale ou maximale ? Une conservation illimitée des images avant d'un ancien coffre n'est ni autorisée ni interdite explicitement",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Conservation jugée prudente (témoins invérifiables) ; à documenter ou renvoyer vers maintenance:foreign-journals."
+    }
+  },
+  {
+    "id": "255-revert-source-purgee",
+    "class": "retention",
+    "title": "The source of a restore is purged while the restore is planned but not applied",
+    "sources": [
+      "review contre-verif-255/REVIEW.md finding 1, « Revert/restore »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "purge"
+    ],
+    "reviewerVerdict": "R refuse (« no longer eligible ») : échec sûr, rien n'est perdu.",
+    "documentary": "needs the rows and .bak files that governed writes leave behind (FilesystemNoteBackend) to drive sweepHeadlessJournal",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "R refuse (« no longer eligible ») : échec sûr, rien n'est perdu."
+    }
+  }
+]

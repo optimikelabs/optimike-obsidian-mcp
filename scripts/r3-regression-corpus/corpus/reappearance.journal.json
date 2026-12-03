@@ -1,0 +1,794 @@
+[
+  {
+    "id": "disp-perdue-deux-fois-apres-restauration",
+    "class": "reappearance",
+    "title": "Même sauvegarde perdue une deuxième fois après restauration par copie du téléchargé.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D12)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Une nouvelle alerte au second écrasement.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\n",
+      "v3": "titre\nimportant\n",
+      "v4": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "reapparition-seconde-perte-alerte-ouverte",
+    "class": "reappearance",
+    "title": "Deuxième perte après une restauration par un plugin local, alors que la première alerte est encore ouverte.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N5)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 nouvelle alerte.",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nLou\n",
+      "v2": "t\n",
+      "v3": "t\nLou\n",
+      "v4": "t\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "extension:locale"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "reapparition-copie-par-hasard",
+    "class": "reappearance",
+    "title": "La note supprimée a une copie identique ailleurs, sans lien (« Autre dossier/Sans lien.md »).",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs / revue6*.mjs (R5-copie-par-hasard)",
+      "revue4.mjs (T2)",
+      "résultats revue6-v5-B--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Rattachement à la copie (octets présents ailleurs), pas d'alerte.",
+    "pendingDecision": "Une copie identique préexistante, sans lien de filiation, suffit-elle à établir l'identité ? Non tranché.",
+    "documentary": "a copy at another path by chance (paths not in the extraction)",
+    "versions": {
+      "v0": "R5\ncontenu\n",
+      "v1": "R5\ncontenu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Rattachement à la copie (octets présents ailleurs), pas d'alerte."
+    }
+  },
+  {
+    "id": "disp-gros-deplacement-connexion-lente",
+    "class": "reappearance",
+    "title": "Déplacement d'un dossier de 100 notes par Sync sur connexion lente (aller-retour 300 ms à 1,5 s).",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (S1–S8)",
+      "résultats revue9-v7-S, S4L, S6, S8 --verified-v8.json",
+      "PR #321 corps (100 notes à 1 s et 1,5 s)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Idéalement 0 alerte ; alertes résiduelles documentées dans les README quand le déplacement dépasse les deux fenêtres d'attente.",
+    "documentary": "a large move over a slow connection",
+    "versions": {
+      "v0": "N0\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Idéalement 0 alerte ; alertes résiduelles documentées dans les README quand le déplacement dépasse les deux fenêtres d'attente."
+    }
+  },
+  {
+    "id": "fermeture-copie-hors-obsidian-L1b",
+    "class": "reappearance",
+    "title": "Après l'alerte, un identique est écrit hors d'Obsidian.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur écrit « à juger ».",
+    "pendingDecision": "Une copie identique écrite par un outil externe après l'alerte établit-elle l'identité ? Non tranché.",
+    "documentary": "the reviewer leaves the verdict open",
+    "versions": {
+      "v0": "L1b\nprécieux\n",
+      "v1": "L1b\nprécieux\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Le relecteur écrit « à juger »."
+    }
+  },
+  {
+    "id": "fermeture-deux-notes-memes-octets-L2",
+    "class": "reappearance",
+    "title": "Deux notes aux octets identiques, une supprimée ; une troisième identique est créée.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur écrit « à juger (octets encore dans L2 c) ».",
+    "pendingDecision": "Contenu identique déjà présent dans une autre note : suffit-il à fermer ? Non tranché.",
+    "documentary": "the reviewer leaves the verdict open",
+    "versions": {
+      "v0": "L2\nmêmes octets\n",
+      "v1": "L2\nmêmes octets\n",
+      "v2": "L2\nmêmes octets\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Le relecteur écrit « à juger (octets encore dans L2 c) »."
+    }
+  },
+  {
+    "id": "fermeture-deux-supprimees-L2b",
+    "class": "reappearance",
+    "title": "Deux notes identiques supprimées, une seule destination créée.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Les deux alertes restent ouvertes.",
+    "documentary": "two notes with the same bytes",
+    "versions": {
+      "v0": "L2b\nmêmes\n",
+      "v1": "L2b\nmêmes\n",
+      "v2": "L2b\nmêmes\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Les deux alertes restent ouvertes."
+    }
+  },
+  {
+    "id": "fermeture-modele-vide-commun-L4",
+    "class": "reappearance",
+    "title": "La note supprimée ne contient qu'un frontmatter de modèle ; une autre note du jour a les mêmes octets.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur écrit « à juger (contenu générique) ».",
+    "pendingDecision": "Un contenu générique (modèle vide) ne prouve pas l'identité : Lou n'a pas fixé le seuil d'identité pour une fermeture automatique.",
+    "documentary": "the reviewer leaves the verdict open",
+    "versions": {
+      "v0": "---\ntags: []\n---\n",
+      "v1": "---\ntags: []\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Le relecteur écrit « à juger (contenu générique) »."
+    }
+  },
+  {
+    "id": "reapparition-renommage-telephone",
+    "class": "reappearance",
+    "title": "Déplacements venus d'un téléphone : suppression puis création identique (jusqu'à +4 s), dossiers de 3 à 20 notes, création pendant l'arrêt du plugin.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue6*.mjs, revue7-v6.mjs, revue8-v6.mjs (R1–R3 téléphone, F1–F3, F5, F6b–F6d, C*)",
+      "résultats revue6-*, revue7-v6-F, revue8-v6-C --verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte : rattachement à la destination (renommage reconnu).",
+    "versions": {
+      "v0": "F6c\ncontenu\n",
+      "v1": "F6c\ncontenu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "F6c x.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync",
+        "path": "F6c x.md"
+      },
+      {
+        "at": 3000,
+        "restart": true,
+        "closedMs": 5000
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync",
+        "path": "F6c y.md"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "reapparition-sans-titre-supprime-recree",
+    "class": "reappearance",
+    "title": "Lou supprime « Sans titre » puis crée une nouvelle note du même nom.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F5)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "",
+      "v1": "brouillon\n",
+      "v3": ""
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external",
+        "path": "Sans titre.md"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "path": "Sans titre.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "obsidian:delete",
+        "path": "Sans titre.md"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v3",
+        "by": "external",
+        "path": "Sans titre.md"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "reapparition-sans-titre-renomme-recree",
+    "class": "reappearance",
+    "title": "Lou renomme « Sans titre » en « Idée » puis crée un nouveau « Sans titre ».",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F6)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "",
+      "v1": "idée\n",
+      "v3": ""
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external",
+        "path": "Sans titre.md"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A",
+        "path": "Sans titre.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v1",
+        "by": "obsidian:rename",
+        "path": "Idée.md",
+        "from": "Sans titre.md"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v3",
+        "by": "external",
+        "path": "Sans titre.md"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "fermeture-creation-tardive-identique-L0",
+    "class": "reappearance",
+    "title": "Note supprimée à distance, puis création distante d'une autre note avec les mêmes octets.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Fermeture (règle de l'auteur), trace conservée.",
+    "pendingDecision": "Mêmes octets sur un autre chemin, sans autre preuve de filiation : Lou n'a pas défini quand l'identité est « suffisamment établie ».",
+    "versions": {
+      "v0": "L0\nprécieux\n",
+      "v1": "L0\nprécieux\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 600000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync",
+        "path": "Late.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "closed": true
+    }
+  },
+  {
+    "id": "fermeture-copie-plugin-apres-alerte-L1",
+    "class": "reappearance",
+    "title": "Après l'alerte, un plugin local crée une copie identique.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "L'alerte reste ouverte.",
+    "versions": {
+      "v0": "L1\nprécieux\n",
+      "v1": "L1\nprécieux\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 600000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:revue-copie",
+        "path": "Copy.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "closed": false
+    }
+  },
+  {
+    "id": "fermeture-copie-avant-suppression-L1c",
+    "class": "reappearance",
+    "title": "Un plugin crée une copie identique avant la suppression distante.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "L'alerte reste ouverte.",
+    "versions": {
+      "v0": "L1c\nprécieux\n",
+      "v1": "L1c\nprécieux\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:revue-copie",
+        "path": "Copy.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "closed": false
+    }
+  },
+  {
+    "id": "fermeture-puis-ecrasement-L3",
+    "class": "reappearance",
+    "title": "Création tardive identique (fermeture) puis écrasement de la destination ; variantes : suppression de la destination (L3b), écrasement dans le même passage Sync (L3c).",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (série L)",
+      "résultats revue9-v7-L--verified-v8.json et L1",
+      "PR #321 corps (« resolution rule pending maintainer confirmation »)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Fermeture puis nouvelle alerte sur la destination.",
+    "versions": {
+      "v0": "L3\nligne précieuse\n",
+      "v1": "L3\nligne précieuse\n",
+      "v2": "L3\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 600000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync",
+        "path": "Dest.md"
+      },
+      {
+        "at": 660000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync",
+        "path": "Dest.md"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "cal-reappear-changed-content",
+    "class": "reappearance",
+    "title": "Calibration: a deleted saved note comes back with different content: the alert must not close",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "Saved line one.\nSaved line two.\n",
+      "v1": "Saved line one.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 600000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "closed": false,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  }
+]

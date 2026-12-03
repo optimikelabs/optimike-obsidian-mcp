@@ -1,0 +1,2439 @@
+[
+  {
+    "id": "disp-ecrasement-partiel-ligne",
+    "class": "disappearance",
+    "title": "Un autre appareil tronque la ligne tapée par A.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D1)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, v1 récupérable.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nbonjour le monde\n",
+      "v2": "titre\nbonjour\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-ligne-dupliquee-une-copie-perdue",
+    "class": "disappearance",
+    "title": "A tape deux fois la même ligne, une copie disparaît.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D2)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (multiplicité).",
+    "versions": {
+      "v0": "x\n",
+      "v1": "x\nL\nL\n",
+      "v2": "x\nL\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-ligne-identique-ajoutee-perdue",
+    "class": "disappearance",
+    "title": "A ajoute une ligne identique à une ligne existante ; une copie disparaît.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D3)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "L\nx\n",
+      "v1": "L\nx\nL\n",
+      "v2": "L\nx\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-sync-pendant-arret-puis-sauvegarde",
+    "class": "disappearance",
+    "title": "Le journal est arrêté pendant une écriture Sync (trou), l'éditeur rechargé sauvegarde, puis un autre appareil écrase.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D4)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte : la sauvegarde locale suivante ne doit pas excuser la perte de « important ».",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\nautre\n",
+      "v3": "titre\nautre\nsuite\n",
+      "v4": "titre\nautre\nsuite\nautre appareil\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-fins-de-ligne-lf-crlf",
+    "class": "disappearance",
+    "title": "Un autre appareil convertit les fins de ligne LF en CRLF.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D7)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte attendue par le relecteur.",
+    "pendingDecision": "Lou exclut la mise en forme pure pour les extensions ; il n'a pas dit si une conversion de fins de ligne par un autre appareil ou Sync doit alerter.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\r\nimportant\r\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-bom-ajoute",
+    "class": "disappearance",
+    "title": "Un BOM est ajouté devant la première ligne modifiée par A.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D8)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte attendue.",
+    "pendingDecision": "Ajout d'un BOM (pure forme, contenu intact) par un autre appareil : alerte ou exclusion de forme, non tranché.",
+    "versions": {
+      "v0": "titre\nx\n",
+      "v1": "titre modifié\nx\n",
+      "v2": "﻿titre modifié\nx\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-retrait-puis-remise-rapides",
+    "class": "disappearance",
+    "title": "Deux écrasements rapides : retrait puis remise de la ligne.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D11)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (la perte transitoire a eu lieu).",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\n",
+      "v3": "titre\nimportant\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-blob-corrompu-autre-note",
+    "class": "disappearance",
+    "title": "Un blob corrompu dans une note X ne doit pas bloquer la détection sur une autre note.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D14)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte sur Note.md malgré l'erreur sur X.md.",
+    "documentary": "a corrupted blob of another note",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nx\n",
+      "v3": "t\n",
+      "v4": "titre\n",
+      "v5": "titre\nimportant\n",
+      "v6": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v5",
+        "by": "A"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v6",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte sur Note.md malgré l'erreur sur X.md."
+    }
+  },
+  {
+    "id": "disp-journal-presque-plein",
+    "class": "disappearance",
+    "title": "Le journal (2 Mio) se remplit de notes de bourrage avant l'écrasement.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D15)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, pas de refus muet.",
+    "documentary": "a journal close to its size limit",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v3": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte, pas de refus muet."
+    }
+  },
+  {
+    "id": "disp-course-sauvegarde-avant-evenement-sync",
+    "class": "disappearance",
+    "title": "Course : la sauvegarde locale suivante est journalisée avant l'événement Sync.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D16)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte sur « important ».",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\nautre\n",
+      "v3": "titre\nautre\nsuite\n",
+      "v4": "titre\nautre\nsuite\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "geste-recuperation-de-fichiers",
+    "class": "disappearance",
+    "title": "Lou restaure une version via Récupération de fichiers.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas F8)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nessai raté\n",
+      "v2": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "obsidian:file-recovery"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "disp-note-17-mio-ecrasee",
+    "class": "disappearance",
+    "title": "Note de 17 Mio (sous la limite de capture de 64 Mio) écrasée par un autre appareil.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N1)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte « vérification impossible » persistante après redémarrage, v1 récupérable.",
+    "documentary": "a 17 MiB note",
+    "versions": {
+      "v0": "(lignes de 80 « x » jusqu'à 17 Mio)",
+      "v1": "(v0)\nligne de Lou\n",
+      "v2": "(v0)\nautre appareil\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Alerte « vérification impossible » persistante après redémarrage, v1 récupérable."
+    }
+  },
+  {
+    "id": "disp-blob-ancien-corrompu-puis-perte",
+    "class": "disappearance",
+    "title": "Le blob le plus ancien de l'historique est corrompu, puis une vraie perte survient.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N3)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte malgré la corruption.",
+    "documentary": "an old corrupted blob",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\na\n",
+      "v2": "t\na\nb\n",
+      "v3": "t\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte malgré la corruption."
+    }
+  },
+  {
+    "id": "disp-deux-appareils-tour-a-tour",
+    "class": "disappearance",
+    "title": "Deux appareils écrasent tour à tour le texte de l'autre, trois fois.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N4)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "3 alertes (3 pertes).",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nLou 1\n",
+      "v2": "t\nB 1\n",
+      "v3": "t\nB 1\nLou 2\n",
+      "v4": "t\nB 2\n",
+      "v5": "t\nB 2\nLou 3\n",
+      "v6": "t\nB 3\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v4",
+        "by": "external"
+      },
+      {
+        "at": 5000,
+        "device": "A",
+        "write": "v5",
+        "by": "A"
+      },
+      {
+        "at": 6000,
+        "device": "A",
+        "write": "v6",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v5"
+      ],
+      "recoverable": [
+        "v5"
+      ]
+    }
+  },
+  {
+    "id": "disp-sync-via-vault-modify",
+    "class": "disappearance",
+    "title": "Écrasement Sync passé par vault.modify (attribuable à tort au local).",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N6)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (Sync reste externe).",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nLou\n",
+      "v2": "t\nautre appareil\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-perte-puis-ecriture-locale-avant-controle",
+    "class": "disappearance",
+    "title": "Perte externe puis écriture locale avant que la vérification passe.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N8)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nLou\n",
+      "v2": "t\nautre\n",
+      "v3": "t\nautre\nmodification: 2026\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "extension:locale"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-api-sync-ecrasements-r2",
+    "class": "disappearance",
+    "title": "Les trois API utilisées par Sync (écrasement binaire, fusion texte, suppression distante) et une écriture adaptateur lancée par un écouteur retirent la ligne de A.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue2.mjs (R1–R9)",
+      "résultats revue2---verified-v8.json",
+      "pr-body-sync-boundary.md"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte pour R1, R2, R3 (promesse), R3b (minuterie seule), R4, R6 ; aucune pour R5 (contenu intact ailleurs) et R7–R9.",
+    "documentary": "nine Sync API variants R1 to R9 in one witness",
+    "versions": {
+      "v0": "R1\n",
+      "v1": "R1\nligne de Lou\n",
+      "v2": "R1\nversion distante\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Alerte pour R1, R2, R3 (promesse), R3b (minuterie seule), R4, R6 ; aucune pour R5 (contenu intact ailleurs) et R7–R9."
+    }
+  },
+  {
+    "id": "disp-renommage-dossier-10-notes-r3",
+    "class": "disappearance",
+    "title": "Renommage d'un dossier de 10 notes et déplacement groupé, extension active ou non.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue3.mjs",
+      "résultats revue3---verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte, 10 reçus de renommage.",
+    "documentary": "a folder rename of ten notes",
+    "versions": {
+      "v0": "N0\ncontenu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "0 alerte, 10 reçus de renommage."
+    }
+  },
+  {
+    "id": "disp-ecouteur-ecriture-differee-r4",
+    "class": "disappearance",
+    "title": "Un écouteur `modify` déclenché par un geste local écrit 1,2 s plus tard la version distante via l'adaptateur.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue5.mjs (A1)",
+      "résultats revue5-gestures--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte.",
+    "versions": {
+      "v0": "A1\nligne de Lou\n",
+      "v1": "A1\nversion distante\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "disp-wrappers-sync-minuteurs",
+    "class": "disappearance",
+    "title": "Un plugin enveloppe les écritures de Sync (minuteur, MessageChannel, micro-tâche, setInterval, tire-et-oublie, enveloppe qui ne transmet pas, contournement par prototype, rechargement d'extension) ; Sync écrase la ligne de Lou.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue6-v5.mjs, revue7-v6.mjs, revue8-v6.mjs (familles S3, S5, M1–M4, M6, W1–W5, H1, H2)",
+      "résultats revue6-v5-*, revue7-v6-S/W, revue8-v6-W --verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte pour chaque variante, sans notice de crochet abîmé quand l'enveloppe transmet (H2 : crochets réinstallés + notice).",
+    "documentary": "Sync wrappers and timers (hooks)",
+    "versions": {
+      "v0": "W2a.md\nligne de Lou\n",
+      "v1": "écrasé\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Alerte pour chaque variante, sans notice de crochet abîmé quand l'enveloppe transmet (H2 : crochets réinstallés + notice)."
+    }
+  },
+  {
+    "id": "disp-ecriture-hors-crochets-controle-disque",
+    "class": "disappearance",
+    "title": "Écriture directe sur le disque sans passer par les crochets ; D3 : réécriture continue toutes les 0,7 s pendant 12 s.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue7-v6.mjs / revue8-v6.mjs (D0–D3)",
+      "résultats revue8-v6-D--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "D2 : alerte via le contrôle disque ; D3 : alerte reportée pendant la rafale puis émise après l'arrêt ; D0/D1 : 0 alerte sur 214–244 contrôles pendant des sauvegardes.",
+    "documentary": "writes outside the hooks found by the disk check",
+    "versions": {
+      "v0": "D3\nligne précieuse\n",
+      "v1": "D3\nversion externe 0\n",
+      "v2": "D3\nversion externe 16\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "D2 : alerte via le contrôle disque ; D3 : alerte reportée pendant la rafale puis émise après l'arrêt ; D0/D1 : 0 alerte sur 214–244 contrôles pendant des sauvegardes."
+    }
+  },
+  {
+    "id": "disp-sync-et-plugin-local-meme-note",
+    "class": "disappearance",
+    "title": "Sync télécharge « S2\\n » pendant qu'un plugin local écrit la même note 15 ms plus tard.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue7-v6.mjs (S2-sync-et-plugin-local-meme-note)",
+      "résultats revue7-v6-S--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le relecteur attend « écriture Sync externe non locale + alerte ».",
+    "versions": {
+      "v0": "S2\nligne de Lou\n",
+      "v1": "S2\n",
+      "v2": "S2\nligne de Lou\najout local\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "extension:revue-outils"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "disp-faux-renommages-editeur",
+    "class": "disappearance",
+    "title": "Renommages locaux après sauvegardes : fileManager.renameFile d'une note et d'un dossier, puis vault.rename d'un du dossier ; G2 : vault.rename par un plugin et depuis la console.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue8-v6.mjs (G-editeur-renommages, G2-vault-rename)",
+      "résultats revue8-v6-G, revue8-v6-G2 --verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (contenu intact sous les nouveaux noms).",
+    "documentary": "editor false renames",
+    "versions": {
+      "v0": "GR a.md\nligne 1\nligne 2\n",
+      "v1": "GR a.md\nligne 2\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "0 alerte (contenu intact sous les nouveaux noms)."
+    }
+  },
+  {
+    "id": "disp-diagnostic-trous",
+    "class": "disappearance",
+    "title": "Compteur des trous de capture pendant les scénarios Desktop.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue6*.mjs (P-piles, trous)",
+      "résultats revue6-v5-B--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "gaps 0, pertes 0.",
+    "documentary": "the gaps diagnostic",
+    "versions": {
+      "v0": "x\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "gaps 0, pertes 0."
+    }
+  },
+  {
+    "id": "geste-obsidian-reconnus",
+    "class": "disappearance",
+    "title": "Gestes d'Obsidian : renommer une propriété, panneau Propriétés, ID ajouté en sélectionnant un lien de bloc, extraction Note Composer, bouton Restaurer de File Recovery.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue4.mjs / revue5.mjs (F-rename-property, F-panneau-proprietes, F-bloc-id, F-extraction, F-recuperation-bouton, F-recuperation-copier-coller, F-vault-process)",
+      "résultats revue5-gestures--verified-v8.json",
+      "PR #337 § Behavior"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 alerte (gestes intentionnels).",
+    "pendingDecision": "Les gestes du cœur d'Obsidian ne sont pas des extensions : Lou ne les a pas explicitement exclus du « toute disparition est signalée ».",
+    "versions": {
+      "v0": "F\nligne\n",
+      "v1": "F\nligne ^abc123\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "obsidian:gesture"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  },
+  {
+    "id": "muet-ecriture-directe-puis-remise-A",
+    "class": "disappearance",
+    "title": "La note contient A (journalisée). Un outil écrit B sur le disque ; avant que le journal lise B, une commande remet exactement A par vault.modify.",
+    "sources": [
+      "review journal-muet/DIAGNOSTIC.md § « Témoin du relecteur » et « Balayage »",
+      "PR #330"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "B récupérable et une alerte qui désigne B (pas A).",
+    "pendingDecision": "Quand la préimage est lue à temps mais que l'écrasement est immédiat, #330 garde B sans alerte : Lou n'a pas dit si l'écrasement d'une version externe jamais vue doit être signalé.",
+    "versions": {
+      "v0": "A\n",
+      "v1": "B\n",
+      "v2": "A\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "muet-deux-ecritures-directes",
+    "class": "disappearance",
+    "title": "Deux fs.writeFileSync successifs (B puis A) ou adapter.write enchaîné : B jamais capturé.",
+    "sources": [
+      "review journal-muet/DIAGNOSTIC.md § « Écritures voisines rapides » et § Plan (point 4)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Limite connue : le contrôle périodique ne peut pas retrouver une version transitoire entre deux écritures directes ; fenêtre documentée.",
+    "documentary": "two direct writes between two periodic checks",
+    "versions": {
+      "v0": "A\n",
+      "v1": "B\n",
+      "v2": "A\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Limite connue : le contrôle périodique ne peut pas retrouver une version transitoire entre deux écritures directes ; fenêtre documentée."
+    }
+  },
+  {
+    "id": "muet-meme-taille-meme-mtime",
+    "class": "disappearance",
+    "title": "B a la même taille, le même mtimeNs et le même inode que A ; seul ctimeNs change avant que A soit remis.",
+    "sources": [
+      "review journal-muet/DIAGNOSTIC.md (13e cas)",
+      "PR #324 § Startup follow-up"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Ne pas se fier aux seules métadonnées ; B doit être récupérable.",
+    "documentary": "equal size and mtime on disk",
+    "versions": {
+      "v0": "AAAA\n",
+      "v1": "BBBB\n",
+      "v2": "AAAA\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "external"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Ne pas se fier aux seules métadonnées ; B doit être récupérable."
+    }
+  },
+  {
+    "id": "preimage-premiere-ecriture-note-non-journalisee",
+    "class": "disappearance",
+    "title": "Première écriture interceptée sur une note sans historique : les octets précédents sont lisibles.",
+    "sources": [
+      "review330-v2-followup/pr.md, review330-v3-followup/pr.md",
+      "PR #330"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Copie récupérable gardée en silence ; état inconnu signalé seulement si la note a déjà un historique.",
+    "pendingDecision": "Une version jamais journalisée remplacée par la première sauvegarde de Lou : silence voulu, mais Lou n'a pas dit si ce remplacement est une « disparition ».",
+    "versions": {
+      "v0": "Ancien texte\n",
+      "v1": "Nouveau texte\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "alert": false,
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "preimage-contribution-apres-renommage-ou-metadonnee",
+    "class": "disappearance",
+    "title": "Contribution externe encore présente après un renommage ou une modification de métadonnées par un plugin, puis perdue.",
+    "sources": [
+      "review330-v3-followup/pr.md",
+      "PR #330 § Behavior et Verification"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte sur la contribution externe manquante ; une écriture additive après renommage ne déclenche rien.",
+    "documentary": "a contribution after a rename or metadata change",
+    "versions": {
+      "v0": "Note\nContribution distante\n",
+      "v1": "---\nm: 1\n---\nNote\nContribution distante\n",
+      "v2": "---\nm: 1\n---\nNote\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "extension:locale"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Alerte sur la contribution externe manquante ; une écriture additive après renommage ne déclenche rien."
+    }
+  },
+  {
+    "id": "preimage-fenetre-renommage-simulateur",
+    "class": "disappearance",
+    "title": "Fenêtre de renommage observée seulement dans le simulateur de la revue.",
+    "sources": [
+      "PR #330 corps (dernier paragraphe)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000.",
+    "pendingDecision": "Une perte récupérable mais muette dans cette fenêtre contredit « toute disparition est signalée » : Lou n'a pas arbitré la tolérance.",
+    "documentary": "10 000 simulator scenarios",
+    "versions": {
+      "v0": "Note\nTexte\n",
+      "v1": "Note\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "Limite connue : le texte précédent reste récupérable sans alerte dans 100 scénarios sur 10 000."
+    }
+  },
+  {
+    "id": "preimage-sync-lent-etat-inconnu",
+    "class": "disappearance",
+    "title": "Téléchargements Sync réels avec préimage retardée de 300 ms, ou préimage et métadonnées bloquées au-delà de l'écriture.",
+    "sources": [
+      "review330-followup/pr.md"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "0 avis si les métadonnées prouvent l'état précédent ; avis « état antérieur inconnu » persistant sinon.",
+    "documentary": "a slow Sync with unknown prior state (metadata proof)",
+    "versions": {
+      "v0": "Note\n",
+      "v1": "Note\ndistant\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "statement": "0 avis si les métadonnées prouvent l'état précédent ; avis « état antérieur inconnu » persistant sinon."
+    }
+  },
+  {
+    "id": "transport-dossier-deplacement-pendant-lecture",
+    "class": "disappearance",
+    "title": "Suppression d'un dossier : A sort du dossier pendant la lecture de sa préimage ; B est supprimé.",
+    "sources": [
+      "PR #332 (base de #345), § « Independent review fixes »",
+      "fichiers review journal-d4/pr-review-fixes.md et d4-review-witness.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Deux lectures ; la version courante de B est capturée.",
+    "documentary": "a folder move during a read",
+    "versions": {
+      "v0": "A\n",
+      "v1": "B ancien\n",
+      "v2": "B courant\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Deux lectures ; la version courante de B est capturée."
+    }
+  },
+  {
+    "id": "transport-32-mio-puis-petite-sauvegarde",
+    "class": "disappearance",
+    "title": "Capture de 32 Mio puis une petite sauvegarde, un accusé de bloc toutes les 125 ms simulées.",
+    "sources": [
+      "PR #332 (base de #345), § « Independent review fixes »",
+      "fichiers review journal-d4/pr-review-fixes.md et d4-review-witness.cjs"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Deux reçus durables et deux lignes SQLite ; aucune sauvegarde acceptée ne se perd.",
+    "documentary": "a 32 MiB capture",
+    "versions": {
+      "v0": "(32 Mio de « a »)",
+      "v1": "suite"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Deux reçus durables et deux lignes SQLite ; aucune sauvegarde acceptée ne se perd."
+    }
+  },
+  {
+    "id": "transport-capture-binaire-vide",
+    "class": "disappearance",
+    "title": "Capture binaire de longueur nulle dans un journal neuf (Node 22.13.1, où SQLite transforme un blob vide en NULL).",
+    "sources": [
+      "PR #332 (base de #345), § « Independent review fixes »",
+      "fichiers review journal-d4/pr-review-fixes.md et d4-review-witness.cjs",
+      "PR #345 § Problem et Verification"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Un reçu durable, zéro octet restitué.",
+    "documentary": "an empty binary capture",
+    "versions": {
+      "v0": ""
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Un reçu durable, zéro octet restitué."
+    }
+  },
+  {
+    "id": "diagnostic-panne-crochets-duree",
+    "class": "disappearance",
+    "title": "Après un démarrage réussi, les crochets natifs tombent et le journal ne s'appuie plus que sur les événements Vault.",
+    "sources": [
+      "PR #345 § Problem et Change",
+      "review fix-334/332-follow-up-pr-body.md"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Le diagnostic affiche la durée de la période sans crochets natifs (fenêtre résiduelle mesurée).",
+    "documentary": "the hooks outage diagnostic",
+    "versions": {
+      "v0": "x\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Le diagnostic affiche la durée de la période sans crochets natifs (fenêtre résiduelle mesurée)."
+    }
+  },
+  {
+    "id": "disp-creation-renommage-reutilisation-nom",
+    "class": "disappearance",
+    "title": "Créer une note, la renommer, réutiliser l'ancien nom, puis modifier la note renommée.",
+    "sources": [
+      "review journal-d4/pr-review-fixes.md § Evidence",
+      "review review-334-332/desktop-n334.log"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Deux alertes attendues (Example.md 2 et 3) ; aucune sur la note renommée.",
+    "documentary": "creation, rename and name reuse across notes",
+    "versions": {
+      "v0": "Example\n",
+      "v1": "Example\n",
+      "v2": "Nouveau\n",
+      "v3": "Example\nsuite\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Deux alertes attendues (Example.md 2 et 3) ; aucune sur la note renommée."
+    }
+  },
+  {
+    "id": "rejeu-juge-15-disparitions",
+    "class": "disappearance",
+    "title": "Deux enregistrements du juge (3 courses × 5 cas) : écritures concurrentes sur le même paragraphe, la même propriété, une tâche, une note renommée et une note supprimée, avec B hors ligne.",
+    "sources": [
+      "fichiers review juge-sauvegardes/LISEZMOI.md et review save-journal-disappearance-alerts/pr-body.md",
+      "rejeu hors ligne cité par #321, #324, #330, #334, #337, #345"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "15 disparitions signalées par enregistrement, dont 13 auparavant muettes, toutes les copies récupérables.",
+    "documentary": "a replay of 15 recorded disappearances",
+    "versions": {
+      "v0": "Paragraphe commun.\nAjout de A.\n",
+      "v1": "Paragraphe commun.\nAjout de B.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "B"
+      }
+    ],
+    "expect": {
+      "statement": "15 disparitions signalées par enregistrement, dont 13 auparavant muettes, toutes les copies récupérables."
+    }
+  },
+  {
+    "id": "disp-renommage-puis-ecrasement",
+    "class": "disappearance",
+    "title": "Renommage local de la note puis écrasement de la note renommée.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D5)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte qui suit le renommage.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v3": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v1",
+        "by": "obsidian:rename",
+        "path": "B.md",
+        "from": "Note.md"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v3",
+        "by": "external",
+        "path": "B.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-suppression-autre-appareil",
+    "class": "disappearance",
+    "title": "Un autre appareil supprime la note.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D6)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, v1 récupérable.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-sync-via-vault-delete",
+    "class": "disappearance",
+    "title": "Suppression Sync passée par vault.delete.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N7)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte (Sync reste externe).",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nLou\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "disp-suppression-reelle-delais",
+    "class": "disappearance",
+    "title": "Vraie suppression distante, Sync inactif, ou Sync maintenu occupé par des pushs sans fin.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue8-v6.mjs (CR, CS) et revue9-v7.mjs (R1–R3)",
+      "résultats revue8-v6-C, revue9-v7-R --verified-v8.json",
+      "PR #321 corps (fenêtres)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte après au moins 5 s de calme ; alerte au plafond de 120 s si Sync ne se calme pas.",
+    "versions": {
+      "v0": "R3\ncontenu perdu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "disp-suppression-puis-rechargement",
+    "class": "disappearance",
+    "title": "Arrêt brutal (rechargement) juste après une vraie suppression distante.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue9-v7.mjs (RL1)",
+      "résultats revue9-v7-RL--verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte après redémarrage.",
+    "versions": {
+      "v0": "RL1\ncontenu\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 3000,
+        "restart": true,
+        "closedMs": 5000
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "disp-renommage-puis-ecrasement-ou-suppression",
+    "class": "disappearance",
+    "title": "Renommage distant (suppression puis création) suivi d'un écrasement, d'une suppression, ou écrasement après la fenêtre ; F6a : arrêt sans création.",
+    "sources": [
+      "PR #321, revues Desktop",
+      "review save-journal-disappearance-alerts/review-v2-replay/revue7-v6.mjs / revue8-v6.mjs (F4, F4b, F4c, F6a)",
+      "résultats revue7-v6-F, revue8-v6-C --verified-v8.json"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte dans chaque cas.",
+    "versions": {
+      "v0": "F4\ncontenu\n",
+      "v1": "F4\ncontenu\n",
+      "v2": "F4\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A",
+        "path": "F4 x.md"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync",
+        "path": "F4 x.md"
+      },
+      {
+        "at": 3000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync",
+        "path": "F4 y.md"
+      },
+      {
+        "at": 10000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync",
+        "path": "F4 y.md"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v0"
+      ],
+      "recoverable": [
+        "v0"
+      ]
+    }
+  },
+  {
+    "id": "preimage-editeur-perime",
+    "class": "disappearance",
+    "title": "Une contribution externe arrive sur le disque, puis l'éditeur qui affichait encore l'ancienne version sauvegarde par-dessus.",
+    "sources": [
+      "review save-journal-disappearance-alerts/review330-v2-followup/pr.md",
+      "PR #330 § Behavior"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte sur la version externe v1 (comparaison avec la base réellement chargée par l'éditeur).",
+    "documentary": "needs the capture's own pre-read of the file before the save (preimageCaptureId); the store-level fixture passes only the editor base",
+    "versions": {
+      "v0": "Note\n",
+      "v1": "Note\nAjout du téléphone\n",
+      "v2": "Note\nTexte de Lou\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "A",
+        "editorBase": "v0"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "vrai-sync-fusion-base-perimee",
+    "class": "disappearance",
+    "title": "Real Sync, replica f: f saves MARK-F-04-0, then accepts e's version, which lacks it",
+    "sources": [
+      "review contre-verif-sync VERDICT.md, attribution of the losses",
+      "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Perte réelle confirmée sans MCP (signature : une ligne dupliquée, une autre manquante). La ligne perdue reste dans l'historique distant (v681, v688).",
+    "versions": {
+      "v681": "---\nbanc_id: run-1\n---\n\nMARK-F-00-0\nMARK-E-00-0\nMARK-E-01-0\nMARK-F-01-0\nMARK-F-02-0\nMARK-E-02-0\nMARK-E-03-0\nMARK-F-03-0\nMARK-F-04-0\nAncre de course.\n",
+      "v682": "---\nbanc_id: run-1\n---\n\nMARK-F-00-0\nMARK-E-00-0\nMARK-E-01-0\nMARK-F-01-0\nMARK-F-02-0\nMARK-E-02-0\nMARK-E-03-0\nMARK-F-03-0\nMARK-E-04-0\nAncre de course.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v681",
+        "by": "A"
+      },
+      {
+        "at": 45,
+        "device": "A",
+        "write": "v682",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v681"
+      ],
+      "recoverable": [
+        "v681"
+      ]
+    }
+  },
+  {
+    "id": "vrai-sync-notification-propre-envoi",
+    "class": "disappearance",
+    "title": "Real Sync, replica f: f saves MARK-F-00-2, then downloads e's version, which lacks it",
+    "sources": [
+      "review contre-verif-sync VERDICT.md, attribution of the losses",
+      "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Perte réelle confirmée par les journaux ; la version perdue reste dans l'historique distant.",
+    "versions": {
+      "v1": "---\nbanc_id: run-1\n---\n\nAncre de course.\n",
+      "v2": "---\nbanc_id: run-1\n---\n\nMARK-F-00-2\nAncre de course.\n",
+      "v3": "---\nbanc_id: run-1\n---\n\nMARK-E-00-2\nAncre de course.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 48,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 125,
+        "device": "A",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v2"
+      ],
+      "recoverable": [
+        "v2"
+      ]
+    }
+  },
+  {
+    "id": "vrai-sync-ajout-jamais-envoye",
+    "class": "disappearance",
+    "title": "Real Sync, replica f: a save written during a download is overwritten before Sync ever sends it",
+    "sources": [
+      "review contre-verif-sync VERDICT.md, attribution of the losses",
+      "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Perte d'une sauvegarde humaine sans aucune trace dans l'historique Sync (« reste dans l'historique distant » n'est pas toujours vrai).",
+    "versions": {
+      "v1": "Ancre de course.\n",
+      "v2": "Ancre de course.\nMARK-F-00-2\n",
+      "v3": "Ancre de course.\nMARK-E-00-2\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "sync"
+      },
+      {
+        "at": 20,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 26,
+        "device": "A",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v2"
+      ],
+      "recoverable": [
+        "v2"
+      ]
+    }
+  },
+  {
+    "id": "vrai-sync-copie-conflit-ecrasee",
+    "class": "disappearance",
+    "title": "Real Sync, headless client: a conflict copy path is reused and its third content drops a line",
+    "sources": [
+      "review contre-verif-sync VERDICT.md, attribution of the losses",
+      "Obsidian Sync bug report (BUG-REPORT-OBSIDIAN.md)"
+    ],
+    "decisions": [
+      "2026-12-02/saves-protected",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Perte confirmée, propre au client headless (le bureau 1.15.1 nomme ses copies avec getAvailablePath).",
+    "pendingDecision": "l'utilisateur n'a pas dit si une copie de conflit écrasée doit être traitée comme une version à garder récupérable par le serveur.",
+    "documentary": "needs the headless client's conflict copy naming",
+    "versions": {},
+    "events": [],
+    "expect": {
+      "statement": "Loss confirmed; specific to the headless client."
+    }
+  },
+  {
+    "id": "285-v1-D1-frappe-propre-ligne",
+    "class": "disappearance",
+    "title": "The person completes their own line 4 then 8 s later",
+    "sources": [
+      "review contre-285 VERDICT.md, D1 (18/18 on real Sync, case U1)"
+    ],
+    "decisions": [
+      "2026-12-02/last-version-kept",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Fausse alerte (gravité majeure, geste le plus courant) ; la réparation duplique le texte ou ressuscite une ligne effacée par son auteur. La version précédente du même appareil doit servir de base.",
+    "pendingDecision": "Conflit à trancher : la décision 03/12 « toute disparition, humaine ou agent, est signalée » contredit le relecteur, qui juge que ce cas ne doit pas alerter. Une personne qui complète ou efface sa propre ligne fait disparaître l'ancienne forme ; l'utilisateur n'a pas dit si ce geste doit être signalé.",
+    "versions": {
+      "v1": "## Notes\n",
+      "v2": "## Notes\nIdée : appeler le fournisseur\n",
+      "v3": "## Notes\nIdée : appeler le fournisseur demain matin\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 4000,
+        "device": "A",
+        "write": "v2",
+        "by": "A"
+      },
+      {
+        "at": 12000,
+        "device": "A",
+        "write": "v3",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "alert": false
+    }
+  }
+]

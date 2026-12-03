@@ -1,0 +1,706 @@
+[
+  {
+    "id": "retention-saut-horloge-45j-audit",
+    "class": "retention",
+    "title": "L'audit garde une sauvegarde, ferme le journal, avance l'horloge murale de 45 jours et rouvre sur une note divergente.",
+    "sources": [
+      "PR #324 § Problem",
+      "review save-journal-disappearance-alerts/pr-safe-retention.md",
+      "review journal-ordre/e1-order-witness.cjs (Clock.md)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "v1 restituée à l'octet et 1 alerte ; témoin à 1 seconde identique.",
+    "documentary": "a 45-day clock jump",
+    "versions": {
+      "v0": "Inventory.\n",
+      "v1": "Inventory.\nClient contribution.\n",
+      "v2": "Inventory.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "v1 restituée à l'octet et 1 alerte ; témoin à 1 seconde identique."
+    }
+  },
+  {
+    "id": "retention-arriere-2j-puis-rattrapage",
+    "class": "retention",
+    "title": "Horloge reculée de 2 jours à la réouverture, puis rattrapage, puis retrait externe.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 1)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Aucune purge pendant l'intervalle non vérifié ; retrait détecté ; v1 restituable ; un seul avis.",
+    "documentary": "a 2-day backward clock then catch-up",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n",
+      "v2": "Base\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Aucune purge pendant l'intervalle non vérifié ; retrait détecté ; v1 restituable ; un seul avis."
+    }
+  },
+  {
+    "id": "retention-cinq-fermetures-6j",
+    "class": "retention",
+    "title": "Cinq fermetures de 6 jours (30 jours vérifiés), avec ou sans disparition à la dernière réouverture.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 2 et 2b)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Cas 2 : alerte et v1 restituable ; cas 2b : purge ordinaire après 30 jours vérifiés.",
+    "documentary": "five closures over 6 days",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n",
+      "v2": "Base\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "Cas 2 : alerte et v1 restituable ; cas 2b : purge ordinaire après 30 jours vérifiés."
+    }
+  },
+  {
+    "id": "retention-ecart-6-7-8-jours",
+    "class": "retention",
+    "title": "Fermeture de 6 j, 7 j exactement, 7 j + 1 ms et 8 j.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 3)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Au-delà de 7 jours hors ligne, l'intervalle ne compte pas comme vérifié et la purge attend.",
+    "documentary": "6, 7 and 8 days offline",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Au-delà de 7 jours hors ligne, l'intervalle ne compte pas comme vérifié et la purge attend."
+    }
+  },
+  {
+    "id": "retention-absence-40j-divergence-puis-ignore",
+    "class": "retention",
+    "title": "Absence réelle de 40 jours avec divergence pendant la fermeture, 31 jours vérifiés, puis Lou ignore l'alerte et 31 jours passent.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 4)",
+      "PR #324 § Retention and storage"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés.",
+    "pendingDecision": "Après une alerte ignorée sur une note toujours absente, v1 reste la dernière version de la note (02/12 : garder tant qu'aucune sauvegarde plus récente ne la remplace) ; PR #324 la libère après 30 jours. Lou n'a pas dit si « ignorer » vaut remplacement.",
+    "documentary": "40 days away, then 'ignore'",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n",
+      "v2": "Base\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "v1 gardée tant que l'alerte est ouverte ; après « ignorer », libérée au bout de 30 jours vérifiés."
+    }
+  },
+  {
+    "id": "retention-plus-45j-appli-ouverte",
+    "class": "retention",
+    "title": "Horloge avancée de 45 jours puis corrigée pendant que le journal est ouvert ; erreur ponctuelle d'un an dans le futur.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 5 et 5b)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Aucune expiration pendant le saut ; un seul avis ; la purge reprend ; v1 restituable.",
+    "documentary": "a 45-day jump with the app open",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Aucune expiration pendant le saut ; un seul avis ; la purge reprend ; v1 restituable."
+    }
+  },
+  {
+    "id": "retention-divergence-apres-purge-suspendue",
+    "class": "retention",
+    "title": "Fermeture de 45 jours, puis divergence découverte seulement après la reprise de la purge.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 6)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte, v1 restituable.",
+    "documentary": "a divergence after a suspended purge",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n",
+      "v2": "Base\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "statement": "1 alerte, v1 restituable."
+    }
+  },
+  {
+    "id": "retention-usage-normal-et-espace",
+    "class": "retention",
+    "title": "Un mois 9 h–18 h fermé nuits et week-ends ; une heure tous les 10 jours pendant un an ; veille de 8 h appli ouverte.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 7, 8 et 10)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Aucun avis d'horloge parasite ; expiration ordinaire non bloquée.",
+    "documentary": "normal use and disk space",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Aucun avis d'horloge parasite ; expiration ordinaire non bloquée."
+    }
+  },
+  {
+    "id": "retention-suppression-obsidian-demarre-30j",
+    "class": "retention",
+    "title": "Lou supprime la note dans Obsidian ; la dernière sauvegarde entre dans la fenêtre de 30 jours.",
+    "sources": [
+      "PR #324 § Retention and storage",
+      "test unitaire « an Obsidian deletion starts the 30-day replacement window » (journal-f4/unit.out)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "La dernière version expire 30 jours après la suppression.",
+    "pendingDecision": "Une suppression n'est pas une « sauvegarde plus récente » : Lou n'a pas dit si la décision du 02/12 garde la dernière version d'une note supprimée au-delà de 30 jours.",
+    "documentary": "a deletion by Obsidian then 30 days",
+    "versions": {
+      "v0": "Note\nTexte de Lou\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "La dernière version expire 30 jours après la suppression."
+    }
+  },
+  {
+    "id": "retention-capacite-512-mio",
+    "class": "retention",
+    "title": "Journal à 512 Mio rempli de 63 sauvegardes protégées de 8 Mio ; la suivante est refusée ; un an passe.",
+    "sources": [
+      "review save-journal-disappearance-alerts/pr-safe-retention-body.json",
+      "retention-capacity.cjs",
+      "PR #324 § Retention and storage"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Les copies protégées restent toutes restituables ; le refus affiche un avis persistant (anglais/français) qui nomme la sauvegarde écrite sans copie et les étapes pour agrandir ou libérer.",
+    "documentary": "a 512 MiB capacity limit",
+    "versions": {
+      "v0": "(8 Mio de « a », variante 0)",
+      "v63": "(8 Mio, variante 63)"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v63",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "Les copies protégées restent toutes restituables ; le refus affiche un avis persistant (anglais/français) qui nomme la sauvegarde écrite sans copie et les étapes pour agrandir ou libérer."
+    }
+  },
+  {
+    "id": "retention-note-illisible-isolee",
+    "class": "retention",
+    "title": "Une note illisible pendant la réconciliation.",
+    "sources": [
+      "pr-safe-retention-body.json § Policy",
+      "test « one unreadable note keeps its own history while healthy notes prune »"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "La note illisible garde son historique (marqueur durable) ; les autres notes purgent.",
+    "documentary": "an unreadable note",
+    "versions": {
+      "v0": "Note\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "A"
+      }
+    ],
+    "expect": {
+      "statement": "La note illisible garde son historique (marqueur durable) ; les autres notes purgent."
+    }
+  },
+  {
+    "id": "retention-alerte-ouverte-90-jours",
+    "class": "retention",
+    "title": "Alerte laissée ouverte 90 jours avec purge quotidienne et activité sur d'autres notes.",
+    "sources": [
+      "PR #321, 2e revue",
+      "review save-journal-disappearance-alerts/review-v2-replay/cas-v2.cjs (cas N2)",
+      "résultats cas-v2-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte toujours ouverte, preuve et v1 exacte restituables.",
+    "versions": {
+      "v0": "t\n",
+      "v1": "t\nligne de Lou\n",
+      "v2": "t\nautre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 2592000000,
+        "purge": true
+      },
+      {
+        "at": 5184000000,
+        "purge": true
+      },
+      {
+        "at": 7776000000,
+        "purge": true
+      },
+      {
+        "at": 7776001000,
+        "restart": true
+      },
+      {
+        "at": 7776002000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "retention-sauvegarde-unique-31j-puis-retrait",
+    "class": "retention",
+    "title": "Sauvegarde unique sur une note intacte, 31 jours vérifiés, puis retrait externe.",
+    "sources": [
+      "PR #324, revue",
+      "review save-journal-disappearance-alerts/retention-review-variants.cjs (cas 9)",
+      "PR #324 (dernière version restituable)"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "v1 toujours restituable après 31 jours (dernière version), puis 1 alerte.",
+    "versions": {
+      "v0": "Base\n",
+      "v1": "Base\nHuman contribution\n",
+      "v2": "Base\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2678400000,
+        "purge": true
+      },
+      {
+        "at": 2678401000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "retention-j29-99-ecrasement-fermeture",
+    "class": "retention",
+    "title": "Écrasement journalisé à J29,99, Obsidian quitte avant la vérification, réouverture à J30,01.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D9)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "1 alerte : la purge ne passe pas avant la comparaison.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2591990000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 2591991000,
+        "restart": true,
+        "closedMs": 20000
+      },
+      {
+        "at": 2592012000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  },
+  {
+    "id": "retention-j29-99-alerte-preuve-j30-01",
+    "class": "retention",
+    "title": "Écrasement signalé à J29,99 : la preuve et la version doivent être encore là à J30,01.",
+    "sources": [
+      "PR #321, 1re revue",
+      "review save-journal-disappearance-alerts/reviewer-cases.cjs (cas D10)",
+      "résultats review-v2-replay/cas-auteur-final-v8.jsonl"
+    ],
+    "decisions": [
+      "2026-12-03/thirty-days",
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable"
+    ],
+    "views": [
+      "journal"
+    ],
+    "reviewerVerdict": "Alerte, preuve et version téléchargeable conservées.",
+    "versions": {
+      "v0": "titre\n",
+      "v1": "titre\nimportant\n",
+      "v2": "titre\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "external"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2591990000,
+        "device": "A",
+        "write": "v2",
+        "by": "external"
+      },
+      {
+        "at": 2592010000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  }
+]

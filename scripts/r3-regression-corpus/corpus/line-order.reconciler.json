@@ -1,0 +1,109 @@
+[
+  {
+    "id": "285-v9-G06-permutation-sequence-yaml",
+    "class": "line-order",
+    "title": "The order of a YAML sequence the server wrote is swapped",
+    "sources": [
+      "review contre-285-v9/VERDICT.md §Défauts (G06, D15)"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "reviewerVerdict": "Perte d'ordre sans constat (bloquant) ; comparer les séquences par position, exception explicite pour les propriétés à sémantique d'ensemble.",
+    "versions": {
+      "v1": "---\netapes:\n  - livrer\n---\n",
+      "v2": "---\netapes:\n  - valider\n  - livrer\n---\n",
+      "v3": "---\netapes:\n  - livrer\n  - valider\n---\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 1000,
+        "upload": "v3",
+        "device": "node-k"
+      },
+      {
+        "at": 2000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "cal-order-swap",
+    "class": "line-order",
+    "title": "Calibration: a phone swaps two lines the server wrote",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "calibration": true,
+    "reviewerVerdict": "Calibration: a plain loss every comparator must see.",
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nFirst.\nSecond.\n",
+      "v3": "Intro.\nSecond.\nFirst.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 5000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 10000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 300000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 301000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": []
+    }
+  }
+]

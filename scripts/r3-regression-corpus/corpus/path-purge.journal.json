@@ -1,0 +1,63 @@
+[
+  {
+    "id": "cal-path-purge-other-note",
+    "class": "path-purge",
+    "title": "Calibration: Sync deletes a saved note, another note takes its path, then the journal purges after 32 days",
+    "sources": [
+      "Calibration loss written for this corpus"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-03/alert-versions-recoverable",
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "journal"
+    ],
+    "calibration": true,
+    "versions": {
+      "v0": "Base.\n",
+      "v1": "Base.\nSaved by the person.\n",
+      "v2": "Another note.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "A",
+        "write": "v0",
+        "by": "sync"
+      },
+      {
+        "at": 1000,
+        "device": "A",
+        "write": "v1",
+        "by": "A"
+      },
+      {
+        "at": 2000,
+        "device": "A",
+        "write": null,
+        "by": "sync"
+      },
+      {
+        "at": 300000,
+        "device": "A",
+        "write": "v2",
+        "by": "sync"
+      },
+      {
+        "at": 2764800000,
+        "purge": true
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lost": [
+        "v1"
+      ],
+      "recoverable": [
+        "v1"
+      ]
+    }
+  }
+]

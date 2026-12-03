@@ -1,0 +1,82 @@
+[
+  {
+    "id": "extension-removes-property-and-link",
+    "class": "extension-removal",
+    "title": "An extension removes a property value and a link the server saved",
+    "sources": [
+      "#331/#346 recheck VERDICT-331-346.md section 2 (B2)",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P10b)"
+    ],
+    "decisions": [
+      "2026-12-03/extensions",
+      "2026-12-03/real-loss-immediate"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "calibration": true,
+    "note": "Notes/Ext.md",
+    "managedKeys": [
+      "modification"
+    ],
+    "alerts": {
+      "horizonMs": 2100000
+    },
+    "versions": {
+      "v1": "---\nmodification: 2026-12-03T08:00\ntags: [alpha, beta]\n---\nIntro.\n",
+      "v2": "---\nmodification: 2026-12-03T08:01\ntags: [alpha, beta, gamma]\n---\nIntro.\nSee [[Pivot Note]].\n",
+      "v3": "---\nmodification: 2026-12-03T08:05\ntags: [alpha, beta]\n---\nIntro.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Ext.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Ext.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Ext.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/Ext.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "A",
+        "path": "Notes/Ext.md"
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "extension:linter",
+        "path": "Notes/Ext.md",
+        "author": "A"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "See [[Pivot Note]]."
+      ],
+      "timing": "on-detection"
+    }
+  }
+]

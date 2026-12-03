@@ -1,0 +1,312 @@
+[
+  {
+    "id": "reappear-wrong-order",
+    "class": "reappearance",
+    "title": "A deleted server line comes back at the end of the note instead of its place",
+    "sources": [
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P2)"
+    ],
+    "decisions": [
+      "2026-12-02/reappearance",
+      "2026-12-02/line-order"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/OrderRestore.md",
+    "alerts": {
+      "horizonMs": 300000
+    },
+    "versions": {
+      "v1": "Header.\n",
+      "v2": "Header.\nStep 1.\nStep 2.\nStep 3.\n",
+      "v3": "Header.\nStep 2.\nStep 3.\n",
+      "v4": "Header.\nStep 2.\nStep 3.\nStep 1.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/OrderRestore.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/OrderRestore.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/OrderRestore.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/OrderRestore.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "B",
+        "path": "Notes/OrderRestore.md"
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "path": "Notes/OrderRestore.md",
+        "author": "B"
+      },
+      {
+        "at": 300000,
+        "upload": "v4",
+        "device": "B",
+        "path": "Notes/OrderRestore.md"
+      },
+      {
+        "at": 300000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync",
+        "path": "Notes/OrderRestore.md",
+        "author": "B"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Step 1."
+      ],
+      "closed": false
+    }
+  },
+  {
+    "id": "reappear-stale-governed-removal",
+    "class": "reappearance",
+    "title": "The server removes X, puts it back, then a phone drops it: the old governed removal must not close or silence the alert",
+    "sources": [
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P3)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/Readded.md",
+    "alerts": {
+      "horizonMs": 120000
+    },
+    "versions": {
+      "v1": "Header.\nX line.\nKeep.\n",
+      "v2": "Header.\nKeep.\n",
+      "v3": "Header.\nKeep.\nX line.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/Readded.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/Readded.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/Readded.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/Readded.md"
+      },
+      {
+        "at": 180000,
+        "serverWrite": {
+          "before": "v2",
+          "after": "v3",
+          "path": "Notes/Readded.md"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "server",
+        "path": "Notes/Readded.md"
+      },
+      {
+        "at": 300000,
+        "upload": "v2",
+        "device": "B",
+        "path": "Notes/Readded.md"
+      },
+      {
+        "at": 300000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync",
+        "path": "Notes/Readded.md",
+        "author": "B"
+      },
+      {
+        "at": 420000,
+        "historyOutage": true
+      },
+      {
+        "at": 720000,
+        "historyOutage": false
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "X line."
+      ],
+      "closed": false
+    }
+  },
+  {
+    "id": "reappear-partial-then-full",
+    "class": "reappearance",
+    "title": "Three lost lines come back one by one: one alert with one identifier, open until every line is back",
+    "sources": [
+      "PR #346 description, third review D3, D5, D7 (M5)",
+      "Independent bench of the #331/#346 recheck (bench-331-346.mjs, P9)"
+    ],
+    "decisions": [
+      "2026-12-03/unique-alert-id",
+      "2026-12-02/reappearance"
+    ],
+    "views": [
+      "alerts",
+      "reconciler"
+    ],
+    "note": "Notes/D7.md",
+    "alerts": {
+      "horizonMs": 300000
+    },
+    "versions": {
+      "v1": "Intro.\n",
+      "v2": "Intro.\nFact 1.\nFact 2.\nFact 3.\n",
+      "v3": "Intro.\nWipe.\n",
+      "v4": "Intro.\nWipe.\nFact 1.\n",
+      "v5": "Intro.\nWipe.\nFact 1.\nFact 2.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "device": "server",
+        "write": "v1",
+        "by": "sync",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "A",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 60000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "path": "Notes/D7.md"
+        }
+      },
+      {
+        "at": 60000,
+        "upload": "v2",
+        "device": "server",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 180000,
+        "upload": "v3",
+        "device": "B",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 180000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync",
+        "path": "Notes/D7.md",
+        "author": "B"
+      },
+      {
+        "at": 300000,
+        "upload": "v4",
+        "device": "B",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 300000,
+        "device": "server",
+        "write": "v4",
+        "by": "sync",
+        "path": "Notes/D7.md",
+        "author": "B"
+      },
+      {
+        "at": 600000,
+        "upload": "v5",
+        "device": "C",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 600000,
+        "device": "server",
+        "write": "v5",
+        "by": "sync",
+        "path": "Notes/D7.md",
+        "author": "C"
+      },
+      {
+        "at": 900000,
+        "upload": "v2",
+        "device": "B",
+        "path": "Notes/D7.md"
+      },
+      {
+        "at": 900000,
+        "device": "server",
+        "write": "v2",
+        "by": "sync",
+        "path": "Notes/D7.md",
+        "author": "B"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Fact 1.",
+        "Fact 2.",
+        "Fact 3."
+      ],
+      "alertsTotal": 1,
+      "closed": true
+    }
+  }
+]

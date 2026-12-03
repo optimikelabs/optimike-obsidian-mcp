@@ -1,0 +1,171 @@
+[
+  {
+    "id": "285-v13-W1-fenetre-depuis-envoi",
+    "class": "sync-delay",
+    "title": "The server machine is off 8 days; its late upload is overwritten one hour later",
+    "sources": [
+      "review contre-285-v13/VERDICT.md §Défauts (W1, « à arbitrer »)",
+      "PR #285 description (W1, arbitrated: from the upload)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "PR #285 says 'from the upload' was arbitrated, but that arbitration is not among the user's decisions.",
+    "documentary": "8-day horizon",
+    "reviewerVerdict": "Conforme à la doc de l'époque, donc non compté ; à arbitrer (fenêtre depuis l'écriture ou depuis l'envoi).",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nRéécriture humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 691200000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 694800000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 694801000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-v14-WN1-surveillance-avant-envoi",
+    "class": "sync-delay",
+    "title": "Sync on the server is stopped 8 days while the reconciler runs",
+    "sources": [
+      "review contre-285-v14/VERDICT.md §Défauts (WN1, WN4, « à arbitrer »)",
+      "v15 AB1, AB3",
+      "PR #285 description (WN1, WN4 arbitrated)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance",
+      "2026-12-03/thirty-days"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "The '30 days at most' arbitration cited by PR #285 is not among the user's decisions; a 30-day window without upload is not measured.",
+    "documentary": "8-day horizon",
+    "reviewerVerdict": "Pas compté comme perte sans constat (la ligne reste citée pour une raison devenue fausse) ; ne pas fermer tant qu'une écriture confirmée n'a aucun envoi serveur, avec une borne.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nRéécriture humaine.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v1",
+        "device": "desktop"
+      },
+      {
+        "at": 691200000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 694800000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 694801000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  },
+  {
+    "id": "285-finale-H3-correction-horloge",
+    "class": "sync-delay",
+    "title": "A clock jump unseen during a stop, corrected while running, hides a loss for 10 h",
+    "sources": [
+      "review finale-285/VERDICT.md §Défauts (H3-writeAfterFix) et §Limite déclarée"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a clock jump during a stop and server Sync paused",
+    "reviewerVerdict": "Haute (régression) : aucun constat pendant 10 h ; mesurer l'écart avec Sync sur Sync lui-même, ou relire tout l'historique quand l'envoi d'une écriture reste invisible.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n",
+      "v3": "Note.\nLigne remplacée.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 60000,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 61000,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  }
+]

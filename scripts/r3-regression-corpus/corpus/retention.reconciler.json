@@ -1,0 +1,108 @@
+[
+  {
+    "id": "335-limite-envoi-purge",
+    "class": "retention",
+    "title": "The history is purged before the check; only the last versions remain",
+    "sources": [
+      "PR #335 description (repeated_run_upload_purged)",
+      "cas « purged-repeated-run »"
+    ],
+    "decisions": [
+      "2026-12-03/no-purge-of-evidence",
+      "2026-12-02/residual-windows"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "pendingDecision": "The 03/12 decision forbids a purge that erases evidence needed by an undetermined reconciliation; the user has not said whether a purge on the Sync side, outside the server's control, falls under it.",
+    "reviewerVerdict": "Limite documentée repeated_run_upload_purged.",
+    "versions": {
+      "v1": "Project inventory.\n",
+      "v2": "Project inventory.\nReserve the training room.\n",
+      "v3": "Project inventory.\nReserve the training room.\nReserve the training room.\n"
+    },
+    "events": [
+      {
+        "at": 120000,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "1"
+        }
+      },
+      {
+        "at": 180000,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 180001,
+        "upload": "v3",
+        "device": "phone"
+      },
+      {
+        "at": 181001,
+        "device": "server",
+        "write": "v3",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true,
+      "lines": [
+        "Reserve the training room."
+      ]
+    }
+  },
+  {
+    "id": "285-v11-Z1-cloture-sur-echec",
+    "class": "retention",
+    "title": "A loss just before the 168 h watch ends while the history is unavailable",
+    "sources": [
+      "review contre-285-v11/VERDICT.md §Défauts (Z1, Z1n)"
+    ],
+    "decisions": [
+      "2026-12-03/every-disappearance"
+    ],
+    "views": [
+      "reconciler",
+      "alerts"
+    ],
+    "documentary": "needs a 168 h watch with an outage at the last check (too long for tick-based fixtures)",
+    "reviewerVerdict": "Perte jamais citée (Z1n : rien ne notifie). Ne désinscrire qu'après un dernier contrôle complet, non tronqué, non périmé.",
+    "versions": {
+      "v1": "Note.\n",
+      "v2": "Note.\nLigne serveur.\n"
+    },
+    "events": [
+      {
+        "at": 0,
+        "serverWrite": {
+          "before": "v1",
+          "after": "v2",
+          "operation": "op1"
+        }
+      },
+      {
+        "at": 0,
+        "upload": "v2",
+        "device": "server"
+      },
+      {
+        "at": 604000000,
+        "upload": "v1",
+        "device": "phone"
+      },
+      {
+        "at": 604001000,
+        "device": "server",
+        "write": "v1",
+        "by": "sync"
+      }
+    ],
+    "expect": {
+      "alert": true
+    }
+  }
+]
