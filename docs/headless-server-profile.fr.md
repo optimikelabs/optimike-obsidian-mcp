@@ -308,38 +308,71 @@ Les modes live et hybrid ignorent ce réglage.
 Activer `OBSIDIAN_HEADLESS_OPERON_READS=true` dans un mode `headless-*` avec
 le cache partagé activé et `OBSIDIAN_CACHE_SOURCE=filesystem`. Les profils
 `tasks`, `full` et `operational` peuvent lire le statut, la configuration, les
-tâches, la validation, les filtres enregistrés pris en charge et les relations
-stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
+tâches, la validation et les relations stockées ou dérivées. Les réponses indiquent l’origine filesystem, la fraîcheur
 et les éventuelles lacunes du cache. La copie synchronisée peut être en retard
 sur Desktop. Les réglages et correspondances de champs proviennent des données
 du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
+Les listes, requêtes, lectures unitaires et relations renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
+construction du cache ou lorsqu’il change pendant la lecture. Une note que le
+cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`
+(`retryable: true`, avec `affectedNoteCount`), seulement pour les lectures dont
+la portée peut l’inclure ; réessayer avec `forceRefresh: true`, puis lancer
+`operon_validate` (`unreadable_note`) si le refus persiste. Si la liste des
+chemins en échec est inconnue ou tronquée, toutes les lectures sont refusées
+ainsi. Les lacunes permanentes dans le périmètre demandé (frontmatter invalide
+ou syntaxe de tâche hors décodeur) renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`, avec
+`affectedNoteCount`) ; utiliser `operon_validate` ou `operon_status` pour
+repérer et corriger les notes concernées, ou restreindre la portée de la
+requête pour les exclure. Un `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` personnalisé
+(tout motif en plus de ceux par défaut) ne peut pas être comparé à une portée :
+tant qu’il est défini, toutes les lectures de tâches Operon renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` peut suivre des liens dans tout le coffre : une de
+ces lacunes n’importe où dans le coffre le fait refuser, et `affectedNoteCount`
+compte alors tout le coffre. Les listes et requêtes de tâches départagent les
+ex æquo par `operonId`, comme Desktop. Les lectures de tâches renvoient la
+récurrence normalisée dans `recurrence`. Comme sur Desktop, `fields` ne contient
+ni chaîne vide ni liste vide, et une date vide vaut `null`. Les clés internes
+stockées (compteurs du graphe, clés brutes de récurrence, champs runtime de
+durée/estimation/suivi, rappels internes et fuseau horaire) n’apparaissent ni
+dans `fields` ni dans les `properties` des tâches-fichiers ; le filtrage et la
+recherche s’appliquent après cette projection. Un filtre `fieldEquals`,
+`fieldIncludes` ou `propertyEquals` sur
+l’une de ces clés renvoie `operon_filesystem_filter_unsupported` au lieu d’un
+résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisible et
+filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
+canonique et le nom visible de chaque correspondance de champ. Les lectures
+réservées à Desktop renvoient `operon_filesystem_desktop_required`
+(`retryable: false`).
 
-L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
-et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
-d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
-complet du coffre. Si la requête précise un chemin, cette condition exige le
-Bridge Desktop. Les ex æquo
-sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
-différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
-réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous
-stockés utilisent l’heure locale.
-Les filtres relatifs exigent un `OPERON_TIMEZONE` explicite. La réponse indique le
-fuseau de repli pour les autres lectures. Un rendez-vous mal formé reste
-visible tel qu’il est stocké. Les filtres qui en dépendent sont refusés,
-ainsi que les requêtes qui dépendent des dates de tâches-fichiers issues
-de la copie synchronisée.
+Les filtres enregistrés exigent toujours le Bridge Desktop. Operon coupe
+lui-même les pages d’un filtre enregistré, et l’ordre qu’il donne aux tâches
+ex æquo sur toutes les clés de tri n’est pas connu : une page lue sur le disque
+pourrait contenir d’autres tâches que la page Desktop. Sans Obsidian,
+`operon_query_saved_filter` renvoie donc `operon_filesystem_desktop_required`
+(`retryable: false`) avant toute lecture du cache, quel que soit le contenu du
+filtre : condition ou tri inconnu, identifiant de filtre inconnu ou autre
+version d’Operon reçoivent le même refus. Seuls les arguments mal formés gardent
+leur `VALIDATION_ERROR`. Pour lire en local, utiliser `operon_query_tasks` :
+comme le Bridge, il trie tout l’inventaire et départage les ex æquo par
+`operonId` avant de couper la page. Les captures natives de filtres restent
+dans `scripts/native-oracle/fixtures` pour un travail ultérieur.
+Les rendez-vous stockés utilisent l’heure locale. La réponse indique le fuseau
+utilisé (`timeZone`, `timeZoneSource`). Un rendez-vous mal formé reste visible
+tel qu’il est stocké. Les requêtes qui en dépendent sont refusées, ainsi que
+celles qui dépendent des dates de tâches-fichiers issues de la copie
+synchronisée.
 La recherche texte peut être refusée si son périmètre contient une tâche-fichier
 dont une date vient du système de fichiers. Les filtres de chemin ou de source
-limitent ce périmètre. Les listes et les filtres enregistrés passent par le
-Bridge Desktop en cas d’identifiant dupliqué. Un lien Markdown ambigu dont la
+limitent ce périmètre. Les listes passent par le Bridge Desktop en cas
+d’identifiant dupliqué. Un lien Markdown ambigu dont la
 destination est entre chevrons entraîne un refus s’il peut affecter les tâches demandées
 (`operon_filesystem_task_link_unsupported`). Les critères d’identifiant, de chemin ou
-de source peuvent exclure les tâches concernées. Pour un filtre enregistré,
-utiliser un périmètre de chemin qui les exclut. Les lectures du cache
+de source peuvent exclure les tâches concernées. Les lectures du cache
 annoncent `stale: true` et `freshness: "uncertain"` car elles peuvent manquer des
-changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan,
-y compris pour un filtre enregistré.
+changements survenus depuis `snapshotAt`. `forceRefresh: true` relance le scan.
 Le classement natif, les relations inférées, les minuteurs et les écritures
 Operon exigent le Bridge live. L’activation est ignorée en live et hybride.
 
@@ -732,9 +765,9 @@ du Markdown. Les échantillons de `obsidian_list_notes` sont non concluants
 (`scope`). Le lecteur live peut inclure des fichiers et des dossiers écartés
 du rejeu Markdown. Filtrer sur l’extension Markdown ne suffit pas à prouver
 que les deux lecteurs parcourent les mêmes dossiers. Les rapports excluent
-aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list,
-query et filtres enregistrés pris en charge, il rafraîchit son cache avant
-chaque rejeu. Bases utilise la sélection stricte sur disque. La recherche
+aussi les anciennes comparaisons de listes. Pour les liens et les requêtes Operon list
+et query prises en charge, il rafraîchit son cache avant chaque rejeu. Sans
+Desktop, les filtres enregistrés sont refusés et comptés comme refus. Bases utilise la sélection stricte sur disque. La recherche
 lexicale relit les fichiers. Pour un essai hybride hors ligne, ajouter
 `OBSIDIAN_HEADLESS_HYBRID_SEARCH=true`, `SMART_ENV_GENERATION_POINTER`,
 `SMART_ENV_QUERY_FINGERPRINT` et le chemin absolu `MCP_SHADOW_MODEL_ROOT` vers

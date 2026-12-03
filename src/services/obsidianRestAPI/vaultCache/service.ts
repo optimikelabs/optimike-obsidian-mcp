@@ -197,6 +197,7 @@ export class VaultCacheService {
   private lastRefreshDurationMs: number | null = null;
   private lastRefreshError: string | null = null;
   private lastRefreshFileCount = 0;
+  private lastRefreshFailedPaths: string[] = [];
   private refreshIntervalId: NodeJS.Timeout | null = null;
   private cacheWriteTail: Promise<void> = Promise.resolve();
   private queuedCacheWrites = 0;
@@ -331,6 +332,10 @@ export class VaultCacheService {
 
   public getCachedFileCount(): number {
     return this.metadataCache.size;
+  }
+
+  public getLastRefreshFailedPaths(): readonly string[] {
+    return this.lastRefreshFailedPaths;
   }
 
   public getFilesystemVaultRoot(): string | undefined {
@@ -1038,9 +1043,17 @@ export class VaultCacheService {
       ).length;
 
       const duration = (Date.now() - startTime) / 1000;
-      this.lastRefreshFailedFiles = outcomes.filter(
-        (outcome) => outcome === "failed",
-      ).length;
+      const failedPaths: string[] = [];
+      let failedCount = 0;
+      for (let i = 0; i < outcomes.length; i++) {
+        if (outcomes[i] === "failed") {
+          failedCount++;
+          const failedPath = remoteFiles[i]?.replace(/^\//u, "");
+          if (failedPath && failedPaths.length < 200) failedPaths.push(failedPath);
+        }
+      }
+      this.lastRefreshFailedFiles = failedCount;
+      this.lastRefreshFailedPaths = failedPaths.sort((a, b) => a.localeCompare(b));
       this.lastRefreshError = this.lastRefreshFailedFiles
         ? "cache_refresh_incomplete"
         : this.uncertaintyGeneration !== uncertaintyAtStart
@@ -1097,6 +1110,7 @@ export class VaultCacheService {
       );
     } catch (error) {
       this.lastRefreshError = "cache_refresh_failed";
+      this.lastRefreshFailedPaths = [];
       this.isCacheReady = false;
       this.writeRefreshState("incomplete");
       logger.error(
