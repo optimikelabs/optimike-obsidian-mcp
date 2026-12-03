@@ -146,6 +146,33 @@ registered, selected by the current profile, and named in the list. With
 `full`, every registered tool is a candidate. Excluded tools are hidden from
 `tools/list` and direct `tools/call` requests for them are refused.
 
+On the headless server, a call using a stale catalogue can return these
+refusals through direct MCP and the stdio proxy:
+
+| `reasonCode` | What the client should do |
+| --- | --- |
+| `tool_not_exposed` | Refresh `tools/list` and choose an available tool. |
+| `tool_requires_obsidian` | Open Obsidian Desktop, connect to the live runtime and refresh `tools/list`. |
+| `tool_unknown` | Refresh `tools/list` and check the tool name. |
+
+These tool-level refusals have `retryable: false`. On the legacy protocol
+the fields are in `error.details`, with code `SERVICE_UNAVAILABLE` for known
+tools and `NOT_FOUND` for unknown tools. On the modern protocol, in live
+and headless sessions alike, they are in `error.data` of a JSON-RPC
+`-32602` error rather than in a tool result marked `isError`. A live session also returns
+`tool_not_exposed` for tools hidden by the profile or allowlist.
+
+In read-only headless mode, enabling the headless link index with a
+filesystem cache also makes `obsidian_note_links` available, subject to the
+selected tool surface. For Operon, a tool that is already available can
+return the separate operation-level refusal
+`operon_filesystem_desktop_required` (#353). That code identifies an operation
+that needs Desktop even though the tool was callable.
+
+In headless modes, `obsidian_runtime_status` reports
+`local_rest_not_used_headless` for Local REST in the capability manifest. The
+runtime does not probe Local REST or ask the client to configure it.
+
 Set the variable in the server process to restrict direct stdio and all HTTP
 profile routes. When connecting to an already-running backend, the stdio proxy
 uses the profile selection from the full registered inventory, then applies its
