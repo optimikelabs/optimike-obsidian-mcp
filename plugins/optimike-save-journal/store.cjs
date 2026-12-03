@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { contentBytes, managedFields } = require("./content.cjs");
+const { contentBytes, incompleteYaml, managedFields } = require("./content.cjs");
 const { notePath, noteKey, caseInsensitiveVault, isNote, safeFile, sha256, validateLocation, vaultIdFor, settingsFor } = require("./paths.cjs");
 
 const { disappearanceSteps, isAttributedMove, verifiedBytes } = require("./disappearance.cjs");
@@ -169,6 +169,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       if (!columns.includes("replacedMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedMs INTEGER");
       if (!columns.includes("replacedRetentionMs")) db.exec("ALTER TABLE entries ADD COLUMN replacedRetentionMs INTEGER");
       if (!columns.includes("localWrite")) db.exec("ALTER TABLE entries ADD COLUMN localWrite INTEGER NOT NULL DEFAULT 0");
+      if (!columns.includes("unattestedEditor")) {
+        db.exec("ALTER TABLE entries ADD COLUMN unattestedEditor INTEGER NOT NULL DEFAULT 0");
+      }
       if (!db.prepare("PRAGMA table_info(disappearance_checks)").all().some(column => column.name === "orderOnly")) {
         db.exec("ALTER TABLE disappearance_checks ADD COLUMN orderOnly INTEGER NOT NULL DEFAULT 0");
       }
@@ -300,8 +303,9 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
     const writeBlob = db.prepare("INSERT OR IGNORE INTO blobs VALUES (?, ?)");
     const repairBlob = db.prepare("UPDATE blobs SET bytes = ? WHERE sha256 = ?");
     const addEntry = db.prepare(`INSERT INTO entries
-      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256, origin, event, actorId, captureId, contentSource, localWrite)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (seq, deviceId, vaultId, path, fromPath, savedAt, capturedMs, sha256, size, previousSha256,
+        origin, event, actorId, captureId, contentSource, localWrite, unattestedEditor)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const captured = db.prepare(`SELECT deviceId, actorId, vaultId, seq, path, savedAt, sha256, size,
       previousSha256, origin, event, fromPath, contentSource, localWrite FROM entries WHERE captureId = ?`);
     const latestAtPath = db.prepare(`SELECT seq, event, sha256, actorId, origin, localWrite, previousSha256, capturedMs, captureId, contentSource
@@ -336,7 +340,7 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
       CASE WHEN contentSource = 'matched-relocation' THEN 'editor-save' ELSE origin END AS origin,
       sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR localWrite = 1 OR contentSource = 'matched-relocation')
-        AND seq < ? AND (path = ? OR fromPath = ?)`);
+        AND unattestedEditor = 0 AND seq < ? AND (path = ? OR fromPath = ?)`);
     const watched = db.prepare(`SELECT path, fromPath, event, sha256, previousSha256, localWrite FROM entries
       WHERE (origin = 'editor-save' OR contentSource = 'matched-relocation' OR
         (localWrite = 1 AND event = 'rename' AND sha256 = previousSha256)) ORDER BY seq`);
@@ -766,7 +770,8 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
           const savedAt = new Date(observedMs).toISOString();
           const actorId = origin === "editor-save" ? localActor : "unknown";
           addEntry.run(seq, deviceId, vaultId, name, fromPath, savedAt, observedMs,
-            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId, contentSource, Number(localWrite));
+            hash, size, previousSha256, origin, event, localWrite ? localActor : actorId, captureId,
+            contentSource, Number(localWrite), Number(origin === "editor-save" && Boolean(input.unattestedEditor)));
           if (unknownPreimage) {
             record.run(seq, seq, JSON.stringify({
               kind: "verification-impossible", reasonCode: "preimage-unknown",
@@ -803,9 +808,11 @@ function openJournal({ root, vault, syncRoots, settings, now = Date.now, monoton
             // Formatting or managed-date edits do not make a displayed editor stale.
             const displayed = storedBlob.get(editorBase)?.bytes;
             const prior = storedBlob.get(previousSha256)?.bytes;
-            if (displayed && prior && Math.max(displayed.length, prior.length) <= 16 * 1024 * 1024 &&
-                contentBytes(Buffer.from(displayed), managed).equals(contentBytes(Buffer.from(prior), managed))) {
-              contentOnly = false;
+            if (displayed && prior && Math.max(displayed.length, prior.length) <= 16 * 1024 * 1024) {
+              const projected = contentBytes(Buffer.from(displayed), managed);
+              if (!incompleteYaml(projected) && projected.equals(contentBytes(Buffer.from(prior), managed))) {
+                contentOnly = false;
+              }
             }
           }
           const orderOnly = !scan && event === "modify" && hash && previousSha256 && hash !== previousSha256 &&

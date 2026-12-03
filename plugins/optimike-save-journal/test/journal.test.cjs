@@ -1012,6 +1012,125 @@ test("only attributed CodeMirror document changes attest the displayed version o
   ]);
 });
 
+test("native writes preserve intentional actions and detect a plugin dispatch that removes saved words", async t => {
+  const { installNativeCapture } = require("../capture.cjs");
+  const { config, open, put, read } = disappearanceFixture(t);
+  const journal = open();
+  const reader = read(journal.directory);
+  const file = { path: "Note.md" };
+  let disk = "";
+  let next = 0;
+  let latest;
+  const snapshots = new WeakMap();
+  const adapter = {
+    files: { [file.path]: { type: "file" } },
+    fsPromises: { async writeFile(_name, text) { disk = text; } },
+    getBasePath: () => config.vault,
+    getFullPath: name => path.join(config.vault, name),
+    write(name, text) { return this.fsPromises.writeFile(this.getFullPath(name), text); },
+    process(name, transform) { return this.fsPromises.writeFile(this.getFullPath(name), transform(disk)); },
+  };
+  const vault = {
+    adapter,
+    modify: (file, data) => adapter.write(file.path, data),
+    process: (file, transform) => adapter.process(file.path, transform),
+  };
+  class EditorView {
+    update(transactions) { this.text = transactions.at(-1).text; }
+    dispatch(transaction) { this.update([transaction]); }
+  }
+  class View {
+    app = { vault };
+    file = file;
+    editor = { cm: new EditorView() };
+    setViewData(text) { this.editor.cm.text = text; }
+    getViewData() { return this.editor.cm.text; }
+    save() { return vault.modify(file, this.getViewData()); }
+  }
+  let restore;
+  class Button {
+    buttonEl = { parentElement: { classList: { contains: cls => cls === "modal-setting-titlebar-actions" },
+      querySelectorAll: () => [1, 2] } };
+    onClick(callback) { restore = callback; }
+  }
+  class Modal { open() {} }
+  const recovery = { openModal(data) {
+    const button = new Button();
+    const modal = Object.assign(new Modal(), {
+      plugin: this, currentVersion: { path: file.path, data },
+      textareaEl: { classList: { contains: cls => cls === "file-recovery-text" } },
+      modalEl: { isConnected: true, contains: element => element === button.buttonEl },
+    });
+    modal.open();
+    button.onClick(() => adapter.write(file.path, data));
+  } };
+  const plugins = ["templater-obsidian", "obsidian-linter", "frontmatter-date-manager"];
+  const hooks = installNativeCapture(vault, View.prototype, {
+    snapshot() {
+      const value = Buffer.from(disk);
+      const snapshot = { result: Promise.resolve({ value }), release() {} };
+      snapshots.set(snapshot, value);
+      return snapshot;
+    },
+    failed: assert.fail,
+    submit(entry, payload, _native, evidence) {
+      const bytes = entry.gapOnly ? snapshots.get(payload) : payload;
+      const base = evidence?.editorBase?.text;
+      const row = put(journal, bytes, { ...entry, captureId: "native-" + ++next,
+        ...(base === undefined ? {} : { editorBaseSha256: hex(base) }) });
+      if (!entry.gapOnly) latest = row;
+      return "native-" + next;
+    },
+  }, undefined, undefined, { recovery, modalPrototype: Modal.prototype, buttonPrototype: Button.prototype,
+    knownPlugin: id => plugins.includes(id) });
+  t.after(() => hooks.uninstall());
+  const view = new View();
+  const save = async text => {
+    view.setViewData(disk);
+    view.editor.cm.dispatch({ docChanged: true, text, isUserEvent: event => event === "input" });
+    await view.save();
+    return latest;
+  };
+  const original = "---\nmodification: hier\nstatus: 'active'\n---\n\nCafé important\n[[Ancien]]\n";
+  const saved = await save(original);
+  const processFrontMatter = new Function("vault", "file",
+    "return function processFrontMatter(change) { return vault.process(file, change); };\n//# sourceURL=app.js")(vault, file);
+  for (const [id, source] of [
+    [plugins[0], 'return vault.modify(file, text.normalize("NFD"));'],
+    [plugins[1], 'return vault.process(file, text => text.replace("important", "important  "));'],
+    [plugins[2], 'return processFrontMatter(text => text.replace("modification: hier", "modification: demain"));'],
+  ]) {
+    const run = new Function("vault", "file", "text", "processFrontMatter", source + "\n//# sourceURL=plugin:" + id);
+    await run(vault, file, disk, processFrontMatter);
+    assert.equal(latest.localWrite, true, id);
+    assert.deepEqual(journal.checkDisappearances(), [], id);
+  }
+  view.setViewData(disk);
+  const dispatch = new Function("cm", "text",
+    "cm.dispatch({docChanged: true, text, isUserEvent: () => false});\n//# sourceURL=plugin:templater-obsidian");
+  dispatch(view.editor.cm, disk.replace("important", ""));
+  await view.save();
+  const reports = journal.checkDisappearances();
+  assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, latest.seq, ["Café important"]]]);
+  assert.deepEqual(reader.restore(reports[0].sha256), Buffer.from(original));
+  journal.markNotified(reports);
+
+  const native = source => new Function("vault", "file", "text", source + "\n//# sourceURL=app.js")(vault, file, disk);
+  await native('return (function updateInternalLinks() { return vault.process(file, s => s.replace("Ancien", "Nouveau")); })();');
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await save("Paragraphe sauvegardé\n");
+  await native('return (function selectSuggestion() { return vault.modify(file, "Paragraphe sauvegardé ^bloc1\\n"); })();');
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+  await save("Version courante\nContribution\n");
+  recovery.openModal("Version précédente\n");
+  await restore({});
+  assert.equal(latest.localWrite, true);
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
 test("file actions require matching file-manager, adapter and Vault events", async () => {
   const { installNativeCapture, observeVault } = require("../capture.cjs");
   const events = new EventEmitter();
@@ -1640,6 +1759,97 @@ test("the configured managed date list replaces defaults and applies only to top
     assert.deepEqual(finding.details.missing, ['création: "yesterday"', 'nested.updated: "retained"']);
     assert.deepEqual(journal.restoreDisappearance(saved.seq), Buffer.from(initial));
   } finally { journal.close(); }
+});
+
+test("plugin writes preserve saved contributions through Markdown and YAML formatting", async t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const yaml = header => "---\n" + header + "\n---\nText\n";
+  const manyKeys = Array.from({ length: 11_000 }, (_, i) => "p" + i + ": v" + i).join("\n");
+  const cases = [
+    ["bullet-spacing", "*  Text\n", "-  Text\n"],
+    ["table-padding", "| Key | Qty |\n| --- | --- |\n| A | 12 |\n", "| Key | Qty |\n| --- | --- |\n| A   | 12  |\n"],
+    ["nonbreaking-space", "Prix : 12 EUR\n", "Prix\u00a0: 12 EUR\n"],
+    ["nonbreaking-space-in-heading", "## Prix : 12 EUR\n", "## Prix\u00a0: 12 EUR\n"],
+    ["wrapped-paragraph", "Ces mots restent ensemble.\n", "Ces mots restent\nensemble.\n"],
+    ["list-object-addition", yaml("items: [{nom: Alice}]"), yaml("items: [{nom: Alice, vu: true}]")],
+    ["empty-list-filled", yaml("tags: []"), yaml("tags: [un]")],
+    ["many-managed-date-keys", yaml("modification: hier\n" + manyKeys), yaml("modification: demain\n" + manyKeys)],
+    ["long-managed-date-header", yaml("modification: hier\nbloc: " + "a".repeat(270_000)),
+      yaml("modification: demain\nbloc: " + "a".repeat(270_000))],
+    ["managed-date-over-budget", yaml("modification: hier\nbloc: " + "a".repeat(1024 * 1024)),
+      yaml("modification: demain\nbloc: " + "a".repeat(1024 * 1024))],
+  ];
+  for (const [label, before, after] of cases) await t.test(label, () => {
+    const path = label + ".md";
+    save(journal, before, { path });
+    put(journal, after, { path, origin: "local" });
+    assert.deepEqual(journal.checkDisappearances(), []);
+  });
+});
+
+test("plugin writes report deactivated links and code indentation changes with exact recovery", async t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const cases = [
+    ["fenced-link", "A\n[[Client]]\nZ\n", "A\n```\n[[Client]]\n```\nZ\n", "[[Client]]"],
+    ["commented-link", "A\n[[Client]]\nZ\n", "A\n%%\n[[Client]]\n%%\nZ\n", "[[Client]]"],
+    ["inline-code-link", "Open [[Client]] here\n", "Open `[[Client]]` here\n", "Open [[Client]] here"],
+    ["code-indentation", "```python\nif ok:\n    act()\n```\n", "```python\nif ok:\nact()\n```\n", "    act()"],
+    ["indented-code", "    if ok:\n        act()\n", "    if ok:\n    act()\n", "        act()"],
+    ["distinct-list-items", "---\nitems: [{a: 1}, {b: 2}]\n---\n", "---\nitems: [{a: 1, b: 2}]\n---\n", 'items.[]: {"b":2}'],
+  ];
+  for (const [label, before, after, missing] of cases) await t.test(label, () => {
+    const path = label + ".md";
+    const saved = save(journal, before, { path });
+    const overwrite = put(journal, after, { path, origin: "local" });
+    const reports = journal.checkDisappearances();
+    assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+      [[saved.seq, overwrite.seq, [missing]]]);
+    assert.deepEqual(journal.restoreDisappearance(saved.seq, overwrite.seq), Buffer.from(before));
+    journal.markNotified(reports);
+  });
+});
+
+test("a plugin can extend a saved line before a later write removes Mike's words", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  const journal = open();
+  const text = "Envoyer le rapport\n";
+  const saved = save(journal, text);
+  put(journal, "Envoyer le rapport demain\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  const overwrite = put(journal, "Envoyer demain\n", { origin: "local" });
+  const reports = journal.checkDisappearances();
+  assert.deepEqual(reports.map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, overwrite.seq, ["Envoyer le rapport"]]]);
+  assert.deepEqual(journal.restoreDisappearance(saved.seq, overwrite.seq), Buffer.from(text));
+});
+
+test("text inserted by an unattested editor remains plugin content after restart", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  save(journal, "Mike's note\n");
+  put(journal, "Mike's note\nPlugin's line\n", { origin: "editor-save", unattestedEditor: true });
+  assert.deepEqual(journal.checkDisappearances(), []);
+  journal.close();
+  journal = open();
+  put(journal, "Mike's note\n", { origin: "local" });
+  assert.deepEqual(journal.checkDisappearances(), []);
+});
+
+test("adding order checks to a journal keeps pending plugin content checks", t => {
+  const { open, put, save } = disappearanceFixture(t);
+  let journal = open();
+  const saved = save(journal, "A\nKeep this word\n");
+  const trigger = put(journal, "A\nKeep this\n", { origin: "local" });
+  const database = path.join(journal.directory, DB_NAME);
+  journal.close();
+  const db = new DatabaseSync(database);
+  try { db.exec("ALTER TABLE disappearance_checks DROP COLUMN orderOnly"); }
+  finally { db.close(); }
+  journal = open();
+  assert.deepEqual(journal.checkDisappearances().map(f => [f.seq, f.triggerSeq, f.details.missing]),
+    [[saved.seq, trigger.seq, ["Keep this word"]]]);
 });
 
 test("a later write leaves persistent evidence for a lost or ambiguous saved order", async t => {

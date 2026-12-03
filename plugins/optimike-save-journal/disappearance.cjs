@@ -1,6 +1,8 @@
 const { crc32 } = require("node:zlib");
 const { sha256 } = require("./paths.cjs");
-const { contentBytes, contentLabel, managedFields } = require("./content.cjs");
+const {
+  BREAK, contentBytes, contentLabel, incompleteYaml, isPropertyLine, managedFields, partialOccurrences,
+} = require("./content.cjs");
 
 const EXCERPT_LINES = 4;
 const EXCERPT_BYTES = 160;
@@ -317,7 +319,8 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
     for (const [line, count] of after) {
       if ((before.get(line) ?? 0) < count) revived.add(fingerprint(line));
     }
-    const result = { before, after, depleted, revived, old, current };
+    const result = { before, after, depleted, revived, old, current,
+      beforePartial: partialOccurrences(old), afterPartial: partialOccurrences(current) };
     contexts.set(name, result);
     return result;
   }
@@ -416,18 +419,17 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
       priorContentHash = state ? entry.previousSha256 : undefined;
       priorContent = priorContentBytes;
       const delta = state ? changedLines(priorContentBytes, savedContent) : [];
-      if (delta.length) {
-        const { before, after, depleted, revived: gained } = state;
+      if (delta.length && (!beforeHeads || !state.old.equals(state.current))) {
+        const { before, after, revived: gained, beforePartial, afterPartial } = state;
+        const unknownProperties = [savedContent, priorContentBytes, state.old, state.current].some(incompleteYaml);
         // Fingerprints shortlist potential losses. Exact keys and multiplicities
         // below decide them, including if two different lines hash alike.
         const relevant = delta.filter(([line, direction]) => {
-          if (contentOnly && direction < 0) return false;
-          if (!beforeHeads) return true;
-          const shortlist = direction > 0 ? depleted : gained;
-          return shortlist.size && shortlist.has(fingerprint(line)) &&
-            ((after.get(line) ?? 0) - (before.get(line) ?? 0)) * direction < 0;
+          if (line === BREAK || (unknownProperties && isPropertyLine(line))) return false;
+          if (direction > 0 || !beforeHeads) return true;
+          return !contentOnly && gained.has(fingerprint(line)) &&
+            (after.get(line) ?? 0) > (before.get(line) ?? 0);
         });
-        if (!relevant.length && !orderEvidence) continue;
         const full = prior === entry.sha256 ? before : delta.length > 12 ? lineCounts(savedContent) : null;
         const thresholds = full ?? new Map();
         const expected = line => {
@@ -435,9 +437,22 @@ function* disappearanceSteps(entries, heads, readBlob, { watch = () => true, bef
           return thresholds.get(line) ?? 0;
         };
         for (const [line, direction] of relevant) {
-          if (beforeHeads && prior !== entry.sha256 &&
-              ((before.get(line) ?? 0) - expected(line)) * direction < 0) continue;
-          if (((after.get(line) ?? 0) - expected(line)) * direction >= 0) continue;
+          const limit = expected(line);
+          const oldCount = before.get(line) ?? 0;
+          const newCount = after.get(line) ?? 0;
+          if (direction > 0) {
+            if (newCount >= limit) continue;
+            const extraAfter = afterPartial(line, savedContent);
+            if (extraAfter === null || newCount + extraAfter >= limit) continue;
+            if (beforeHeads && oldCount < limit) {
+              const extraBefore = beforePartial(line, savedContent);
+              if (extraBefore === null || oldCount + extraBefore < limit) continue;
+            }
+          } else {
+            if (contentOnly || newCount <= limit || oldCount > limit) continue;
+            const extraBefore = beforePartial(line, priorContentBytes);
+            if (extraBefore === null || oldCount + extraBefore > limit) continue;
+          }
           if (externalHistory) {
             const effect = direction + ":" + expected(line) + ":" + line;
             if (claimedExternalEffects.has(effect)) continue;
