@@ -304,6 +304,7 @@ const SAFE_PUBLIC_REASON_CODES = new Set<string>([
   "headless_note_case_ambiguous",
   "headless_note_hard_link",
   "headless_note_too_large",
+  "headless_base_file_too_large",
   "headless_note_unsupported_encoding",
   "note_json_requires_obsidian",
   "base_query_invalid_filter",
@@ -808,9 +809,11 @@ function publicErrorMessage(code: BaseErrorCode, reasonCode?: unknown): string {
   if (reasonCode === "headless_entry_changed")
     return "The vault file or directory changed during the initial read and retry. Retry when the filesystem is stable.";
   if (reasonCode === "headless_note_unsupported_encoding")
-    return "Direct note reads require UTF-8 Markdown without NUL bytes.";
+    return "Direct note reads require UTF-8 Markdown.";
   if (reasonCode === "headless_note_too_large")
     return "This note exceeds the 16 MiB limit for direct note reads.";
+  if (reasonCode === "headless_base_file_too_large")
+    return "This Base exceeds the 256 KiB limit for direct Base file reads.";
   if (reasonCode === "headless_note_hard_link")
     return "Direct reads refuse notes with multiple hard links.";
   if (reasonCode === "headless_note_case_ambiguous")

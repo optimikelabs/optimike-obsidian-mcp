@@ -210,17 +210,21 @@ Direct reads, listings and runtime status report `headlessRead.source` as
 behind Sync. The optional Sync receipt described below supplies the last observed
 pull. With no valid evidence, `upstreamSync` is `unknown`.
 
-Direct reads accept UTF-8 Markdown without NUL bytes, preserve the UTF-8 BOM
-and line endings, and refuse notes over 16 MiB or with multiple hard links.
+Direct reads accept UTF-8 Markdown and preserve NUL characters (U+0000), the
+UTF-8 BOM and line endings. They refuse notes over 16 MiB or with multiple hard links.
 With direct reads, `obsidian_read_note` also returns a `.base` file as its text,
 as Desktop does, up to 256 KiB, with the same case-insensitive lookup as notes.
 The match with Desktop covers the text. Other non-Markdown files are reported
 as not found, and the cache route keeps refusing `.base` files.
+Larger `.base` files return `VALIDATION_ERROR` with reason
+`headless_base_file_too_large` and a message that states the 256 KiB limit.
 Direct reads refuse `format: "json"` with `note_json_requires_obsidian`:
 Desktop's JSON note adds link lists, backlinks and metadata that the disk alone
 does not match yet. With `includeStat: true`, `stats.createdTime` is the file's
 birthtime, as Desktop reports it on the same disk, or the change time where the
 filesystem reports no birthtime. Another Sync replica has its own birthtimes.
+On Linux, this includes reported birthtimes before 1970. A zero value falls
+back to the change time.
 On Windows, the reported birthtime is used even when it is the epoch itself.
 The cache route keeps reporting the change time. With
 `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`, `stats.createdTime` comes from
@@ -246,7 +250,7 @@ and path normalization collisions. Live and hybrid ignore this setting.
   verify the file identity and version during reading. With this setting, the
   cache route reads the file on disk without waiting for the inventory scan.
   The bounded reader rejects multiple hard links, files larger than 16 MiB,
-  Markdown with invalid UTF-8 or NUL bytes, and ambiguous paths. A missing note
+  Markdown with invalid UTF-8, and ambiguous paths. A missing note
   still returns `SERVICE_UNAVAILABLE` on the cache route and `NOT_FOUND` with
   direct reads. Successful reads report `observedAt` and `mtime` in epoch
   milliseconds and keep the top-level `sha256` of the returned UTF-8 Markdown.
@@ -374,8 +378,9 @@ the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time when the birthtime is zero, including on Windows. `statProvenance`
-identifies it as local-only because Sync replicas can have different birthtimes.
+change time when the birthtime is zero, on Windows too: only direct reads and
+search trust a Windows epoch birthtime. `statProvenance` identifies it as
+local-only because Sync replicas can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
 with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process

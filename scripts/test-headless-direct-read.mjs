@@ -20,7 +20,7 @@ try {
   for (const folder of ["Empty", "Project\u202fFolder", ".hidden", "Excluded"]) {
     await mkdir(path.join(vault, folder));
   }
-  const bytes = Buffer.from("\ufeff---\r\nlabel: fixture\r\n---\r\nRead fixture.\r\n", "utf8");
+  const bytes = Buffer.from("\ufeff---\r\nlabel: fixture\r\n---\r\nRead fixture.\r\n\0Après\0\r\n", "utf8");
   const physical = path.join(vault, "Team\u00a0Note.md");
   await writeFile(physical, bytes);
   await writeFile(path.join(vault, "Project\u202fFolder", "Child.md"), "Nested fixture.");
@@ -129,10 +129,13 @@ try {
     const published = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(published, inactive, "the reader does not register additional tools");
     assert.ok(!published.includes("obsidian_update_note") && !published.includes("obsidian_note_replace_apply"));
-    const read = await call(client, "obsidian_read_note", { ...readArgs, includeStat: true });
-    assert.equal(read.failed, false, JSON.stringify(read.payload));
-    assert.equal(read.payload.content, bytes.toString("utf8"));
-    assert.deepEqual(read.payload.headlessRead, responseFreshness);
+    const read = await client.callTool({ name: "obsidian_read_note", arguments: { ...readArgs, includeStat: true } });
+    const text = read.content[0].text;
+    const payload = JSON.parse(text);
+    assert.equal(Boolean(read.isError), false, JSON.stringify(payload));
+    assert.ok(text.includes("\\u0000Après\\u0000"), "the MCP JSON result escapes both NUL characters");
+    assert.deepEqual(Buffer.from(payload.content, "utf8"), bytes);
+    assert.deepEqual(payload.headlessRead, responseFreshness);
     // Desktop reports the birthtime as the creation time, not the last change.
     const originalStat = await fs.stat(physical, { bigint: true });
     const hasBirthtime = originalStat.birthtimeNs > 0n || process.platform === "win32";
@@ -140,16 +143,16 @@ try {
     // name the previous second.
     const ms = ns => Math.round(Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000);
     const created = ms(hasBirthtime ? originalStat.birthtimeNs : originalStat.ctimeNs);
-    assert.equal(read.payload.stats.createdTime, formatVaultTimestamp(created));
+    assert.equal(payload.stats.createdTime, formatVaultTimestamp(created));
     // The reader converts the modification time as before, through a float.
-    assert.equal(read.payload.stats.modifiedTime,
+    assert.equal(payload.stats.modifiedTime,
       formatVaultTimestamp(Math.round(Number(originalStat.mtimeNs) / 1e6)));
     if (hasBirthtime) {
-      assert.notEqual(read.payload.stats.createdTime, formatVaultTimestamp(ms(originalStat.ctimeNs)),
+      assert.notEqual(payload.stats.createdTime, formatVaultTimestamp(ms(originalStat.ctimeNs)),
         "the fixture separates the birthtime from the last change");
     }
-    assert.equal(read.payload.statProvenance, undefined);
-    assert.equal(read.payload.sha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.equal(payload.statProvenance, undefined);
+    assert.equal(payload.sha256, createHash("sha256").update(bytes).digest("hex"));
     // Desktop's JSON note carries link lists the disk alone does not match yet.
     const json = await call(client, "obsidian_read_note", { ...readArgs, format: "json" });
     assert.equal(json.failed, true, "the JSON note format is refused without Obsidian");
@@ -228,13 +231,15 @@ try {
     const invalidNotes = new Map([
       ["Latin1.md", Buffer.from("caf\xe9", "latin1")],
       ["Utf16Bom.md", Buffer.from("\ufeffcontent", "utf16le")],
-      ["Utf16.md", Buffer.from("content", "utf16le")],
+      ["InvalidWithNul.md", Buffer.from([0x00, 0xff])],
+      ["EmbeddedNul.BASE", Buffer.from("filters: {}\0", "utf8")],
     ]);
     for (const [filePath, content] of invalidNotes) {
       await writeFile(path.join(vault, filePath), content);
       const invalid = await call(client, "obsidian_read_note", { filePath });
       assert.equal(invalid.failed, true);
       assert.equal(invalid.payload.error.code, "VALIDATION_ERROR");
+      assert.equal(invalid.payload.error.details.reasonCode, "headless_note_unsupported_encoding");
       assert.match(invalid.payload.error.message, /require UTF-8/);
     }
 
@@ -242,13 +247,33 @@ try {
     await writeFile(large, "");
     await truncate(large, 16 * 1024 * 1024 + 1);
     const oversized = await call(client, "obsidian_read_note", { filePath: "Large.md" });
+    assert.equal(oversized.failed, true);
     assert.equal(oversized.payload.error.code, "VALIDATION_ERROR");
+    assert.equal(oversized.payload.error.details.reasonCode, "headless_note_too_large");
     assert.match(oversized.payload.error.message, /16 MiB/);
 
     await link(path.join(scratch, "Elsewhere.md"), path.join(vault, "Hardlink.md"));
     const hardlink = await call(client, "obsidian_read_note", { filePath: "Hardlink.md" });
     assert.equal(hardlink.payload.error.code, "FORBIDDEN");
     assert.match(hardlink.payload.error.message, /hard links/);
+
+    const largeBase = { filePath: "Large.base" };
+    const largeBasePath = path.join(vault, largeBase.filePath);
+    const atLimit = "# " + "é".repeat(131_071); // 262,144 UTF-8 bytes.
+    await writeFile(largeBasePath, atLimit);
+    const acceptedBase = await call(client, "obsidian_read_note", largeBase);
+    assert.equal(acceptedBase.failed, false, JSON.stringify(acceptedBase.payload.error));
+    assert.equal(acceptedBase.payload.content, atLimit);
+
+    await writeFile(largeBasePath, atLimit + "x");
+    const oversizedBase = await call(client, "obsidian_read_note", largeBase);
+    assert.equal(oversizedBase.failed, true);
+    const { code, message, details } = oversizedBase.payload.error;
+    assert.deepEqual({ code, message, reasonCode: details.reasonCode }, {
+      code: "VALIDATION_ERROR",
+      message: "This Base exceeds the 256 KiB limit for direct Base file reads.",
+      reasonCode: "headless_base_file_too_large",
+    });
 
     const nestedDir = path.join(vault, "Dir");
     await mkdir(nestedDir);

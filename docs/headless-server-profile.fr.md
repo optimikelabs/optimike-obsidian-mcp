@@ -229,19 +229,24 @@ Les lectures directes, les listes et le statut indiquent `headlessRead.source`
 dernière synchronisation observée. Sans preuve valide, `upstreamSync` vaut
 `unknown`.
 
-La lecture accepte le Markdown UTF-8 sans octet NUL et conserve le BOM UTF-8
-et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
+La lecture accepte le Markdown UTF-8 et conserve les caractères NUL (U+0000),
+le BOM UTF-8 et les fins de ligne. Elle refuse les notes de plus de 16 Mio et les fichiers
 qui ont plusieurs liens physiques. Avec la lecture directe, `obsidian_read_note`
 renvoie aussi le texte d'un fichier `.base`, comme Desktop, jusqu'à 256 Kio, avec
 la même recherche insensible à la casse que pour les notes. La correspondance
 avec Desktop porte sur le texte. Les autres fichiers non Markdown sont signalés
 comme introuvables, et la route du cache continue de refuser les fichiers `.base`.
+Au-delà de 256 Kio, la lecture directe d'un fichier `.base` renvoie
+`VALIDATION_ERROR` avec le motif `headless_base_file_too_large` et un message
+qui indique cette limite.
 La lecture directe refuse `format: "json"` avec `note_json_requires_obsidian` :
 le JSON de Desktop ajoute des listes de liens, des rétroliens et des métadonnées
 que le disque seul ne reproduit pas encore. Avec `includeStat: true`,
 `stats.createdTime` est la date de naissance du fichier, comme Desktop la donne
 sur le même disque, ou la date de changement si le système de fichiers n'en
 fournit pas. Une autre copie Sync a ses propres dates de naissance.
+Sous Linux, une date de naissance antérieure à 1970 est utilisée si elle est
+fournie. Une valeur nulle fait utiliser la date de changement.
 Sous Windows, la date de naissance donnée par le système sert même quand elle
 vaut l'origine des temps (1970). La route du cache continue de donner la date de
 changement. Avec `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE=true`,
@@ -270,8 +275,8 @@ Les modes live et hybrid ignorent ce réglage.
   d’une note vérifie l’identité et la version du fichier. Avec ce réglage, la
   voie cache lit le fichier sur disque sans attendre le scan de l’inventaire.
   Le lecteur refuse les fichiers à liens physiques multiples, les fichiers de
-  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide ou des octets
-  nuls, et les chemins ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
+  plus de 16 Mio, le Markdown avec un encodage UTF-8 invalide et les chemins
+  ambigus. Une note absente renvoie `SERVICE_UNAVAILABLE`
   sur la voie cache et `NOT_FOUND` en lecture directe. Une lecture réussie indique
   `observedAt` et `mtime` en millisecondes depuis l’époque Unix et conserve
   le `sha256` du Markdown UTF-8 renvoyé. Les listes directes
@@ -411,9 +416,10 @@ la note trouvée dans le cache. Si la vérification échoue, le service renvoie 
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
-en repli quand la date de naissance vaut zéro, Windows compris.
-`statProvenance` indique que cette valeur est locale, car deux répliques Sync
-peuvent avoir des dates de naissance différentes.
+en repli quand la date de naissance vaut zéro, Windows compris : seules la
+lecture directe et la recherche gardent une naissance Windows à l'origine des
+temps. `statProvenance` indique que cette valeur est locale, car deux
+répliques Sync peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
 Frontmatter Date Manager, à la minute ou à la seconde, en lecture directe comme
