@@ -677,3 +677,80 @@ test("Delay opt-out: without a writer the #331 MCP rows are unchanged", async t 
   assert.equal(remaining.groupedIn, undefined);
   assert.equal(mcpRows(active).length, 1, "the old incident closes when delivery is disabled");
 });
+
+async function firstDeliveryMinute(f, from, to, predicate) {
+  for (let minute = from; ; minute++) {
+    await f.service.deliverAlerts();
+    if ([...f.notes.values()].some(predicate)) return minute;
+    if (minute >= to) return null;
+    f.advance(1);
+  }
+}
+const delayNote = content => /Sync en retard/u.test(content);
+const individualNote = content => !/Incident Sync/u.test(content);
+
+test("Delay episode: a member whose citations change at minute 29 keeps its episode, the incident is due at 30", async t => {
+  const f = fixture(t, "delay-episode-citations");
+  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
+  f.writeLocal("N.md", ["A", "B"]);
+  f.findings.set("N.md", [both]);
+  await f.check("N.md");
+  f.advance(29);
+  // Sync received A; B is still missing from Sync and still on the server's disk: a new identifier, the same episode.
+  f.findings.set("N.md", [{ ...both, missingLines: ["B"] }]);
+  await f.check("N.md");
+  const member = f.ledger.alert(alertIdentity(null, { ...both, missingLines: ["B"] }));
+  assert.equal(member.grouping, 3);
+  assert.equal(member.episodeId, f.ledger.alert(alertIdentity(null, both)).episodeId);
+  assert.equal(await firstDeliveryMinute(f, 29, 70, delayNote), 30);
+});
+
+test("Delay episode: a replacement found lost locally is due at the group's 30 minutes, not the individual delay", async t => {
+  const f = fixture(t, "delay-episode-local-loss", { stableMs: 120 * MIN });
+  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
+  f.writeLocal("N.md", ["A", "B"]);
+  f.findings.set("N.md", [both]);
+  await f.check("N.md");
+  f.advance(29);
+  f.writeLocal("N.md", ["A"]);
+  f.findings.set("N.md", [{ ...both, missingLines: ["B"] }]);
+  await f.check("N.md");
+  const row = mcpRows(f).find(a => a.path === "N.md");
+  assert.equal(row.localLoss, true);
+  assert.equal(row.groupedIn, undefined);
+  assert.equal(await firstDeliveryMinute(f, 29, 130, individualNote), 30);
+});
+
+test("Delay episode: at six hours, a replacement with other citations is due at once", async t => {
+  const f = fixture(t, "delay-episode-six-hours", { stableMs: 10 * 60 * MIN });
+  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "B"] });
+  f.writeLocal("N.md", ["A", "B"]);
+  f.findings.set("N.md", [both]);
+  await f.check("N.md");
+  f.advance(359);
+  await f.service.deliverAlerts();
+  assert.equal([...f.notes.values()].filter(individualNote).length, 0);
+  f.advance(1);
+  f.findings.set("N.md", [{ ...both, missingLines: ["B"] }]);
+  await f.check("N.md");
+  assert.equal(await firstDeliveryMinute(f, 360, 610, individualNote), 360);
+});
+
+test("Delay episode: an expiring member's local copy is read before it leaves, even when another note is checked first", async t => {
+  const f = fixture(t, "delay-episode-expiry");
+  const member = delayedFinding("X.md", "server_content_missing", { missingLines: ["A"] });
+  f.writeLocal("X.md", ["A"]);
+  f.findings.set("X.md", [member]);
+  await f.check("X.md");
+  f.writeLocal("Z.md", ["other"]);
+  await f.check("Z.md");
+  f.advance(360);
+  f.writeLocal("X.md", []);
+  await f.check("Z.md");
+  assert.ok(mcpRows(f).find(a => a.path === "X.md").groupedIn, "a check of another note never releases a member unread");
+  await f.service.deliverAlerts();
+  const row = mcpRows(f).find(a => a.path === "X.md");
+  assert.equal(row.groupedIn, undefined);
+  assert.equal(row.localLoss, true);
+  assert.equal(row.note.state, "open");
+});
