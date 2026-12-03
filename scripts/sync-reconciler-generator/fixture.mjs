@@ -97,7 +97,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     versions.push(version);
     return version;
   }
-  let typedSame = false, lastTypedLines = [], unseen = false;
+  let typedSame = false, lastTypedLines = [], unseen = false, movedInsertionAnchor = false;
   let ledger, journal, service;
   let lastReadAt = -Infinity, lastVisibleUid = 0;
   function open() {
@@ -286,6 +286,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
             remote = previous;
             if (typedSame && e.extra) remote += simultaneous.text.slice(before.text.length).repeat(e.extra);
             if (e.move) {
+              // This move takes the only line of the stale base from before the run to after it.
+              movedInsertionAnchor = typedSame && before.text.trimEnd().split("\n").length === 1;
               const lines = remote.trimEnd().split("\n");
               lines.push(lines.shift());
               remote = lines.join("\n") + "\n";
@@ -404,7 +406,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
             receptionCoverage[clause] = { triggered: latest.some(p => missing(p, "reception_not_proven") >= mergedCopies) };
           }
           const knownLimit = episode.late ? "late_identical_insertion" :
-            episode.noAnnotation && !episode.extra && !episode.move ? "indistinguishable_upload" : undefined;
+            movedInsertionAnchor ? "identical_insertion_place_moved" :
+              episode.noAnnotation && !episode.extra && !episode.move ? "indistinguishable_upload" : undefined;
           check("I8", id, alertCitations >= mergedCopies, mergedCopies, alertCitations, knownLimit);
         }
         // A line the person typed too is never I7's business: an alert on it is allowed (in doubt, alert).
