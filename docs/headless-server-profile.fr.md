@@ -417,9 +417,10 @@ synchrones. Un fichier renommé sur le nom de quarantaine entre ces deux appels
 reste la seule fenêtre de ce côté : les deux appels ont pris ensemble environ
 30 microsecondes en médiane sur ext4, et jusqu'à quelques centaines. Un
 processus qui surveille le dossier et renomme son propre fichier sur le nom de
-quarantaine dès qu'il apparaît l'a perdu 0 fois sur 80 en local sur ext4 et 0
-fois sur 20 sur tmpfs, mais 1 fois sur 5 sur une machine d'intégration chargée,
-où le processus peut être suspendu entre les deux appels. Une telle perte n'est
+quarantaine dès qu'il apparaît l'a perdu 0 fois sur 80, puis 2 fois sur 80, en
+local sur ext4 (la seconde fois sur une machine chargée), 0 fois sur 20 sur
+tmpfs, et 1 fois sur 5 sur une machine d'intégration chargée, où le processus
+peut être suspendu entre les deux appels. Une telle perte n'est
 jamais annoncée `committed`. La fermer demanderait une primitive que Linux
 n'offre pas : une suppression passe toujours par le nom et exige le droit
 d'écrire dans le dossier, si bien qu'un autre processus du même utilisateur
