@@ -281,8 +281,9 @@ export class SyncReconciler {
 
   /**
    * The only place a member leaves the Sync delay incident between checks of its note: a local removal (even while the
-   * history read is in backoff), an unreadable copy, or six hours since its episode began. The server's copy is read
-   * first, so the exit and `localLoss` are recorded together.
+   * history read is in backoff), an unreadable copy, six hours since its episode began, or a note written for another
+   * alert of its episode (the episode is then individual). The server's copy is read first, so the exit and
+   * `localLoss` are recorded together.
    */
   private async settleSyncDelay(): Promise<void> {
     const observed = this.options.ledger.observedNow();
@@ -294,7 +295,8 @@ export class SyncReconciler {
         local = await this.localAlertLines(pathRead);
       }
       const present = this.localCitationsPresent(local, alert.finding);
-      if (present !== true || observed - alert.openedObservedMs >= SYNC_DELAY_LIMIT_MS) {
+      if (present !== true || observed - alert.openedObservedMs >= SYNC_DELAY_LIMIT_MS ||
+        this.options.ledger.episodeDelivered(alert.episodeId)) {
         this.options.ledger.releaseDelay(alert.alertId, present === false);
       }
     }

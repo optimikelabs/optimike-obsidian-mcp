@@ -972,9 +972,10 @@ après coup. Il n'applique jamais de réparation.
     à un épisode qui porte son début, et toutes les échéances se comptent
     depuis ce début. Une alerte qui se rouvre moins de 30 minutes observées
     après sa fermeture reste dans son épisode. Une nouvelle alerte de la note
-    qui partage l'opération ou une partie des lignes d'une alerte ouverte, ou
-    fermée depuis moins de 30 minutes observées, rejoint l'épisode de cette
-    alerte (une partie des lignes remise, d'autres citations). Après une
+    qui partage l'opération ou une partie des lignes d'une alerte ouverte,
+    fermée depuis moins de 30 minutes observées, ou apparue au même contrôle,
+    rejoint l'épisode de cette alerte (une partie des lignes remise, d'autres
+    citations). Après une
     fermeture d'au moins 30 minutes observées, ou après qu'une personne a
     supprimé la note d'alerte, un nouvel épisode attend son propre délai.
     La note dit quelle note, ce qui a disparu, depuis quand, et comment
@@ -1035,9 +1036,11 @@ après coup. Il n'applique jamais de réparation.
   identifiant, ses lignes citées et l'identifiant de l'incident dans
   `groupedIn`. Un membre quitte l'incident quand une occurrence citée manque
   dans la copie du serveur (`localLoss: true` est alors enregistré avec la
-  sortie), quand cette copie est illisible, ou six heures observées après le
-  début de son épisode. Avant qu'un membre parte à six heures, la copie du
-  serveur est lue : la sortie et `localLoss` sont enregistrés ensemble. Une
+  sortie), quand cette copie est illisible, quand une autre alerte de son
+  épisode reçoit une note (à la passe suivante, sans attendre un contrôle de
+  sa note), ou six heures observées après le début de son épisode. Avant
+  qu'un membre parte à six heures, la copie du serveur est lue : la sortie et
+  `localLoss` sont enregistrés ensemble. Une
   alerte qui quitte l'incident, et toute alerte suivante de son épisode,
   reçoit sa propre note au plus tard 30 minutes observées après le début de
   l'épisode (aussitôt si ce temps est passé ; au délai de stabilité s'il est

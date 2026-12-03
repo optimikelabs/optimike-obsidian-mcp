@@ -299,6 +299,9 @@ export class SyncReconcilerLedger {
           FROM sync_reconciler_alerts WHERE alert_id = ?`).get(alertId);
         const episode = this.episodeFor(alertId, row, finding, live, observed);
         const start = this.episodeStart(episode);
+        // Alerts first seen together that share the operation or a line are one loss: the next ones join this episode,
+        // so a note written for one of them makes the whole episode individual.
+        if (!live.some(c => c.alertId === alertId)) live.push({ alertId, finding, episode, start });
         // An episode whose own delivery started keeps it (a pending write may already have reached the vault).
         const grouping = grouped ? 1 : delayed && observed - start < SYNC_DELAY_LIMIT_MS &&
           (!row || (row.note_state === "none" && Number(row.note_attempts) === 0)) && !this.episodeDelivered(episode) ? 3 : 0;
@@ -337,7 +340,8 @@ export class SyncReconcilerLedger {
   }
 
   /** Whether an alert of the episode has had its own note attempted: the episode stays individual. */
-  private episodeDelivered(episode: number): boolean {
+  episodeDelivered(episode: number | null): boolean {
+    if (episode === null) return false;
     return Boolean(this.db.prepare(`SELECT 1 FROM sync_reconciler_alerts WHERE episode_id = ? AND grouping NOT IN (1, 3)
       AND (note_attempts > 0 OR note_state != 'none') LIMIT 1`).get(episode));
   }

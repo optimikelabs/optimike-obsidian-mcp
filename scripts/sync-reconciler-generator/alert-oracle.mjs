@@ -4,8 +4,9 @@
 // - the observed clock: per pass, the smaller of the wall and monotonic elapsed times, at most one hour, nothing
 //   across a restart (the documented rule, replayed from the fixture's own clocks);
 // - the episodes: an alert that reopens less than 30 observed minutes after it closed continues its episode; a new
-//   identifier on the note sharing the operation or a cited line of an alert open, or closed less than 30 minutes
-//   ago, joins that alert's episode (the earliest); otherwise a new episode starts at this pass;
+//   identifier on the note sharing the operation or a cited line of an alert open, closed less than 30 minutes ago,
+//   or first seen in the same pass, joins that alert's episode (the earliest); otherwise a new episode starts at this
+//   pass;
 // - membership: a failed history read with no lines or operation joins the history incident; a never-published write,
 //   or a missing-content alert of unknown intent, whose cited occurrences are all still on the server's disk joins
 //   the Sync delay incident while its episode is younger than six hours and no alert of the episode has a note;
@@ -90,6 +91,8 @@ export function alertOracle({ enabled }) {
         }
         if (!a) alerts.set(row.alertId, a = { path: row.path, note: null });
         Object.assign(a, { finding: row.finding, open: true, closedAt: null, episode });
+        // Alerts first seen in the same pass that share an operation or a line share the episode.
+        if (!live.some(([id]) => id === row.alertId)) live.push([row.alertId, a]);
       }
       // Membership, from the disk and the model's own episodes.
       const members = { history_unreachable: [], sync_delayed: [] }, individual = [];

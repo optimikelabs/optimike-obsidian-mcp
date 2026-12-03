@@ -780,3 +780,29 @@ test("Delay opt-out at startup: a reconciler without a writer lists no Sync dela
   pending.setAlertWriter(undefined);
   assert.equal(syncAlertsView(pending, { state: "open" }).alerts.find(r => r.path === "C.md").groupedIn, undefined);
 });
+
+test("Delay episode: a member leaves at the next pass once another alert of its episode has a note", async t => {
+  const f = fixture(t, "delay-episode-delivered");
+  const both = delayedFinding("N.md", "server_content_missing", { missingLines: ["A", "A"] });
+  f.writeLocal("N.md", ["A", "A"]);
+  f.findings.set("N.md", [both]);
+  await f.check("N.md");
+  f.advance(20);
+  // One occurrence is lost on the server: that alert leaves the group; another alert citing the remaining one joins it.
+  const remaining = delayedFinding("N.md", "server_write_never_published", { missingLines: ["A"] });
+  f.writeLocal("N.md", ["A"]);
+  f.findings.set("N.md", [both, remaining]);
+  await f.check("N.md");
+  const member = alertIdentity(null, remaining);
+  assert.ok(mcpRows(f).find(r => r.alertId === member).groupedIn);
+  f.advance(10);
+  await f.service.deliverAlerts();
+  assert.equal(f.ledger.alert(alertIdentity(null, both)).noteState, "open", "the lost alert's note at 30");
+  f.advance(1);
+  // No check of N.md: the delivery pass alone releases the member, whose episode is already 31 minutes old.
+  await f.service.deliverAlerts();
+  const row = mcpRows(f).find(r => r.alertId === member);
+  assert.equal(row.groupedIn, undefined);
+  assert.equal(row.note.state, "open");
+  assert.equal(f.incidents().filter(r => r.reason === "sync_delayed").length, 0);
+});

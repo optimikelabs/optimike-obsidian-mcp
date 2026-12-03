@@ -943,9 +943,9 @@ detects both cases after the fact. It never applies a repair.
     belongs to an episode that holds its start, and every deadline counts
     from that start. An alert that reopens less than 30 observed minutes
     after it closed stays in its episode. A new alert of the note that shares
-    the operation or some of the lines of an alert open, or closed less than
-    30 observed minutes ago, joins that alert's episode (a part of the lines
-    restored, other citations). After a closure of 30 observed minutes or
+    the operation or some of the lines of an alert open, closed less than 30
+    observed minutes ago, or first seen in the same check, joins that alert's
+    episode (a part of the lines restored, other citations). After a closure of 30 observed minutes or
     more, or after a person deleted the alert note, a new episode waits its
     own delay. The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
@@ -998,9 +998,11 @@ detects both cases after the fact. It never applies a repair.
   identifier and note. The MCP still lists each alert with its identifier,
   citations and `groupedIn` incident identifier. A member leaves the incident
   when a cited occurrence is found missing from the server copy (`localLoss:
-  true` is then recorded with the exit), when that copy cannot be read, or six
-  observed hours after its episode began. Before a member leaves at six hours,
-  the server copy is read, so the exit and `localLoss` are recorded together.
+  true` is then recorded with the exit), when that copy cannot be read, when
+  another alert of its episode gets a note (at the next pass, without waiting
+  for a check of its note), or six observed hours after its episode began.
+  Before a member leaves at six hours, the server copy is read, so the exit
+  and `localLoss` are recorded together.
   An alert leaving the incident, and every later alert of its episode, gets an
   individual note at most 30 observed minutes after the episode began (at
   once if that time has passed; the stability delay if it is shorter).
