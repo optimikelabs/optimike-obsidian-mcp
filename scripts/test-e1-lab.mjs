@@ -13,6 +13,9 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { openJournal } from "../plugins/optimike-save-journal/store.cjs";
 import { openReader } from "../plugins/optimike-save-journal/reader.cjs";
 
+import { memoryGate, qualification } from "./e1-budget-run.mjs";
+
+await memoryGate();
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "e1-lab-")));
 const vault = path.join(root, "vault");
@@ -140,6 +143,16 @@ async function train() {
   }
   const alerts = () => call("obsidian_sync_alerts", { state: "all" });
   try {
+    if (process.argv.includes("--qualification")) {
+      await connect();
+      return await qualification({ root, vault, call, restart: async () => { await disconnect(); await connect(); },
+        check: async () => { now += 90000; await observer.checkAll(); await observer.tick(); },
+        observe(name, i, before, saved, after) {
+          const uid = 100000 + 3*i;
+          histories.set(name, [version(uid, now-40000, "desktop", before), version(uid+1, now, "desktop", saved),
+            { ...version(uid+2, now+600, "phone", after ?? ""), deleted: after === undefined }]);
+        } });
+    }
     journal = openJournal(journalOptions);
     append(journal, relative, base, "external", t - 1000);
     writeFileSync(file, saved);
@@ -267,18 +280,22 @@ async function train() {
     const descriptor = (await client.listTools()).tools.find(tool => tool.name === "obsidian_sync_alerts");
     const inputs = Object.keys(descriptor.inputSchema.properties);
     const delivered = new Set(), pages = [];
-    for (let pass = 0; pass < 2; pass++) {
-      const page = await call("obsidian_sync_alerts", { state: "open", limit: 200 });
-      pages.push(page.alerts.map(a => a.alertId));
+    let cursor;
+    const seen = new Set();
+    do {
+      const page = await call("obsidian_sync_alerts", { state: "open", limit: 200, ...(cursor && { cursor }) });
+      pages.push(page.alerts.length);
       for (const a of page.alerts) {
-        if (backlog.has(a.alertId)) { consume(a); delivered.add(a.alertId); }
+        if (backlog.has(a.alertId)) { assert.equal(consume(a), 1); delivered.add(a.alertId); }
       }
-    }
-    const samePage = JSON.stringify(pages[0]) === JSON.stringify(pages[1]);
+      cursor = page.nextCursor;
+      if (cursor) {
+        assert.ok(!seen.has(cursor)); seen.add(cursor);
+        await disconnect(); await connect();
+      }
+    } while (cursor);
     result(boundaries, "F5", delivered.size === backlog.size, "offline reader: " + delivered.size + "/" +
-      backlog.size + " expected versioned alerts read; total open=" + ledger.alerts({ state: "open" }).length +
-      ", page size=" + pages[0].length + ", repeats=" + samePage + ", inputs=" + inputs.join(",") +
-      "; durable deduplication measured only in lab-client.sqlite");
+      backlog.size + " alerts read; pages=" + pages.join(",") + ", inputs=" + inputs.join(","));
   } finally { reader?.close(); journal?.close(); await disconnect(); }
 }
 
@@ -340,6 +357,7 @@ async function corpus() {
 }
 
 try {
+  if (process.argv.includes("--qualification")) { process.exitCode = (await train()) ? 0 : 1; } else {
   await train();
   await corpus();
   const linked = [...jumps.values()].filter(Boolean).length;
@@ -347,6 +365,7 @@ try {
   assert.equal(jumps.size, 7); assert.equal(boundaries.size, 6);
   console.log("E1: " + linked + "/7 sauts, " + passed + "/6 frontières.");
   process.exitCode = linked === 7 && passed === 6 ? 0 : 1;
+  }
 } catch (error) {
   console.error(error); process.exitCode = 2;
 } finally { rmSync(root, { recursive: true, force: true }); }
