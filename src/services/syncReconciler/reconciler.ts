@@ -177,6 +177,11 @@ export class SyncReconciler {
     this.alertWriter = writer;
   }
 
+  /** One page of alerts after a paging key (see the ledger's `alertsPage`). */
+  alertsPage(state: AlertState | "all", after: number, limit: number): { rows: AlertRow[]; last: number | null } {
+    return this.options.ledger.alertsPage({ ...(state !== "all" ? { state } : {}), after, limit });
+  }
+
   /** Alerts recorded, newest first: open ones by default. */
   alerts(state: AlertState | "all" = "open", limit?: number): AlertRow[] {
     return this.options.ledger.alerts({ ...(state !== "all" ? { state } : {}), ...(limit ? { limit } : {}) });
