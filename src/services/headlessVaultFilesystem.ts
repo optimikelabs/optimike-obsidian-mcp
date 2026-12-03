@@ -26,7 +26,7 @@ type FileSnapshot = {
   content: string;
   ctime: number;
   ctimeObservation: CtimeObservation;
-  // Direct reads answer as Desktop does, which trusts the Windows epoch birthtime.
+  // Direct reads and search use Desktop's creation-time rule, including the Windows epoch.
   directCtimeObservation: CtimeObservation;
   mtime: number;
   size: number;
@@ -36,7 +36,7 @@ type FileSnapshot = {
 export function sameVersion(first: BigIntStats, second: BigIntStats): boolean {
   return first.dev === second.dev && first.ino === second.ino &&
     first.ctimeNs === second.ctimeNs && first.mtimeNs === second.mtimeNs &&
-    first.size === second.size && first.nlink === second.nlink;
+    first.birthtimeNs === second.birthtimeNs && first.size === second.size && first.nlink === second.nlink;
 }
 
 function invalidSegment(part: string): boolean {
@@ -165,9 +165,8 @@ function noteSnapshot(
       source: useBirthtime ? "filesystem-reported-birthtime" : "filesystem-change-time",
     };
   };
-  // A zero birthtime means the filesystem keeps none. Windows always reports a
-  // creation time, the epoch included: only direct reads trust that epoch, the
-  // other routes keep their earlier answer.
+  // Timestamp provenance treats zero as a missing birthtime on every platform.
+  // Direct reads and search accept the reported Windows epoch as Desktop does.
   const reported = after.birthtimeNs > 0n;
   return {
     path: "/" + diskPath,

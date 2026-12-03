@@ -374,9 +374,8 @@ the read returns a service-unavailable error.
 
 `stats.modifiedTime` comes from the observed filesystem mtime. Numeric
 `content.stat.ctime` reports the local birthtime, falling back to filesystem
-change time when the birthtime is zero, on Windows too: only direct reads trust
-a Windows epoch birthtime. `statProvenance` identifies it as local-only because Sync replicas
-can have different birthtimes.
+change time when the birthtime is zero, including on Windows. `statProvenance`
+identifies it as local-only because Sync replicas can have different birthtimes.
 
 `stats.createdTime` uses an eligible Frontmatter Date Manager creation property
 with minute or second precision, in direct reads and on the cache route alike. Set `OPTIMIKE_VAULT_TIMEZONE` and the process
@@ -418,13 +417,21 @@ setting.
   versions against disk. A matching version can reuse text for at most 60
   seconds from the read. Files whose modification or change time was within two
   seconds of the read are re-read and compared by content. A writer that
-  preserves an older version's size and both timestamps (possible on Windows)
-  can leave stale text eligible for reuse for up to 60 seconds from the read.
+  preserves an older version's size, birthtime, modification time and change
+  time (possible on Windows) can leave stale text eligible for reuse for up to
+  60 seconds from the read.
   A detected change during the search
   returns `headless_search_snapshot_changed` if a fresh scan cannot verify it.
   Notes are observed individually
   and can be behind Obsidian Sync. Stable pagination assumes unchanged content,
   paths and date filters between calls.
+- Search `createdTime` uses the same local creation-time observation as a direct
+  note read. It uses the filesystem birthtime, including the Unix epoch on
+  Windows, and falls back to the change time when birthtime is unavailable.
+  `modifiedTime` uses the filesystem modification time. If either timestamp is
+  outside the supported date range, both fields for that result show `N/A`.
+  `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` applies to note reads, so search
+  continues to report filesystem dates when that option is enabled.
 - When a request uses cached text, including for counts and empty results,
   `headlessRead.freshness` is `"cached"`. `maxCacheAgeSeconds` gives the
   greatest age at reuse, rounded up to seconds. With

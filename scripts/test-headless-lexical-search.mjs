@@ -396,57 +396,142 @@ const stableClock = `
   Date.now = () => now() + 10_000;
 `;
 
+const directStatsEnv = {
+  OBSIDIAN_HEADLESS_DIRECT_READS: "true",
+  OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "false",
+};
+
+async function directStats(client, filePath) {
+  const result = await client.callTool({
+    name: "obsidian_read_note",
+    arguments: { filePath, format: "markdown", includeStat: true },
+  });
+  const payload = JSON.parse(result.content[0].text);
+  assert.equal(Boolean(result.isError), false, JSON.stringify(payload));
+  return payload.stats;
+}
+
+function timestampPreload(file, overrides) {
+  return preloadScript("timestamps", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { isMainThread } from "node:worker_threads";
+    if (!isMainThread) { ${stableClock} }
+    const target = ${JSON.stringify(file)};
+    const apply = (entry, options, stats) => {
+      if (entry === target && options?.bigint) { ${overrides} }
+      return stats;
+    };
+    const open = fs.promises.open;
+    fs.promises.open = async (entry, ...args) => {
+      const handle = await open(entry, ...args);
+      if (entry === target) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = async options => apply(entry, options, await stat(options));
+      }
+      return handle;
+    };
+    const lstat = fs.promises.lstat;
+    fs.promises.lstat = async (entry, options) => apply(entry, options, await lstat(entry, options));
+    const lstatSync = fs.lstatSync;
+    fs.lstatSync = (entry, options) => apply(entry, options, lstatSync(entry, options));
+    syncBuiltinESMExports();
+  `);
+}
+
 test("search reports the same filesystem creation time as a direct note read", async t => {
   const { formatVaultTimestamp } = await import("../dist/utils/obsidian/timestampFormat.js");
   const file = path.join(vault, "Path", "Note.md");
+  // This ctime is close enough to a half-millisecond that casting the epoch
+  // nanoseconds to Number before dividing changes the displayed second.
+  const ctime = 1_577_966_400_999_499_878n;
   const birthtime = Date.UTC(2020, 0, 2, 12);
-  const ctime = (await lstat(file, { bigint: true })).ctimeNs;
+  const copiedBirthtime = Date.UTC(2025, 5, 1, 8);
+  assert.ok(copiedBirthtime > (await lstat(file)).mtimeMs, "fixture models a copy with preserved mtime");
   const cases = [
     { name: "reported birthtime", birthtime, expected: birthtime },
+    { name: "birthtime newer than mtime, as after a copy", birthtime: copiedBirthtime, expected: copiedBirthtime },
     {
       name: process.platform === "win32" ? "Windows epoch birthtime" : "missing birthtime",
       birthtime: 0,
-      expected: process.platform === "win32" ? 0 : Math.round(Number(ctime) / 1e6),
+      expected: process.platform === "win32" ? 0 : Math.round(Number(ctime / 1_000_000_000n) * 1_000 + Number(ctime % 1_000_000_000n) / 1_000_000),
     },
   ];
   for (const fixture of cases) {
     await t.test(fixture.name, async () => {
-      const preload = await preloadScript("creation-stat", `
-        import fs from "node:fs";
-        import { syncBuiltinESMExports } from "node:module";
-        const open = fs.promises.open;
-        fs.promises.open = async (entry, ...args) => {
-          const handle = await open(entry, ...args);
-          if (entry === ${JSON.stringify(file)}) {
-            const stat = handle.stat.bind(handle);
-            handle.stat = async options => {
-              const result = await stat(options);
-              if (options?.bigint) result.birthtimeNs = ${BigInt(fixture.birthtime) * 1_000_000n}n;
-              return result;
-            };
-          }
-          return handle;
-        };
-        syncBuiltinESMExports();
+      const preload = await timestampPreload(file, `
+        stats.birthtimeNs = ${BigInt(fixture.birthtime) * 1_000_000n}n;
+        stats.ctimeNs = ${ctime}n;
       `);
       await withClient(async client => {
-        const direct = await client.callTool({
-          name: "obsidian_read_note",
-          arguments: { filePath: "Path/Note.md", format: "markdown", includeStat: true },
-        });
-        assert.equal(Boolean(direct.isError), false, "direct note read");
-        const { stats } = JSON.parse(direct.content[0].text);
+        const stats = await directStats(client, "Path/Note.md");
         assert.equal(stats.createdTime, formatVaultTimestamp(fixture.expected), "fixture creation time");
-        const result = await good(client, { query: "scopeword", searchInPath: "Path", responseMode: "detailed" });
-        assert.deepEqual(result.results.map(hit => hit.path), ["Path/Note.md"]);
-        assert.equal(result.results[0].createdTime, stats.createdTime, "search creation time");
-      }, { preload, env: {
-        OBSIDIAN_HEADLESS_DIRECT_READS: "true",
-        OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE: "false",
-      } });
+        const args = { query: "scopeword", searchInPath: "Path", responseMode: "detailed" };
+        const cold = await good(client, args);
+        const warm = await good(client, args);
+        assert.equal(cold.headlessRead.freshness, "local-disk");
+        assert.equal(warm.headlessRead.freshness, "cached");
+        for (const result of [cold, warm]) {
+          assert.deepEqual(result.results.map(hit => hit.path), ["Path/Note.md"]);
+          assert.equal(result.results[0].createdTime, stats.createdTime, "search creation time");
+          assert.equal(result.results[0].modifiedTime, stats.modifiedTime, "search modification time");
+        }
+      }, { preload, env: directStatsEnv });
     });
   }
 });
+
+test("out-of-range filesystem timestamps leave the other search results intact", async t => {
+  for (const field of ["birthtimeNs", "mtimeNs"]) {
+    await t.test(field, () => withScope("InvalidDates", async directory => {
+      const file = path.join(directory, "Invalid.md");
+      await writeFile(file, "timestampword");
+      await writeFile(path.join(directory, "Healthy.md"), "timestampword");
+      const preload = await timestampPreload(file, `stats.${field} = 9_000_000_000_000_000_000_000n;`);
+      await withClient(async client => {
+        const stats = await directStats(client, "InvalidDates/Invalid.md");
+        assert.equal(stats.createdTime, "N/A");
+        assert.equal(stats.modifiedTime, "N/A");
+        const result = await good(client, { query: "timestampword", searchInPath: "InvalidDates" });
+        assert.equal(result.totalFilesFound, 2);
+        const invalid = result.results.find(hit => hit.path === "InvalidDates/Invalid.md");
+        const healthy = result.results.find(hit => hit.path === "InvalidDates/Healthy.md");
+        assert.equal(invalid.createdTime, stats.createdTime);
+        assert.equal(invalid.modifiedTime, stats.modifiedTime);
+        const healthyStats = await directStats(client, "InvalidDates/Healthy.md");
+        assert.notEqual(healthyStats.createdTime, "N/A");
+        assert.notEqual(healthyStats.modifiedTime, "N/A");
+        assert.equal(healthy.createdTime, healthyStats.createdTime);
+        assert.equal(healthy.modifiedTime, healthyStats.modifiedTime);
+      }, { preload, env: directStatsEnv });
+    }));
+  }
+});
+
+test("cached search refreshes when only the filesystem birthtime changes", () =>
+  withScope("BirthtimeChange", async directory => {
+    const file = path.join(directory, "Note.md");
+    const flag = path.join(scratch, "birthtime.txt");
+    await writeFile(file, "timestampword");
+    await writeFile(flag, String(BigInt(Date.UTC(2020, 0, 2, 12)) * 1_000_000n));
+    const preload = await timestampPreload(file,
+      `stats.birthtimeNs = BigInt(fs.readFileSync(${JSON.stringify(flag)}, "utf8"));`);
+    await withClient(async client => {
+      const args = { query: "timestampword", searchInPath: "BirthtimeChange" };
+      const cold = await good(client, args);
+      const warm = await good(client, args);
+      assert.equal(cold.headlessRead.freshness, "local-disk");
+      assert.equal(warm.headlessRead.freshness, "cached");
+      assert.equal(warm.results[0].createdTime, cold.results[0].createdTime);
+
+      await writeFile(flag, String(BigInt(Date.UTC(2022, 4, 5, 12)) * 1_000_000n));
+      const stats = await directStats(client, "BirthtimeChange/Note.md");
+      assert.notEqual(stats.createdTime, warm.results[0].createdTime);
+      const changed = await good(client, args);
+      assert.equal(changed.results[0].createdTime, stats.createdTime);
+      assert.equal(changed.headlessRead.freshness, "local-disk");
+    }, { preload, env: directStatsEnv });
+  }));
 
 test("warm ranked and exact search observe edits, replacements and new names", () => withScope("Changes", async directory => {
   const file = path.join(directory, "Version.md");

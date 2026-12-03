@@ -411,10 +411,9 @@ la note trouvée dans le cache. Si la vérification échoue, le service renvoie 
 
 `stats.modifiedTime` vient du mtime observé sur disque. Le champ numérique
 `content.stat.ctime` donne la date de naissance locale du fichier, ou son ctime
-en repli quand la date de naissance vaut zéro, Windows compris : seule la
-lecture directe garde une naissance Windows à l'origine des temps.
-`statProvenance` indique que cette valeur est locale, car deux
-répliques Sync peuvent avoir des dates de naissance différentes.
+en repli quand la date de naissance vaut zéro, Windows compris.
+`statProvenance` indique que cette valeur est locale, car deux répliques Sync
+peuvent avoir des dates de naissance différentes.
 
 `stats.createdTime` utilise une propriété de création admissible de
 Frontmatter Date Manager, à la minute ou à la seconde, en lecture directe comme
@@ -462,13 +461,21 @@ option.
   réutiliser le texte jusqu’à 60 secondes après la lecture. Si l’heure de
   modification ou de changement était à moins de deux secondes de la lecture,
   le fichier est relu et son contenu est comparé. Un outil qui conserve la
-  taille et les deux dates d’une version plus ancienne (c’est possible sous
-  Windows) peut laisser un texte périmé réutilisable jusqu’à 60 secondes après
-  sa lecture. Si une nouvelle vérification
+  taille et les dates de naissance, de modification et de changement d’une
+  version plus ancienne (c’est possible sous Windows) peut laisser un texte
+  périmé réutilisable jusqu’à 60 secondes après sa lecture. Si une nouvelle vérification
   échoue après un changement, la recherche renvoie
   `headless_search_snapshot_changed`. Les notes sont observées individuellement
   et peuvent être en retard sur Obsidian Sync. La pagination est stable si les
   contenus, chemins et filtres de date restent identiques.
+- Le champ `createdTime` de la recherche provient du même relevé local que
+  la date de création en lecture directe. Il utilise la date de naissance
+  du fichier, y compris l’époque Unix sous Windows, ou le ctime si cette
+  date est indisponible. `modifiedTime` utilise la date de modification sur
+  disque. Si l’une des dates dépasse la plage prise en charge, les deux champs
+  du résultat affichent `N/A`. `OBSIDIAN_HEADLESS_NOTE_STAT_PROVENANCE` s’applique
+  à la lecture des notes. La recherche continue d’afficher les dates du
+  système de fichiers lorsque cette option est activée.
 - Quand la recherche réutilise du texte en cache, même pour les totaux ou
   un résultat vide, `headlessRead.freshness` vaut `"cached"`.
   `maxCacheAgeSeconds` donne l’âge maximal au moment de la réutilisation,
