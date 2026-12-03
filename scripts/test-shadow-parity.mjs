@@ -585,7 +585,9 @@ test("the campaign counts admissions, refusals and revision evidence across rest
   assert.deepEqual(report.campaign?.totals, {
     eligible: 9, sampled: 7, comparable: 3, exact: 1, headlessRefused: 1, inconclusive: 3,
     temporal: 1, engine: 2, unknownRevision: 1, unknownRevisionReasons: { "missing-path": 1 }, setupFailures: 0,
-    agreementLowerBound: 0.2, agreementRateAmongComparable: 1 / 3,
+    otherInconclusiveReasons: { "live-error": 1 },
+    headlessRefusedRate: 1 / 7, engineRate: 2 / 7, indeterminateRate: 3 / 7,
+    agreementLowerBound: 1 / 7, agreementRateAmongComparable: 1 / 3,
   });
   assert.equal(report.campaign.tools[query.name].headlessRefused, 1);
   assert.equal(report.campaign.tools[query.name].agreementRateAmongComparable, null);
@@ -859,4 +861,26 @@ test("equal note mtimes with different bytes count as engine", async t => {
   const diff = await attributeDifference({ ...job, sameVault: true, deliveredAt: old + 5000 },
     { content: { ...content, content: "a" } }, { content: { ...content, content: "\uFEFFa" } }, vault);
   assert.equal(diff.sameRevision, true);
+});
+
+test("stable target errors including NOT_FOUND are wrong on the sampled denominator", async t => {
+  const { attributeEngineError } = await import("../dist/services/shadowParity/compare.js");
+  const { CampaignCounts, campaignReport, sampleBucket } = await import("../dist/services/shadowParity/campaign.js");
+  const { vault, job, state } = await runnerFixture(t);
+  await mkdir(state, { recursive: true });
+  await writeFile(path.join(vault, note), markdown);
+  assert.equal(typeof attributeEngineError, "function");
+  for (const code of ["NOT_FOUND", "INTERNAL_ERROR"]) {
+    const observation = await attributeEngineError({ ...job, sameVault: true, deliveredAt: Date.now() + 1000 },
+      { content: markdown }, { error: { code } }, vault);
+    assert.equal(sampleBucket(observation), "engine");
+    const counts = new CampaignCounts();
+    counts.add(job.tool, "exact", 50);
+    counts.add(job.tool, sampleBucket(observation), 50);
+    await counts.save(state);
+    const file = (await readdir(state)).find(name => name.startsWith("campaign-"));
+    const report = campaignReport([JSON.parse(await readFile(path.join(state, file), "utf8"))]);
+    assert.deepEqual([report.totals.sampled, report.totals.engine, report.totals.agreementLowerBound], [100, 50, 0.5]);
+    await rm(path.join(state, file));
+  }
 });

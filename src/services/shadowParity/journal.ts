@@ -224,7 +224,7 @@ export async function shadowReport(directory: string) {
       if (record.tool === "obsidian_list_notes" && record.comparable !== false) {
         // Old journals may contain list comparisons made across different inventories.
         inconclusive.set("scope", (inconclusive.get("scope") ?? 0) + 1);
-      } else if (record.comparable !== false && !record.categories.includes("error") && !record.categories.includes("refusal")) {
+      } else if (record.comparable !== false && (record.sameRevision || !record.categories.includes("error")) && !record.categories.includes("refusal")) {
         counts.comparable++;
         if (record.categories.includes("agreement")) counts.agreements++;
         for (const category of record.categories) {

@@ -3,7 +3,7 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { config } from "../../config/index.js";
 import { installMcpToolPublicErrorBoundary } from "../../mcp-server/toolErrorBoundary.js";
 import type { ShadowVaultCache } from "./cache.js";
-import { attributeDifference, compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
+import { attributeDifference, attributeEngineError, compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
 import { shadowStartupOrderExitCode, shadowTools, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
 
 if (!Reflect.get(globalThis, Symbol.for("optimike.shadow.sqlite-guard")) || !process.send ||
@@ -85,12 +85,7 @@ async function measure(job: ShadowJob): Promise<Measurement> {
     replica = { ...unknownReplica, lastRefreshAt: usesCache ? cache!.getRefreshEvidence().lastRefreshAt : null };
     if (disk.error) {
       if (isExplicitRefusal(disk.data)) return inconclusive("headless-refusal");
-      if (object(disk.data.error).code === "NOT_FOUND") {
-        const revision = await attributeDifference(job, live.data, {}, config.obsidianVaultPath!);
-        if (revision.reason === "temporal") return inconclusive("temporal", "missing");
-        return inconclusive("headless-error", "missing");
-      }
-      return inconclusive("headless-error", "error");
+      return { ...await attributeEngineError(job, live.data, disk.data, config.obsidianVaultPath!), paths, replica };
     }
     const liveShape = responseShape(job.tool, live.data);
     const diskShape = responseShape(job.tool, disk.data);

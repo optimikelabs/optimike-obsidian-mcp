@@ -25,7 +25,8 @@ const report = "the journal report never counts";
 const singleMutations = [
   ["temporal counted as engine", campaign, 'return "temporal";', 'return "engine";', "the campaign counts"],
   ["refusal counted as exact", campaign, 'return "headlessRefused";', 'return "exact";', "the campaign counts"],
-  ["unknown revision omitted from lower bound", campaign, 'const evaluated = comparable + temporal + unknownRevision;', 'const evaluated = comparable + temporal;', "the campaign counts"],
+  ["refusals excluded from headline", campaign, "agreementLowerBound: rate(exact)", "agreementLowerBound: exact / (sampled - headlessRefused)", "the campaign counts"],
+  ["stable target errors escape attribution", compare, 'const revision = await attributeDifference(job, live, live, root);', 'const revision = { comparable: false, reason: "headless-error" };', "stable target errors"],
   ["corrupt campaign ignored", journal, 'snapshots.push(JSON.parse(await readFile(file, "utf8")));',
     'try { snapshots.push(JSON.parse(await readFile(file, "utf8"))); } catch {}', "truncated campaign"],
   ["queued samples discarded on close", runner, "this.reservations.clear();", "this.queue.length = 0; this.reservations.clear();", "clean close preserves"],

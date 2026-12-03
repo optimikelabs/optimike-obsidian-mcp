@@ -8,17 +8,19 @@ const buckets = () => ({
 });
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
-type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; setupFailures?: number };
+type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; otherReasons?: Record<string, number>; setupFailures?: number };
+const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope"]);
 const keys = Object.keys(buckets()) as Bucket[];
 
 export function sampleBucket(record: ShadowRecord): Bucket {
   if (record.reason === "headless-refusal") return "headlessRefused";
   if (record.reason === "temporal") return "temporal";
   if (record.reason === "unknown-revision") return "unknownRevision";
+  if (record.sameRevision) return "engine";
   if (record.comparable === false || record.categories.includes("error") ||
       record.categories.includes("refusal")) return "otherInconclusive";
   if (record.categories.length === 1 && record.categories[0] === "agreement") return "exact";
-  return record.sameRevision ? "engine" : "unknownRevision";
+  return "unknownRevision";
 }
 
 // Each coordinator owns one small cumulative file. Atomic replacement lets
@@ -42,6 +44,12 @@ export class CampaignCounts {
     }
   }
 
+  other(tool: string, reason: NonNullable<ShadowRecord["reason"]>) {
+    const row = this.tools.get(tool)!;
+    const reasons = row.otherReasons ??= {};
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  }
+
   async save(directory: string) {
     const temporary = path.join(directory, ".shadow-" + randomUUID());
     await writeFile(temporary, JSON.stringify(Object.fromEntries(this.tools)), { flag: "wx", mode: 0o600 });
@@ -54,11 +62,17 @@ function summarize(row: Snapshot) {
   const { exact, engine, temporal, unknownRevision, headlessRefused } = row;
   const comparable = exact + engine;
   const inconclusive = temporal + unknownRevision + row.otherInconclusive;
-  const evaluated = comparable + temporal + unknownRevision;
-  const sampled = comparable + headlessRefused + inconclusive;
+  // Admission includes every terminal bucket and every unfinished sample.
+  const sampled = keys.reduce((n, key) => n + (key === "unsampled" ? 0 : row[key]), 0);
+  const rate = (n: number) => sampled ? n / sampled : null;
+  const otherInconclusiveReasons = { ...row.otherReasons };
+  if (row.setupFailures) otherInconclusiveReasons.setup = row.setupFailures;
+  const unfinished = row.otherInconclusive - Object.values(otherInconclusiveReasons).reduce((a, b) => a + b, 0);
+  if (unfinished) otherInconclusiveReasons.unfinished = unfinished;
   return { eligible: sampled + row.unsampled, sampled, comparable, exact, headlessRefused, inconclusive,
     temporal, engine, unknownRevision, unknownRevisionReasons: row.revisionReasons ?? {}, setupFailures: row.setupFailures ?? 0,
-    agreementLowerBound: evaluated ? exact / evaluated : null,
+    otherInconclusiveReasons, headlessRefusedRate: rate(headlessRefused), engineRate: rate(engine),
+    indeterminateRate: rate(inconclusive), agreementLowerBound: rate(exact),
     agreementRateAmongComparable: comparable ? exact / comparable : null };
 }
 
@@ -90,6 +104,16 @@ export function campaignReport(snapshots: Record<string, Snapshot>[]) {
       }
       const failures = entry.setupFailures ?? 0;
       if (!Number.isSafeInteger(failures) || failures < 0 || failures > entry.otherInconclusive) throw new Error("Invalid setup counts.");
+      let accounted = failures;
+      for (const [reason, n] of Object.entries(entry.otherReasons ?? {})) {
+        if (!otherReasonNames.has(reason) || !Number.isSafeInteger(n) || n < 0) throw new Error("Invalid inconclusive counts.");
+        accounted += n;
+        for (const target of [row, totals]) {
+          const reasons = target.otherReasons ??= {};
+          reasons[reason] = (reasons[reason] ?? 0) + n;
+        }
+      }
+      if (accounted > entry.otherInconclusive) throw new Error("Invalid inconclusive totals.");
       row.setupFailures = (row.setupFailures ?? 0) + failures;
       totals.setupFailures = (totals.setupFailures ?? 0) + failures;
     }

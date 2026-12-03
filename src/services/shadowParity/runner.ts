@@ -170,8 +170,10 @@ export class ShadowRunner {
       this.campaign.add(job.tool, "otherInconclusive", -1);
       this.campaign.add(job.tool, bucket);
       if (bucket === "unknownRevision") this.campaign.detail(job.tool, record.revisionIssue ?? "legacy");
-      await this.campaign.save(directory);
+    } else if (record.reason) {
+      this.campaign.other(job.tool, record.reason);
     }
+    await this.campaign.save(directory);
     await appendShadowRecord(directory, record);
   }
 

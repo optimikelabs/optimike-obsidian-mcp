@@ -726,13 +726,13 @@ du journal détaillé. Un dossier vide ou exclusivement ancien renvoie
 | `headlessRefused` | Refus explicites reconnus dans la réponse de l’outil headless. Les exclusions du coordinateur, erreurs live et réponses incomplètes sont comptées ailleurs. |
 | `inconclusive` | Autres résultats échantillonnés, dont les mesures inachevées, les écarts temporels et les écarts de révision inconnue. |
 
-**Chiffre de référence à publier** : `agreementLowerBound = exact / (exact + engine + temporal + unknownRevision)`.
-Publier aussi les quatre comptes et les six dénominateurs. Une divergence du moteur
-peut se cacher dans `temporal` sur des fichiers souvent modifiés. Cette borne porte
-sur les résultats dont les projections ont pu être confrontées. Les refus et les
-autres mesures non concluantes restent visibles séparément.
-`agreementRateAmongComparable = exact / (exact + engine)` est le taux conditionnel.
-Les deux taux valent null si leur dénominateur est nul.
+Publier `agreementLowerBound = exact / sampled`. Sur les mêmes appels échantillonnés,
+publier les parts refusée (`headlessRefusedRate`), fausse (`engineRate`) et indéterminée
+(`indeterminateRate`), avec les comptes par raison. Une erreur du moteur, y compris
+NOT_FOUND sur une note stable, compte dans `engine`. Les fichiers souvent modifiés
+peuvent masquer un défaut dans `temporal`. Le taux secondaire
+`agreementRateAmongComparable = exact / (exact + engine)` est conditionnel.
+Chaque taux vaut null si son dénominateur est nul.
 
 Pour un écart, le worker vérifie sur le montage live les fichiers référencés par
 l’une ou l’autre réponse. Un fichier absent ou modifié après la livraison donne

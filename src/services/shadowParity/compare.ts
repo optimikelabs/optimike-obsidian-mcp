@@ -219,6 +219,12 @@ Promise<Pick<ShadowRecord, "sameRevision" | "comparable" | "reason" | "revisionI
   return { sameRevision: true };
 }
 
+export async function attributeEngineError(job: ShadowJob, live: Data, error: Data, root: string) {
+  const categories: ShadowCategory[] = [object(error.error).code === "NOT_FOUND" ? "missing" : "error"];
+  const revision = await attributeDifference(job, live, live, root);
+  return { categories, ...revision };
+}
+
 export function shadowArgumentPaths(args: Data) {
   return [relativePath(args.filePath ?? args.base_id ?? args.dirPath ?? args.scopePath)]
     .filter((file): file is string => file !== undefined);

@@ -669,12 +669,12 @@ directory returns `campaign: null` because its eligible traffic is unknown.
 | `headlessRefused` | A recognized explicit refusal returned by the headless tool. Coordinator skips, live errors and incomplete results are excluded. |
 | `inconclusive` | Other sampled results, including unfinished measurements, temporal differences and differences with unknown revisions. |
 
-**Publish the lower bound** `agreementLowerBound = exact / (exact + engine + temporal + unknownRevision)`
-alongside its four counts and the six campaign denominators. Frequently modified files
-can conceal engine defects in `temporal`. This bound covers results with comparable
-public shapes. Refusals and other inconclusive attempts remain separate counts.
-`agreementRateAmongComparable = exact / (exact + engine)` is conditional.
-Both rates are null for an empty denominator.
+Publish `agreementLowerBound = exact / sampled`. On the same sampled denominator,
+publish the refused (`headlessRefusedRate`), wrong (`engineRate`) and indeterminate
+(`indeterminateRate`) shares with reason counts. A target error, including NOT_FOUND
+on a stable note, counts as `engine`. Frequently changed files can conceal engine
+defects in `temporal`. The secondary `agreementRateAmongComparable = exact / (exact + engine)`
+is conditional. Each rate is null when its denominator is zero.
 
 On a difference, the worker checks files referenced by either response on the live
 mount. A missing file or an mtime after delivery counts as `temporal`. If every
