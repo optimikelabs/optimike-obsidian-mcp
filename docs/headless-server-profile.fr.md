@@ -348,7 +348,7 @@ Le périmètre des plans s’applique aussi. Une liste absente ou vide interdit
 toute création, y compris pour un plan scellé avant redémarrage. Séparez les
 dossiers par des virgules ou des sauts de ligne. Le contrôle compare les noms
 de dossiers entiers selon l’identité Unicode du coffre et la casse du volume.
-Les dossiers cachés et les liens symboliques sont refusés. Dans cette session,
+Chaque contrôle refuse les dossiers cachés et les liens déjà présents dans le chemin. Dans cette session,
 les notes existantes se modifient dans Obsidian et les outils d’écriture directe
 sur disque sont désactivés. L’appel direct à un outil d’écriture désactivé
 renvoie `headless_publication_create_only`. Un dossier hors périmètre donne
@@ -361,20 +361,23 @@ L'application vérifie d'abord le sceau et nomme la première raison pour
 laquelle il ne tient plus, sous la forme `headless_markdown_seal_<raison>`. Un
 processus dédié prend ensuite le verrou du coffre. Il vérifie la racine du
 coffre, relit le reçu Sync selon la règle ci-dessus, la politique de dates,
-l'identité de la note et son SHA-256. Il inscrit une intention de publication
-numérotée dans le journal privé avant de créer un fichier temporaire à côté de
-la note, puis inscrit l'identité de ce fichier avant d'y écrire le premier
-octet. Il refait les contrôles de racine, de reçu, de politique de dates et de
-note, et inscrit le reçu admis. Il relit le reçu une dernière fois juste avant
-d'échanger les deux noms. Une création passe par un lien, qui n'écrase jamais
-rien. Le processus relit la note. Le reçu dit `committed` seulement si les
-octets et l'identité sont vérifiés. Sa preuve nomme le reçu Sync utilisé et
-indique s'il était plus récent que celui du sceau.
+l'identité de la note et son SHA-256. Il prépare les octets scellés à côté de la base de récupération privée, hors
+du coffre et du périmètre d’Obsidian Sync. Placez cet état privé sur le même
+système de fichiers que le coffre. La seule opération dans le coffre crée un
+lien physique sous un nom neuf. Un nom déjà pris ou un lien entre volumes
+entraîne un refus sans remplacement. Le nettoyage utilise le nom privé.
 
-Le battement Sync écrit son reçu sans le verrou du coffre. Un pull qui
-commence après cette dernière lecture et avant l'appel système d'échange ou de
-lien n'est pas vu. L'échange vérifie quand même que la note déplacée est la base
-vérifiée, et un lien ne remplace jamais une note existante.
+Sync peut appliquer le déplacement d’un dossier effectué sur un autre appareil.
+Il ne crée pas de liens symboliques. Le serveur vérifie l’identité de chaque
+dossier autour de la création du lien et avant de confirmer. Le dossier peut
+bouger entre deux vérifications, et Sync peut déplacer la note après le reçu.
+Un déplacement détecté laisse l’opération non confirmée. Si le serveur retrouve
+le fichier créé ailleurs dans le coffre, le refus porte `published_at_displaced_path`
+et son chemin relatif observé dans `observedVaultPath`. Sinon le serveur signale
+`publication_directory_changed`. Vérifiez la note avant de réessayer.
+Un processus local hostile pouvant écrire dans le coffre ou l’état privé sort
+du modèle. Sur le serveur, limitez les droits du compte aux dossiers agents
+et à son état privé.
 
 Le statut règle une publication interrompue à partir du journal et des
 fichiers, sans réécrire. Il ne confirme une publication que si la note est le
@@ -385,9 +388,8 @@ apportés, ou le MCP a publié puis un autre processus a réécrit les mêmes
 octets. Traitez ce cas comme peut-être publié. Le statut retire le fichier
 temporaire du processus, même partiel, reconnu à son identité inscrite. Le
 processus n'écrit aucun octet avant d'inscrire cette identité : sans elle, le
-statut ne retire qu'un fichier vide. Pour un remplacement, il retire aussi la
-note d'origine déplacée, reconnue à l'identité et au SHA-256 de la note de
-base. Avant de supprimer un fichier, le processus le déplace sous le nom de
+statut ne retire qu'un fichier temporaire privé vide. Les plans de remplacement et de patch sont
+indisponibles en session de publication. Leur réouverture exige une décision du mainteneur. Avant de supprimer un fichier, le processus le déplace sous le nom de
 quarantaine du fichier temporaire (`.optimike-<uuid>.quarantine`, avec le même
 UUID) par un seul renommage natif qui ne remplace jamais un nom existant :
 `renameat2(RENAME_NOREPLACE)` sous Linux, `renamex_np(RENAME_EXCL)` sous macOS,

@@ -318,7 +318,7 @@ to reserve existing vault-relative directories for agents. The planning scope al
 applies. Missing or empty publication prefixes deny every creation, including
 plans sealed before a restart. Separate directories with commas or newlines.
 The check uses complete directory names, vault Unicode identity and the actual
-filesystem's case rules. Hidden directories and symbolic links are refused.
+filesystem's case rules. Each directory check refuses hidden directories and links already present in the path.
 In this session existing notes require Desktop for edits and direct filesystem
 writers are unavailable. Calling a disabled writer directly returns
 `headless_publication_create_only`. A directory denial returns
@@ -330,19 +330,22 @@ direct writes, even when no create family is enabled.
 Apply first checks the seal and names the first reason it no longer holds, as
 `headless_markdown_seal_<reason>`. A dedicated worker then takes the vault lock.
 It checks the vault root, rereads the Sync receipt with the rule above, the
-date policy, the note identity and its SHA-256. It records a ranked publication
-intent in the private journal before it creates a stage file next to the note,
-and records that file's identity before writing its first byte. It repeats the
-root, receipt, date policy and note checks and records the admitted receipt. It
-reads the receipt once more right before exchanging the two names. A creation
-uses a link, which never overwrites. The worker reads the note back. The
-receipt says `committed` only when the bytes and identity are verified. Its
-proof names the Sync receipt used and whether it was newer than the sealed one.
+date policy, the note identity and its SHA-256. It stages the sealed bytes beside the private recovery database, outside the
+vault and outside Obsidian Sync. Place private state on the same filesystem as
+the vault. The only namespace change inside the vault is a hard link to a new
+name. An existing name or a cross-volume link fails without replacement.
+Cleanup uses the private staging name and leaves the vault entry alone.
 
-The Sync heartbeat writes its receipt without the vault lock. A pull that
-starts after that last read and before the exchange or link system call is
-not seen. The exchange still checks that the displaced note is the verified
-base, and a link never replaces an existing note.
+Sync can apply a directory move made on another device. It does not create
+symlinks. The worker checks the identities of the directory chain around the
+link and again before committing. A directory can move between checks, and
+Sync can move a verified note after a receipt. A detected move leaves the
+operation unconfirmed. When the worker locates the created inode at a new path
+inside the vault, the refusal carries `published_at_displaced_path` and
+`observedVaultPath`. Otherwise the worker reports `publication_directory_changed`.
+Inspect the note before retrying. A hostile local process with write access to
+the vault or private state is outside this model. Harden a server by restricting
+its account to the agent directories and its private state.
 
 Status settles an interrupted publication from the journal and the files,
 without writing again. It confirms a publication only when the note is the very
@@ -352,8 +355,8 @@ Sync brought them, or the MCP published and another writer then rewrote the
 same bytes. Treat it as possibly published. Status removes the worker's own
 stage file, even partial, recognized by its recorded identity. The worker
 writes no byte before recording that identity, so without it status removes
-only an empty file. For a replacement it also removes the displaced original,
-recognized by the base note identity and SHA-256. Before removing a file, the
+only an empty private stage. Replacement and patch plans are unavailable in publication
+sessions. The retained replacement implementation requires a future change in policy. Before removing a file, the
 worker moves it to the stage's quarantine name (`.optimike-<uuid>.quarantine`,
 the same UUID as the stage) with one native rename that never replaces an
 existing name: `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
