@@ -212,6 +212,71 @@ function compileDateOperator(operator: string, target: string, today?: string): 
   return value => hasValue(value) && (ago ? value >= boundary && value < today : value > today && value <= boundary);
 }
 
+// Conditions served without Obsidian Desktop. Each (field type, operator) pair
+// below gave the same result as the native Operon 4.6.0 filter engine in a
+// capture stored under scripts/native-oracle/fixtures. A pair that is absent,
+// or captured only in a refused or partial case, is not proven: headless mode
+// refuses the whole saved filter with operon_filesystem_desktop_required.
+// Captures:
+//   read-filters  = operon-read-filters.json (cases S01-S22, the identical ones)
+//   relative      = operon-read-relative-filters.json (45 relative filters)
+//   scheduling    = operon-scheduling-{utc,paris,seed-1729,seed-2718}.json
+//                   (filters condition-0 to condition-5 on datetimeStart)
+export const PROVEN_HEADLESS_FILTER_CONDITIONS: Readonly<Record<string, readonly string[]>> = {
+  checkbox: [
+    "isOpen", // read-filters S01, S22; relative
+    "isDone", // read-filters S17
+  ],
+  text: [
+    "is", // read-filters S02 (priority), S11 (parentTask)
+    "startsWith", // read-filters S03
+    "contains", // read-filters S19
+    "notContains", // relative (status)
+  ],
+  tags: [
+    "anyContains", // read-filters S04, S05
+  ],
+  list: [
+    "anyContains", // read-filters S12
+    "countIs", // read-filters S06
+  ],
+  folders: [
+    "isInFolderTree", // read-filters S13
+  ],
+  number: [
+    "lte", // read-filters S14
+  ],
+  date: [
+    "isToday", // read-filters S09; relative
+    "before", // read-filters S21
+    "thisWeek", // read-filters S20; relative
+    "lastWeek", "nextWeek", "thisMonth", "lastMonth", "nextMonth", // relative
+    "exactlyDaysAgo", "exactlyDaysAway", "underDaysAgo", "underDaysAway", "overDaysAgo", "overDaysAway", // relative
+  ],
+  datetime: [
+    "dateIs", // scheduling condition-0, condition-1
+    "before", // scheduling condition-2
+    "after", // scheduling condition-3
+    "hasAnyValue", // scheduling condition-4
+    "hasNoValue", // scheduling condition-5
+  ],
+};
+
+/** True when every condition of the saved filter uses a proven pair. */
+export function savedFilterConditionsProven(definition: Record<string, unknown>): boolean {
+  const visit = (input: unknown, depth: number): boolean => {
+    if (depth > 32) return false;
+    const node = object(input);
+    if (Array.isArray(node.children)) return node.children.every(child => visit(child, depth + 1));
+    const { fieldType, operator } = node;
+    return typeof fieldType === "string" && typeof operator === "string" &&
+      Object.hasOwn(PROVEN_HEADLESS_FILTER_CONDITIONS, fieldType) &&
+      PROVEN_HEADLESS_FILTER_CONDITIONS[fieldType].includes(operator);
+  };
+  const root = definition.rootGroup ?? { children: Array.isArray(definition.conditions) ? definition.conditions : [] };
+  return visit(root, 0);
+}
+
 function sortSpecs(definition: Record<string, unknown>) {
   if (definition.sorts !== undefined && !Array.isArray(definition.sorts)) throw new Error("unsupported sorting");
   return Array.isArray(definition.sorts) && definition.sorts.length ? definition.sorts :

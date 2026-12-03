@@ -17,7 +17,7 @@ import {
   digest, filesystemDateSources, filesystemTaskForRead, object, parseOperonMarkdown, projectFilesystemConfiguration,
   projectFilesystemTask, splitOperonList, supportsFilesystemField, type FilesystemConfiguration,
 } from "./filesystemFormat.js";
-import { compareSavedFilterIdentity, compileSavedFilter, localDate } from "./filesystemFilters.js";
+import { compareSavedFilterIdentity, compileSavedFilter, localDate, savedFilterConditionsProven } from "./filesystemFilters.js";
 import type { ScheduleValueField } from "./filesystemScheduleValues.js";
 import { OPERON_FILESYSTEM_STORED_SCHEDULE_UNSUPPORTED, OPERON_REFUSAL_MESSAGES, type OperonRefusalCode } from "./refusalCodes.js";
 
@@ -548,6 +548,10 @@ export class FilesystemOperonService {
     try { compiled = compileSavedFilter(filter.definition, pinned, configuration, now,
       validTimeZone(config.operonTimeZone), query.scopePath ? undefined : snapshot.tasks.map(filesystemTaskForRead)); }
     catch { return unavailable("operon_filesystem_filter_unsupported", "This saved filter uses semantics unavailable in headless mode. Query it through the Desktop Bridge."); }
+    // Serve only those conditions whose local result matched native Operon captures.
+    if (!savedFilterConditionsProven(filter.definition)) {
+      unavailable("operon_filesystem_desktop_required", OPERON_REFUSAL_MESSAGES.operon_filesystem_desktop_required, { retryable: false });
+    }
     const candidates = scope ? snapshot.tasks.filter(task => matchesPath(task.path, scope)) : snapshot.tasks;
     this.checkFileDates(candidates, compiled.dateTimeFields);
     if (compiled.dateTimeFields.size && candidates.some(task =>

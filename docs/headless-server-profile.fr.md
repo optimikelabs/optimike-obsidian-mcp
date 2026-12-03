@@ -344,11 +344,32 @@ L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle suit le
 chemin de `operon_query_tasks` : mêmes refus selon la portée, puis conditions
 évaluées sur les tâches projetées. Ses résultats sont comparés à des captures
 du moteur de filtres natif d’Operon 4.6.0 (voir
-`scripts/native-oracle/fixtures/OPERON-READ.md`). Elle refuse les champs, opérateurs, tris
-et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
-d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
-complet du coffre. Si la requête précise un chemin, cette condition exige le
-Bridge Desktop. Les ex æquo
+`scripts/native-oracle/fixtures/OPERON-READ.md`). Sans Obsidian, un filtre
+enregistré n’est servi que si chacune de ses conditions utilise un couple
+(type de champ, opérateur) dont le résultat local a égalé une capture native.
+Sinon le filtre entier, y compris un filtre qui mêle conditions prouvées et non
+prouvées, renvoie `operon_filesystem_desktop_required` (`retryable: false`)
+avec un message fixe. Les couples servis sont :
+
+| Type de champ | Opérateurs servis sans Obsidian |
+| --- | --- |
+| `checkbox` | `isOpen`, `isDone` |
+| `text` | `is`, `contains`, `notContains`, `startsWith` |
+| `tags` | `anyContains` |
+| `list` | `anyContains`, `countIs` |
+| `folders` | `isInFolderTree` |
+| `number` | `lte` |
+| `date` | `isToday`, `before`, `thisWeek`, `lastWeek`, `nextWeek`, `thisMonth`, `lastMonth`, `nextMonth`, `exactlyDaysAgo`, `exactlyDaysAway`, `underDaysAgo`, `underDaysAway`, `overDaysAgo`, `overDaysAway` |
+| `datetime` | `dateIs`, `before`, `after`, `hasAnyValue`, `hasNoValue` |
+
+Tout autre couple exige le Bridge Desktop, par exemple `isNot`, `endsWith`,
+`hasAnyValue` sur du texte, `allAre` sur une liste, `isPinned` et `matchesTree`
+(arbre de projet). `src/services/operon/filesystemFilters.ts` porte cette liste
+et nomme la capture qui prouve chaque entrée. Les filtres enregistrés refusent
+aussi les champs, tris et expressions propres à Desktop qui ne sont pas pris en
+charge. `operon_query_tasks` n’utilise pas cet évaluateur : ses critères
+(`statuses`, `fieldEquals`, `fieldIncludes`, `dates`, `search`…) gardent leurs
+propres règles. Les ex æquo
 sont départagés par chemin NFC, ligne source et identifiant. Leur ordre peut
 différer de l’ordre Desktop. L’API renvoie des pages de tâches à plat. Les
 réglages de regroupement s’appliquent dans l’interface Operon. Les rendez-vous

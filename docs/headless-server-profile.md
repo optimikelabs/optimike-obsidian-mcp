@@ -312,10 +312,30 @@ Local saved-filter evaluation targets Operon 4.6.0. It follows the
 `operon_query_tasks` path: the same scope refusals, then conditions evaluated
 on the projected tasks. Its results are checked against captures of Operon
 4.6.0's native filter engine (see `scripts/native-oracle/fixtures/OPERON-READ.md`).
-Saved filters reject unsupported fields, operators, sorts and
-runtime-only expressions. Project-tree conditions can match tasks and their
-descendants across a complete vault inventory. A project-tree condition with
-an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
+Without Obsidian, a saved filter is served only when every condition uses a
+field type and operator pair whose local result matched a native capture.
+Otherwise the whole filter, including a filter that mixes proven and unproven
+conditions, returns `operon_filesystem_desktop_required` (`retryable: false`)
+with a fixed message. The served pairs are:
+
+| Field type | Operators served without Obsidian |
+| --- | --- |
+| `checkbox` | `isOpen`, `isDone` |
+| `text` | `is`, `contains`, `notContains`, `startsWith` |
+| `tags` | `anyContains` |
+| `list` | `anyContains`, `countIs` |
+| `folders` | `isInFolderTree` |
+| `number` | `lte` |
+| `date` | `isToday`, `before`, `thisWeek`, `lastWeek`, `nextWeek`, `thisMonth`, `lastMonth`, `nextMonth`, `exactlyDaysAgo`, `exactlyDaysAway`, `underDaysAgo`, `underDaysAway`, `overDaysAgo`, `overDaysAway` |
+| `datetime` | `dateIs`, `before`, `after`, `hasAnyValue`, `hasNoValue` |
+
+Every other pair requires the Desktop Bridge, for example `isNot`, `endsWith`,
+`hasAnyValue` on text, list `allAre`, `isPinned` and project-tree
+`matchesTree`. `src/services/operon/filesystemFilters.ts` holds this list and
+names the capture that proves each entry. Saved filters also reject
+unsupported fields, sorts and runtime-only expressions. `operon_query_tasks`
+does not use this evaluator: its criteria (`statuses`, `fieldEquals`,
+`fieldIncludes`, `dates`, `search`...) keep their own rules. Ties use NFC path, source line and ID, so results
 can differ from Desktop's order within a tied group. The API returns flat task
 pages. Group and subgroup settings apply in the Operon UI. Stored appointments
 use local wall time. Relative saved filters require an explicit `OPERON_TIMEZONE`.

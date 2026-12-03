@@ -41,7 +41,8 @@ const dueFilter = {
   rootGroup: { logic: "all", children: [
     { fieldType: "checkbox", field: "checkbox", operator: "isOpen" },
     { logic: "any", children: [
-      { fieldType: "date", field: "dateDue", operator: "after", value: "2099-01-01" },
+      // Only conditions proven against native captures are served without Desktop.
+      { fieldType: "date", field: "dateDue", operator: "before", value: "2100-01-01" },
       { fieldType: "text", field: "description", operator: "is", value: "sYnthetic proJect" },
     ] },
   ] },
@@ -280,8 +281,8 @@ try {
           operon_get_configuration: { equal: 0, different: 0, unavailable: 0, known: 1 },
           operon_validate: { equal: 1, different: 0, unavailable: 0 },
           operon_get_relationships: { equal: 2, different: 0, unavailable: 0 },
-          operon_query_saved_filter: { equal: 4, different: 0, unavailable: 3 },
-          operon_query_saved_filter_determinism: { equal: 4, different: 0, unavailable: 3 },
+          operon_query_saved_filter: { equal: 3, different: 0, unavailable: 4 },
+          operon_query_saved_filter_determinism: { equal: 3, different: 0, unavailable: 4 },
         });
         for (const name of ["operon_list_tasks", "operon_query_tasks"]) {
           for (const [selector, ids] of [
@@ -335,8 +336,9 @@ try {
         assert.deepEqual(firstSaved.tasks.map(task => task.operonId), ["root001"]);
         const lastSaved = await read("query_saved_filter", { filterSetId: dueFilter.id, limit: 1, cursor: firstSaved.nextCursor });
         assert.deepEqual(lastSaved.tasks.map(task => task.operonId), ["child01"]);
-        const tree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id });
-        assert.deepEqual(tree.tasks.map(task => task.operonId), ["child01", "child02", "root001"]);
+        // No native capture covers matchesTree: the whole filter is refused.
+        const tree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id }, true);
+        assert.equal(tree.error?.details?.reasonCode, "operon_filesystem_desktop_required");
         const scopedTree = await read("query_saved_filter", { filterSetId: projectTreeFilter.id, scopePath: notesPath }, true);
         assert.equal(scopedTree.error?.details?.reasonCode, "operon_filesystem_filter_unsupported");
         const grouped = await read("query_saved_filter", { filterSetId: groupedFilter.id, scopePath: notesPath });
@@ -371,8 +373,11 @@ try {
           views: { filters: { filterIds: [...filters.map(f => f.id), pinnedFilter.id, relativeFilter.id, fileDateFilter.id],
             itemsById: Object.fromEntries([...filters, pinnedFilter, relativeFilter, fileDateFilter].map(f => [f.id, f])) } },
         }), "utf8");
-        const cached = await read("query_saved_filter", { filterSetId: pinnedFilter.id });
-        assert.deepEqual(cached.tasks.map(task => task.operonId), ["root001"]);
+        // No native capture covers isPinned: the whole filter is refused.
+        const pinnedRefusal = await read("query_saved_filter", { filterSetId: pinnedFilter.id }, true);
+        assert.equal(pinnedRefusal.error?.details?.reasonCode, "operon_filesystem_desktop_required");
+        const cached = await read("query_saved_filter", { filterSetId: dueFilter.id });
+        assert.deepEqual(cached.tasks.map(task => task.operonId), ["root001", "child01"]);
         assert.equal(cached.stale, true);
         assert.equal(cached.freshness, "uncertain");
         await writeFile(path.join(vault, notesPath), "\ufeff" + notes.replace("Deliver #sample", "Newest #sample"), "utf8");
@@ -758,7 +763,7 @@ try {
     assert.equal(projectFilesystemTask(decoded[0], "Retained.md", { mtime: recentMtime }, cfg, "Europe/Paris").dates.modified, null);
     assert.equal(projectFilesystemTask(rawFile, "Clock.md", { mtime: 1 }, cfg).dates.created, null);
     assert.equal(clock.plainCheckboxProgress, undefined);
-    const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder } = await import("../dist/services/operon/filesystemFilters.js");
+    const { compareSavedFilterIdentity, compileSavedFilter, compileSavedFilterOrder, savedFilterConditionsProven } = await import("../dist/services/operon/filesystemFilters.js");
     const filterSpec = (condition, sorts = []) => ({ rootGroup: { logic: "all", children: [condition] }, sorts });
     assert.throws(() => compileSavedFilter(filterSpec({ field: "progress", fieldType: "number", operator: "gt", value: "25" }),
       new Set(), cfg, new Date()), /unsupported field/);
@@ -874,7 +879,9 @@ try {
       assert.deepEqual(byId.get("t000001").fields.assignees, ["Dupont, Jean", "Claude"]);
       let fullMatches = 0;
       const internalRefusals = [];
+      const unproven = [];
       for (const { definition, ids } of fixture.cases) {
+        if (!savedFilterConditionsProven(definition)) unproven.push(definition.id);
         // Internal stored keys are absent from the projection: such a condition is refused, never answered.
         if (definition.conditions?.some(condition => condition.field === "repeatOccurrenceDate")) {
           assert.throws(() => compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone),
@@ -893,6 +900,13 @@ try {
         if (!dependsOnFileDate) fullMatches++;
       }
       assert.deepEqual(internalRefusals, ["S10-occurrence-date"]);
+      // The 19 identical captures stay served. The other three were never
+      // identical across the vault, so their conditions are not proven.
+      assert.deepEqual(unproven, ["S07-modified-today", "S08-modified-after-today", "S10-occurrence-date"]);
+      for (const { filter } of JSON.parse(await readFile(new URL(
+        "./native-oracle/fixtures/operon-read-relative-filters.json", import.meta.url), "utf8"))) {
+        assert.equal(savedFilterConditionsProven(filter), true, JSON.stringify(filter));
+      }
       console.log("Operon oracle: " + fullMatches + "/" + fixture.cases.length +
         " full-vault matches on projected tasks, 2 inline-scope matches for filters refused across file tasks, " +
         internalRefusals.length + " refused on an internal stored key.");
@@ -934,6 +948,7 @@ try {
       const byId = new Map(tasks.map(task => [task.operonId, task]));
       for (const [index, captured] of native.filters.entries()) {
         assert.equal(captured.ok, true, captured.id);
+        assert.equal(savedFilterConditionsProven({ matchLogic: "all", conditions: [], ...specs[index] }), true, captured.id);
         const compiled = compileSavedFilter({ matchLogic: "all", conditions: [], ...specs[index] }, null, configuration, new Date(native.instant), native.timeZone);
         if (decoded.some(row => [...row.unsupported].some(field => compiled.dateTimeFields.has(field)))) {
           assert.equal(zone.startsWith("review-"), true, captured.id + "/" + zone);
@@ -1234,6 +1249,31 @@ try {
           await reopened.close();
         }
         assert.deepEqual(runs, [expectedPages, expectedPages, expectedPages]);
+
+        // A saved filter is served without Desktop only when every condition
+        // uses a pair proven against native captures. Otherwise the whole
+        // filter is refused with a fixed message.
+        const endsWith = { fieldType: "text", field: "description", operator: "endsWith", value: "ture" };
+        const unprovenFilter = { ...tieFilter, id: "fixture-unproven", rootGroup: { logic: "all", children: [endsWith] } };
+        const mixedFilter = { ...tieFilter, id: "fixture-mixed", rootGroup: { logic: "all", children: [
+          ...tieFilter.rootGroup.children, { logic: "any", children: [endsWith] },
+        ] } };
+        await writeFile(configurationFile, JSON.stringify({ ...pluginData, views: { filters: {
+          filterIds: [tieFilter.id, unprovenFilter.id, mixedFilter.id],
+          itemsById: { [tieFilter.id]: tieFilter, [unprovenFilter.id]: unprovenFilter, [mixedFilter.id]: mixedFilter },
+        } } }));
+        const gateCache = new VaultCacheService();
+        try {
+          const service = new FilesystemOperonService(gateCache);
+          assert.equal((await service.querySavedFilter({ filterSetId: tieFilter.id, forceRefresh: true })).total, 6);
+          for (const filter of [unprovenFilter, mixedFilter]) {
+            await assert.rejects(service.querySavedFilter({ filterSetId: filter.id }), error =>
+              error.details.reasonCode === "operon_filesystem_desktop_required" && error.details.retryable === false &&
+              error.message === "This Operon operation requires the live Obsidian Desktop Bridge.", filter.id);
+          }
+        } finally {
+          await gateCache.close();
+        }
 
         const manifest = path.join(statePath, "manifest.json");
         await writeFile(manifest, JSON.stringify({ version: "4.6.1" }), "utf8");
