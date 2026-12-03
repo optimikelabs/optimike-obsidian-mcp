@@ -174,17 +174,31 @@ const nonPublicTaskFields = new Set([
   "reminderDatetimes", "reminderRules", "timezone",
 ]);
 
-const publicManaged = new Set([...managed].filter(key => !nonPublicTaskFields.has(key)));
-
 export const internalStoredFields = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+// Keep stored values for the native filter contract without exposing them as DTO fields.
+export const storedPriorities = new WeakMap<OperonTask["fields"], string>();
+export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
+const projectedTasks = new WeakMap<OperonTask, OperonTask>();
 
+// The Bridge writes no field whose value is an empty string or an empty list.
+const emptyFieldValue = (value: unknown) => value === "" || (Array.isArray(value) && value.length === 0);
+
+/** The task as the Bridge exposes it: without internal stored keys or empty values. */
 export function filesystemTaskForRead(task: OperonTask): OperonTask {
+  const cached = projectedTasks.get(task);
+  if (cached) return cached;
   const hidden = internalStoredFields.get(task.fields);
   const fields = Object.fromEntries(
-    Object.entries(task.fields).filter(([key]) =>
-      hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)),
+    Object.entries(task.fields).filter(([key, value]) =>
+      (hidden ? !hidden.has(key) : !nonPublicTaskFields.has(key)) && !emptyFieldValue(value)),
   );
-  return { ...task, fields };
+  for (const map of [storedPriorities, filesystemDateSources, internalStoredFields] as const) {
+    const value = map.get(task.fields);
+    if (value !== undefined) (map as WeakMap<OperonTask["fields"], unknown>).set(fields, value);
+  }
+  const projected = { ...task, fields };
+  projectedTasks.set(task, projected);
+  return projected;
 }
 
 const runtimeFields = new Set(["activeTracker", "duration", "totalDuration", "totalEstimate",
@@ -194,7 +208,9 @@ export function supportsFilesystemField(field: string, configuration: Filesystem
   if (field.startsWith("_") || runtimeFields.has(field)) return false;
   const custom = configuration.keys.find(key => key.canonicalKey === field && !key.isSystem);
   if (custom) return custom.enabled && !custom.isInternal;
-  if (storedCounters.has(field)) return false;
+  // Internal stored keys are absent from the projected fields. A filter on
+  // them is refused rather than answered with an empty result.
+  if (nonPublicTaskFields.has(field)) return false;
   const mapping = configuration.keys.find(key => key.canonicalKey === field);
   if (mapping) return mapping.enabled && !mapping.isInternal;
   return managed.has(field) || field === "description" || field === "tags";
@@ -464,11 +480,10 @@ export function parseOperonMarkdown(content: string, path: string, configuration
         unknownTaskEntries.push({ source: "file", id });
       }
       if (typeof id === "string" && validId.test(id) && !unsupportedStoredField) {
-        const known = new Set([...publicManaged, "tags", "cssclasses", "position",
-          ...configuration.keys.flatMap(k =>
-            k.isSystem || k.isInternal || !nonPublicTaskFields.has(k.canonicalKey)
-              ? [k.canonicalKey, k.visiblePropertyName]
-              : [k.visiblePropertyName])]);
+        // As the Bridge does, every mapping excludes its canonical key and its
+        // visible name. Internal stored keys stay out of properties too.
+        const known = new Set([...managed, "tags", "cssclasses", "position",
+          ...configuration.keys.flatMap(k => [k.canonicalKey, k.visiblePropertyName])]);
         const properties = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith("_") && !known.has(key)));
         const tagValues = typeof raw.tags === "string" ? raw.tags.split(/[;,]/u) : array(raw.tags);
         const tags = tagValues.map(tag => String(tag).trim()).filter(Boolean);
@@ -543,10 +558,6 @@ export function formatOperonLocalTime(time: number | Date, timeZone?: string): s
   return [parts.year, parts.month, parts.day].join("-") + "T" + [parts.hour, parts.minute, parts.second].join(":");
 }
 
-// Keep stored values for the native filter contract without exposing them as DTO fields.
-export const storedPriorities = new WeakMap<OperonTask["fields"], string>();
-export const filesystemDateSources = new WeakMap<OperonTask["fields"], ReadonlySet<string>>();
-
 export function projectFilesystemTask(
   stored: StoredTask, path: string, stat: { mtime: number; birthtime?: number }, configuration: FilesystemConfiguration, timeZone?: string,
 ): OperonTask {
@@ -564,7 +575,7 @@ export function projectFilesystemTask(
   if (source === "file") {
     // Desktop's modification time participates even when a value was stored.
     filesystemDateSources.set(fields, new Set(["datetimeModified", ...(!fields.datetimeCreated ? ["datetimeCreated"] : [])]));
-    if (!fields.datetimeCreated && stat.birthtime && stat.birthtime > 0) {
+    if (!fields.datetimeCreated && typeof stat.birthtime === "number" && Number.isFinite(stat.birthtime)) {
       fields.datetimeCreated = formatOperonLocalTime(stat.birthtime, timeZone);
     }
     // Operon resolves the effective modification timestamp before the Bridge reads it.
@@ -576,7 +587,11 @@ export function projectFilesystemTask(
       }
     }
   }
-  const field = (name: string) => storedScalar(fields[name]);
+  // The Bridge reports a blank stored value as null.
+  const field = (name: string) => {
+    const value = storedScalar(fields[name]);
+    return value?.trim() ? value : null;
+  };
   const status = field("status");
   const matches = configuration.workflow.pipelines.flatMap(pipeline =>
     pipeline.statuses.filter(definition => definition.value === status?.trim()).map(definition => ({ pipeline, definition })));

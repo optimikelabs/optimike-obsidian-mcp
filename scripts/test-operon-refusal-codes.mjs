@@ -232,6 +232,22 @@ assert.equal(
   assert.doesNotMatch(permanent.error.message, /retry/iu);
   assert.doesNotMatch(JSON.stringify(permanent), /Broken\.md|secret/u);
 
+  const unreadable = publicPayload(
+    new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "secret/Locked.md raw text", {
+      reasonCode: "operon_filesystem_note_unreadable",
+      retryable: true,
+      affectedNoteCount: 1,
+      path: "secret/Locked.md",
+    }),
+    "operon_query_tasks",
+  );
+  assert.equal(unreadable.error.code, "SERVICE_UNAVAILABLE");
+  assert.equal(unreadable.error.details.reasonCode, "operon_filesystem_note_unreadable");
+  assert.equal(unreadable.error.details.retryable, true);
+  assert.equal(unreadable.error.details.affectedNoteCount, 1);
+  assert.match(unreadable.error.message, /forceRefresh/u);
+  assert.doesNotMatch(JSON.stringify(unreadable), /Locked\.md|secret/u);
+
   const invalidCount = publicPayload(
     new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "x", {
       reasonCode: "operon_filesystem_inventory_incomplete",

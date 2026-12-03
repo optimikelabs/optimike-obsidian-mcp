@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -106,6 +107,22 @@ function replaceInlineTag(
     new RegExp(`(^|[\\s([{])#${escaped}(?=$|[\\s\\])}.,;:!?])`, "gu"),
     `$1#${toTag}`,
   );
+}
+
+/**
+ * Creation time as direct note reads report it: the reported birthtime, else
+ * the inode change time. A zero birthtime means the filesystem keeps none. On
+ * Linux a negative birthtime is a valid pre-epoch birth, and Windows always
+ * reports one, the epoch included.
+ */
+export function fileCreationTimeMs(
+  { birthtimeNs, ctimeNs }: Pick<BigIntStats, "birthtimeNs" | "ctimeNs">,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  const reported = birthtimeNs > 0n || platform === "win32" || (platform === "linux" && birthtimeNs !== 0n);
+  const ns = reported ? birthtimeNs : ctimeNs;
+  // Match Stats' millisecond conversion without casting epoch nanoseconds to a float.
+  return Math.round(Number(ns / 1_000_000_000n) * 1_000 + Number(ns % 1_000_000_000n) / 1_000_000);
 }
 
 export class VaultFileService {
@@ -256,10 +273,7 @@ export class VaultFileService {
   async readBirthtime(filePath: string, context: RequestContext): Promise<number | undefined> {
     const absolutePath = this.resolveVaultPath(filePath, context);
     await this.assertRealPathInsideVault(absolutePath, context);
-    const { birthtimeMs, ctimeMs } = await stat(absolutePath);
-    // Node can expose inode change time as birthtime on filesystems without it.
-    if (process.platform !== "win32" && birthtimeMs === ctimeMs) return undefined;
-    return birthtimeMs > 0 ? Math.round(birthtimeMs) : undefined;
+    return fileCreationTimeMs(await stat(absolutePath, { bigint: true }));
   }
 
   async read(

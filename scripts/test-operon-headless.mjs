@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { withOperonClient, callOperon, runParity, compareTasks, compareConfigurations, groupSavedFilterTasks, parityHasUnexpectedDifferences } from "./operon-headless-parity.mjs";
 import { OperonCapabilitiesSchema } from "../dist/services/operon/contract.js";
+import { filesystemTaskForRead } from "../dist/services/operon/filesystemFormat.js";
 
 const phase = process.argv[2] ?? "all";
 assert.ok(["all", "inertia", "runtime", "format", "ties"].includes(phase), "Unknown test phase");
@@ -858,9 +859,10 @@ try {
       const fixture = JSON.parse(await readFile(new URL(
         "./native-oracle/fixtures/operon-read-filters.json", import.meta.url), "utf8"));
       const configuration = projectFilesystemConfiguration({ pipelines: fixture.pipelines, priorities: fixture.priorities });
+      // operon_query_saved_filter evaluates conditions on the tasks as operon_query_tasks returns them.
       const projected = Object.entries(fixture.files).flatMap(([file, content]) =>
         parseOperonMarkdown(content, file, configuration).tasks
-          .map(raw => projectFilesystemTask(raw, file, { mtime: 1 }, configuration, fixture.timeZone)));
+          .map(raw => filesystemTaskForRead(projectFilesystemTask(raw, file, { mtime: 1 }, configuration, fixture.timeZone))));
       const byId = new Map(projected.map(task => [task.operonId, task]));
       assert.equal(byId.size, fixture.tasks.length);
       for (const native of fixture.tasks) {
@@ -871,7 +873,15 @@ try {
       }
       assert.deepEqual(byId.get("t000001").fields.assignees, ["Dupont, Jean", "Claude"]);
       let fullMatches = 0;
+      const internalRefusals = [];
       for (const { definition, ids } of fixture.cases) {
+        // Internal stored keys are absent from the projection: such a condition is refused, never answered.
+        if (definition.conditions?.some(condition => condition.field === "repeatOccurrenceDate")) {
+          assert.throws(() => compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone),
+            /unsupported field/u, definition.id);
+          internalRefusals.push(definition.id);
+          continue;
+        }
         const compiled = compileSavedFilter(definition, null, configuration, new Date(fixture.instant), fixture.timeZone);
         const dependsOnFileDate = compiled.dateTimeFields.has("datetimeModified");
         // The MCP refuses these two across file tasks. Compare their inline scope too.
@@ -882,8 +892,10 @@ try {
           groupSavedFilterTasks(expected, compiled.compare), definition.id);
         if (!dependsOnFileDate) fullMatches++;
       }
+      assert.deepEqual(internalRefusals, ["S10-occurrence-date"]);
       console.log("Operon oracle: " + fullMatches + "/" + fixture.cases.length +
-        " full-vault matches, 2 inline-scope matches for filters refused across file tasks.");
+        " full-vault matches on projected tasks, 2 inline-scope matches for filters refused across file tasks, " +
+        internalRefusals.length + " refused on an internal stored key.");
     }
 
     let nativeMatches = 0;
@@ -906,7 +918,7 @@ try {
       }
       const decoded = files.flatMap(([file, content]) => parseOperonMarkdown(content, file, configuration).tasks
         .map(raw => ({
-          task: projectFilesystemTask(raw, file, { mtime: 1 }, configuration, native.timeZone),
+          task: filesystemTaskForRead(projectFilesystemTask(raw, file, { mtime: 1 }, configuration, native.timeZone)),
           unsupported: raw.unsupportedScheduleFields,
         })));
       const tasks = decoded.map(row => row.task);
@@ -944,6 +956,15 @@ try {
       process.env.OBSIDIAN_VAULT = vault;
       process.env.OBSIDIAN_RUNTIME_MODE = "headless-readonly";
       const { FilesystemOperonService } = await import("../dist/services/operon/filesystemService.js");
+      // A file task without a stored creation date uses the creation time of direct note reads.
+      const { fileCreationTimeMs } = await import("../dist/services/vaultFileService.js");
+      const stats = (birthMs, ctimeMs) => ({ birthtimeNs: BigInt(birthMs) * 1_000_000n, ctimeNs: BigInt(ctimeMs) * 1_000_000n });
+      assert.equal(fileCreationTimeMs(stats(-86_400_000, 5_000), "linux"), -86_400_000, "a pre-epoch birth is valid on Linux");
+      assert.equal(fileCreationTimeMs(stats(0, 5_000), "linux"), 5_000, "no birth: inode change time");
+      assert.equal(fileCreationTimeMs(stats(-1_000, 5_000), "darwin"), 5_000);
+      assert.equal(fileCreationTimeMs(stats(0, 5_000), "win32"), 0, "Windows always reports a creation time");
+      assert.equal(fileCreationTimeMs(stats(4_000, 4_000), "darwin"), 4_000, "a birth equal to ctime is kept");
+      assert.equal(fileCreationTimeMs({ birthtimeNs: 1_500_000n, ctimeNs: 0n }, "darwin"), 2);
       const building = new FilesystemOperonService({
         getStats: () => ({ status: "building", freshness: "uncertain" }),
         isReady: () => false,
@@ -982,22 +1003,38 @@ try {
         assert.equal(racing.provenance(raceError).freshness, "uncertain");
       }
 
-      // Cache in permanent error state (unreadable file) refuses non-retryably and surfaces the note path in validate().
+      // An unreadable note refuses, retryably, only the reads whose scope can include it,
+      // and validate() surfaces its path.
       {
-        const errorCache = new FilesystemOperonService({
+        const openEntry = { path: "/Other/Open.md", hash: "o1", mtime: 1, ctime: 1 };
+        const unreadableCache = (failedFiles, failedPaths) => new FilesystemOperonService({
           getStats: () => ({
             status: "error", freshness: "uncertain", refreshSource: "filesystem",
-            lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: 1, lastRefreshAt: 1,
+            lastRefreshError: "cache_refresh_incomplete", lastRefreshFailedFiles: failedFiles, lastRefreshAt: 1,
           }),
           isReady: () => false,
-          getEntriesByPrefix: () => [],
-          getLastRefreshFailedPaths: () => ["Locked.md"],
+          getEntriesByPrefix: () => [openEntry],
+          getEntry: async () => ({ ...openEntry, content: "- [ ] Open {{operonId:: open001}}" }),
+          getLastRefreshFailedPaths: () => failedPaths,
         });
-        await assert.rejects(errorCache.query({ limit: 5 }), error =>
+        const unreadable = error =>
           error.code === "SERVICE_UNAVAILABLE" &&
-          error.details?.reasonCode === "operon_filesystem_inventory_incomplete" &&
-          error.details?.retryable === false &&
-          error.details?.affectedNoteCount === 1);
+          error.details?.reasonCode === "operon_filesystem_note_unreadable" &&
+          error.details?.retryable === true &&
+          error.details?.affectedNoteCount === 1;
+        const errorCache = unreadableCache(1, ["Locked.md"]);
+        await assert.rejects(errorCache.query({ limit: 5 }), unreadable);
+        await assert.rejects(errorCache.query({ operonIds: ["open001"] }), unreadable);
+        await assert.rejects(errorCache.relationships({ operonId: "open001" }), unreadable);
+        assert.deepEqual((await errorCache.query({ pathIncludes: ["Other/"] })).tasks.map(task => task.operonId), ["open001"]);
+        assert.deepEqual((await errorCache.getTask({ operonId: "open001", forceRefresh: false }).catch(error => error.details)),
+          { reasonCode: "operon_filesystem_note_unreadable", retryable: true, affectedNoteCount: 1 });
+        // A truncated failure list cannot be compared with a scope: every read is refused.
+        await assert.rejects(unreadableCache(300, ["Locked.md"]).query({ pathIncludes: ["Other/"] }), error =>
+          error.details?.reasonCode === "operon_filesystem_note_unreadable" && error.details?.retryable === true &&
+          error.details?.affectedNoteCount === 300);
+        // A failure outside Operon's inventory (a hidden folder) affects no task read.
+        assert.equal((await unreadableCache(1, [".trash/Locked.md"]).query({})).total, 1);
         const errValidate = await errorCache.validate();
         assert.equal(errValidate.ok, false);
         assert.equal(errValidate.cacheStatus, "error");
@@ -1024,11 +1061,17 @@ try {
                 " {{duration:: 45}} {{totalDuration:: 90}} {{totalEstimate:: 120}} {{activeTracker:: trk1}} {{trackers:: s1; s2}}" +
                 " {{reminderDatetimes:: 2099-01-03T09:00:00}} {{reminderRules:: r1}} {{timezone:: Europe/Paris}} {{Client:: Acme}}",
               "- [ ] Custom progress {{operonId:: cust001}} {{État:: CN.Planifié}} {{Avancement:: Phase 2}}",
+              "- [ ] Empty values {{operonId:: empty01}} {{assignees:: }} {{dateDue:: }} {{parentTask:: }} {{Client::}}",
             ].join("\n"),
           },
           {
             path: "/ProjFile.md", hash: "p2", mtime: 1, ctime: 1,
             content: "---\noperonId: filep01\nÉtat: CN.Planifié\nprogress: Phase 3\nunmanaged: KeepMe\n---\nBody\n",
+          },
+          {
+            path: "/ProjFileInternal.md", hash: "p3", mtime: 1, ctime: 1,
+            content: "---\noperonId: filep02\nrepeat: every day\nrepeatSeriesId: rsfile1\ntrackers: [a]\nduration: 5\n" +
+              "timezone: Europe/Paris\nreminderRules: [x]\ndirectSubtaskCount: 2\nmine: 1\n---\n",
           },
         ];
         const projSvc = new FilesystemOperonService({
@@ -1049,15 +1092,35 @@ try {
         }
         assert.equal(strippedTask.fields.custom_client, "Acme");
         assert.deepEqual(strippedTask.recurrence, { repeating: true, seriesId: "rsabc12", occurrenceDate: "2099-01-03" });
+        // The Bridge writes no empty string or empty list, and reports blank dates as null.
+        const emptyTask = (await projSvc.getTask({ operonId: "empty01" })).task;
+        assert.deepEqual(Object.keys(emptyTask.fields), ["description"]);
+        assert.equal(emptyTask.dates.due, null);
+        assert.equal(emptyTask.parentTask, null);
+        assert.deepEqual((await projSvc.query({ operonIds: ["empty01"], fieldIncludes: { assignees: "x" } })).total, 0);
         const customTask = (await projSvc.getTask({ operonId: "cust001" })).task;
         assert.equal(customTask.fields.progress, "Phase 2", "custom canonicalKey progress must survive");
         const fileTask = (await projSvc.getTask({ operonId: "filep01", includeProperties: true })).task;
         assert.equal("progress" in fileTask.fields, false);
-        assert.equal(fileTask.properties?.progress, "Phase 3", "unmanaged YAML progress property must survive");
-        // search and fieldEquals run after projection (hidden internal fields never match, custom progress matches)
+        // As the Bridge does, a mapping's canonical key and visible name never reach properties,
+        // and internal stored keys stay out of properties too.
+        assert.deepEqual(fileTask.properties, { unmanaged: "KeepMe" });
+        const internalFileTask = (await projSvc.getTask({ operonId: "filep02", includeProperties: true })).task;
+        assert.deepEqual(internalFileTask.properties, { mine: 1 });
+        assert.deepEqual(Object.keys(internalFileTask.fields).sort(), ["datetimeModified", "description"]);
+        // search runs after projection: hidden internal fields never match.
         assert.deepEqual((await projSvc.query({ sources: ["inline"], search: "99" })).tasks, []);
         assert.deepEqual((await projSvc.query({ sources: ["inline"], search: "rsabc12" })).tasks, []);
-        assert.deepEqual((await projSvc.query({ sources: ["inline"], fieldEquals: { repeat: "every week" } })).tasks, []);
+        // A filter on an internal stored key is refused rather than answered with no task.
+        for (const query of [
+          { fieldEquals: { repeat: "every week" } }, { fieldEquals: { repeatSeriesId: "rsabc12" } },
+          { fieldEquals: { timezone: "Europe/Paris" } }, { fieldIncludes: { trackers: "s1" } },
+          { fieldEquals: { reminderRules: "r1" } }, { fieldEquals: { directSubtaskCount: "5" } },
+          { propertyEquals: { progress: "Phase 3" } }, { propertyEquals: { repeat: "every day" } },
+        ]) {
+          await assert.rejects(projSvc.query({ sources: ["inline"], ...query }), error =>
+            error.details?.reasonCode === "operon_filesystem_filter_unsupported", JSON.stringify(query));
+        }
         assert.deepEqual((await projSvc.query({ sources: ["inline"], fieldEquals: { progress: "Phase 2" } })).tasks.map(t => t.operonId), ["cust001"]);
         await writeFile(configurationFile, JSON.stringify(pluginData), "utf8");
       }

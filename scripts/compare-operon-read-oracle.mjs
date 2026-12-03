@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareSavedFilterIdentity, compileSavedFilter } from "../dist/services/operon/filesystemFilters.js";
-import { parseOperonMarkdown, projectFilesystemTask, projectFilesystemConfiguration } from "../dist/services/operon/filesystemFormat.js";
+import { filesystemTaskForRead, parseOperonMarkdown, projectFilesystemTask, projectFilesystemConfiguration } from "../dist/services/operon/filesystemFormat.js";
 
 const fixtureUrl = new URL("./native-oracle/fixtures/operon-read-markdown.json", import.meta.url);
 const filtersUrl = new URL("./native-oracle/fixtures/operon-read-relative-filters.json", import.meta.url);
@@ -165,8 +165,9 @@ const filterCases = [
   ...["exactlyDaysAgo", "exactlyDaysAway", "underDaysAgo", "underDaysAway", "overDaysAgo", "overDaysAway"]
     .map(op => definition([scheduled(op, "7")])),
 ];
+// operon_query_saved_filter evaluates conditions on the tasks as operon_query_tasks returns them.
 const filterTasks = parseOperonMarkdown(filterContent, filterPath, configuration).tasks.map(raw =>
-  projectFilesystemTask(raw, filterPath, { mtime: 0 }, configuration, timeZone));
+  filesystemTaskForRead(projectFilesystemTask(raw, filterPath, { mtime: 0 }, configuration, timeZone)));
 function localFilterIds(filter, instant) {
   const { predicate, compare } = compileSavedFilter(filter, null, configuration, new Date(instant), timeZone);
   return filterTasks.filter(predicate).sort((a, b) => compare(a, b) || compareSavedFilterIdentity(a, b)).map(t => t.operonId);

@@ -306,24 +306,45 @@ du plugin dans la copie. Si ces réglages manquent, la couverture est signalée
 comme partielle et les requêtes qui en dépendent sont refusées.
 Les listes, requêtes, lectures unitaires, filtres enregistrés et relations
 renvoient `operon_filesystem_cache_partial` (`retryable: true`) pendant la
-construction du cache ou lorsqu’il change pendant la lecture. Les lacunes
-permanentes dans le périmètre demandé (frontmatter invalide, syntaxe de tâche
-hors décodeur, notes illisibles ou exclusions personnalisées) renvoient
+construction du cache ou lorsqu’il change pendant la lecture. Une note que le
+cache n’a pas pu lire renvoie `operon_filesystem_note_unreadable`
+(`retryable: true`, avec `affectedNoteCount`), seulement pour les lectures dont
+la portée peut l’inclure ; réessayer avec `forceRefresh: true`, puis lancer
+`operon_validate` (`unreadable_note`) si le refus persiste. Si la liste des
+chemins en échec est inconnue ou tronquée, toutes les lectures sont refusées
+ainsi. Les lacunes permanentes dans le périmètre demandé (frontmatter invalide
+ou syntaxe de tâche hors décodeur) renvoient
 `operon_filesystem_inventory_incomplete` (`retryable: false`, avec
-`affectedNoteCount` quand il est connu) ; utiliser `operon_validate` ou
-`operon_status` pour repérer et corriger les notes concernées, ou restreindre
-la portée de la requête pour les exclure. Les listes et requêtes de tâches
-départagent les ex æquo par `operonId`, comme Desktop. Les lectures de tâches
-renvoient la récurrence normalisée dans `recurrence` et retirent les clés
-internes stockées (compteurs du graphe, clés brutes de récurrence, champs
-runtime de durée/estimation/suivi, rappels internes et fuseau horaire) de
-`fields` avant le filtrage et la recherche, tout en préservant les clés
-personnalisées et les propriétés YAML non gérées des tâches-fichiers. Les
-lectures réservées à Desktop, y compris `operon_query_saved_filter` lorsque les
-lectures filesystem sont désactivées, renvoient
-`operon_filesystem_desktop_required` (`retryable: false`).
+`affectedNoteCount`) ; utiliser `operon_validate` ou `operon_status` pour
+repérer et corriger les notes concernées, ou restreindre la portée de la
+requête pour les exclure. Un `OBSIDIAN_VAULT_EXCLUDE_PATTERNS` personnalisé
+(tout motif en plus de ceux par défaut) ne peut pas être comparé à une portée :
+tant qu’il est défini, toutes les lectures de tâches Operon renvoient
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` peut suivre des liens dans tout le coffre : une de
+ces lacunes n’importe où dans le coffre le fait refuser, et `affectedNoteCount`
+compte alors tout le coffre. Les listes et requêtes de tâches départagent les
+ex æquo par `operonId`, comme Desktop. Les lectures de tâches renvoient la
+récurrence normalisée dans `recurrence`. Comme sur Desktop, `fields` ne contient
+ni chaîne vide ni liste vide, et une date vide vaut `null`. Les clés internes
+stockées (compteurs du graphe, clés brutes de récurrence, champs runtime de
+durée/estimation/suivi, rappels internes et fuseau horaire) n’apparaissent ni
+dans `fields` ni dans les `properties` des tâches-fichiers ; le filtrage et la
+recherche s’appliquent après cette projection. Un filtre `fieldEquals`,
+`fieldIncludes` ou `propertyEquals`, ou une condition de filtre enregistré, sur
+l’une de ces clés renvoie `operon_filesystem_filter_unsupported` au lieu d’un
+résultat vide. Un champ personnalisé qui porte l’un de ces noms reste lisible et
+filtrable. Comme le Bridge, les `properties` des tâches-fichiers omettent la clé
+canonique et le nom visible de chaque correspondance de champ. Les lectures
+réservées à Desktop, y compris `operon_query_saved_filter` lorsque les lectures
+filesystem sont désactivées, renvoient `operon_filesystem_desktop_required`
+(`retryable: false`).
 
-L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle refuse les champs, opérateurs, tris
+L’évaluation locale des filtres enregistrés cible Operon 4.6.0. Elle suit le
+chemin de `operon_query_tasks` : mêmes refus selon la portée, puis conditions
+évaluées sur les tâches projetées. Ses résultats sont comparés à des captures
+du moteur de filtres natif d’Operon 4.6.0 (voir
+`scripts/native-oracle/fixtures/OPERON-READ.md`). Elle refuse les champs, opérateurs, tris
 et expressions propres à Desktop qui ne sont pas pris en charge. Une condition
 d’arbre de projet peut retrouver les tâches et leurs descendants sur l’inventaire
 complet du coffre. Si la requête précise un chemin, cette condition exige le

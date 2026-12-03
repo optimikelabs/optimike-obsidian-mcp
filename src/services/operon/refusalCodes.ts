@@ -33,7 +33,9 @@ export const OPERON_REFUSAL_MESSAGES = {
   operon_filesystem_cache_partial:
     "The shared vault cache is still building or changed during the read. Retry when it is ready.",
   operon_filesystem_inventory_incomplete:
-    "The local Operon task inventory is incomplete for this scope (invalid frontmatter, unsupported task syntax, unreadable notes, or custom vault exclusions). Run operon_validate or operon_status to inspect and fix the affected notes, narrow the request scope, or use the Desktop Bridge.",
+    "The local Operon task inventory is incomplete for this scope (invalid frontmatter, unsupported task syntax, or custom vault exclusions). Run operon_validate or operon_status to inspect and fix the affected notes, narrow the request scope, or use the Desktop Bridge.",
+  operon_filesystem_note_unreadable:
+    "A note in this scope could not be read from the synchronized copy. Retry with forceRefresh: true. If the refusal persists, run operon_validate to find the unreadable notes, narrow the request scope, or use the Desktop Bridge.",
   operon_filesystem_cache_source_unverified:
     "Refresh the shared cache from the local filesystem before reading Operon.",
   operon_filesystem_configuration_invalid:

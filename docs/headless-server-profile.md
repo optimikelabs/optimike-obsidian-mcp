@@ -280,20 +280,39 @@ and mappings come from the copy's plugin data. Missing settings are reported
 as degraded coverage, and queries that require those settings are refused.
 Task lists, queries, single-task reads, saved filters and relationships return
 `operon_filesystem_cache_partial` (`retryable: true`) while the cache is still
-building or changes during the read. Permanent inventory gaps in scope
-(invalid frontmatter, unsupported task syntax, unreadable notes or custom vault
-exclusions) return `operon_filesystem_inventory_incomplete` (`retryable: false`,
-with `affectedNoteCount` when known); run `operon_validate` or `operon_status`
-to inspect and fix the affected notes, or narrow the request scope to exclude
-them. Task lists and queries break ties by `operonId` as Desktop does. Task
-reads expose normalized recurrence in `recurrence` and omit internal stored
-fields (graph counters, raw recurrence keys, runtime duration/estimate/tracker
-fields, internal reminders and timezone) from `fields` before filtering and
-search, while keeping custom keys and unmanaged file-task YAML properties.
-Desktop-only reads, including `operon_query_saved_filter` when filesystem reads
-are disabled, return `operon_filesystem_desktop_required` (`retryable: false`).
+building or changes during the read. A note the cache failed to read returns
+`operon_filesystem_note_unreadable` (`retryable: true`, with `affectedNoteCount`)
+only for reads whose scope can include it; retry with `forceRefresh: true`, and
+run `operon_validate` (`unreadable_note`) if it persists. When the list of failed
+paths is unknown or truncated, every read is refused this way. Permanent
+inventory gaps in scope (invalid frontmatter or unsupported task syntax) return
+`operon_filesystem_inventory_incomplete` (`retryable: false`, with
+`affectedNoteCount`); run `operon_validate` or `operon_status` to inspect and
+fix the affected notes, or narrow the request scope to exclude them. A custom
+`OBSIDIAN_VAULT_EXCLUDE_PATTERNS` (any pattern beyond the defaults) cannot be
+compared with a request scope: while one is set, every Operon task read returns
+`operon_filesystem_inventory_incomplete` (`retryable: false`).
+`operon_get_relationships` can follow links across the whole vault, so any of
+these gaps anywhere in the vault refuses it, and `affectedNoteCount` then counts
+the whole vault. Task lists and queries break ties by `operonId` as Desktop does.
+Task reads expose normalized recurrence in `recurrence`. As on Desktop, `fields`
+holds no empty string or empty list, and blank dates are `null`. Internal stored
+keys (graph counters, raw recurrence keys, runtime duration/estimate/tracker
+fields, internal reminders and timezone) appear neither in `fields` nor in
+file-task `properties`; filtering and search run after this projection. A
+`fieldEquals`, `fieldIncludes` or `propertyEquals` filter, or a saved-filter
+condition, on one of these keys returns `operon_filesystem_filter_unsupported`
+instead of an empty result. A custom field mapped to one of these names stays
+readable and filterable. File-task `properties` omit, as the Bridge does, the
+canonical key and the visible name of every field mapping. Desktop-only reads,
+including `operon_query_saved_filter` when filesystem reads are disabled, return
+`operon_filesystem_desktop_required` (`retryable: false`).
 
-Local saved-filter evaluation targets Operon 4.6.0. Saved filters reject unsupported fields, operators, sorts and
+Local saved-filter evaluation targets Operon 4.6.0. It follows the
+`operon_query_tasks` path: the same scope refusals, then conditions evaluated
+on the projected tasks. Its results are checked against captures of Operon
+4.6.0's native filter engine (see `scripts/native-oracle/fixtures/OPERON-READ.md`).
+Saved filters reject unsupported fields, operators, sorts and
 runtime-only expressions. Project-tree conditions can match tasks and their
 descendants across a complete vault inventory. A project-tree condition with
 an explicit path scope requires the Desktop Bridge. Ties use NFC path, source line and ID, so results
