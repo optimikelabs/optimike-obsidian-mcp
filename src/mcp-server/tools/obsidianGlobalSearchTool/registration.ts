@@ -7,6 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../toolAnnotations.js";
 import type { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import type { VaultCacheService } from "../../../services/obsidianRestAPI/vaultCache/index.js"; // Import VaultCacheService type
+import { config } from "../../../config/index.js";
 import { headlessSearchEnabled } from "../../../services/headlessVaultSearch.js";
 import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
@@ -46,6 +47,9 @@ export async function registerObsidianGlobalSearchTool(
   const toolDescription = `Performs search across the Obsidian vault using text or regex, using live Markdown content with a shared-cache fallback. Supports filtering by modification date, optionally restricting search to a specific directory path (recursively), pagination (page, pageSize), and limiting matches shown per file (maxMatchesPerFile). Returns a JSON object containing success status, a message, pagination details (currentPage, pageSize, totalPages), total file/match counts (before pagination), and an array of results. Each result includes the file path, filename, creation timestamp (ctime), modification timestamp (mtime), and an array of match context snippets (limited by maxMatchesPerFile). matchCount reports all content occurrences per file independently of the snippet limit; returnedMatchCount reports detailed snippets. hasMore/nextPage provide pagination. Compact mode omits off-page identities. Detailed mode includes at most 20 off-page vault-relative paths in alsoFoundInFiles, with alsoFoundInFilesTotal.`;
 
   const local = headlessSearchEnabled();
+  const inputSchema = config.obsidianRuntimeMode.startsWith("headless-")
+    ? HeadlessGlobalSearchInputSchemaShape
+    : ObsidianGlobalSearchInputSchemaShape;
   const description = local
     ? "Searches visible local Markdown in headless-readonly. Exact mode supports literal text and JavaScript regex with multiline anchors. Set mode to ranked for BM25F relevance. Obsidian query operators are refused. Supports date and directory filters, pagination, and optional snippets. Reports the filesystem source."
     : toolDescription;
@@ -65,7 +69,7 @@ export async function registerObsidianGlobalSearchTool(
         toolName,
         {
           description,
-          inputSchema: mcpSchema(local ? HeadlessGlobalSearchInputSchemaShape : ObsidianGlobalSearchInputSchemaShape),
+          inputSchema: mcpSchema(inputSchema),
           annotations: READ_ONLY_TOOL_ANNOTATIONS,
         },
         async (

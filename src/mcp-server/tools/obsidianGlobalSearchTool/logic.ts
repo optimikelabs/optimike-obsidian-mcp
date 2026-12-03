@@ -103,7 +103,7 @@ export const ObsidianGlobalSearchInputSchemaShape =
 export const HeadlessGlobalSearchInputSchemaShape = {
   ...ObsidianGlobalSearchInputSchemaShape,
   mode: z.enum(["exact", "ranked"]).optional().describe(
-    "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode cannot combine with useRegex or caseSensitive.",
+    "exact (default): literal text or JavaScript regex with line anchors. ranked: BM25F over text, filenames, aliases and headings, with case and accent folding. Ranked mode requires direct filesystem search in headless-readonly and cannot combine with useRegex or caseSensitive.",
   ),
   freshRead: z.boolean().optional().describe("Read all selected note contents from disk for this search instead of reusing cached text."),
 };
@@ -240,6 +240,9 @@ export const processObsidianGlobalSearch = async (
   const operation = "processObsidianGlobalSearch";
   const opContext = { ...context, operation };
   const local = headlessSearchEnabled();
+  if (!local && params.mode === "ranked" && config.obsidianRuntimeMode.startsWith("headless-")) {
+    throw headlessSearchError(BaseErrorCode.SERVICE_UNAVAILABLE, "ranked_unavailable");
+  }
   if (!local) {
     logger.info("Processing obsidian_global_search request (API-first).", {
       ...opContext,

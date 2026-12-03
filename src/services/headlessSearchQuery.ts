@@ -8,7 +8,7 @@ const MAX_PAGE_SIZE = 500;
 const MAX_CONTEXT_CHARS = 1000;
 const MAX_SNIPPETS_PER_FILE = 20;
 
-type SearchReason = "invalid_input" | "unsupported_query" | "no_indexable_terms" | "invalid_regex" | "budget" |
+type SearchReason = "ranked_unavailable" | "invalid_input" | "unsupported_query" | "no_indexable_terms" | "invalid_regex" | "budget" |
   "regex_timeout" | "regex_failed" | "scan_timeout" | "scope_unavailable" | "scope_ambiguous" |
   "scope_unreadable_note" | "snapshot_changed" | "snapshot_unavailable" | "busy" | "cancelled";
 

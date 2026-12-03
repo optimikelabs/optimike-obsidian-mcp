@@ -72,7 +72,7 @@ after(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
 
-async function withClient(run, { mode = "headless-readonly", enabled = true, preload, env = {}, vaultPath = vault } = {}) {
+async function withClient(run, { mode = "headless-readonly", enabled = true, cacheEnabled, preload, env = {}, vaultPath = vault } = {}) {
   const client = new Client({ name: "headless-search-fixture", version: "1" });
   const usingRest = mode === "live" || mode === "hybrid";
   const { OBSIDIAN_HEADLESS_SEARCH: _search, OBSIDIAN_HEADLESS_DIRECT_READS: _reader, ...environment } = process.env;
@@ -87,7 +87,7 @@ async function withClient(run, { mode = "headless-readonly", enabled = true, pre
         OBSIDIAN_VAULT: vaultPath,
         OBSIDIAN_API_KEY: usingRest ? "fixture" : "",
         OBSIDIAN_BASE_URL: usingRest ? restUrl : "http://127.0.0.1:1",
-        OBSIDIAN_ENABLE_CACHE: usingRest ? "true" : "false",
+        OBSIDIAN_ENABLE_CACHE: String(cacheEnabled ?? usingRest),
         OBSIDIAN_CACHE_SOURCE: "filesystem",
         OBSIDIAN_SHARED_CACHE_DB_PATH: path.join(scratch, "cache.sqlite"),
         OBSIDIAN_VAULT_EXCLUDE_PATTERNS: "Excluded/",
@@ -160,6 +160,18 @@ test("opt-in is inert by default in five modes and ignored outside headless-read
       assert.equal(readCapability.available, true);
       assert.deepEqual(readCapability.preferredTools, ["obsidian_global_search"]);
     });
+  }
+});
+
+test("headless cache refuses ranked search without claiming hybrid results", async t => {
+  for (const mode of ["headless-filesystem", "headless-guarded", "headless-readonly"]) {
+    await t.test(mode, () => withClient(async client => {
+      const exact = await good(client, { query: "sourceword" });
+      assert.ok(exact.results.some(hit => hit.path.replace(/^\//u, "") === "Search.md"));
+      await refused(client, { query: "sourceword", mode: "ranked" },
+        "SERVICE_UNAVAILABLE", "headless_search_ranked_unavailable");
+    }, { mode, enabled: mode !== "headless-readonly", cacheEnabled: true,
+      env: { OBSIDIAN_HEADLESS_HYBRID_SEARCH: "true" } }));
   }
 });
 
