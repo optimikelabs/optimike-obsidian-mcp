@@ -295,6 +295,8 @@ try {
           }
         }
         const health = await callOperon(fs, "operon_status");
+        // Saved filters exist in this vault, but the filesystem never serves them.
+        assert.equal(health.snapshot.capabilities.filterQuery, false);
         assert.doesNotThrow(() => new Intl.DateTimeFormat("en", { timeZone: health.timeZone }));
         assert.equal(health.timeZoneSource, timeZone ? "configured" : "server");
         if (timeZone) assert.equal(health.timeZone, timeZone);

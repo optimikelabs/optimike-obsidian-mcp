@@ -346,7 +346,8 @@ export class FilesystemOperonService {
       snapshotSchemaVersion: OPERON_SNAPSHOT_SCHEMA_VERSION, settingsSignature, generation: this.sequence,
       capabilities: OperonCapabilitiesSchema.parse({
         status: true, configuration: Boolean(data), list: true, get: true, query: true, validate: true,
-        relationships: true, filterQuery: configuration.views.filters.length > 0,
+        // Saved filters are always refused without Desktop (querySavedFilter).
+        relationships: true, filterQuery: false,
         create: false, update: false, transition: false, convert: false,
       }),
       tasks, limitations,
