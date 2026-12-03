@@ -46,14 +46,17 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
   const after = params.cursor === undefined ? 0 : decodeCursor(params.cursor, params.state);
   const status = reconciler.status();
   const proposals = new Map(reconciler.proposals("open").map(p => [p.path, p.id]));
-  const incident = reconciler.alerts("open").find(a => a.grouping === 2)?.alertId ?? null;
+  const incidents = new Map(reconciler.alerts("open")
+    .filter(a => a.grouping === 2 || a.grouping === 4).map(a => [a.grouping - 1, a.alertId]));
   const page = reconciler.alertsPage(params.state, after, params.limit);
   const alerts = page.rows.map(alert => ({
     alertId: alert.alertId,
     state: alert.state,
-    ...(alert.grouping === 2 ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
-    // Grouped: a failed history read with no cited lines or operation; the incident note covers it.
-    ...(alert.grouping === 1 ? { groupedIn: alert.state === "open" ? incident : null } : {}),
+    ...(alert.grouping === 2 || alert.grouping === 4
+      ? { scope: "vault", affected: alert.finding.affected ?? [] } : { path: alert.path }),
+    ...(alert.grouping === 1 || alert.grouping === 3
+      ? { groupedIn: alert.state === "open" ? incidents.get(alert.grouping) ?? null : null } : {}),
+    ...(alert.localLoss ? { localLoss: true } : {}),
     kind: alert.kind,
     ...(alert.finding.reason ? { reason: alert.finding.reason } : {}),
     ...(alert.finding.certainty ? { certainty: alert.finding.certainty } : {}),
@@ -65,7 +68,7 @@ export function syncAlertsView(reconciler: SyncReconciler | undefined, input: z.
     ...(alert.finding.operationId ? { operationId: alert.finding.operationId } : {}),
     recordedAt: new Date(alert.createdAtMs).toISOString(),
     closedAt: alert.closedAtMs === null ? null : new Date(alert.closedAtMs).toISOString(),
-    proposalId: alert.state === "open" && alert.grouping !== 2 ? proposals.get(alert.path) ?? null : null,
+    proposalId: alert.state === "open" && alert.grouping !== 2 && alert.grouping !== 4 ? proposals.get(alert.path) ?? null : null,
     note: {
       path: alert.notePath,
       state: alert.noteState,

@@ -966,6 +966,16 @@ detects both cases after the fact. It never applies a repair.
   when history access returns. Incomplete or oversized histories and losses
   with cited lines have individual notes. An individual alert without a written
   note keeps its episode start if it reopens within 30 observed minutes.
+  With an alert folder configured, a never-published write or a missing-content
+  alert of uncertain intent can share a separate Sync delay note. Every cited
+  occurrence must still be in the server copy, and findings with revived lines
+  have individual notes. The delay note is due once a current member has been
+  missing for 30 observed minutes. The MCP still lists each alert with its
+  identifier, citations and `groupedIn` incident identifier. It shows
+  `localLoss: true` as soon as a cited occurrence is found missing on the
+  server. An alert leaving the incident keeps its original start and is due
+  immediately if already 30 minutes old. After six observed hours from its
+  episode start, a grouped alert gets an individual note.
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without

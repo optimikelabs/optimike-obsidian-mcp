@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isolatedStateDirectory } from "./isolated-state.mjs";
 
@@ -24,7 +24,7 @@ const loss = {
   missingLines: ["Ligne perdue."], revivedLines: [], severity: "alert",
 };
 
-function fixture(t, name) {
+function fixture(t, name, { writer = true, stableMs } = {}) {
   const vaultRoot = path.join(isolatedStateDirectory, name);
   mkdirSync(vaultRoot);
   const ledger = new SyncReconcilerLedger(path.join(vaultRoot, "ledger.sqlite"));
@@ -32,7 +32,7 @@ function fixture(t, name) {
   let now = Date.UTC(2026, 11, 3);
   const notes = new Map(), failed = new Set(), findings = new Map(), detectionFailed = new Set();
   const service = new SyncReconciler({
-    vaultRoot, ledger, now: () => now, serverDevices: ["server"],
+    vaultRoot, ledger, now: () => now, serverDevices: ["server"], alertStableMs: stableMs,
     history: {
       async list(note) {
         if (failed.has(note)) throw Error("network down");
@@ -46,7 +46,7 @@ function fixture(t, name) {
         return { findings: findings.get(path) ?? [], head: null, publishedOperations: [] };
       },
     },
-    alertWriter: {
+    ...(writer ? { alertWriter: {
       folder: "Sync alerts",
       async create(path, content, key) {
         assert.ok(!notes.has(path), `second creation of ${path}`);
@@ -57,7 +57,7 @@ function fixture(t, name) {
         assert.ok(notes.has(path), path);
         return { operationId: key, outcome: "committed" };
       },
-    },
+    } } : {}),
   });
   const check = async note => {
     const row = ledger.watched().find(w => w.path === note);
@@ -69,7 +69,8 @@ function fixture(t, name) {
     ledger.advanceObserved(minutes * MIN);
   };
   const incidents = () => syncAlertsView(service, { state: "open" }).alerts.filter(a => a.scope === "vault");
-  return { ledger, service, notes, failed, findings, detectionFailed, check, advance, incidents, now: () => now };
+  const writeLocal = (name, lines) => writeFileSync(path.join(vaultRoot, name), lines.join("\n") + "\n");
+  return { ledger, service, vaultRoot, writeLocal, notes, failed, findings, detectionFailed, check, advance, incidents, now: () => now };
 }
 
 test("F: every 35-minute outage on the same note produces an incident", async t => {
@@ -196,4 +197,165 @@ test("H: a 30-minute closure starts a fresh episode", async t => {
   f.advance(1);
   await f.service.deliverAlerts();
   assert.equal(f.notes.size, 1);
+});
+
+const delayedFinding = (note, kind = "server_content_missing", overrides = {}) => ({
+  ...loss, path: note, kind, certainty: "intent_unknown", ...overrides,
+});
+
+function mcpRows(f, limit = 50) {
+  const rows = [];
+  let cursor;
+  do {
+    const page = syncAlertsView(f.service, { state: "open", limit, cursor });
+    rows.push(...page.alerts);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return rows;
+}
+
+test("Delay MCP: every member keeps its citations and identifier across pages", async t => {
+  const f = fixture(t, "delay-mcp");
+  const findings = [delayedFinding(loss.path), delayedFinding(loss.path, "server_write_never_published")];
+  f.writeLocal(loss.path, loss.missingLines);
+  f.findings.set(loss.path, findings);
+  await f.check(loss.path);
+  f.failed.add("Outage.md");
+  await f.check("Outage.md");
+  const rows = mcpRows(f, 1);
+  assert.equal(new Set(rows.map(r => r.alertId)).size, rows.length);
+  const delay = rows.find(r => r.reason === "sync_delayed");
+  const outage = rows.find(r => r.reason === "history_unreachable");
+  assert.ok(delay && outage);
+  assert.notEqual(delay.alertId, outage.alertId);
+  for (const finding of findings) {
+    const id = alertIdentity(null, finding);
+    const row = rows.find(a => a.alertId === id);
+    assert.ok(row, `grouped alert ${id} is accessible through MCP`);
+    assert.deepEqual({ kind: row.kind, missingLines: row.missingLines, groupedIn: row.groupedIn },
+      { kind: finding.kind, missingLines: finding.missingLines, groupedIn: delay.alertId });
+    assert.equal(row.localLoss, undefined);
+  }
+  assert.equal(rows.find(r => r.path === "Outage.md").groupedIn, outage.alertId);
+});
+
+test("Delay stability: the incident waits for a member still missing for 30 minutes", async t => {
+  const f = fixture(t, "delay-stability", { stableMs: MIN });
+  const a = delayedFinding("A.md"), b = delayedFinding("B.md");
+  f.writeLocal(a.path, a.missingLines);
+  f.writeLocal(b.path, b.missingLines);
+  f.findings.set(a.path, [a]);
+  await f.check(a.path);
+  f.advance(20);
+  f.findings.set(b.path, [b]);
+  await f.check(b.path);
+  f.advance(1);
+  f.findings.delete(a.path);
+  await f.check(a.path);
+  f.advance(28);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 0, "the current member is 29 minutes old");
+  f.advance(1);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 1);
+  const [note] = f.notes.values();
+  assert.match(note, /Sync en retard/u);
+  assert.match(note, /\[\[B\]\]/u);
+  assert.doesNotMatch(note, /\[\[A\]\]/u);
+});
+
+test("Delay local loss: a missing occurrence is visible immediately and keeps its original deadline", async t => {
+  const f = fixture(t, "delay-local-loss", { stableMs: 120 * MIN });
+  const finding = delayedFinding(loss.path, "server_content_missing", { missingLines: ["Même ligne.", "Même ligne."] });
+  const id = alertIdentity(null, finding);
+  f.findings.set(loss.path, [finding]);
+  f.writeLocal(loss.path, finding.missingLines);
+  await f.check(loss.path);
+  const opened = f.ledger.alert(id).openedObservedMs;
+  f.advance(30);
+  await f.service.deliverAlerts();
+  const grouped = mcpRows(f).find(a => a.alertId === id);
+  assert.ok(grouped.groupedIn);
+  assert.equal(grouped.note.path, null);
+  f.writeLocal(loss.path, ["Même ligne."]);
+  // No history read: revalidation runs even while the history is in backoff.
+  await f.service.deliverAlerts();
+  const row = mcpRows(f).find(a => a.alertId === id);
+  assert.equal(row.localLoss, true);
+  assert.equal(row.groupedIn, undefined);
+  assert.deepEqual(row.missingLines, finding.missingLines);
+  assert.equal(f.ledger.alert(id).openedObservedMs, opened);
+  assert.ok(f.notes.has(row.note.path), "the individual note is due in this pass");
+  f.writeLocal(loss.path, finding.missingLines);
+  await f.check(loss.path);
+  assert.equal(mcpRows(f).find(a => a.alertId === id).groupedIn, undefined, "a written note stays individual");
+});
+
+test("Delay eligibility: local losses, revived lines and other findings stay individual", async t => {
+  const f = fixture(t, "delay-eligibility");
+  const findings = [
+    delayedFinding("A.md"),
+    delayedFinding("B.md", "server_write_never_published", { revivedLines: ["Revenu."] }),
+    delayedFinding("C.md", "server_content_missing", { certainty: undefined }),
+    delayedFinding("D.md", "other_overwrote_server"),
+    delayedFinding("E.md", "server_write_never_published", { missingLines: [] }),
+    delayedFinding("F.md"),
+  ];
+  for (const finding of findings) {
+    if (finding.path === "F.md") writeFileSync(path.join(f.vaultRoot, finding.path), Buffer.from([0xff]));
+    else f.writeLocal(finding.path, finding.path === "A.md" ? ["autre contenu"] : loss.missingLines);
+    f.findings.set(finding.path, [finding]);
+    await f.check(finding.path);
+  }
+  const rows = mcpRows(f);
+  assert.equal(rows.length, findings.length);
+  assert.ok(rows.every(a => a.groupedIn === undefined));
+  assert.equal(rows.find(a => a.path === "A.md").localLoss, true);
+  assert.equal(rows.find(a => a.path === "F.md").localLoss, undefined);
+});
+
+test("Delay bound: after six hours even a still eligible member gets its own note", async t => {
+  const f = fixture(t, "delay-bound", { stableMs: 10 * 60 * MIN });
+  const finding = delayedFinding(loss.path);
+  const id = alertIdentity(null, finding);
+  f.findings.set(loss.path, [finding]);
+  f.writeLocal(loss.path, finding.missingLines);
+  await f.check(loss.path);
+  f.advance(359);
+  await f.service.deliverAlerts();
+  assert.ok(mcpRows(f).find(a => a.alertId === id).groupedIn);
+  assert.equal(f.notes.size, 1);
+  f.advance(1);
+  await f.service.deliverAlerts();
+  assert.equal(f.notes.size, 2);
+  assert.equal(mcpRows(f).find(a => a.alertId === id).groupedIn, undefined);
+  assert.equal(f.ledger.alert(id).noteState, "open");
+  assert.equal(f.ledger.alerts({ state: "closed" }).find(a => a.finding.reason === "sync_delayed").noteState, "closed");
+});
+
+test("Delay opt-out: without a writer the #331 MCP rows are unchanged", async t => {
+  const f = fixture(t, "delay-opt-out", { writer: false });
+  const present = delayedFinding("A.md"), missing = delayedFinding("B.md");
+  f.writeLocal(present.path, present.missingLines);
+  for (const finding of [present, missing]) {
+    f.findings.set(finding.path, [finding]);
+    await f.check(finding.path);
+  }
+  f.advance(60);
+  await f.service.deliverAlerts();
+  const rows = mcpRows(f);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(r => r.groupedIn === undefined && r.localLoss === undefined && r.note.state === "none"));
+  assert.equal(f.notes.size, 0);
+
+  const active = fixture(t, "delay-folder-removed");
+  active.writeLocal(present.path, present.missingLines);
+  active.findings.set(present.path, [present]);
+  await active.check(present.path);
+  assert.ok(mcpRows(active).some(r => r.reason === "sync_delayed"));
+  active.service.setAlertWriter(undefined);
+  const [remaining] = mcpRows(active);
+  assert.equal(remaining.alertId, alertIdentity(null, present));
+  assert.equal(remaining.groupedIn, undefined);
+  assert.equal(mcpRows(active).length, 1, "the old incident closes when delivery is disabled");
 });

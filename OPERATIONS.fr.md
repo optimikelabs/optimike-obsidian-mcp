@@ -997,7 +997,18 @@ après coup. Il n'applique jamais de réparation.
   retour de l'accès. Les historiques incomplets ou trop volumineux et les
   pertes qui citent des lignes ont leurs propres notes. Une alerte individuelle dont la
   note reste à écrire garde le début de son épisode si elle se rouvre dans les
-  30 minutes observées. `/statusz` donne `openAlerts`,
+  30 minutes observées. Avec un dossier d'alerte configuré, une écriture
+  jamais publiée ou un contenu manquant dont l'intention est incertaine peut
+  rejoindre une note distincte « Sync en retard ». Chaque occurrence citée
+  doit rester dans la copie du serveur. Un constat qui cite des lignes revenues
+  garde sa propre note. La note d'incident est due dès qu'un de ses membres
+  manque depuis 30 minutes observées. Le MCP liste chaque alerte avec son
+  identifiant, ses lignes citées et l'identifiant de l'incident dans
+  `groupedIn`. Il indique `localLoss: true` dès qu'une occurrence citée manque
+  sur le serveur. Une alerte qui sort de l'incident garde son début d'épisode.
+  Sa note devient due aussitôt si l'épisode a déjà 30 minutes. Après six heures
+  observées depuis le début de l'épisode, toute alerte groupée reçoit sa propre
+  note. `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

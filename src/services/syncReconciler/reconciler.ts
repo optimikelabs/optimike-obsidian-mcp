@@ -3,12 +3,14 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSyncConflictPath } from "../upstreamSyncEvidence.js";
 import { readdirSync } from "node:fs";
-import { alertFindings, alertIdentity, alertNotePath, groupedInIncident, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
-  type AlertNoteWriter, type AlertRow, type AlertState } from "./alerts.js";
+import { alertFindings, alertIdentity, alertNotePath, canGroupSyncDelay, groupedInIncident, incidentIdentity, isAlertNoteName, isAlertNoteWrite, renderAlertNote,
+  type AlertNoteWriter, type AlertRow, type AlertState, type IncidentReason } from "./alerts.js";
 import type { DetectionInput, Finding, HistoryVersion, LedgerWrite } from "./detect.js";
 import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
-import { SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
+import { counts } from "./merge3.js";
+import { normalizeText } from "./serverContent.js";
+import { LEDGER_TEXT_LIMIT, SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
 
 export type SyncReconcilerOptions = {
   vaultRoot: string;
@@ -151,6 +153,7 @@ export class SyncReconciler {
   private readonly pendingImportErrorsByOperation = new Map<string, string>();
   private readonly vaultKey: string | null;
   private alertWriter?: AlertNoteWriter;
+  private delayDisabledReconciled = false;
   private readonly alertStableMs: number;
 
   constructor(private readonly options: SyncReconcilerOptions) {
@@ -178,6 +181,8 @@ export class SyncReconciler {
   /** Where alert notes are written; the reconciler never watches that folder (its own notes would alert on themselves). */
   setAlertWriter(writer: AlertNoteWriter | undefined): void {
     this.alertWriter = writer;
+    this.delayDisabledReconciled = false;
+    this.reconcileDisabledDelay();
   }
 
   /** One page of alerts after a paging key (see the ledger's `alertsPage`). */
@@ -194,7 +199,8 @@ export class SyncReconciler {
    * The alerts of a note follow its open proposal and the most recent check failure. A failed history read with no
    * lines or operation is grouped into the vault's incident.
    */
-  private refreshAlerts(notePath: string, now: number, failedCheck?: Finding): void {
+  private async refreshAlerts(notePath: string, now: number, failedCheck?: Finding): Promise<void> {
+    this.reconcileDisabledDelay();
     const open = this.options.ledger.openProposal(notePath);
     const findings = open?.findings ?? [];
     // An already unverified proposal is kept on failure. Keep its findings and reflect the current failed check.
@@ -204,8 +210,66 @@ export class SyncReconciler {
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
-    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => ({ alertId, finding, grouped: groupedInIncident(finding) })), now);
-    this.options.ledger.syncIncident(now, (startedAtMs, collision) => incidentIdentity(this.vaultKey, startedAtMs, collision));
+    const local = this.alertWriter && [...byId.values()].some(f => f.missingLines.length)
+      ? await this.localAlertLines(notePath) : undefined;
+    this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => {
+      const present = this.localCitationsPresent(local, finding);
+      return { alertId, finding, grouped: groupedInIncident(finding),
+        delayed: present === true && canGroupSyncDelay(finding), localLoss: present === false };
+    }), now);
+    this.syncAlertIncident(now, "history_unreachable");
+    if (this.alertWriter) this.syncAlertIncident(now, "sync_delayed");
+  }
+
+  private reconcileDisabledDelay(): void {
+    if (this.alertWriter || this.delayDisabledReconciled) return;
+    this.options.ledger.clearDelayGrouping();
+    this.syncAlertIncident(this.now(), "sync_delayed");
+    this.delayDisabledReconciled = true;
+  }
+
+  private syncAlertIncident(now: number, reason: IncidentReason): void {
+    this.options.ledger.syncIncident(now, (startedAtMs, collision) =>
+      incidentIdentity(this.vaultKey, startedAtMs, collision, reason), reason);
+  }
+
+  private async localAlertLines(notePath: string): Promise<Map<string, number> | undefined> {
+    const file = path.join(this.options.vaultRoot, notePath);
+    try {
+      if ((await stat(file)).size > LEDGER_TEXT_LIMIT) return undefined;
+      const bytes = await readFile(file);
+      const text = bytes.toString("utf8");
+      if (!Buffer.from(text, "utf8").equals(bytes)) return undefined;
+      const lines = normalizeText(text).split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      return counts(lines);
+    } catch (error) {
+      // A missing file proves absence. A file we cannot read never proves presence or loss.
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Map() : undefined;
+    }
+  }
+
+  private localCitationsPresent(local: Map<string, number> | undefined, finding: Finding): boolean | undefined {
+    if (!local || !finding.missingLines.length) return undefined;
+    for (const [line, needed] of counts(finding.missingLines)) {
+      if ((local.get(line) ?? 0) < needed) return false;
+    }
+    return true;
+  }
+
+  /** A local removal must release its alert even when the history read is still in backoff. */
+  private async revalidateSyncDelay(): Promise<void> {
+    let pathRead: string | undefined;
+    let local: Map<string, number> | undefined;
+    for (const alert of this.options.ledger.delayMembers()) {
+      if (alert.path !== pathRead) {
+        pathRead = alert.path;
+        local = await this.localAlertLines(pathRead);
+      }
+      const present = this.localCitationsPresent(local, alert.finding);
+      if (present !== true) this.options.ledger.releaseDelay(alert.alertId, present === false);
+    }
+    this.syncAlertIncident(this.now(), "sync_delayed");
   }
 
   /**
@@ -217,7 +281,11 @@ export class SyncReconciler {
    */
   async deliverAlerts(): Promise<void> {
     const writer = this.alertWriter;
-    if (!writer) return;
+    if (!writer) {
+      this.reconcileDisabledDelay();
+      return;
+    }
+    await this.revalidateSyncDelay();
     for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
       const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
       const attempt = alert.noteKeySeq ? `:a${alert.noteKeySeq}` : "";
@@ -396,7 +464,7 @@ export class SyncReconciler {
             // At the bound, a write whose upload Sync never showed is abandoned: that is notified, with its lines.
             if (final.awaitingUpload?.length) {
               this.abandonWithoutUpload(row.path, final.awaitingUpload, now);
-              this.refreshAlerts(row.path, now);
+              await this.refreshAlerts(row.path, now);
             }
             this.options.ledger.unwatch(row.path);
           }
@@ -528,7 +596,7 @@ export class SyncReconciler {
   /** Run detection for one path, record its proposal and operation states, then its alerts. */
   async check(row: WatchRow, stamp?: string | null): Promise<CheckOutcome> {
     const outcome = await this.checkPath(row, stamp);
-    this.refreshAlerts(row.path, this.now(), outcome.findings.find(f => f.checkFailure));
+    await this.refreshAlerts(row.path, this.now(), outcome.findings.find(f => f.checkFailure));
     return { ...outcome, findings: publicFindings(outcome.findings) };
   }
 

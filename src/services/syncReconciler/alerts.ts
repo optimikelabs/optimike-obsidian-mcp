@@ -15,8 +15,9 @@ export type AlertState = "open" | "closed";
 /** What the alert note says now: never written, written open, written closed, or removed by a person. */
 export type AlertNoteState = "none" | "open" | "closed" | "gone";
 
-/** 0: an alert with its own note. 1: grouped into the vault's incident note. 2: the incident itself. */
-export type AlertGrouping = 0 | 1 | 2;
+/** 0: individual, 1/2: history outage member/incident, 3/4: Sync delay member/incident. */
+export type AlertGrouping = 0 | 1 | 2 | 3 | 4;
+export type IncidentReason = "history_unreachable" | "sync_delayed";
 
 export type AlertRow = {
   alertId: string;
@@ -33,6 +34,8 @@ export type AlertRow = {
   openedObservedMs: number;
   closedAtMs: number | null;
   grouping: AlertGrouping;
+  /** A cited occurrence was found missing from the server's copy. */
+  localLoss: boolean;
   notePath: string | null;
   noteState: AlertNoteState;
   noteRevision: number;
@@ -92,15 +95,22 @@ export function alertIdentity(scope: string | null, finding: Finding): string {
   return "sra-" + sha256(JSON.stringify(defining)).slice(0, 24);
 }
 
-/** Identifier of the vault's incident note for a period when the history could not be read. */
-export function incidentIdentity(scope: string | null, startedAtMs: number, collision = 0): string {
-  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), incident: "history_unreachable", startedAtMs,
+/** The incident's reason separates independently open incidents in the same vault. */
+export function incidentIdentity(scope: string | null, startedAtMs: number, collision = 0, incident: IncidentReason = "history_unreachable"): string {
+  return "sra-" + sha256(JSON.stringify({ v: 2, ...(scope ? { scope } : {}), incident, startedAtMs,
     ...(collision ? { collision } : {}) })).slice(0, 24);
 }
 
 /** The alert findings of a proposal: digests are summaries, not alerts. */
 export function alertFindings(findings: readonly Finding[]): Finding[] {
   return findings.filter(f => f.severity !== "digest");
+}
+
+/** Only these findings can be explained by delayed publication, with proof from the server copy. */
+export function canGroupSyncDelay(finding: Finding): boolean {
+  return finding.missingLines.length > 0 && finding.revivedLines.length === 0 &&
+    (finding.kind === "server_write_never_published" ||
+      (finding.kind === "server_content_missing" && finding.certainty === "intent_unknown"));
 }
 
 /** A failed history read with no cited lines or operation belongs to the vault's incident. */
@@ -170,7 +180,7 @@ function frontmatter(alert: Pick<AlertRow, "alertId" | "kind" | "createdAtMs">):
 
 /** The alert note as first written. It depends only on the stored alert, so a retry renders the same bytes. */
 export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind" | "finding" | "createdAtMs" | "grouping">): string {
-  if (alert.grouping === 2) return renderIncidentNote(alert);
+  if (alert.grouping === 2 || alert.grouping === 4) return renderIncidentNote(alert);
   const f = alert.finding;
   const since = new Date(alert.createdAtMs).toISOString();
   const lines = [
@@ -208,11 +218,14 @@ export function renderAlertNote(alert: Pick<AlertRow, "alertId" | "path" | "kind
 function renderIncidentNote(alert: Pick<AlertRow, "alertId" | "kind" | "finding" | "createdAtMs">): string {
   const since = new Date(alert.createdAtMs).toISOString();
   const affected = alert.finding.affected ?? [];
+  const delayed = alert.finding.reason === "sync_delayed";
   return [
     ...frontmatter(alert),
-    "Incident Sync : l'historique Sync ne peut pas être lu.",
+    delayed ? "Incident Sync : Sync en retard." : "Incident Sync : l'historique Sync ne peut pas être lu.",
     "",
-    "Les contrôles des notes écrites par le serveur sont en attente : une perte ne peut pas être exclue tant que l'historique ne répond pas.",
+    delayed
+      ? "Sync ne présente pas encore certaines lignes conservées dans la copie du serveur. L'outil MCP liste chaque alerte et ses lignes."
+      : "Les contrôles des notes écrites par le serveur sont en attente : une perte ne peut pas être exclue tant que l'historique ne répond pas.",
     "",
     "## Depuis quand",
     "",
@@ -225,8 +238,11 @@ function renderIncidentNote(alert: Pick<AlertRow, "alertId" | "kind" | "finding"
     "## Que faire",
     "",
     "- Vérifier la connexion du serveur et son client Sync.",
-    "- Au retour de l'historique, les notes sont contrôlées aussitôt ; une perte trouvée aura sa propre note d'alerte.",
-    "- Quand l'historique répond de nouveau, cet incident se ferme : son état passe à « closed » ici.",
+    ...(delayed
+      ? ["- Suivre les alertes dans `obsidian_sync_alerts`. Une perte constatée sur le serveur est signalée individuellement.",
+        "- L'incident se ferme lorsque toutes ses alertes se résorbent ou reprennent leur propre note."]
+      : ["- Au retour de l'historique, les notes sont contrôlées aussitôt ; une perte trouvée aura sa propre note d'alerte.",
+        "- Quand l'historique répond de nouveau, cet incident se ferme : son état passe à « closed » ici."]),
     "",
   ].join("\n");
 }
