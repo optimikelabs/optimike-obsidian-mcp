@@ -21,7 +21,13 @@ while (!existsSync(args.stop) && Date.now() < deadline) {
   result.attempts++;
   try {
     renameSync(from, to);
-    try { renameSync(to, from); } catch (error) { result.errors[`back:${error.code}`] = (result.errors[`back:${error.code}`] ?? 0) + 1; }
+    // Always bring the directory back, or the race stops after one move.
+    for (let retry = 0; ; retry++) {
+      try { renameSync(to, from); break; } catch (error) {
+        result.errors[`back:${error.code}`] = (result.errors[`back:${error.code}`] ?? 0) + 1;
+        if (retry > 100000 || (error.code !== "EPERM" && error.code !== "EBUSY" && error.code !== "EACCES")) break;
+      }
+    }
     result.renamed++;
   } catch (error) {
     result.errors[error.code] = (result.errors[error.code] ?? 0) + 1;
