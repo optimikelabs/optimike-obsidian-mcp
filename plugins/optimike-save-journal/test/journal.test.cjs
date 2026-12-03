@@ -752,11 +752,15 @@ test("actor attribution survives restart and old entries remain readable", t => 
   } finally { journal.close(); }
 });
 
-function pluginFixture(config, wrapWorker = startWorker => startWorker) {
+function pluginFixture(config, wrapWorker = startWorker => startWorker, {
+  clock = performance, installCapture,
+} = {}) {
   class FileSystemAdapter {
     getBasePath() { return config.vault; }
     getFullPath() { return path.resolve(__dirname, ".."); }
   }
+  const commands = new Map();
+  const notices = [];
   class Plugin {
     app = { vault: { adapter: new FileSystemAdapter(), on() {} } };
     manifest = {};
@@ -766,13 +770,13 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
         setAttribute(name, value) { this[name] = value; },
       };
     }
-    addCommand() {}
+    addCommand(command) { commands.set(command.id, command.callback); }
     registerEvent() {}
     registerInterval(timer) { clearInterval(timer); }
   }
   class Notice {
     noticeEl = { isConnected: true, addEventListener() {} };
-    constructor(message) { this.setMessage(message); }
+    constructor(message) { this.setMessage(message); notices.push(message); }
     setMessage(message) { this.noticeEl.textContent = message; }
     hide() { this.noticeEl.isConnected = false; }
   }
@@ -803,21 +807,59 @@ function pluginFixture(config, wrapWorker = startWorker => startWorker) {
     getCurrentWebContents: () => owner,
   } };
   const pluginRequire = name => name === "obsidian"
-    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {} }
+    ? { Plugin, Notice, FileSystemAdapter, MarkdownView: class {}, TFile: class {}, Modal: class {}, ButtonComponent: class {} }
     : require(name);
   const window = {
     require(name) {
       if (name === "electron") return electron;
       if (name.endsWith("paths.cjs")) return { ...require(name), localRoot: () => config.root };
+      if (installCapture && name.endsWith("capture.cjs")) return { ...require(name), installNativeCapture: installCapture };
       return require(name);
     },
     setInterval, setTimeout, clearTimeout,
   };
   const pluginModule = {};
   const code = fs.readFileSync(path.join(__dirname, "../main.js"), "utf8");
-  new Function("require", "module", "window", code)(pluginRequire, pluginModule, window);
-  return { create: () => new pluginModule.exports(), window };
+  new Function("require", "module", "window", "performance", code)(pluginRequire, pluginModule, window, clock);
+  return { create: () => new pluginModule.exports(), window, commands, notices };
 }
+
+test("native write diagnostics measure startup through successful hook installation", async t => {
+  let now = 42;
+  const { create, commands, notices } = pluginFixture(fixture(t), undefined, {
+    clock: { now: () => now },
+    installCapture() {
+      now += 11;
+      return { uninstall() {} };
+    },
+  });
+  const plugin = create();
+  plugin.onload();
+  try {
+    const activated = once(plugin.receipts, "capture-activated");
+    now += 493;
+    const show = commands.get("native-write-diagnostics");
+    show();
+    assert.match(notices.at(-1), /inactive after 493\.0 ms/);
+    await activated;
+    now += 20;
+    assert.equal(plugin.nativeWriteDiagnostics().startupMs, 504);
+    show();
+    assert.match(notices.at(-1), /Startup until native hooks were active: 504\.0 ms/);
+    plugin.french = () => true;
+    show();
+    assert.match(notices.at(-1), /Démarrage jusqu’à l’activation des crochets : 504\.0 ms/);
+  } finally { plugin.onunload(); await plugin.stopped; }
+});
+
+test("recordNativeWait counts only deadline overruns and retains the longest wait", t => {
+  const { create } = pluginFixture(fixture(t));
+  const plugin = create();
+  plugin.nativeWait = { count: 0, over100ms: 0, maxMs: 0 };
+  for (const wait of [154.9, 99.9, 100, 100.1]) plugin.recordNativeWait(wait, 100);
+  const { count, over100ms, maxMs } = plugin.nativeWriteDiagnostics();
+  assert.deepEqual({ count, over100ms, maxMs }, { count: 4, over100ms: 2, maxMs: 154.9 });
+});
 
 test("editor capacity refusal stays visible with localized recovery steps", t => {
   const { create } = pluginFixture(fixture(t));

@@ -12,6 +12,8 @@ const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
 
 module.exports = class OptimikeSaveJournal extends Plugin {
   onload() {
+    this.captureStartedAt = performance.now();
+    this.captureStartupMs = null;
     this.receipts = new EventTarget();
     this.indicator = this.addStatusBarItem();
     this.status("starting");
@@ -33,10 +35,17 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.addCommand({
       id: "native-write-diagnostics", name: this.french() ? "Afficher l’attente des écritures" : "Show native write wait",
       callback: () => {
-        const { count, over100ms, maxMs } = this.nativeWriteDiagnostics();
-        new Notice(this.french()
+        const { count, over100ms, maxMs, startupMs } = this.nativeWriteDiagnostics();
+        const french = this.french();
+        const elapsed = startupMs ?? (performance.now() - this.captureStartedAt);
+        const startup = startupMs === null
+          ? (french ? `Crochets natifs toujours inactifs après ${elapsed.toFixed(1)} ms.`
+            : `Native hooks still inactive after ${elapsed.toFixed(1)} ms.`)
+          : (french ? `Démarrage jusqu’à l’activation des crochets : ${elapsed.toFixed(1)} ms.`
+            : `Startup until native hooks were active: ${elapsed.toFixed(1)} ms.`);
+        new Notice((french
           ? `Journal de sauvegarde. Écritures mesurées : ${count}. Au-delà de 100 ms : ${over100ms}. Maximum : ${maxMs.toFixed(1)} ms.`
-          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`);
+          : `Save journal. Writes measured: ${count}. Over 100 ms: ${over100ms}. Maximum: ${maxMs.toFixed(1)} ms.`) + " " + startup);
       },
     });
     this.downloads = new Map();
@@ -149,10 +158,15 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (this.closing || this.captureActivated) return;
     this.captureActivated = true;
     try {
-      this.nativeCapture = this.installCapture();
+      this.armNativeCapture();
     } catch { /* An incompatible adapter can still use Vault events. */ }
     if (!this.nativeCapture) this.useEventsOnly();
     this.receipts.dispatchEvent(new CustomEvent("capture-activated"));
+  }
+
+  armNativeCapture() {
+    this.nativeCapture = this.installCapture();
+    if (this.nativeCapture) this.captureStartupMs ??= performance.now() - this.captureStartedAt;
   }
 
   recordNativeWait(elapsed, budget) {
@@ -161,7 +175,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     this.nativeWait.maxMs = Math.max(this.nativeWait.maxMs, elapsed);
   }
 
-  nativeWriteDiagnostics() { return { ...this.nativeWait }; }
+  nativeWriteDiagnostics() { return { ...this.nativeWait, startupMs: this.captureStartupMs }; }
 
   useEventsOnly() {
     this.nativeCapture?.uninstall();
@@ -177,7 +191,7 @@ module.exports = class OptimikeSaveJournal extends Plugin {
     if (this.nativeCapture) {
       if (!this.nativeCapture.repair()) return false;
     } else {
-      try { this.nativeCapture = this.installCapture(); } catch { /* retry on the next health check */ }
+      try { this.armNativeCapture(); } catch { /* retry on the next health check */ }
     }
     if (!this.nativeCapture) {
       this.useEventsOnly();
