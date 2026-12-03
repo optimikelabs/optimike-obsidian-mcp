@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+import { RECEPTION_WINDOW_MS } from "./scenarios.mjs";
 import { whileLocked } from "./locked-journal.mjs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +26,10 @@ async function build(directory = process.env.SYNC_RECONCILER_DIST) {
   return builds.get(root);
 }
 await build();
+
+export const requiredReceptionFindings = [
+  "confirmed/annotated", "confirmed/repeated-run", "unconfirmed/annotated", "unconfirmed/repeated-run",
+];
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, WEEK = 7 * 24 * HOUR;
 const base = "Project inventory.\n";
@@ -133,8 +138,8 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
     pendingId = undefined;
   }
   async function tick() {
-    assert.ok(versions.every(v => v === stagedUpload || v.uid <= lastVisibleUid || v.ts >= lastReadAt),
-      "A Sync version must not appear with a timestamp before the last history read");
+    assert.ok(versions.every(v => v === stagedUpload || v.uid <= lastVisibleUid || v.ts > lastReadAt),
+      "A newly visible Sync version must arrive after the last history read");
     await service.tick();
     const notices = ledger.notifiedProposals();
     for (const p of ledger.proposals({})) {
@@ -255,16 +260,19 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         case "reorder": reversed = !reversed; break;
         case "delete": case "edit": case "overwrite": case "preserve": {
           action = e.type;
-          episodeAt = real;
           beforeEpisode = ledger.proposals({ state: "open" }).flatMap(p => p.findings);
-          if (!offline) availableAt = real;
-          // A person whose version arrives at the moment of the server's last upload cannot have received it: they
-          // edit the version before it. `typed`: they also inserted the server's very lines at the same place (only
+          // The person edited before receiving the server's upload. Sync stamps the two arrivals separately.
+          // `typed`: they also inserted the server's very lines at the same place (only
           // when that upload appended to the version before it), so Sync's merge keeps one copy of each.
           const last = versions.at(-1);
           const simultaneous = (last === stagedUpload || e.late && last.device === "server") && versions.length > 1 ? last : undefined;
           const before = simultaneous ? versions.at(-2) : undefined;
-          if (stagedUpload) stagedUpload.ts = real;
+          if (stagedUpload) {
+            stagedUpload.ts = real;
+            real += e.skewMs ?? 0;
+          }
+          episodeAt = real;
+          if (!offline) availableAt = real;
           stagedUpload = undefined;
           unseen = !!(simultaneous && before);
           typedSame = !!(simultaneous && e.typed && before?.text != null && simultaneous.text != null &&
@@ -282,7 +290,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
               lines.push(lines.shift());
               remote = lines.join("\n") + "\n";
             }
-            remote += "Human annotation.\n";
+            if (!e.noAnnotation) remote += "Human annotation.\n";
           }
           if (action === "overwrite") remote = "Independent human draft.\n";
           if (action === "edit") {
@@ -301,6 +309,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       await tick();
     }
     const violations = [], knownLimits = [], checked = {};
+    const receptionCoverage = {};
     let groupedEpisodes = 0;
     const check = (invariant, id, ok, expected, actual, knownLimit) => {
       checked[invariant] = (checked[invariant] ?? 0) + 1;
@@ -331,7 +340,7 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
       const notified = ledger.proposals({}).filter(p => notices.has(p.id));
       const noise = { notified: notified.length,
         unconfirmed: notified.filter(p => p.findings.some(f => f.reason === "publication_unconfirmed")).length };
-      return { violations, knownLimits, checked, executed, groupedEpisodes, watch: { during: watch.during, after: watch.after }, noise };
+      return { violations, knownLimits, checked, executed, groupedEpisodes, receptionCoverage, watch: { during: watch.during, after: watch.after }, noise };
     };
     if (offline || availableAt === undefined) { inspect?.({ ledger, note, real, wall: wall(), createdSeen, notifiedSeen }); return finish(); }
     // A write whose producer is still alive and never returned is in flight: the
@@ -378,11 +387,23 @@ export async function exercise(events, { tailMinutes = 0, inspect, dist } = {}) 
         if (action === "preserve" && plain) {
           const insertingOwners = new Set([...published].filter(([, { write }]) =>
             count(write.afterText, line) > count(write.beforeText, line)).map(([owner]) => String(owner)));
-          const alertCitations = Math.max(0, ...latest.map(p => p.findings
+          const missing = (p, reason) => p.findings
             .filter(f => f.kind === "server_content_missing" && (f.severity ?? "alert") === "alert" &&
-              insertingOwners.has(f.operationId))
-            .flatMap(f => f.missingLines).filter(s => s === line).length));
-          const knownLimit = episode.late ? "late_identical_insertion" : undefined;
+              insertingOwners.has(f.operationId) && (!reason || f.reason === reason))
+            .flatMap(f => f.missingLines).filter(s => s === line).length;
+          const alertCitations = Math.max(0, ...latest.map(p => missing(p)));
+          const confirmedWrite = ledger.writesFor(note).some(w => w.operationId === String(id) && !w.unconfirmed);
+          // Count only non-tied uploads with known provenance. With one write, no
+          // intermediate edit, full history, and no move, the bytes force either
+          // the changed-neighbours path or the repeated-run path.
+          const skewMs = episode.skewMs;
+          if (!episode.late && skewMs > 0 && skewMs <= RECEPTION_WINDOW_MS && !episode.move && proofKept &&
+              published.size === 1 && versions.length === 3 && (!episode.noAnnotation || episode.extra)) {
+            const clause = `${confirmedWrite ? "confirmed" : "unconfirmed"}/${episode.noAnnotation ? "repeated-run" : "annotated"}`;
+            receptionCoverage[clause] = { triggered: latest.some(p => missing(p, "reception_not_proven") >= mergedCopies) };
+          }
+          const knownLimit = episode.late ? "late_identical_insertion" :
+            episode.noAnnotation && !episode.extra && !episode.move ? "indistinguishable_upload" : undefined;
           check("I8", id, alertCitations >= mergedCopies, mergedCopies, alertCitations, knownLimit);
         }
         // A line the person typed too is never I7's business: an alert on it is allowed (in doubt, alert).

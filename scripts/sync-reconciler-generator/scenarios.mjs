@@ -14,11 +14,9 @@
 // version Sync holds, inside the ledger or not. A person on another device may
 // add a note or put back an earlier version, and the server's Sync client may
 // not receive it, nor the person's final version: a loss then shows in Sync only.
-// The person's version sometimes arrives at the very moment of the server's last
-// upload (Sync stamps versions on arrival: same timestamp, order by UID only). The
-// person then cannot have received that upload: they edit the version before it.
-// Sometimes they typed the server's very line themselves at the same place: Sync
-// keeps one copy of two identical insertions, a loss the detector must alert.
+// Two uploads may arrive close together even though the person edited before
+// receiving the server's copy. Sync stamps each version when it arrives.
+export const RECEPTION_WINDOW_MS = 12_000;
 export const JUMP_HOURS = [1, 6, 24, 72, 192, 504, 1008];
 export const SUSPEND_MINUTES = [5, 30, 120, 480, 720];
 
@@ -30,6 +28,29 @@ export function generate(seed) {
     x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
     return ((x ^ (x >>> 14)) >>> 0) % limit;
   };
+  // Most uploads are staggered. Keep exact ties and the inclusive boundary in
+  // the sample so both remain reproducible.
+  const skew = () => {
+    const edge = draw(64);
+    if (edge === 0) return 0;
+    if (edge === 1) return RECEPTION_WINDOW_MS;
+    return 1 + draw(RECEPTION_WINDOW_MS);
+  };
+  // Sample collisions directly as well as combining them with the faults below.
+  // Otherwise unrelated faults often prevent the two uploads from ever meeting.
+  if (draw(4) === 0) {
+    const plan = { type: "plan", id: 1, copies: 1 + draw(3) };
+    const close = { type: draw(4) === 0 ? "failAfter" : "confirm", id: 1 };
+    const send = { type: "send", id: 1 };
+    const episode = { type: "preserve", device: draw(2) ? "phone" : "tablet",
+      simultaneous: true, typed: true, skewMs: skew() };
+    if (draw(2)) episode.noAnnotation = true;
+    // Without an annotation, a repeated run gives the detector evidence to
+    // distinguish this case from two uploads with exactly the same bytes.
+    if (episode.noAnnotation || draw(2)) episode.extra = 1 + draw(2);
+    return [plan, { type: "publish", id: 1 }, ...(draw(2) ? [send, close] : [close, send]), episode,
+      ...(draw(2) ? [{ type: "receive" }] : [])];
+  }
   const events = [];
   const insert = (e, from = 0, to = events.length) => {
     const at = from + draw(to - from + 1);
@@ -74,15 +95,16 @@ export function generate(seed) {
     if (draw(8)) insert({ type: "jumpBack" }, at + 1);
   }
   if (draw(6) === 0) insert({ type: "suspend", minutes: SUSPEND_MINUTES[draw(SUSPEND_MINUTES.length)] });
-  // Drawn last, so the earlier draws of every seed stay as they were.
   if (draw(4) === 0) {
     episode.simultaneous = true;
+    episode.skewMs = skew();
     if (draw(2)) episode.typed = true;
   }
   if (episode.type === "preserve" && episode.typed) {
     if (draw(4) === 0) episode.extra = 1 + draw(2);
     if (draw(4) === 0) episode.late = true;
     if (draw(4) === 0) episode.move = true;
+    if (episode.extra && draw(2)) episode.noAnnotation = true;
     if (draw(4) === 0) events.unshift({ type: "seedLine", id: 1 + draw(3) });
   }
   for (const e of events) if (e.type === "purge" && draw(3) === 0) e.keep = 2;
@@ -137,6 +159,8 @@ export function valid(events) {
       case "delete": case "edit": case "overwrite": case "preserve":
         if (remote || !["tablet", "phone"].includes(e.device)) return false;
         if (e.simultaneous !== undefined && e.simultaneous !== true) return false;
+        if (e.skewMs !== undefined && (!e.simultaneous || !Number.isInteger(e.skewMs) || e.skewMs < 0 || e.skewMs > RECEPTION_WINDOW_MS)) return false;
+        if (e.noAnnotation !== undefined && (e.noAnnotation !== true || e.type !== "preserve" || !e.typed)) return false;
         if (e.typed !== undefined && (e.typed !== true || !e.simultaneous)) return false;
         if (e.extra !== undefined && (e.type !== "preserve" || !e.typed || ![1, 2].includes(e.extra))) return false;
         if (e.late !== undefined && (e.late !== true || !e.typed)) return false;
@@ -204,8 +228,9 @@ export async function reduce(events, reproduces) {
       if (e.late) { const { late: _, ...onTime } = e; simpler.push(onTime); }
       if (e.move) { const { move: _, ...inPlace } = e; simpler.push(inPlace); }
       if (e.keep > 1) simpler.push({ ...e, keep: 1 });
-      if (e.typed) { const { typed: _t, ...untyped } = e; simpler.push(untyped); }
-      if (e.simultaneous && !e.typed) { const { simultaneous: _s, ...apart } = e; simpler.push(apart); }
+      if (e.skewMs > 1) simpler.push({ ...e, skewMs: 1 });
+      if (e.typed) { const { typed: _t, noAnnotation: _n, ...untyped } = e; simpler.push(untyped); }
+      if (e.simultaneous && !e.typed) { const { simultaneous: _s, skewMs: _skew, ...apart } = e; simpler.push(apart); }
       for (const s of simpler) {
         const candidate = current.map((x, j) => j === i ? s : x);
         if (await attempt(candidate)) { current = candidate; changed = true; break; }
