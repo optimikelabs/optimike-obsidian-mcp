@@ -1,19 +1,34 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { MessageChannel, parentPort, workerData } from "node:worker_threads";
 import { SemanticGenerationAcquisition } from "../../dist/services/semanticGenerationAcquisition.js";
 import { readProducedSemanticSnapshot } from "../../dist/services/producedSemanticSnapshot.js";
+
+async function pause(id) {
+  const { port1, port2 } = new MessageChannel();
+  parentPort.postMessage({ id, port: port2 }, [port2]);
+  await once(port1, "message");
+  port1.close();
+}
+
+if (workerData.pauseManifest) {
+  const readFile = fs.readFile;
+  fs.readFile = async (file, ...args) => {
+    if (path.basename(file) === "generation.json" && path.basename(path.dirname(file)) === workerData.pauseManifest) {
+      fs.readFile = readFile;
+      await pause(workerData.pauseManifest);
+    }
+    return readFile(file, ...args);
+  };
+}
 
 const loads = new Map();
 const store = new SemanticGenerationAcquisition(async generation => {
   const { id } = generation;
   loads.set(id, (loads.get(id) ?? 0) + 1);
-  if (loads.get(id) === 1 && workerData.pauseLoads.includes(id)) {
-    const { port1, port2 } = new MessageChannel();
-    parentPort.postMessage({ id, port: port2 }, [port2]);
-    await once(port1, "message");
-    port1.close();
-  }
+  if (loads.get(id) === 1 && workerData.pauseLoads.includes(id)) await pause(id);
   return readProducedSemanticSnapshot(generation);
 });
 

@@ -1360,9 +1360,9 @@ async function acquisitionFixture(t, { notes = 1, sections = true } = {}) {
     save: m => writeFile(path.join(f.generation(id), "generation.json"), JSON.stringify(m)) };
 }
 
-function searchWorker(t, pauseLoads = []) {
+function searchWorker(t, pauseLoads = [], pauseManifest) {
   const worker = new Worker(new URL("./fixtures/semantic-generation-acquisition-worker.mjs", import.meta.url),
-    { workerData: { pauseLoads }, execArgv: [] });
+    { workerData: { pauseLoads, pauseManifest }, execArgv: [] });
   t.after(() => worker.terminate());
   function begin(options = {}) {
     const { port1, port2 } = new MessageChannel();
@@ -1530,4 +1530,21 @@ test("purged cold A fails before delivery and an unreadable B never serves warm 
   const file = path.join(f.generation(b), "generation.json");
   await writeFile(file, "{");
   await assert.rejects(warm.acquire(), invalidPublication);
+});
+
+test("B is immediately usable while A is still reading its first manifest", { timeout: 30_000 }, async t => {
+  const f = await acquisitionFixture(t);
+  await f.put("Second.md", note("Another synthetic note."));
+  const { generation: b } = await f.run();
+  await f.activate(f.id);
+  const reader = searchWorker(t, [], f.id);
+  const gate = reader.loading();
+  const a = reader.begin();
+  const paused = await gate;
+  await f.activate(b);
+  try {
+    assert.equal((await reader.acquire()).id, b);
+  } finally { paused.port.postMessage("release"); }
+  assert.equal((await a.finish()).id, f.id);
+  assert.equal((await reader.acquire()).loads, 1);
 });
