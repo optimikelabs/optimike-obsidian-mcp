@@ -30,8 +30,10 @@ export type AlertRow = {
   /** Each change of state adds one; the note follows the revisions. */
   revision: number;
   createdAtMs: number;
-  /** Observed time (both clocks, downtime not counted) when the loss episode on this note began. */
+  /** Observed time (both clocks, downtime not counted) when the alert's episode began: every deadline counts from it. */
   openedObservedMs: number;
+  /** The episode the alert belongs to (null only for a row an older build inserted, until the next pass). */
+  episodeId: number | null;
   closedAtMs: number | null;
   grouping: AlertGrouping;
   /** A cited occurrence was found missing from the server's copy. */

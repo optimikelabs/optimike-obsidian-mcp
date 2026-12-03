@@ -939,23 +939,45 @@ après coup. Il n'applique jamais de réparation.
   - **enregistrée** : l'alerte est dans le registre et consultable aussitôt par
     l'outil MCP `obsidian_sync_alerts` (alertes ouvertes par défaut, closes
     avec `state: "closed"` ou `"all"`), avec son identifiant. Une page contient
-    au plus 200 alertes : renvoyer `nextCursor` comme `cursor` jusqu'à ce qu'il
-    soit null. Le curseur est la clé de pagination de la dernière alerte servie
-    (les alertes ouvertes dans l'ordre de leur ouverture, les closes dans
-    l'ordre de leur fermeture) : le parcours n'a ni doublon ni trou, même quand
-    des alertes s'ouvrent ou se ferment entre deux pages (elles viennent plus
-    loin ; une alerte rouverte revient), et il reprend après un redémarrage du
-    client ou du serveur ;
+    jusqu'à 200 alertes, dans l'ordre de leur premier enregistrement. Renvoyer
+    `nextCursor` tel quel comme `cursor` avec le même `state` jusqu'à ce qu'il
+    soit nul. Chaque identifiant apparaît au plus une fois, et toute alerte
+    qui correspond au filtre pendant tout le parcours apparaît. Chaque page
+    utilise l'état courant. Une alerte qui se ferme avant sa lecture disparaît
+    de la liste des alertes ouvertes. Si une alerte commence à correspondre
+    au filtre après le passage du curseur, elle est visible lors d'un nouveau
+    parcours. Les nouvelles alertes peuvent rejoindre les pages restantes.
+    Le registre fixe la place de chaque alerte à son insertion, quelle que
+    soit la version du serveur qui l'insère : une version encore en marche
+    pendant une mise à niveau ne cache jamais une alerte d'un parcours. Un
+    curseur nomme le registre qui l'a émis : il reste valable après un
+    redémarrage sur ce registre, et un autre registre le refuse
+    (`alerts_cursor_ledger_mismatch`). Après une mise à niveau depuis un
+    ancien format de curseur, repartir sans curseur.
+
+    La liste affiche jusqu'à 20 lignes de chaque tableau de citations. Pour
+    toutes les lire, passer le `sync_alert_id` de la note dans `alertId`.
+    Chaque page contient uniquement cette alerte, ouverte ou close, avec
+    jusqu'à 20 entrées dans chacun des tableaux `missingLines` et
+    `revivedLines`. Renvoyer `nextCursor` avec le même `alertId` jusqu'à ce
+    qu'il soit nul. Les paramètres `limit` et `state` de la liste sont sans
+    effet sur cette lecture. Un identifiant inconnu renvoie une liste vide ;
   - **écrite dans la note** : avec `MCP_SYNC_RECONCILER_ALERT_FOLDER` réglé,
     une alerte dont l'épisode de perte a duré
     `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES` (30 par défaut, en temps
     observé : l'arrêt du serveur ne compte pas) est écrite dans une note,
     `<dossier>/<identifiant>.md`, en français, par le chemin gouverné (création
     exclusive indexée par l'identifiant, avec son plan et son reçu). C'est
-    l'épisode, pas l'identifiant, qui fixe le délai : une alerte qui remplace,
-    dans le même passage, une alerte de la note partageant son opération ou une
-    partie de ses lignes (une partie des lignes remise) garde le début de cette
-    alerte. La note dit quelle note, ce qui a disparu, depuis quand, et comment
+    l'épisode, pas l'identifiant, qui fixe le délai. Chaque alerte appartient
+    à un épisode qui porte son début, et toutes les échéances se comptent
+    depuis ce début. Une alerte qui se rouvre moins de 30 minutes observées
+    après sa fermeture reste dans son épisode. Une nouvelle alerte de la note
+    qui partage l'opération ou une partie des lignes d'une alerte ouverte, ou
+    fermée depuis moins de 30 minutes observées, rejoint l'épisode de cette
+    alerte (une partie des lignes remise, d'autres citations). Après une
+    fermeture d'au moins 30 minutes observées, ou après qu'une personne a
+    supprimé la note d'alerte, un nouvel épisode attend son propre délai.
+    La note dit quelle note, ce qui a disparu, depuis quand, et comment
     le récupérer ; Obsidian Sync la porte sur tous les appareils.
     `note.state: "open"` (ou `"closed"`), `note.operationId` et
     `note.receipt: "governed"` dans l'outil MCP sont le reçu de cette écriture
@@ -994,21 +1016,32 @@ après coup. Il n'applique jamais de réparation.
   ligne citée ni opération partagent une note d'incident par coffre et par
   coupure. Elle liste les notes concernées, est datée à l'ouverture de
   l'incident, est écrite après le même délai de stabilité et se ferme au
-  retour de l'accès. Les historiques incomplets ou trop volumineux et les
-  pertes qui citent des lignes ont leurs propres notes. Une alerte individuelle dont la
-  note reste à écrire garde le début de son épisode si elle se rouvre dans les
-  30 minutes observées. Avec un dossier d'alerte configuré, une écriture
-  jamais publiée ou un contenu manquant dont l'intention est incertaine peut
-  rejoindre une note distincte « Sync en retard ». Chaque occurrence citée
-  doit rester dans la copie du serveur. Un constat qui cite des lignes revenues
-  garde sa propre note. La note d'incident est due dès qu'un de ses membres
-  manque depuis 30 minutes observées. Le MCP liste chaque alerte avec son
+  retour de l'accès. Un incident qui se rouvre moins de 30 minutes observées
+  après sa fermeture garde son identifiant, sa note et son échéance ; après
+  une fermeture plus longue, un nouvel incident attend son propre délai. Les
+  historiques incomplets ou trop volumineux et les pertes qui citent des
+  lignes ont leurs propres notes. Avec un dossier d'alertes configuré, une
+  écriture jamais publiée ou une alerte de contenu manquant d'intention
+  incertaine peut partager une note d'incident de retard Sync distincte, une
+  par coffre. Chaque occurrence citée doit encore se trouver dans la copie du
+  serveur, et ni l'alerte ni aucune alerte de son épisode ne doit déjà avoir
+  de note ; les constats avec des lignes revenues ont leurs propres notes. La
+  note de retard est due dès que l'épisode d'un membre actuel dure depuis 30
+  minutes observées. Un membre remplacé par un autre identifiant (Sync a reçu
+  une partie de ses lignes, les autres manquent encore) reste dans son
+  épisode : le délai ne repart pas de zéro. Comme l'incident d'historique,
+  l'incident de retard se rouvre dans les 30 minutes observées avec son
+  identifiant et sa note. Le MCP liste toujours chaque alerte avec son
   identifiant, ses lignes citées et l'identifiant de l'incident dans
-  `groupedIn`. Il indique `localLoss: true` dès qu'une occurrence citée manque
-  sur le serveur. Une alerte qui sort de l'incident garde son début d'épisode.
-  Sa note devient due aussitôt si l'épisode a déjà 30 minutes. Après six heures
-  observées depuis le début de l'épisode, toute alerte groupée reçoit sa propre
-  note. `/statusz` donne `openAlerts`,
+  `groupedIn`. Un membre quitte l'incident quand une occurrence citée manque
+  dans la copie du serveur (`localLoss: true` est alors enregistré avec la
+  sortie), quand cette copie est illisible, ou six heures observées après le
+  début de son épisode. Avant qu'un membre parte à six heures, la copie du
+  serveur est lue : la sortie et `localLoss` sont enregistrés ensemble. Une
+  alerte qui quitte l'incident, et toute alerte suivante de son épisode,
+  reçoit sa propre note au plus tard 30 minutes observées après le début de
+  l'épisode (aussitôt si ce temps est passé ; au délai de stabilité s'il est
+  plus court). `/statusz` donne `openAlerts`,
   `alertNotesWritten` et `alertNotes`.
 - **Aucun récapitulatif sans preuve exacte.** Le constat exact est toujours
   gardé. Sans savoir qui a modifié une ligne, le serveur ne distingue pas un

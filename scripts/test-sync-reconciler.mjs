@@ -1186,7 +1186,7 @@ const detect = (versions, ledger, extra = {}) => {
     assert.equal(new Set(moving).size, moving.length, "no duplicate while alerts move");
     assert.ok([...stillOpenAtStart].every(id => moving.includes(id)), "no alert still open is missed");
     assert.ok([...Array(10)].every((_, k) => moving.includes(`sra-${String(405 + k).padStart(24, "0")}`)), "alerts created meanwhile come");
-    // A reopened alert comes again (its reopening is news); a closed one, listed with `state: "closed"`, is reachable too.
+    // Closed alerts are reachable with `state: "closed"`.
     const closedIds = walk({ state: "closed" });
     assert.deepEqual(closedIds.sort(), [3, 250, 300, 404].map(i => `sra-${String(i).padStart(24, "0")}`).sort(), "closed alerts reachable");
     // Resume after a client restart, and a server restart: the cursor of the first page still continues the walk.

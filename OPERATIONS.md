@@ -913,22 +913,41 @@ detects both cases after the fact. It never applies a repair.
   alert. Three words, three states:
   - **recorded**: the alert is in the ledger and readable at once through the
     MCP tool `obsidian_sync_alerts` (open alerts by default, closed ones with
-    `state: "closed"` or `"all"`), with its identifier. Pages hold at most 200
-    alerts: pass `nextCursor` back as `cursor` until it is null. The cursor is
-    the paging key of the last alert served (open alerts in the order they
-    opened, closed ones in the order they closed), so the walk has no duplicate
-    and no gap even when alerts open or close between two pages (they come
-    later in it; a reopened alert comes again), and it resumes after a restart
-    of the client or of the server;
+    `state: "closed"` or `"all"`), with its identifier. Each list page holds up
+    to 200 alerts in the order they were first recorded. Pass `nextCursor`
+    unchanged as `cursor` with the same `state` until it is null. The walk
+    returns each identifier at most once and includes every alert that
+    matches the filter throughout. Each page uses the current state. An
+    unread alert that closes is skipped by an open-only list, and an alert
+    that starts matching after the cursor has passed it is visible on a new
+    walk. Newly recorded alerts can join the remaining pages. The ledger
+    assigns each alert's place when it is inserted, whichever server build
+    inserts it, so a build still running during an upgrade never hides an
+    alert from a walk. A cursor names the ledger that issued it: it resumes
+    after a client or server restart on that ledger, and another ledger
+    refuses it (`alerts_cursor_ledger_mismatch`). After upgrading from a
+    previous cursor format, start a new walk without a cursor.
+
+    The list previews up to 20 lines from each citation array. To read all
+    citations, pass the note's `sync_alert_id` as `alertId`. Each page returns
+    only that alert, open or closed, with up to 20 entries each in
+    `missingLines` and `revivedLines`. Pass `nextCursor` with the same
+    `alertId` until it is null. The list's `limit` and `state` do not affect
+    a lookup. An unknown identifier returns an empty list;
   - **written in the note**: with `MCP_SYNC_RECONCILER_ALERT_FOLDER` set, an
     alert whose loss episode lasted `MCP_SYNC_RECONCILER_ALERT_STABLE_MINUTES`
     (30 by default, observed time: the server's downtime is not counted) is
     written as one note, `<folder>/<identifier>.md`, in French, through the
     governed path (exclusive creation keyed by the identifier, with its plan and
-    receipt). The episode, not the identifier, sets the delay: an alert that
-    replaces in the same pass an alert of the note sharing its operation or
-    some of its lines (a part of the lines restored) keeps that alert's start.
-    The note says which note, what disappeared, since when, and how to recover;
+    receipt). The episode, not the identifier, sets the delay. Each alert
+    belongs to an episode that holds its start, and every deadline counts
+    from that start. An alert that reopens less than 30 observed minutes
+    after it closed stays in its episode. A new alert of the note that shares
+    the operation or some of the lines of an alert open, or closed less than
+    30 observed minutes ago, joins that alert's episode (a part of the lines
+    restored, other citations). After a closure of 30 observed minutes or
+    more, or after a person deleted the alert note, a new episode waits its
+    own delay. The note says which note, what disappeared, since when, and how to recover;
     Obsidian Sync carries it to every device. `note.state: "open"` (or
     `"closed"`), `note.operationId` and `note.receipt: "governed"` in the MCP
     tool are the receipt of that governed write: this is what "delivered" means
@@ -963,19 +982,28 @@ detects both cases after the fact. It never applies a repair.
   Failed history reads with no cited lines or operation share one incident
   note per vault and outage. The note lists the affected paths, is dated when
   the incident opens, is written after the same stability delay, and closes
-  when history access returns. Incomplete or oversized histories and losses
-  with cited lines have individual notes. An individual alert without a written
-  note keeps its episode start if it reopens within 30 observed minutes.
+  when history access returns. An incident that reopens less than 30 observed
+  minutes after it closed keeps its identifier, its note and its deadline;
+  after a longer closure, a new incident waits its own delay. Incomplete or
+  oversized histories and losses with cited lines have individual notes.
   With an alert folder configured, a never-published write or a missing-content
-  alert of uncertain intent can share a separate Sync delay note. Every cited
-  occurrence must still be in the server copy, and findings with revived lines
-  have individual notes. The delay note is due once a current member has been
-  missing for 30 observed minutes. The MCP still lists each alert with its
-  identifier, citations and `groupedIn` incident identifier. It shows
-  `localLoss: true` as soon as a cited occurrence is found missing on the
-  server. An alert leaving the incident keeps its original start and is due
-  immediately if already 30 minutes old. After six observed hours from its
-  episode start, a grouped alert gets an individual note.
+  alert of uncertain intent can share a separate Sync delay incident note per
+  vault. Every cited occurrence must still be in the server copy, and neither
+  the alert nor any alert of its episode may have a note yet; findings with
+  revived lines have individual notes. The delay note is due once a current
+  member's episode has lasted 30 observed minutes. A member replaced by another
+  identifier (Sync received part of its lines, the others are still missing)
+  stays in its episode, so the delay does not start again. Like the history
+  incident, the delay incident reopens within 30 observed minutes with its
+  identifier and note. The MCP still lists each alert with its identifier,
+  citations and `groupedIn` incident identifier. A member leaves the incident
+  when a cited occurrence is found missing from the server copy (`localLoss:
+  true` is then recorded with the exit), when that copy cannot be read, or six
+  observed hours after its episode began. Before a member leaves at six hours,
+  the server copy is read, so the exit and `localLoss` are recorded together.
+  An alert leaving the incident, and every later alert of its episode, gets an
+  individual note at most 30 observed minutes after the episode began (at
+  once if that time has passed; the stability delay if it is shorter).
   `/statusz` reports `openAlerts`,
   `alertNotesWritten` and `alertNotes`.
 - **No digest without exact proof.** The exact finding is always kept. Without

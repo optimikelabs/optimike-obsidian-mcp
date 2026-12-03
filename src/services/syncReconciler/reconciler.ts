@@ -10,7 +10,8 @@ import { inlineRunner, type DetectionRunner } from "./detectRunner.js";
 import type { HistorySource } from "./historyClient.js";
 import { counts } from "./merge3.js";
 import { normalizeText } from "./serverContent.js";
-import { LEDGER_TEXT_LIMIT, SyncReconcilerLedger, type OperationReconciliation, type ProposalRow, type WatchRow } from "./ledger.js";
+import { LEDGER_TEXT_LIMIT, SYNC_DELAY_LIMIT_MS, SyncReconcilerLedger, type OperationReconciliation, type ProposalRow,
+  type WatchRow } from "./ledger.js";
 
 export type SyncReconcilerOptions = {
   vaultRoot: string;
@@ -190,6 +191,16 @@ export class SyncReconciler {
     return this.options.ledger.alertsPage({ ...(state !== "all" ? { state } : {}), after, limit });
   }
 
+  /** The identity of the alert ledger: an alert cursor resumes only in the ledger that issued it. */
+  alertLedgerId(): number {
+    return this.options.ledger.ledgerId();
+  }
+
+  /** One alert by its note identifier, irrespective of its current state. */
+  alert(alertId: string): AlertRow | undefined {
+    return this.options.ledger.alert(alertId);
+  }
+
   /** Alerts recorded, newest first: open ones by default. */
   alerts(state: AlertState | "all" = "open", limit?: number): AlertRow[] {
     return this.options.ledger.alerts({ ...(state !== "all" ? { state } : {}), ...(limit ? { limit } : {}) });
@@ -210,15 +221,15 @@ export class SyncReconciler {
       const alertId = alertIdentity(this.vaultKey, finding);
       if (!byId.has(alertId)) byId.set(alertId, finding);
     }
-    const local = this.alertWriter && [...byId.values()].some(f => f.missingLines.length)
-      ? await this.localAlertLines(notePath) : undefined;
+    const grouping = Boolean(this.alertWriter);
+    const local = grouping && [...byId.values()].some(f => f.missingLines.length) ? await this.localAlertLines(notePath) : undefined;
     this.options.ledger.syncAlerts(notePath, [...byId].map(([alertId, finding]) => {
       const present = this.localCitationsPresent(local, finding);
       return { alertId, finding, grouped: groupedInIncident(finding),
         delayed: present === true && canGroupSyncDelay(finding), localLoss: present === false };
     }), now);
     this.syncAlertIncident(now, "history_unreachable");
-    if (this.alertWriter) this.syncAlertIncident(now, "sync_delayed");
+    if (grouping) this.syncAlertIncident(now, "sync_delayed");
   }
 
   private reconcileDisabledDelay(): void {
@@ -257,8 +268,13 @@ export class SyncReconciler {
     return true;
   }
 
-  /** A local removal must release its alert even when the history read is still in backoff. */
-  private async revalidateSyncDelay(): Promise<void> {
+  /**
+   * The only place a member leaves the Sync delay incident between checks of its note: a local removal (even while the
+   * history read is in backoff), an unreadable copy, or six hours since its episode began. The server's copy is read
+   * first, so the exit and `localLoss` are recorded together.
+   */
+  private async settleSyncDelay(): Promise<void> {
+    const observed = this.options.ledger.observedNow();
     let pathRead: string | undefined;
     let local: Map<string, number> | undefined;
     for (const alert of this.options.ledger.delayMembers()) {
@@ -267,7 +283,9 @@ export class SyncReconciler {
         local = await this.localAlertLines(pathRead);
       }
       const present = this.localCitationsPresent(local, alert.finding);
-      if (present !== true) this.options.ledger.releaseDelay(alert.alertId, present === false);
+      if (present !== true || observed - alert.openedObservedMs >= SYNC_DELAY_LIMIT_MS) {
+        this.options.ledger.releaseDelay(alert.alertId, present === false);
+      }
     }
     this.syncAlertIncident(this.now(), "sync_delayed");
   }
@@ -285,7 +303,7 @@ export class SyncReconciler {
       this.reconcileDisabledDelay();
       return;
     }
-    await this.revalidateSyncDelay();
+    await this.settleSyncDelay();
     for (const alert of this.options.ledger.alertsDueForNote(this.alertStableMs)) {
       const notePath = alert.notePath ?? alertNotePath(writer.folder, alert.alertId);
       const attempt = alert.noteKeySeq ? `:a${alert.noteKeySeq}` : "";
