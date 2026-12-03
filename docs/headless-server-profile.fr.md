@@ -17,8 +17,13 @@ utilisé par le Bridge Bases en mode live. Seuls les fichiers Markdown, y compri
 les extensions `.MD` en majuscules, peuvent figurer dans les résultats.
 L’interface Bases peut aussi afficher des pièces jointes. Donner le chemin
 relatif exact du fichier `.base` et, si nécessaire, le nom exact de la vue.
-Sans nom, la première vue est utilisée. La liste et le schéma suivent leur
-parcours habituel.
+Sans nom, la première vue est utilisée. `bases_list` garde sa liste habituelle.
+
+`bases_get_schema` n’est servi que par le Bridge Bases. Dans tous les modes
+headless, il renvoie `base_schema_requires_obsidian` (`SERVICE_UNAVAILABLE`,
+`retryable: false`) pour toute Base, sans lire le fichier : un schéma
+reconstruit depuis le YAML du `.base` différerait de la réponse de Desktop.
+Ouvrir Obsidian Desktop avec le runtime live pour lire un schéma.
 
 Le cache partagé ne sert jamais de lignes de Base. Une réponse porte la page,
 le total et les valeurs exacts du sélecteur, ou un refus. Une requête que le

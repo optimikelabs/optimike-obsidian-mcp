@@ -80,6 +80,13 @@ import {
 } from "./services/capabilityManifest.js";
 import { projectToolDescriptions } from "./mcp-server/toolExposureGuidance.js";
 import {
+  classifyUnavailableTool,
+  readToolCallSurface,
+  TOOL_CALL_SURFACE_META,
+  toolCallRefusal,
+  type ToolCallSurface,
+} from "./mcp-server/toolCallRefusals.js";
+import {
   projectVaultInstructionsResult,
   projectVaultInstructionsText,
   vaultInstructionsToolRole,
@@ -266,6 +273,8 @@ let backendGeneration = 0;
 let initialConnectionPromise: Promise<BackendConnection> | undefined;
 let reconnectPromise: Promise<BackendConnection> | undefined;
 let allowedToolNames: Set<string> | undefined;
+let backendToolNames: Set<string> | undefined;
+let backendToolCallSurface: ToolCallSurface | undefined;
 let backendEnforcesToolAllowlist = false;
 let readOnlyToolNames: Set<string> | undefined;
 let toolMetadataGeneration: number | undefined;
@@ -564,27 +573,6 @@ function invalidExternalArguments(toolName: string): {
           {
             error: "path_invalid",
             message: `Invalid ${toolName} arguments.`,
-          },
-          null,
-          2,
-        ),
-      },
-    ],
-    isError: true,
-  };
-}
-
-function hiddenToolResult() {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(
-          {
-            error: "tool_not_exposed",
-            message:
-              "The requested tool is not exposed by the active MCP tool profile.",
-            toolProfile,
           },
           null,
           2,
@@ -1036,6 +1024,8 @@ async function reconnectBackend(
     }
     backend = replacement;
     allowedToolNames = undefined;
+    backendToolNames = undefined;
+    backendToolCallSurface = undefined;
     backendEnforcesToolAllowlist = false;
     readOnlyToolNames = undefined;
     toolMetadataGeneration = undefined;
@@ -1264,7 +1254,11 @@ async function filteredBackendTools(
     return filteredBackendTools(params, staleRefreshesRemaining - 1);
   }
   const { _meta, ...catalogue } = result;
-  const { [TOOL_ALLOWLIST_PROFILES_META]: memberships, ...publicMeta } = _meta ?? {};
+  const {
+    [TOOL_ALLOWLIST_PROFILES_META]: memberships,
+    [TOOL_CALL_SURFACE_META]: callSurface,
+    ...publicMeta
+  } = _meta ?? {};
   const nameSelectedUpstream = memberships && typeof memberships === "object" &&
     Object.hasOwn(memberships, toolProfile)
       ? (memberships as Record<string, unknown>)[toolProfile]
@@ -1283,6 +1277,8 @@ async function filteredBackendTools(
 
   const selected = new Set(selectedByProfile.filter((name) => !toolAllowlist || toolAllowlist.has(name)));
   allowedToolNames = selected;
+  backendToolNames = new Set(availableNames);
+  backendToolCallSurface = readToolCallSurface(callSurface);
   backendEnforcesToolAllowlist = memberships !== undefined;
   readOnlyToolNames = new Set(
     result.tools
@@ -1294,7 +1290,7 @@ async function filteredBackendTools(
     ...catalogue,
     ...(toolAllowlist || backendEnforcesToolAllowlist
       ? { _meta: { ...publicMeta, [TOOL_ALLOWLIST_ACTIVE_META]: true } }
-      : _meta ? { _meta: publicMeta } : {}),
+      : Object.keys(publicMeta).length ? { _meta: publicMeta } : {}),
     tools: result.tools.filter((tool) => selected.has(tool.name)).map((tool) =>
       toolAllowlist || backendEnforcesToolAllowlist ? projectToolDescriptions(tool, selected) : tool,
     ),
@@ -1479,7 +1475,18 @@ async function start() {
     );
 
     proxyServer.setRequestHandler("tools/call", async (request, ctx) => {
-      if (toolAllowlist && !toolAllowlist.has(request.params.name)) {
+      const { name } = request.params;
+      const hiddenToolResult = () => {
+        const reason = classifyUnavailableTool(name, backendToolNames?.has(name) ?? false, backendToolCallSurface);
+        const modern = proxyServer.getNegotiatedProtocolVersion() === "2026-07-28";
+        return toolCallRefusal(reason, modern, name, backendToolCallSurface);
+      };
+      if (toolAllowlist && !toolAllowlist.has(name)) {
+        // Catalogue metadata is enough to classify the refusal. The local
+        // allowlist still blocks the tool if the backend cannot be reached.
+        if (!isLocalFailClosedExternalMoveMutationTool(name)) {
+          await filteredBackendTools().catch(() => undefined);
+        }
         return hiddenToolResult();
       }
 

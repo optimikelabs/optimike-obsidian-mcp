@@ -42,9 +42,13 @@ export interface InstructionReadOptions {
   maxBytes: number;
 }
 
+export type VaultInstructionsView = Pick<VaultInstructionsSource, "read"> & { confirm?: () => void };
+
 /** Where the authoritative content of instruction files comes from. */
 export interface VaultInstructionsSource {
   readonly kind: "rest" | "filesystem";
+  /** A changeable source pins one authority for all probes of an evaluation. */
+  snapshot?(signal: AbortSignal): VaultInstructionsView | Promise<VaultInstructionsView>;
   /**
    * Resolves the text content, `null` only when the file does not exist;
    * throws `VaultInstructionsUnavailableError` when it cannot be known.
@@ -323,7 +327,7 @@ function abortableTimer(
 }
 
 /** Rejects as soon as the signal aborts, whether or not `work` honours it. */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(abortReason(signal));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortReason(signal));
@@ -361,6 +365,7 @@ export async function probeInstructionFiles(
   const unique = [...new Set(paths)];
   const results = new Map<string, string | null>();
   if (unique.length === 0) return results;
+  let view: VaultInstructionsView = source;
   const concurrency = Math.max(1, options.concurrency ?? VAULT_INSTRUCTIONS_LIMITS.concurrency);
   const probeTimeout = options.probeTimeoutMs ?? VAULT_INSTRUCTIONS_LIMITS.probeTimeoutMs;
   const maxFileBytes = options.maxFileBytes ?? VAULT_INSTRUCTIONS_LIMITS.maxFileBytes;
@@ -385,7 +390,7 @@ export async function probeInstructionFiles(
     let work: Promise<string | null>;
     try {
       work = Promise.resolve(
-        source.read(current, { signal: controller.signal, maxBytes: maxFileBytes }),
+        view.read(current, { signal: controller.signal, maxBytes: maxFileBytes }),
       );
     } catch (error) {
       work = Promise.reject(error);
@@ -424,6 +429,7 @@ export async function probeInstructionFiles(
     }
   };
   try {
+    if (source.snapshot) view = await source.snapshot(evaluation.signal);
     const outcomes = await Promise.allSettled(
       Array.from({ length: Math.min(concurrency, unique.length) }, worker),
     );
@@ -432,6 +438,7 @@ export async function probeInstructionFiles(
     );
     if (failed) throw asUnavailable(failed.reason);
     if (evaluation.signal.aborted) throw abortReason(evaluation.signal);
+    view.confirm?.();
     return results;
   } finally {
     clearTimeout(evaluationTimer);

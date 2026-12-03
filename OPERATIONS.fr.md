@@ -189,8 +189,8 @@ Le serveur final peut exposer des capacités différentes selon les plugins Obsi
 
 - Fallback local Bases
 
-  - disponible en modes headless pour `bases_list` et `bases_get_schema`
-  - renvoie `source: "local-fallback"` et lit le YAML des fichiers `.base` pour l’inspection de schéma
+  - disponible en modes headless pour `bases_list`, qui renvoie `source: "local-fallback"`
+  - `bases_get_schema` n’a pas de repli local : sans Obsidian, il renvoie `base_schema_requires_obsidian` (`retryable: false`), car un schéma lu dans le YAML du `.base` diffère de la réponse du Bridge Bases
   - `bases_query` relit plutôt la Base et ses lignes Markdown sur disque et renvoie `source: "filesystem-selection"` ; le cache partagé ne sert jamais de lignes de Base. Une page que le [sélecteur sur disque](docs/headless-server-profile.fr.md#sélection-bases-sur-disque) ne peut pas prouver, y compris avec des formules évaluées, renvoie `base_query_requires_obsidian`.
 
 - Smart Connections

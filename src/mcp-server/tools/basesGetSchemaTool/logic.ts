@@ -3,9 +3,9 @@
  */
 
 import { z } from "zod/v3";
-import { LocalBasesService } from "../../../services/localBasesService.js";
 import { ObsidianRestApiService } from "../../../services/obsidianRestAPI/index.js";
 import { BaseSchemaResponse } from "../../../services/obsidianRestAPI/types.js";
+import { BaseErrorCode, McpError } from "../../../types-global/errors.js";
 import {
   logger,
   RequestContext,
@@ -25,11 +25,15 @@ export const BasesGetSchemaInputSchema = z
 
 export type BasesGetSchemaInput = z.infer<typeof BasesGetSchemaInputSchema>;
 
+/**
+ * Only the Bases Bridge answers. Without Obsidian, a schema rebuilt from the
+ * `.base` YAML differs from Desktop's (labels, value types, formula keys, view
+ * defaults), so every Base is refused before the file is read.
+ */
 export async function processBasesGetSchema(
   params: BasesGetSchemaInput,
   parentContext: RequestContext,
   obsidianService: ObsidianRestApiService | undefined,
-  localBasesService?: LocalBasesService,
 ): Promise<BaseSchemaResponse> {
   const context = requestContextService.createRequestContext({
     parentContext,
@@ -40,9 +44,8 @@ export async function processBasesGetSchema(
     logger.debug("Fetching Base schema via REST bridge", context);
     return obsidianService.getBaseSchema(params.base_id, context);
   }
-  if (localBasesService) {
-    logger.debug("Fetching Base schema via local fallback", context);
-    return localBasesService.getBaseSchema(params.base_id, context);
-  }
-  throw new Error("Base schema requires either Obsidian REST or local Bases fallback.");
+  throw new McpError(BaseErrorCode.SERVICE_UNAVAILABLE, "Base schema requires Obsidian.", {
+    reasonCode: "base_schema_requires_obsidian",
+    retryable: false,
+  });
 }
