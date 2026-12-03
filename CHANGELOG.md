@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI jobs are skipped for draft pull requests and run when a pull request is marked ready for review, subject to the existing workflow filters.
+
 ### Fixed
 
 - Without Obsidian, `bases_get_schema` no longer returns a schema parsed from `.base` YAML that differed from the Bases Bridge answer. Every headless mode now refuses it with `base_schema_requires_obsidian` (`retryable: false`); open Obsidian Desktop to read a schema.

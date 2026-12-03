@@ -2,6 +2,7 @@ name: P4 Governed Text Patch
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/p4-governed-text-patch.yml"
       - "src/services/textPatchCompiler.ts"
@@ -27,6 +28,7 @@ concurrency:
 
 jobs:
   p4-contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

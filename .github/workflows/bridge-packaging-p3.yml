@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "plugins/obsidian-operon-bridge/**"
       - "plugins/obsidian-atomic-write-bridge/**"
@@ -28,6 +29,7 @@ concurrency:
 
 jobs:
   package:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

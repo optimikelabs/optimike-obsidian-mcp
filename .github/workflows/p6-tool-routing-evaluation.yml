@@ -10,6 +10,7 @@ on:
   # The ignore list names only the two legal files no test reads; this check
   # is not required, so skipping it cannot block a merge.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: [LICENSE, NOTICE]
   workflow_dispatch:
 
@@ -22,6 +23,7 @@ concurrency:
 
 jobs:
   deterministic-routing-contract:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
