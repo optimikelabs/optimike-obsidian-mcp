@@ -16,6 +16,8 @@ let violations = 0;
 for (const file of files) {
   const workflow = parse(readFileSync(join(workflows, file), 'utf8'));
   for (const [jobId, job] of Object.entries(workflow.jobs)) {
+    // The npm cache only pays off in jobs that install dependencies.
+    const installs = (job.steps ?? []).some((step) => step.uses === action);
     for (const [index, step] of (job.steps ?? []).entries()) {
       const location = [file, jobId, step.name ?? ('step ' + (index + 1))].join(': ');
       const run = step.run?.replace(/(?:\\|\x60)\r?\n/g, '').replace(/^[ \t]*#.*$/gm, '');
@@ -23,7 +25,7 @@ for (const file of files) {
         console.error(location + ': use ' + action + ' for locked installs');
         violations++;
       }
-      if (/^actions\/setup-node@/.test(step.uses ?? '') && step.with?.cache !== 'npm') {
+      if (installs && /^actions\/setup-node@/.test(step.uses ?? '') && step.with?.cache !== 'npm') {
         console.error(location + ': set cache: npm on actions/setup-node');
         violations++;
       }
