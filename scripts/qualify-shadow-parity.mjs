@@ -117,7 +117,7 @@ async function run() {
   const { bootId: _boot, vault: _vault, ...serving } = observed.serving;
   report.serving = serving;
   // The local diagnostic replay is checked against the same profile.
-  const probed = await new ShadowRunner(settings).probeIdentity();
+  const probed = await new ShadowRunner({ ...settings, probe: true }).probeIdentity();
   report.worker = { configurationFingerprint: probed.configurationFingerprint, catalogFingerprint: probed.catalogFingerprint };
   report.instrument = await instrumentFingerprint();
   requireSameIdentity(report.target, report.worker);

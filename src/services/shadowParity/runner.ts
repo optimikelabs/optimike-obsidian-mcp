@@ -1,16 +1,18 @@
 import { qualifiedTarget, requireSameIdentity, type ReadIdentity } from "./qualification.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { constants, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config, packageVersion } from "../../config/index.js";
 import { captureBoundedUpstreamSync } from "../upstreamSyncEvidence.js";
-import { appendShadowRecord, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
+import { appendShadowRecord, registerShadowCoordinator, saveCoordinatorCounts, shadowAuthenticator, shadowDirectory, shadowPaused } from "./journal.js";
 import { fingerprint, referenceReadEnvironment, shadowTarget } from "./target.js";
 import { CampaignCounts, sampleBucket } from "./campaign.js";
 import { maxPayloadBytes, unknownReplica, type ShadowJob, type ShadowRecord } from "./contract.js";
+
 import { attributeDifference, attributeEngineError, compareShadow, isExplicitRefusal, object, parseToolResult, responseShape, shadowArgumentPaths } from "./compare.js";
 import { codeDigest, localeIdentity, runtimeIdentity, servingDifference, timezoneIdentity, vaultIdentity, type ServingIdentity } from "./servingIdentity.js";
 import { isTimeout, ShadowTargetClient, type ObservedTarget } from "./targetClient.js";
@@ -32,6 +34,8 @@ type Settings = {
   endAt?: number;
   intervalMs: number;
   remote?: Remote;
+  // An identity probe starts one worker and never joins a campaign.
+  probe?: boolean;
 };
 type WorkerReply = {
   id: string;
@@ -49,6 +53,13 @@ function inconclusive(
 
 // A single in-flight process. Reserve before retaining a public response and
 // leave all recursive work (serialization included) to a later event-loop turn.
+//
+// The coordinator joins the campaign of its state directory before it can
+// sample: the campaign manifest and its own registration are flushed to disk
+// in the constructor. A coordinator that cannot register measures nothing.
+// Every delivered response is counted in memory at delivery, before any
+// await, so a pause, a shutdown or an error can end its replay but not
+// remove it from the denominator.
 export class ShadowRunner {
   private worker?: ChildProcess;
   private mount?: string;
@@ -68,14 +79,16 @@ export class ShadowRunner {
   private readonly campaignFingerprint: string;
   private starts = 0;
   private priorCacheHistory?: boolean;
-  private readonly reservations = new Map<string, number>();
-  private unsavedCampaign = false;
-  private misses = new Map<string, number>();
   private readonly remote?: Remote;
   private bootId?: string;
   private servingProblem?: string;
   targetRestarts = 0;
+  private readonly directory?: string;
+  private readonly reservations = new Map<string, number>();
+  private countsChanged = false;
+  private unmeasured = 0;
   private readonly queue: ShadowJob[] = [];
+  readonly coordinatorId = randomUUID();
   resources?: WorkerReply["resources"];
 
   constructor(private readonly settings: Settings) {
@@ -88,12 +101,31 @@ export class ShadowRunner {
     const measured = { ...this.target, measuredBy: settings.remote ? "target" : "local-replay",
       ...(settings.remote && { serving }) };
     const target = settings.qualifiedIdentity ? { ...measured, qualification: settings.qualifiedIdentity } : measured;
-    this.campaign = new CampaignCounts(target);
     this.campaignFingerprint = fingerprint(target);
+    let registration: ReturnType<typeof registerShadowCoordinator> | undefined;
+    if (settings.probe) {
+      this.campaign = new CampaignCounts();
+      return;
+    }
+    try {
+      const root = realpathSync(config.obsidianVaultPath!);
+      const requested = process.env.MCP_SHADOW_REPLICA;
+      const replica = requested === undefined ? root : optionalReadPathSync(requested);
+      registration = registerShadowCoordinator(this.coordinatorId, [config.projectRoot, root, ...(replica ? [replica] : [])],
+        this.campaignFingerprint);
+    } catch {
+      process.stderr.write(JSON.stringify({ diagnostic: "shadow-campaign-unavailable", coordinator: this.coordinatorId }) + "\n");
+    }
+    this.directory = registration?.directory;
+    this.campaign = new CampaignCounts(registration && { campaignId: registration.campaignId, coordinatorId: this.coordinatorId }, target);
   }
 
   reserve(tool: string) {
     if (this.stopped || Date.now() >= (this.settings.endAt ?? Infinity)) return false;
+    if (!this.directory) {
+      this.unmeasured++;
+      return false;
+    }
     const capacity = this.settings.intervalMs > 0 ? 1 : this.settings.queue;
     if (Date.now() < this.nextStart || this.outstanding >= capacity ||
         Math.random() >= this.settings.sample) {
@@ -106,7 +138,8 @@ export class ShadowRunner {
   }
 
   private miss(tool: string) {
-    this.misses.set(tool, (this.misses.get(tool) ?? 0) + 1);
+    this.campaign.add(tool, "unsampled");
+    this.countsChanged = true;
     this.schedule();
   }
 
@@ -126,8 +159,11 @@ export class ShadowRunner {
   private release() { this.outstanding--; }
 
   delivered(job: ShadowJob) {
+    // Reservations still open at close were already counted as eligible.
     if (this.stopped) return;
     this.takeReservation(job.tool);
+    this.campaign.deliver(job.tool);
+    this.countsChanged = true;
     this.queue.push({ ...job, deliveredAt: Date.now() });
     this.schedule();
   }
@@ -139,127 +175,148 @@ export class ShadowRunner {
       this.scheduled = false;
       this.draining = this.drain().finally(() => {
         this.draining = undefined;
-        if (this.queue.length || this.misses.size) this.schedule();
+        if (this.queue.length || this.countsChanged) this.schedule();
       });
     }).unref();
   }
 
   private async drain() {
-    while (this.queue.length || this.misses.size) {
+    while (this.queue.length || this.countsChanged) {
       const job = this.queue.shift();
-      const misses = this.misses;
-      this.misses = new Map();
       try {
-        this.pendingOutcome = Boolean(job);
-        await this.record(job, misses);
+        if (job) await this.record(job);
+        else await this.checkpoint("counts");
       } catch {
         // The live response is already sent. No private diagnostic text escapes.
-      } finally { this.pendingOutcome = false; if (job) this.release(); }
+      } finally { if (job) this.release(); }
     }
   }
 
-  private async record(job: ShadowJob | undefined, misses: Map<string, number>) {
-    let root: string;
-    let replica: string | undefined;
-    let directory: string;
+  // The vault, the replica and the registered state directory, checked again
+  // for every observation.
+  private async locate() {
+    if (!this.directory) throw new Error("Unregistered shadow coordinator.");
+    const root = await realpath(config.obsidianVaultPath!);
+    const requested = process.env.MCP_SHADOW_REPLICA;
+    const replica = requested === undefined ? root : await optionalReadPath(requested);
+    const directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], false);
+    if (path.relative(this.directory, directory) !== "") throw new Error("Shadow state location changed.");
+    return { root, replica, directory };
+  }
+
+  private async record(job: ShadowJob) {
+    // The delivery is already counted as a sampled, unfinished observation.
+    // Each exit below gives it a terminal bucket or an inconclusive reason.
+    let concluded = false;
+    const conclude = (update: () => void) => {
+      concluded = true;
+      this.pendingOutcome = false;
+      update();
+      this.countsChanged = true;
+    };
+    this.pendingOutcome = true;
     try {
-      root = await realpath(config.obsidianVaultPath!);
-      const requested = process.env.MCP_SHADOW_REPLICA;
-      replica = requested === undefined ? root : await optionalReadPath(requested);
-      directory = await shadowDirectory([config.projectRoot, root, ...(replica ? [replica] : [])], true);
-      if (await shadowPaused(directory)) {
+      let place: Awaited<ReturnType<ShadowRunner["locate"]>>;
+      try { place = await this.locate(); }
+      catch {
+        conclude(() => this.campaign.detail(job.tool, "setup"));
+        process.stderr.write(JSON.stringify({ diagnostic: "shadow-setup-failure", coordinator: this.coordinatorId }) + "\n");
+        return;
+      }
+      const { root, replica, directory } = place;
+      this.nextStart = Date.now() + this.settings.intervalMs;
+      // Persist the admission before replay. A crash or an interrupted replay
+      // leaves a sampled, inconclusive observation, even without a JSONL row.
+      await this.checkpoint("admission", directory);
+      const paused = async () => {
+        if (!(await shadowPaused(directory))) return false;
         await this.stopWorker();
-        // A paused campaign measures nothing, yet the calls remain eligible.
-        for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
-        if (job) this.campaign.add(job.tool, "unsampled");
-        if (job || misses.size) { await this.checkpoint(directory, "admission"); return; }
-        if (!this.stopped) return;
-      }
-    } catch {
-      for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
-      if (job) {
-        this.campaign.add(job.tool, "otherInconclusive");
-        this.campaign.detail(job.tool, "setup");
-      }
-      this.unsavedCampaign = true;
-      if (job || misses.size) process.stderr.write(JSON.stringify({
-        diagnostic: "shadow-setup-failure", sampled: Number(Boolean(job)),
-        eligible: Number(Boolean(job)) + [...misses.values()].reduce((sum, n) => sum + n, 0),
-      }) + "\n");
-      return;
-    }
-    for (const [tool, count] of misses) this.campaign.add(tool, "unsampled", count);
-    // Persist admission before replay. A crash or interrupted replay leaves
-    // a sampled, inconclusive observation, even without a terminal JSONL row.
-    if (job) this.campaign.add(job.tool, "otherInconclusive");
-    if (!(await this.checkpoint(directory, !job && !misses.size ? "close" : "admission"))) return;
-    if (!job) return;
-    if (this.stopped) return this.recordShutdownLoss(job, directory);
-    if (this.priorCacheHistory === undefined) {
-      // Only the first coordinator in this cohort can reproduce its initial
-      // empty cache. This also covers a process restart and concurrent writers.
-      const marker = path.join(directory, "cache-start-" + this.campaignFingerprint);
-      try {
-        await writeFile(marker, "", { flag: "wx", mode: 0o600 });
-        this.priorCacheHistory = false;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        this.priorCacheHistory = true;
-      }
-    }
-    const authenticate = await shadowAuthenticator(directory);
-    const args = boundedJson(job.args);
-    const argumentsHash = args === undefined ? null : authenticate("arguments", args);
-    const base = { at: new Date().toISOString(), tool: job.tool, argumentsHash };
-    this.nextStart = Date.now() + this.settings.intervalMs;
-    let measurement = inconclusive(replica ? "payload" : "unavailable");
-    if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
-      try {
-        if (!this.stopped) {
-          measurement = this.remote ? await this.measureTarget(job, root, replica, this.remote)
-            : await this.measure(job, root, replica);
+        conclude(() => this.campaign.other(job.tool, "paused"));
+        await this.checkpoint("outcome", directory);
+        return true;
+      };
+      if (await paused()) return;
+      if (this.stopped) return this.recordShutdownLoss(job, directory);
+      if (this.priorCacheHistory === undefined) {
+        // Only the first coordinator in this cohort can reproduce its initial
+        // empty cache. This also covers a process restart and concurrent writers.
+        const marker = path.join(directory, "cache-start-" + this.campaignFingerprint);
+        try {
+          await writeFile(marker, "", { flag: "wx", mode: 0o600 });
+          this.priorCacheHistory = false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          this.priorCacheHistory = true;
         }
-      } catch { measurement = inconclusive(this.remote ? "target-unavailable" : "worker"); }
-    }
-    if (this.stopped) return this.recordShutdownLoss(job, directory);
-    const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
-    if (await shadowPaused(directory)) return;
-    if (this.stopped) return this.recordShutdownLoss(job, directory);
-    this.pendingOutcome = false;
-    const record = { ...measurement, targetFingerprint: this.campaignFingerprint, ...base, paths };
-    const bucket = sampleBucket(record);
-    if (bucket !== "otherInconclusive") {
-      this.campaign.add(job.tool, "otherInconclusive", -1);
-      this.campaign.add(job.tool, bucket);
-      if (bucket === "unknownRevision") this.campaign.detail(job.tool, record.revisionIssue ?? "legacy");
-    } else if (record.reason) {
-      this.campaign.other(job.tool, record.reason);
-    }
-    if (!(await this.checkpoint(directory, "outcome"))) return;
-    try { await appendShadowRecord(directory, record); }
-    catch { await this.saveFailure("journal"); }
+      }
+      const authenticate = await shadowAuthenticator(directory);
+      const args = boundedJson(job.args);
+      const argumentsHash = args === undefined ? null : authenticate("arguments", args);
+      const base = { at: new Date().toISOString(), tool: job.tool, argumentsHash };
+      let measurement = inconclusive(replica ? "payload" : "unavailable");
+      if (job.tool === "obsidian_list_notes" && !this.remote) {
+        // The public live inventory includes non-Markdown files and may keep
+        // directories the headless reader omits, even with an extension filter.
+        // A target still answers first, so its errors are measured.
+        measurement = inconclusive("scope", "refusal");
+      } else if (replica && args !== undefined && boundedJson(job.live) !== undefined) {
+        try {
+          if (!this.stopped) {
+            measurement = this.remote ? await this.measureTarget(job, root, replica, this.remote)
+              : await this.measure(job, root, replica);
+          }
+        } catch { measurement = inconclusive(this.remote ? "target-unavailable" : "worker"); }
+      }
+      if (this.stopped) return this.recordShutdownLoss(job, directory);
+      const paths = measurement.paths.slice(0, 4).map(value => authenticate("path", value));
+      if (await paused()) return;
+      if (this.stopped) return this.recordShutdownLoss(job, directory);
+      const record = { ...measurement, targetFingerprint: this.campaignFingerprint, ...base, paths };
+      const bucket = sampleBucket(record);
+      conclude(() => {
+        if (bucket !== "otherInconclusive") {
+          this.campaign.settle(job.tool, bucket);
+          if (bucket === "unknownRevision") this.campaign.detail(job.tool, record.revisionIssue ?? "legacy");
+        } else if (record.reason) {
+          this.campaign.other(job.tool, record.reason);
+        }
+      });
+      if (!(await this.checkpoint("outcome", directory))) return;
+      try { await appendShadowRecord(directory, record); }
+      catch { this.saveFailure("journal"); }
+    } catch {
+      if (!concluded) {
+        conclude(() => this.campaign.other(job.tool, "coordinator-error"));
+        process.stderr.write(JSON.stringify({ diagnostic: "shadow-coordinator-error", coordinator: this.coordinatorId }) + "\n");
+      }
+    } finally { this.pendingOutcome = false; }
   }
 
-  private async checkpoint(directory: string, stage: "admission" | "outcome" | "close") {
-    this.unsavedCampaign = true;
+  // Replace the cumulative counts file. A failure is counted and makes the
+  // campaign unpublishable; the next save carries the failure count.
+  private async checkpoint(stage: "admission" | "outcome" | "counts", known?: string) {
+    this.countsChanged = false;
     try {
-      await this.campaign.begin(directory);
-      await this.campaign.save(directory);
-      this.unsavedCampaign = false;
+      const directory = known ?? (await this.locate()).directory;
+      await saveCoordinatorCounts(directory, this.campaign.snapshot());
       return true;
-    } catch { await this.saveFailure(stage); return false; }
+    } catch {
+      this.saveFailure(stage);
+      return false;
+    }
   }
 
-  private async saveFailure(stage: "admission" | "outcome" | "journal" | "close") {
-    process.stderr.write(JSON.stringify({ diagnostic: "shadow-save-failure", stage }) + "\n");
-    await this.campaign.failedSave();
+  private saveFailure(stage: "admission" | "outcome" | "counts" | "journal" | "close") {
+    this.campaign.saveFailures++;
+    process.stderr.write(JSON.stringify({ diagnostic: "shadow-save-failure", stage, coordinator: this.coordinatorId }) + "\n");
   }
 
   private async recordShutdownLoss(job: ShadowJob, directory: string) {
-    this.pendingOutcome = false;
     this.shutdownLosses++;
+    this.pendingOutcome = false;
     this.campaign.other(job.tool, "lostOnShutdown");
-    await this.checkpoint(directory, "outcome");
+    this.countsChanged = true;
+    await this.checkpoint("outcome", directory);
   }
 
   private async measure(job: ShadowJob, root: string, replica: string): Promise<WorkerReply["measurement"]> {
@@ -470,20 +527,28 @@ export class ShadowRunner {
   private async flushAndClose() {
     this.stopped = true;
     for (const [tool, count] of this.reservations) {
-      this.misses.set(tool, (this.misses.get(tool) ?? 0) + count);
+      this.campaign.add(tool, "unsampled", count);
+      this.countsChanged = true;
     }
     this.reservations.clear();
-    if (this.misses.size) this.schedule();
     const flush = async () => {
       await this.stopWorker();
       await this.remote?.client.close();
       await this.waitForIdle();
-      if (this.unsavedCampaign) await this.record(undefined, new Map());
-      if (!this.unsavedCampaign) {
-        try { await this.campaign.finish(); return; }
-        catch { await this.saveFailure("close"); }
+      if (!this.directory) {
+        const report = { diagnostic: "shadow-campaign-unavailable", coordinator: this.coordinatorId, unmeasured: this.unmeasured };
+        process.stderr.write(JSON.stringify(report) + "\n");
+        return report;
       }
-      const report = { diagnostic: "shadow-campaign-unpublishable", saveFailures: this.campaign.saveFailures };
+      // The clean-close marker: final cumulative counts, flagged closed.
+      try {
+        const { directory } = await this.locate();
+        this.countsChanged = false;
+        await saveCoordinatorCounts(directory, this.campaign.snapshot(true));
+        if (!this.campaign.saveFailures) return;
+      } catch { this.saveFailure("close"); }
+      const report = { diagnostic: "shadow-campaign-unpublishable", coordinator: this.coordinatorId,
+        saveFailures: this.campaign.saveFailures };
       process.stderr.write(JSON.stringify(report) + "\n");
       return report;
     };
@@ -509,6 +574,11 @@ function inside(root: string, candidate: string) {
 async function optionalReadPath(value: string | undefined) {
   if (!value || !path.isAbsolute(value)) return;
   try { return await realpath(value); } catch { return; }
+}
+
+function optionalReadPathSync(value: string | undefined) {
+  if (!value || !path.isAbsolute(value)) return;
+  try { return realpathSync(value); } catch { return; }
 }
 
 function boundedJson(value: unknown): string | undefined {
@@ -552,7 +622,7 @@ export async function makeShadowRunner(sample: number) {
   if (url) return new ShadowRunner({ ...settings, remote: await connectTarget(url, process.env.MCP_SHADOW_TARGET_TOKEN, identity) });
   // Without a target URL only the local diagnostic replay runs. Its counters
   // carry measuredBy "local-replay" and never describe the serving target.
-  requireSameIdentity(identity, await new ShadowRunner(settings).probeIdentity());
+  requireSameIdentity(identity, await new ShadowRunner({ ...settings, probe: true }).probeIdentity());
   return new ShadowRunner(settings);
 }
 

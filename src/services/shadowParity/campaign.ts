@@ -1,9 +1,4 @@
-import type { ShadowTarget } from "./target.js";
 import { fingerprint } from "./fingerprint.js";
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { open, rename, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { revisionIssues, type RevisionIssue, shadowTools, type ShadowRecord } from "./contract.js";
 
 const buckets = () => ({
@@ -11,11 +6,19 @@ const buckets = () => ({
 });
 type Buckets = ReturnType<typeof buckets>;
 type Bucket = keyof Buckets;
-type Snapshot = Buckets & { revisionReasons?: Partial<Record<RevisionIssue, number>>; otherReasons?: Record<string, number>; setupFailures?: number };
-const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable", "incomplete", "sync", "hybrid", "scope", "lostOnShutdown", "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch", "target-incident", "target-unavailable"]);
+export type Snapshot = Buckets & {
+  delivered?: number;
+  revisionReasons?: Partial<Record<RevisionIssue, number>>;
+  otherReasons?: Record<string, number>;
+  setupFailures?: number;
+};
+type OtherReason = NonNullable<ShadowRecord["reason"]> | "lostOnShutdown" | "paused" | "coordinator-error";
+const otherReasonNames = new Set(["budget", "worker", "payload", "live-error", "headless-error", "cursor", "unavailable",
+  "incomplete", "sync", "hybrid", "scope", "lostOnShutdown", "paused", "coordinator-error",
+  "absentOnTarget", "cache-unverified", "snapshot-unverified", "target-mismatch", "target-incident", "target-unavailable"]);
 const keys = Object.keys(buckets()) as Bucket[];
 
-export function sampleBucket(record: ShadowRecord): Bucket {
+export function sampleBucket(record: ShadowRecord): Exclude<Bucket, "unsampled"> {
   if (record.reason === "headless-refusal") return "headlessRefused";
   if (record.reason === "temporal") return "temporal";
   if (record.reason === "unknown-revision") return "unknownRevision";
@@ -26,60 +29,56 @@ export function sampleBucket(record: ShadowRecord): Bucket {
   return "unknownRevision";
 }
 
-// Each coordinator owns one small cumulative file. Atomic replacement lets
-// concurrent servers and restarts share a campaign without a read/modify/write race.
-export class CampaignCounts {
-  constructor(private readonly target?: ShadowTarget) {}
+export type CampaignManifest = { version: 1; campaignId: string; startedAt: string };
+export type CoordinatorRegistration = { version: 1; campaignId: string; coordinatorId: string; startedAt: string; targetFingerprint?: string };
+export type CoordinatorCounts = {
+  version: 1;
+  campaignId: string;
+  coordinatorId: string;
+  closed: boolean;
+  closedAt?: string;
+  // What this coordinator measured: the serving target, or a local replay.
+  target?: object;
+  targetFingerprint?: string;
+  saveFailures: number;
+  tools: Record<string, Snapshot>;
+};
 
-  private readonly name = "campaign-" + randomUUID();
+// One coordinator's cumulative counts. Every change is synchronous, so a
+// delivered response is counted before any await, pause, shutdown or error.
+// A delivery enters as an unfinished sampled observation and later moves to
+// its terminal bucket or keeps an inconclusive reason.
+export class CampaignCounts {
   private readonly tools = new Map<string, Snapshot>();
-  private pendingFile?: string;
   saveFailures = 0;
 
-  async begin(directory: string) {
-    const file = path.join(directory, this.name + ".pending");
-    if (this.pendingFile === file) return;
-    if (this.pendingFile) throw new Error("Shadow campaign location changed.");
-    // Establish the publication guard before creating a reportable snapshot.
-    const handle = await open(file, "wx", 0o600);
-    this.pendingFile = file;
-    try { await handle.writeFile(String(this.saveFailures)); }
-    finally { await handle.close(); }
-  }
+  constructor(private readonly registration?: Pick<CoordinatorRegistration, "campaignId" | "coordinatorId">,
+    private readonly target?: object) {}
 
-  async failedSave() {
-    this.saveFailures++;
-    // Updating the existing marker can still work when the directory disallows
-    // new files and renames. Its presence blocks publication even if this fails.
-    if (this.pendingFile) await this.writeSaveFailures(this.pendingFile).catch(() => undefined);
-  }
-
-  private async writeSaveFailures(file: string) {
-    const handle = await open(file, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
-    try {
-      const info = await handle.stat();
-      if (!info.isFile() || info.nlink !== 1) throw new Error("Unsafe shadow campaign marker.");
-      // Counts only increase, so no truncation is needed.
-      await handle.writeFile(String(this.saveFailures));
-    } finally { await handle.close(); }
-  }
-
-  async finish() {
-    const file = this.pendingFile;
-    if (!file) return;
-    if (this.saveFailures) await this.writeSaveFailures(file);
-    await rename(file, path.join(path.dirname(file), this.name + ".settled"));
-    this.pendingFile = undefined;
+  private row(tool: string) {
+    let row = this.tools.get(tool);
+    if (!row) this.tools.set(tool, row = { ...buckets(), delivered: 0 });
+    return row;
   }
 
   add(tool: string, bucket: Bucket, count = 1) {
-    const row = this.tools.get(tool) ?? buckets();
-    row[bucket] += count;
-    this.tools.set(tool, row);
+    this.row(tool)[bucket] += count;
+  }
+
+  deliver(tool: string) {
+    const row = this.row(tool);
+    row.delivered = (row.delivered ?? 0) + 1;
+    row.otherInconclusive++;
+  }
+
+  settle(tool: string, bucket: Exclude<Bucket, "unsampled" | "otherInconclusive">) {
+    const row = this.row(tool);
+    row.otherInconclusive--;
+    row[bucket]++;
   }
 
   detail(tool: string, issue: RevisionIssue | "setup", count = 1) {
-    const row = this.tools.get(tool)!;
+    const row = this.row(tool);
     if (issue === "setup") row.setupFailures = (row.setupFailures ?? 0) + count;
     else {
       const reasons = row.revisionReasons ??= {};
@@ -87,19 +86,18 @@ export class CampaignCounts {
     }
   }
 
-  other(tool: string, reason: NonNullable<ShadowRecord["reason"]> | "lostOnShutdown") {
-    const row = this.tools.get(tool)!;
-    const reasons = row.otherReasons ??= {};
+  other(tool: string, reason: OtherReason) {
+    const reasons = this.row(tool).otherReasons ??= {};
     reasons[reason] = (reasons[reason] ?? 0) + 1;
   }
 
-  async save(directory: string) {
-    const temporary = path.join(directory, ".shadow-" + randomUUID());
-    const tools = Object.fromEntries(this.tools);
-    const snapshot = this.target ? { target: this.target, fingerprint: fingerprint(this.target), tools } : tools;
-    await writeFile(temporary, JSON.stringify(snapshot), { flag: "wx", mode: 0o600 });
-    try { await rename(temporary, path.join(directory, this.name + ".json")); }
-    catch (error) { await unlink(temporary); throw error; }
+  snapshot(closed = false): CoordinatorCounts {
+    if (!this.registration) throw new Error("Unregistered shadow coordinator.");
+    return {
+      version: 1, ...this.registration, closed, ...(closed && { closedAt: new Date().toISOString() }),
+      ...(this.target && { target: this.target, targetFingerprint: fingerprint(this.target) }),
+      saveFailures: this.saveFailures, tools: structuredClone(Object.fromEntries(this.tools)),
+    };
   }
 }
 
@@ -114,7 +112,7 @@ function summarize(row: Snapshot) {
   if (row.setupFailures) otherInconclusiveReasons.setup = row.setupFailures;
   const unfinished = row.otherInconclusive - Object.values(otherInconclusiveReasons).reduce((a, b) => a + b, 0);
   if (unfinished) otherInconclusiveReasons.unfinished = unfinished;
-  return { eligible: sampled + row.unsampled, sampled, comparable, exact, headlessRefused, inconclusive,
+  return { eligible: sampled + row.unsampled, delivered: row.delivered ?? 0, sampled, comparable, exact, headlessRefused, inconclusive,
     temporal, engine, unknownRevision, unknownRevisionReasons: row.revisionReasons ?? {}, setupFailures: row.setupFailures ?? 0,
     absentOnTarget: otherInconclusiveReasons.absentOnTarget ?? 0,
     stateUnreproduced: (otherInconclusiveReasons["cache-unverified"] ?? 0) + (otherInconclusiveReasons["snapshot-unverified"] ?? 0),
@@ -123,48 +121,90 @@ function summarize(row: Snapshot) {
     agreementRateAmongComparable: comparable ? exact / comparable : null };
 }
 
-export function campaignReport(snapshots: Record<string, Snapshot>[], publishable = true, saveFailures = 0) {
-  if (!snapshots.length && publishable) return null; // Legacy journals did not observe admission.
-  const totals: Snapshot = buckets();
-  const tools = Object.fromEntries([...shadowTools].map(tool => {
-    const row: Snapshot = buckets();
-    for (const snapshot of snapshots) {
-      if (!Object.hasOwn(snapshot, tool)) continue;
-      for (const key of keys) {
-        const value = snapshot[tool][key];
-        if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid shadow campaign counts.");
-        row[key] += value;
-        totals[key] += value;
-      }
-      const entry = snapshot[tool];
-      const details = entry.revisionReasons ?? { legacy: entry.unknownRevision };
-      if (Object.keys(details).some(key => !revisionIssues.includes(key as RevisionIssue)) ||
-          Object.values(details).reduce((sum, n) => sum + n, 0) !== entry.unknownRevision) throw new Error("Invalid revision counts.");
-      for (const issue of revisionIssues) {
-        const n = details[issue] ?? 0;
-        if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid revision counts.");
-        if (!n) continue;
-        for (const target of [row, totals]) {
-          const reasons = target.revisionReasons ??= {};
-          reasons[issue] = (reasons[issue] ?? 0) + n;
-        }
-      }
-      const failures = entry.setupFailures ?? 0;
-      if (!Number.isSafeInteger(failures) || failures < 0 || failures > entry.otherInconclusive) throw new Error("Invalid setup counts.");
-      let accounted = failures;
-      for (const [reason, n] of Object.entries(entry.otherReasons ?? {})) {
-        if (!otherReasonNames.has(reason) || !Number.isSafeInteger(n) || n < 0) throw new Error("Invalid inconclusive counts.");
-        accounted += n;
-        for (const target of [row, totals]) {
-          const reasons = target.otherReasons ??= {};
-          reasons[reason] = (reasons[reason] ?? 0) + n;
-        }
-      }
-      if (accounted > entry.otherInconclusive) throw new Error("Invalid inconclusive totals.");
-      row.setupFailures = (row.setupFailures ?? 0) + failures;
-      totals.setupFailures = (totals.setupFailures ?? 0) + failures;
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+// Validate one coordinator's tool counts and add them to the campaign rows.
+// Returns the number of deliveries its sampled denominator does not cover.
+function accumulate(snapshot: Record<string, Snapshot>, rows: Map<string, Snapshot>, totals: Snapshot) {
+  let uncounted = 0;
+  for (const [tool, entry] of Object.entries(snapshot)) {
+    if (!shadowTools.has(tool) || !entry || typeof entry !== "object") throw new Error("Invalid shadow campaign counts.");
+    const row = rows.get(tool)!;
+    for (const key of keys) {
+      if (!count(entry[key])) throw new Error("Invalid shadow campaign counts.");
+      row[key] += entry[key];
+      totals[key] += entry[key];
     }
-    return [tool, summarize(row)];
-  }));
-  return { publishable, saveFailures, totals: summarize(totals), tools };
+    if (!count(entry.delivered)) throw new Error("Invalid shadow delivery counts.");
+    const sampled = keys.reduce((n, key) => n + (key === "unsampled" ? 0 : entry[key]), 0);
+    uncounted += Math.abs(entry.delivered! - sampled);
+    for (const target of [row, totals]) target.delivered = (target.delivered ?? 0) + entry.delivered!;
+    const details = entry.revisionReasons ?? {};
+    if (Object.keys(details).some(key => !revisionIssues.includes(key as RevisionIssue)) ||
+        Object.values(details).reduce((sum, n) => sum + n, 0) !== entry.unknownRevision) throw new Error("Invalid revision counts.");
+    for (const issue of revisionIssues) {
+      const n = details[issue] ?? 0;
+      if (!count(n)) throw new Error("Invalid revision counts.");
+      if (!n) continue;
+      for (const target of [row, totals]) {
+        const reasons = target.revisionReasons ??= {};
+        reasons[issue] = (reasons[issue] ?? 0) + n;
+      }
+    }
+    const failures = entry.setupFailures ?? 0;
+    if (!count(failures) || failures > entry.otherInconclusive) throw new Error("Invalid setup counts.");
+    let accounted = failures;
+    for (const [reason, n] of Object.entries(entry.otherReasons ?? {})) {
+      if (!otherReasonNames.has(reason) || !count(n)) throw new Error("Invalid inconclusive counts.");
+      accounted += n;
+      for (const target of [row, totals]) {
+        const reasons = target.otherReasons ??= {};
+        reasons[reason] = (reasons[reason] ?? 0) + n;
+      }
+    }
+    if (accounted > entry.otherInconclusive) throw new Error("Invalid inconclusive totals.");
+    row.setupFailures = (row.setupFailures ?? 0) + failures;
+    totals.setupFailures = (totals.setupFailures ?? 0) + failures;
+  }
+  return uncounted;
+}
+
+// A campaign is publishable only when every registered coordinator closed
+// cleanly, no save failed and each delivery is in the sampled denominator.
+// A coordinator registers before it samples, so a running, killed or
+// unwritable coordinator always leaves the report provisional.
+export function campaignReport(manifest: CampaignManifest,
+  coordinators: { registration: CoordinatorRegistration; counts?: CoordinatorCounts }[]) {
+  const rows = new Map([...shadowTools].map(tool => [tool, buckets() as Snapshot]));
+  const totals: Snapshot = buckets();
+  let saveFailures = 0;
+  let uncountedDeliveries = 0;
+  const registered = coordinators
+    .map(({ registration, counts }) => {
+      if (counts) {
+        if (!count(counts.saveFailures) || typeof counts.closed !== "boolean") throw new Error("Invalid shadow coordinator counts.");
+        saveFailures += counts.saveFailures;
+        uncountedDeliveries += accumulate(counts.tools, rows, totals);
+      }
+      return { id: registration.coordinatorId, startedAt: registration.startedAt,
+        closedAt: counts?.closed ? counts.closedAt ?? null : null };
+    })
+    .sort((a, b) => a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : 1);
+  const unpublishableReasons = [
+    ...(registered.length ? [] : ["no-coordinators"]),
+    ...(registered.some(entry => !entry.closedAt) ? ["unclosed-coordinators"] : []),
+    ...(saveFailures ? ["save-failures"] : []),
+    ...(uncountedDeliveries ? ["uncounted-deliveries"] : []),
+  ];
+  return {
+    id: manifest.campaignId,
+    startedAt: manifest.startedAt,
+    coordinators: { registered, closedCleanly: registered.filter(entry => entry.closedAt).map(entry => entry.id) },
+    publishable: !unpublishableReasons.length,
+    unpublishableReasons,
+    saveFailures,
+    uncountedDeliveries,
+    totals: summarize(totals),
+    tools: Object.fromEntries([...rows].map(([tool, row]) => [tool, summarize(row)])),
+  };
 }

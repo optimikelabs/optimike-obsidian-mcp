@@ -28,23 +28,108 @@ function relativePath(value: unknown): string | undefined {
     ? relative : undefined;
 }
 
-function omit(data: Data, keys: string[]) {
-  return Object.fromEntries(Object.entries(data).filter(([key]) => !keys.includes(key)));
+// The comparison starts from the whole response served to the client. Only the
+// fields below are left out, each for the stated reason. Everything else is
+// compared, nested objects and arrays included, so a field added to a tool
+// later is compared by default. "a.b" names a nested field and "a[].b" that
+// field in every element of the array "a".
+const observedAt = "Time at which this request was observed. Two independent reads never share it.";
+const backend = "Names or describes the serving backend (Obsidian Desktop or the filesystem reader), so it differs by construction.";
+const filesystemNotice = "Freshness notice that only the filesystem reader emits. Desktop answers never carry it.";
+const operonAuthority = "Describes the read authority or the copy's mtime, as in the Operon headless parity check.";
+const operon = {
+  source: backend,
+  capabilities: "Capability set of the serving backend, so it differs by construction.",
+  limitations: "Limitations of the serving backend, so they differ by construction.",
+  settingsSignature: "Each backend signs its own view of the settings in its own format.",
+  generation: "Snapshot counter of the serving index. Each backend numbers its own snapshots.",
+  snapshotSchemaVersion: "Format version of the serving task snapshot. The Desktop saved-filter query has no snapshot envelope and a legacy Bridge snapshot reports version 1.",
+  operonVersion: operonAuthority,
+  bridgeVersion: operonAuthority,
+  snapshotAt: observedAt,
+  snapshotAgeMs: observedAt,
+  lastRefreshAt: observedAt,
+  lastRefreshCompletedAt: observedAt,
+  freshness: filesystemNotice,
+  cacheStatus: filesystemNotice,
+  partial: "Completeness flag of the filesystem cache. Partial answers are refused before comparison.",
+  timeZone: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
+  timeZoneSource: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
+  timeZoneWarning: "Time-zone notice of the filesystem reader. The task dates it governs are compared.",
+  "tasks[].revision": operonAuthority,
+  "tasks[].sourceKind": operonAuthority,
+  "tasks[].sourceMtime": operonAuthority,
+  "tasks[].operonVersion": operonAuthority,
+  "tasks[].bridgeVersion": operonAuthority,
+};
+export const shadowComparisonExclusions: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  obsidian_read_note: {
+    headlessRead: filesystemNotice,
+    provenance: "Read source and observation time that only the filesystem reader emits. Partial reads are refused before comparison.",
+  },
+  obsidian_get_frontmatter: {
+    message: "Confirmation prose that only the Desktop path emits. It restates the requested key.",
+  },
+  obsidian_note_links: {
+    backend,
+    provenance: backend,
+    "outgoing[].provenance": backend,
+    "cache.freshness.observedAt": observedAt,
+    "cache.freshness.reason": "Explains the freshness limit of the serving backend, so it differs by construction.",
+    indexFreshness: "Lag of the filesystem link index, emitted only by the filesystem reader. Lagging or degraded answers are refused before comparison.",
+    indexCoverage: "Completeness of the filesystem link index, emitted only by the filesystem reader. Incomplete answers are refused before comparison.",
+  },
+  obsidian_global_search: {
+    message: "Prose that names the search strategy. Its counts repeat compared fields.",
+    headlessRead: filesystemNotice,
+    provenance: "Read source that only the filesystem search emits. Partial answers are refused before comparison.",
+    scanStartedAt: observedAt,
+    mode: "Ranking flag that only the filesystem search emits. The result order is compared.",
+    hybridSearch: "Semantic ranker provenance that only the filesystem search emits. The replay is inconclusive unless it is ready.",
+    "results[].diskPath": "On-disk spelling that only the filesystem search emits when it differs from the display path. Revision checks use it.",
+    "results[].score": "Relevance score of the filesystem ranker, on a scale Desktop does not share. The result order is compared.",
+  },
+  bases_query: {
+    source: backend,
+    freshness: filesystemNotice,
+    upstreamSync: filesystemNotice,
+    "baseSnapshot.bindingFingerprint": "Binds the snapshot to the serving engine and mount, so it differs by construction. The path, hash and contract version are compared.",
+  },
+  operon_list_tasks: operon,
+  operon_query_tasks: operon,
+  operon_query_saved_filter: operon,
+};
+
+function remove(node: unknown, [head, ...rest]: string[]) {
+  if (!node || typeof node !== "object" || Array.isArray(node) || head === undefined) return;
+  const each = head.endsWith("[]");
+  const key = each ? head.slice(0, -2) : head;
+  const record = node as Data;
+  if (!Object.hasOwn(record, key)) return;
+  if (!rest.length) delete record[key];
+  else for (const child of each ? array(record[key]) : [record[key]]) remove(child, rest);
+}
+
+// The served response without its excluded fields. Two earlier rules remain:
+// a note path is compared as its vault-relative NFC spelling, and note tags
+// as a set.
+function served(tool: string, data: Data): Data {
+  const copy = structuredClone(data);
+  for (const field of Object.keys(shadowComparisonExclusions[tool] ?? {})) remove(copy, field.split("."));
+  const content = copy.content;
+  if (tool === "obsidian_read_note" && content && typeof content === "object" && !Array.isArray(content)) {
+    const note = content as Data;
+    if (Object.hasOwn(note, "path")) note.path = relativePath(note.path) ?? note.path;
+    if (Array.isArray(note.tags)) note.tags = note.tags.map(String).sort();
+  }
+  if (tool === "obsidian_note_links" && Object.hasOwn(copy, "path")) copy.path = relativePath(copy.path) ?? copy.path;
+  return copy;
 }
 
 type Row = { id: string; path?: string; digest: string };
-type Projection = { rows?: Row[]; value?: unknown; ordered?: boolean };
 
 function row(id: unknown, data: unknown, file?: unknown): Row {
   return { id: String(id ?? ""), digest: fingerprint(data), path: relativePath(file) };
-}
-
-function fileRows(rows: unknown[], fileOf: (row: Data) => unknown): Row[] {
-  return rows.map(entry => {
-    const data = object(entry);
-    const path = relativePath(fileOf(data));
-    return row(path ?? fingerprint(entry), entry, path);
-  });
 }
 
 export function taskIdentity(entry: unknown) {
@@ -55,74 +140,20 @@ export function taskIdentity(entry: unknown) {
     String(task.line ?? locator.lineNumber ?? "");
 }
 
-function projection(tool: string, data: Data): Projection {
-  switch (tool) {
-    case "obsidian_read_note": {
-      const details = object(data.content);
-      const provenance = object(data.statProvenance);
-      return { value: {
-        content: typeof data.content === "string" ? data.content : {
-          content: details.content, frontmatter: details.frontmatter,
-          tags: array(details.tags).map(String).sort(),
-          path: relativePath(details.path) ?? details.path,
-          stat: details.stat,
-        },
-        sha256: data.sha256,
-        stats: data.stats,
-        // A filesystem fallback may return a local-only or unavailable creation date.
-        // Match the public claim as well as the value, even if the timestamps coincide.
-        creationProvenance: [provenance.ctime, provenance.createdTime],
-      }};
-    }
-    case "obsidian_get_frontmatter":
-      return { value: { success: data.success, value: data.value } };
-    case "obsidian_note_links":
-      return { value: {
-        ...omit(data, ["backend", "cache", "provenance", "indexCoverage", "indexFreshness", "outgoing", "unresolved", "backlinks"]),
-        path: relativePath(data.path),
-        outgoing: array(data.outgoing).map(link => omit(object(link), ["provenance", "confidence"])),
-        unresolved: array(data.unresolved).map(link => omit(object(link), ["confidence"])),
-        backlinks: array(data.backlinks).map(link => omit(object(link), ["confidence"])),
-      }};
-    case "obsidian_global_search":
-      return {
-        value: [data.totalFilesFound, data.totalMatchesFound, data.currentPage, data.pageSize, data.totalPages, data.hasMore],
-        rows: fileRows(array(data.results), item => item.path),
-        ordered: true,
-      };
-    case "bases_query":
-      return {
-        value: [data.total, data.page, data.evaluate],
-        rows: fileRows(array(data.rows), item => object(item.file).path ?? item.path),
-        ordered: true,
-      };
-    case "operon_find_tasks": {
-      const result = object(data.result);
-      return {
-        value: object(result.page).actualCount,
-        rows: array(result.rows).map(entry => {
-          const task = object(object(entry).task);
-          return row(taskIdentity(task), {
-            ...object(entry),
-            task: {
-              ...omit(task, ["contextRevision", "sourceRevision", "identity"]),
-              identity: omit(object(task.identity), ["mutationAllowed"]),
-            },
-          }, object(task.locator).filePath);
-        }),
-        ordered: true,
-      };
-    }
-    default:
-      return {
-        value: data.total,
-        rows: array(data.tasks).map(task => row(taskIdentity(task),
-          omit(object(task), ["sourceKind", "sourceMtime", "revision", "operonVersion", "bridgeVersion"]),
-          object(task).path)),
-        ordered: true,
-      };
-  }
-}
+const fileRow = (fileOf: (entry: Data) => unknown) => (entry: unknown) => {
+  const file = relativePath(fileOf(object(entry)));
+  return row(file ?? fingerprint(entry), entry, file);
+};
+const taskRow = (entry: unknown) => row(taskIdentity(entry), entry, object(entry).path);
+// Ordered row lists are matched by identity so that a difference can name
+// missing, extra, changed or reordered rows. Rows are compared in full.
+const rowLists: Record<string, { field: string; row: (entry: unknown) => Row }> = {
+  obsidian_global_search: { field: "results", row: fileRow(item => item.path) },
+  bases_query: { field: "rows", row: fileRow(item => object(item.file).path ?? item.path) },
+  operon_list_tasks: { field: "tasks", row: taskRow },
+  operon_query_tasks: { field: "tasks", row: taskRow },
+  operon_query_saved_filter: { field: "tasks", row: taskRow },
+};
 
 export function parseToolResult(result: unknown) {
   const envelope = object(result);
@@ -137,17 +168,24 @@ export function parseToolResult(result: unknown) {
 export function compareShadow(
   tool: string, live: Data, disk: Data, args: Data,
 ): { categories: ShadowCategory[]; paths: string[]; comparable?: false } {
-  const a = projection(tool, live);
-  const b = projection(tool, disk);
+  const a = served(tool, live);
+  const b = served(tool, disk);
+  const list = rowLists[tool];
+  const rowsOf = (data: Data) => {
+    if (!list || !Array.isArray(data[list.field])) return [];
+    const rows = (data[list.field] as unknown[]).map(list.row);
+    data[list.field] = "compared by row";
+    return rows;
+  };
+  const left = rowsOf(a);
+  const right = rowsOf(b);
   const categories = new Set<ShadowCategory>();
   const paths = new Set<string>();
   const mark = (category: ShadowCategory, path?: string) => {
     categories.add(category);
     if (path && paths.size < 4) paths.add(path);
   };
-  if (fingerprint(a.value) !== fingerprint(b.value)) mark("value", relativePath(args.filePath ?? args.base_id));
-  const left = a.rows ?? [];
-  const right = b.rows ?? [];
+  if (fingerprint(a) !== fingerprint(b)) mark("value", relativePath(args.filePath ?? args.base_id));
   const byIdentity = (entries: Row[]) => {
     const counts = new Map<string, number>();
     return new Map(entries.map(entry => {
@@ -164,7 +202,7 @@ export function compareShadow(
     else if (item.digest !== other.digest) mark("value", item.path);
   }
   for (const [id, item] of r) if (!l.has(id)) mark("extra", item.path);
-  if (a.ordered && !categories.has("missing") && !categories.has("extra")) {
+  if (list && !categories.has("missing") && !categories.has("extra")) {
     const order = (rows: Row[]) => rows.map(item => item.id);
     if (fingerprint(order(left)) !== fingerprint(order(right))) {
       mark("order", left.find((item, i) => order([item])[0] !== order([right[i]])[0])?.path);
@@ -188,11 +226,13 @@ function referencedFiles(tool: string, args: Data, data: Data): unknown[] {
         const resolution = object(object(link).resolution);
         return ["resolved", "attachment"].includes(String(resolution.status)) ? [resolution.targetPath] : [];
       })];
+    // Search can return a normalized display path and a separate on-disk
+    // spelling. Off-page paths in alsoFoundInFiles have no verified spelling
+    // and are not checked: a change confined to them counts as engine.
     case "obsidian_global_search": return array(data.results).map(row => {
       const result = object(row);
       const display = relativePath(result.path);
       const disk = relativePath(result.diskPath);
-      // Search can return a normalized display path and a separate on-disk spelling.
       return display && disk && normalizeVaultPathIdentity(display) === normalizeVaultPathIdentity(disk)
         ? result.diskPath : result.path;
     });

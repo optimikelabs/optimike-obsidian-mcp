@@ -1,9 +1,9 @@
 import { fingerprint } from "./fingerprint.js";
 import type { ShadowTarget } from "./target.js";
-import { constants } from "node:fs";
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from "node:fs/promises";
-import { campaignReport } from "./campaign.js";
+import { campaignReport, type CampaignManifest, type CoordinatorCounts, type CoordinatorRegistration } from "./campaign.js";
 import os from "node:os";
 import path from "node:path";
 import { shadowTools, type ShadowRecord } from "./contract.js";
@@ -51,6 +51,131 @@ export async function shadowDirectory(forbidden: string[], create: boolean) {
   check(actual);
   if (path.relative(expected, actual) !== "") throw new Error("Shadow state location changed.");
   return actual;
+}
+
+function resolveFuturePathSync(candidate: string): string {
+  try { return realpathSync(candidate); }
+  catch (error) {
+    if (!absent(error)) throw error;
+    return path.join(resolveFuturePathSync(path.dirname(candidate)), path.basename(candidate));
+  }
+}
+
+// The same checks as shadowDirectory, for a coordinator that must register
+// before it can serve sampled traffic.
+function shadowDirectorySync(forbidden: string[]) {
+  const location = shadowDataPath();
+  const roots = forbidden.map(root => realpathSync(root));
+  const check = (physical: string) => {
+    if (roots.some(root => inside(root, physical))) {
+      throw new Error("Shadow state must be outside the vault and repository.");
+    }
+  };
+  const expected = resolveFuturePathSync(location);
+  check(expected);
+  mkdirSync(location, { recursive: true, mode: 0o700 });
+  const actual = realpathSync(location);
+  check(actual);
+  if (path.relative(expected, actual) !== "") throw new Error("Shadow state location changed.");
+  return actual;
+}
+
+const campaignFile = "campaign.json";
+const registrationName = /^coordinator-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/u;
+const countsName = /^coordinator-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.counts\.json$/u;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const isTime = (value: unknown) => typeof value === "string" && value.length <= 32 && Number.isFinite(Date.parse(value));
+const coordinatorCountsFile = (coordinatorId: string) => "coordinator-" + coordinatorId + ".counts.json";
+
+function syncDirectory(directory: string) {
+  // Directory entries are flushed where the platform allows it (not on Windows).
+  try {
+    const handle = openSync(directory, "r");
+    try { fsyncSync(handle); } finally { closeSync(handle); }
+  } catch { /* advisory */ }
+}
+
+// Write, flush and link a complete file. Linking fails if the name exists, so
+// a reader never observes a partial manifest and a creator never overwrites one.
+function publishDurableSync(directory: string, name: string, text: string) {
+  const temporary = path.join(directory, ".shadow-" + randomUUID());
+  const handle = openSync(temporary, "wx", 0o600);
+  try {
+    try {
+      writeSync(handle, text);
+      fsyncSync(handle);
+    } finally { closeSync(handle); }
+    linkSync(temporary, path.join(directory, name));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  } finally {
+    // The link is the commit point. A leftover temporary name is ignored.
+    try { unlinkSync(temporary); } catch { /* advisory */ }
+    syncDirectory(directory);
+  }
+}
+
+function parseSmallFile(text: string) {
+  if (text.length > 4096) throw new Error("Invalid shadow campaign file.");
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+function campaignManifest(data: Record<string, unknown>): CampaignManifest {
+  if (data.version !== 1 || typeof data.campaignId !== "string" || !uuid.test(data.campaignId) || !isTime(data.startedAt)) {
+    throw new Error("Invalid shadow campaign manifest.");
+  }
+  return { version: 1, campaignId: data.campaignId, startedAt: data.startedAt as string };
+}
+
+function readCampaignManifestSync(directory: string) {
+  const file = path.join(directory, campaignFile);
+  try {
+    if (!lstatSync(file).isFile()) throw new Error("Unsafe shadow campaign manifest.");
+  } catch (error) {
+    if (absent(error)) return undefined;
+    throw error;
+  }
+  return campaignManifest(parseSmallFile(readFileSync(file, "utf8")));
+}
+
+// Join the campaign of this state directory, or start one, and durably record
+// this coordinator before it samples anything. Any failure leaves the
+// coordinator unregistered: it must not sample.
+export function registerShadowCoordinator(coordinatorId: string, forbidden: string[], targetFingerprint?: string) {
+  const directory = shadowDirectorySync(forbidden);
+  let manifest = readCampaignManifestSync(directory);
+  if (!manifest) {
+    const created: CampaignManifest = { version: 1, campaignId: randomUUID(), startedAt: new Date().toISOString() };
+    manifest = publishDurableSync(directory, campaignFile, JSON.stringify(created)) ? created : readCampaignManifestSync(directory);
+    if (!manifest) throw new Error("Shadow campaign manifest unavailable.");
+  }
+  const registration: CoordinatorRegistration = {
+    version: 1, campaignId: manifest.campaignId, coordinatorId, startedAt: new Date().toISOString(),
+    ...(targetFingerprint && { targetFingerprint }),
+  };
+  if (!publishDurableSync(directory, "coordinator-" + coordinatorId + ".json", JSON.stringify(registration))) {
+    throw new Error("Shadow coordinator already registered.");
+  }
+  return { directory, campaignId: manifest.campaignId };
+}
+
+// Replace this coordinator's cumulative counts with a flushed, complete file.
+export async function saveCoordinatorCounts(directory: string, counts: CoordinatorCounts) {
+  const temporary = path.join(directory, ".shadow-" + randomUUID());
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(counts));
+      await handle.sync();
+    } finally { await handle.close(); }
+    await rename(temporary, path.join(directory, coordinatorCountsFile(counts.coordinatorId)));
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+  syncDirectory(directory);
 }
 
 async function regularFile(file: string) {
@@ -268,65 +393,74 @@ async function retainedReport(directory: string, cohort: string) {
 }
 
 export async function shadowReport(directory: string) {
-  type Snapshot = Parameters<typeof campaignReport>[0][number];
-  const groups = new Map<string, { target?: ShadowTarget; snapshots: Snapshot[]; ids: string[] }>();
-  const entries = new Set(await readdir(directory).catch(error => {
-    if (absent(error)) return [];
+  const entries = await readdir(directory).catch(error => {
+    if (absent(error)) return [] as string[];
     throw error;
-  }));
-  // A marker without counts can belong to any cohort: it blocks all of them.
-  let orphanMarker = false;
-  const saveFailures = new Map<string, number>();
-  for (const name of entries) {
-    const match = /^(campaign-[a-f0-9-]{36})\.(json|pending|settled)$/u.exec(name);
-    if (!match) continue;
-    const [, id, kind] = match;
+  });
+  const readState = async (name: string) => {
     const file = path.join(directory, name);
-    if (kind !== "json") {
-      const pending = kind === "pending";
-      if (!entries.has(id + ".json")) orphanMarker = true;
-      const marker = await regularFile(file);
-      if (!marker && pending) continue; // A close raced the directory listing.
-      if (!marker || marker.size > 16) throw new Error("Invalid shadow campaign marker.");
-      const text = await readFile(file, "utf8").catch(error => {
-        if (pending && absent(error)) return "";
-        throw error;
-      });
-      const n = Number(text);
-      if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(n)) {
-        if (pending) continue; // An incomplete marker still blocks publication.
-        throw new Error("Invalid shadow campaign save count.");
+    // A manifest or registration is linked from its temporary name before that
+    // name is removed, so a reader can see two links. It must still be a small
+    // regular file.
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
+    return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  };
+  const registrations = new Map<string, CoordinatorRegistration>();
+  const counts = new Map<string, CoordinatorCounts>();
+  let manifest: CampaignManifest | undefined;
+  for (const name of entries) {
+    if (name === campaignFile) manifest = campaignManifest(await readState(name));
+    const registered = registrationName.exec(name)?.[1];
+    if (registered) {
+      const data = await readState(name);
+      if (data.version !== 1 || data.coordinatorId !== registered || typeof data.campaignId !== "string" || !isTime(data.startedAt) ||
+          (data.targetFingerprint !== undefined && typeof data.targetFingerprint !== "string")) {
+        throw new Error("Invalid shadow coordinator registration.");
       }
-      saveFailures.set(id, Math.max(n, saveFailures.get(id) ?? 0));
-      continue;
+      registrations.set(registered, data as CoordinatorRegistration);
     }
-    const info = await regularFile(file);
-    if (!info || info.size > 16 * 1024) throw new Error("Invalid shadow campaign file.");
-    const data = JSON.parse(await readFile(file, "utf8"));
-    const tagged = Object.hasOwn(data, "target") || Object.hasOwn(data, "fingerprint");
-    if (tagged && (!data.tools || !data.target || data.fingerprint !== fingerprint(data.target))) {
-      throw new Error("Invalid shadow target fingerprint.");
+    const counted = countsName.exec(name)?.[1];
+    if (counted) {
+      const data = await readState(name);
+      if (data.version !== 1 || data.coordinatorId !== counted || !data.tools || typeof data.tools !== "object" ||
+          (data.closedAt !== undefined && !isTime(data.closedAt))) throw new Error("Invalid shadow coordinator counts.");
+      if ((data.target !== undefined || data.targetFingerprint !== undefined) &&
+          (!data.target || data.targetFingerprint !== fingerprint(data.target))) throw new Error("Invalid shadow target fingerprint.");
+      counts.set(counted, data as CoordinatorCounts);
     }
-    const key = tagged ? data.fingerprint : "legacy";
-    const group = groups.get(key) ?? { target: data.target, snapshots: [] as Snapshot[], ids: [] as string[] };
-    group.snapshots.push(tagged ? data.tools : data);
-    group.ids.push(id);
+  }
+  // Every coordinator file must belong to this directory's campaign.
+  for (const entry of [...registrations.values(), ...counts.values()]) {
+    if (!manifest || entry.campaignId !== manifest.campaignId) throw new Error("Shadow coordinator from another campaign.");
+  }
+  for (const [id, entry] of counts) {
+    const registration = registrations.get(id);
+    if (!registration) throw new Error("Unregistered shadow coordinator counts.");
+    if (registration.targetFingerprint !== entry.targetFingerprint) throw new Error("Shadow coordinator target changed.");
+  }
+  // One campaign report per measured target: a redeployed or differently
+  // configured target never shares counters with another one.
+  const groups = new Map<string, { target?: ShadowTarget; coordinators: { registration: CoordinatorRegistration; counts?: CoordinatorCounts }[] }>();
+  for (const [id, registration] of registrations) {
+    const key = registration.targetFingerprint ?? "legacy";
+    const group = groups.get(key) ?? { coordinators: [] };
+    const entry = counts.get(id);
+    group.coordinators.push({ registration, counts: entry });
+    group.target ??= entry?.target as ShadowTarget | undefined;
     groups.set(key, group);
   }
-  // Old retained journals can predate admission counters.
   const legacy = await retainedReport(directory, "legacy");
-  if (Object.values(legacy.tools).some(row => row.samples) || !groups.size) {
-    if (!groups.has("legacy")) groups.set("legacy", { snapshots: [], ids: [] });
+  if (!groups.size || (Object.values(legacy.tools).some(row => row.samples) && !groups.has("legacy"))) {
+    groups.set("legacy", { coordinators: [] });
   }
-  const campaigns = await Promise.all([...groups].map(async ([key, group]) => {
-    const publishable = !orphanMarker &&
-      group.ids.every(id => entries.has(id + ".settled") && !entries.has(id + ".pending"));
-    const failures = group.ids.reduce((sum, id) => sum + (saveFailures.get(id) ?? 0), 0);
-    return {
-      fingerprint: key, target: group.target ?? null, campaign: campaignReport(group.snapshots, publishable, failures),
-      diagnostics: key === "legacy" ? legacy : await retainedReport(directory, key),
-    };
-  }));
+  const campaigns = await Promise.all([...groups].map(async ([key, group]) => ({
+    fingerprint: key, target: group.target ?? null,
+    // Directories without a manifest predate campaign registration. Their
+    // eligible traffic is unknown.
+    campaign: manifest && (group.coordinators.length || groups.size === 1) ? campaignReport(manifest, group.coordinators) : null,
+    diagnostics: key === "legacy" ? legacy : await retainedReport(directory, key),
+  })));
   const single = campaigns.length === 1 ? campaigns[0] : undefined;
   return { campaigns, campaign: single?.campaign ?? null, ...(single?.diagnostics ?? {}),
     target: single?.target ?? null, fingerprint: single?.fingerprint ?? null };

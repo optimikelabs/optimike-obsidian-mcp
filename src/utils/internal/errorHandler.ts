@@ -258,6 +258,8 @@ type SafeDetailValue = string | number | boolean | PublicToolInputIssues | Publi
 const CALLER_DERIVED_PUBLIC_FIELDS = new Set(["suggestedPath", "suggestedName"]);
 
 const HEADLESS_SEARCH_MESSAGES = new Map([
+  ["headless_search_ranked_unavailable", "Ranked search requires direct local filesystem search. Hybrid fusion was not applied. Request exact mode for lexical results."],
+  ["headless_search_fresh_read_unavailable", "Fresh reads require direct local filesystem search. Omit freshRead to allow cached content."],
   ["headless_search_invalid_input", "Invalid input for local filesystem search. Check the directory, dates and matching mode."],
   ["headless_search_unsupported_query", "Local filesystem search cannot interpret Obsidian query syntax. Use plain text, or set useRegex for a JavaScript pattern."],
   ["headless_search_no_indexable_terms", "The ranked local filesystem search has no indexable terms. Use exact mode for stop words or single letters."],
