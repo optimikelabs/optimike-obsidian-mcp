@@ -258,6 +258,11 @@ async function syncCycle(overrides = {}) {
 
 let replaceable = false;
 const outcomes = [];
+function reportAssertion(error, label) {
+  if (!(error instanceof assert.AssertionError)) return;
+  const line = error.stack?.match(/test-headless-markdown-publish\.mjs:(\d+):\d+/u)?.[1];
+  if (line) console.log("JUDGE_ASSERTION " + JSON.stringify({ label, line: Number(line) }));
+}
 function record(name, ok, detail = "") { outcomes.push({ name, ok, detail }); }
 
 try {
@@ -286,7 +291,7 @@ try {
     const locked = await server(settings, build);
     const witness = async (label, run) => {
       try { await run(); record("policy witness " + label, true); }
-      catch (error) { record("policy witness " + label, false, error.message); process.exitCode = 1; }
+      catch (error) { reportAssertion(error, label); record("policy witness " + label, false, error.message); process.exitCode = 1; }
     };
     try {
       const exposed = await names(locked);
@@ -1831,6 +1836,7 @@ try {
   }
 
 } catch (error) {
+  reportAssertion(error, "publication");
   record("failure", false, error instanceof Error ? error.stack ?? error.message : String(error));
   process.exitCode = 1;
 } finally {

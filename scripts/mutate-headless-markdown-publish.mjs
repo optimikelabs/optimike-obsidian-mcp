@@ -109,7 +109,9 @@ const cases = [
     'if (!expected || await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {',
     'if (!expected ? await rm(stage).then(() => false) : await removeVerified(stage, image.relativePath, witness.identity, expected, "recovery_before_clear") === "kept") {',
     "attribution"],
-  ["rollback-without-exchange-back", "review", publication, "        exchange(target, stage);", "        void 0;", "lastminute", { posix: true }],
+  ["rollback-without-exchange-back", "review", publication, "        exchange(target, stage);", "        const assertion = run.stdout?.split(/\r?\n/u).find(line =>
+      /^JUDGE_ASSERTION \{"label":"[^"]+","line":[1-9]\d*\}$/u.test(line));
+    const harnessFailure = run.error || run.signal || run.status !== 1 || !assertion;", "lastminute", { posix: true }],
   ["outcome-ignores-intent-state", "review", planner, 'if (publication === "unconfirmed" || publication === "intent" || publication === "published")',
     'if (publication === "unconfirmed")', "crashes,lastminute",
     { equivalent: "the row phase and the intent state are written in one transaction, so a non-applying row never carries `intent`, and `published` only comes with `committed`, which returns earlier" }],
@@ -253,10 +255,13 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
       { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;
     const equivalent = options.equivalent ?? (windows ? options.equivalentOnWindows : undefined);
-    void 0;
+    const assertion = run.stdout?.split(/\r?\n/u).find(line =>
+      /^JUDGE_ASSERTION \{"label":"[^"]+","line":[1-9]\d*\}$/u.test(line));
+    const harnessFailure = run.error || run.signal || run.status !== 1 || !assertion;
     results.push([name, origin, run.status === 0
       ? equivalent ? "SURVIVED (equivalent: " + equivalent + ")" : "SURVIVED"
-      : "killed: " + failure.slice(0, 200)]);
+      : harnessFailure ? "HARNESS ERROR: " + (run.error?.code ?? run.signal ?? failure).toString().slice(0, 200)
+      : "killed: " + assertion + " " + failure.slice(0, 160)]);
   } catch (error) {
     if (!error.anchor) throw error;
     results.push([name, origin, "ANCHOR MISSING"]);
@@ -268,4 +273,4 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
 const applicable = results.filter(([, , outcome]) => !outcome.startsWith("not applicable"));
 const killed = applicable.filter(([, , outcome]) => outcome.startsWith("killed")).length;
 console.log(`Killed ${killed}/${applicable.length}; equivalent survivors ${applicable.filter(([, , o]) => o.startsWith("SURVIVED (")).length}.`);
-if (results.some(([, , outcome]) => outcome === "SURVIVED" || outcome === "ANCHOR MISSING")) process.exitCode = 1;
+if (results.some(([, , outcome]) => outcome === "SURVIVED" || outcome === "ANCHOR MISSING" || outcome.startsWith("HARNESS ERROR"))) process.exitCode = 1;
