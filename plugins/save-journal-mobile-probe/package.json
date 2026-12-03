@@ -1,0 +1,14 @@
+{
+  "name": "save-journal-mobile-probe",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "esbuild main.cjs --bundle --platform=browser --target=safari15 --format=cjs --external:obsidian --outfile=main.js --metafile=meta.json",
+    "test": "npm run build && node --test mobile.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.8",
+    "obsidian": "1.16.0"
+  }
+}

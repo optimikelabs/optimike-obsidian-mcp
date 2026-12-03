@@ -1,0 +1,47 @@
+{
+  "inputs": {
+    "journal.cjs": {
+      "bytes": 2242,
+      "imports": [],
+      "format": "cjs"
+    },
+    "main.cjs": {
+      "bytes": 5457,
+      "imports": [
+        {
+          "path": "obsidian",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "journal.cjs",
+          "kind": "require-call",
+          "original": "./journal.cjs"
+        }
+      ],
+      "format": "cjs"
+    }
+  },
+  "outputs": {
+    "main.js": {
+      "imports": [
+        {
+          "path": "obsidian",
+          "kind": "require-call",
+          "external": true
+        }
+      ],
+      "exports": [],
+      "entryPoint": "main.cjs",
+      "inputs": {
+        "journal.cjs": {
+          "bytesInOutput": 2565
+        },
+        "main.cjs": {
+          "bytesInOutput": 5558
+        }
+      },
+      "bytes": 8428
+    }
+  }
+}
