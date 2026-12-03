@@ -538,7 +538,10 @@ export class SyncReconciler {
     const mono = this.monotonicNow(), wall = this.now();
     const last = this.lastClocks;
     this.lastClocks = { mono, wall };
-    if (!last) return this.options.ledger.observedNow();
+    if (!last) {
+      this.options.ledger.settleObservedWall(wall);
+      return this.options.ledger.observedNow();
+    }
     // A wall clock that moved more than the monotonic one jumped: the difference is how far it moved from Sync's clock.
     const jump = (wall - last.wall) - (mono - last.mono);
     if (Math.abs(jump) > CLOCK_JUMP_MIN_MS) this.skewMs += jump;
