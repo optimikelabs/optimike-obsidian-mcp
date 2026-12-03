@@ -1,4 +1,4 @@
-export { registerGovernedNoteReplaceTools } from "./registration.js";
+export { registerGovernedHeadlessRevertTools, registerGovernedNoteReplaceTools } from "./registration.js";
 export {
   createGovernedNoteReplaceRuntime,
   type GovernedNoteReplaceRuntime,

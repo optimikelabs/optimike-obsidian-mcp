@@ -2,6 +2,7 @@ import { z } from "zod/v3";
 import { DatePreparationStatusSchema } from "../datePreparationProvenance.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
 import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown, recoverHeadlessMarkdown } from "./headlessMarkdownApply.js";
+import { UNCONFIRMABLE_PUBLICATION_REASONS } from "./headlessOperationJournal.js";
 import { createHash } from "node:crypto";
 import type {
   AtomicWriteCasRequest,
@@ -545,8 +546,11 @@ function receipt(
   const recoverable =
     plan.status === "applying" || plan.status === "outcome_unknown";
   // Headless recovery is a separate opt-in. It also covers unconfirmed publications.
+  // A failed publication that may have lost or kept a foreign file is final:
+  // no later proof confirms it, so recover is not offered.
   const recoveryAllowed = !plan.headlessMarkdown ? recoverable
-    : headless.headlessRecovery?.() === true && (plan.status === "outcome_unknown" || plan.status === "failed");
+    : headless.headlessRecovery?.() === true && (plan.status === "outcome_unknown"
+      || (plan.status === "failed" && !UNCONFIRMABLE_PUBLICATION_REASONS.has(plan.failure ?? "")));
   const digest = planDigest(profile, plan);
   const settlementCheckAt =
     plan.modifiedTimeSettlementPolicy &&

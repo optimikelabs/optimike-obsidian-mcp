@@ -90,7 +90,7 @@ const cases = [
     "const last = { sync: { fingerprint: command.sync.sealed.fingerprint, renewed: false } };", "lastminute"],
   ["skip-plan-opt-in-for-apply", "review", policy, "config.headlessMarkdownApplyFamilies.includes(family)", "config.headlessMarkdownPlanFamilies.includes(family)", "inert"],
   ["worker-stop-reported-rejected", "review", planner,
-    'if (row.phase === "applying") {\n            return { status: "outcome_unknown", reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : "publication_unverified" };',
+    'if (row.phase === "applying") {\n            return { status: "outcome_unknown", reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR || reason === REMOVAL_RACE_DETECTION_UNAVAILABLE\n                    ? reason : "publication_unverified" };',
     'if (row.phase === "applying") {\n            return { status: "rejected", reason: "publication_not_started", mutationMayHaveApplied: false };', "workerkill"],
   ["supervisor-close-applying-committed", "review", authority, ['if (row?.phase === "committed" ||', "resolve({ operationId: row.id, phase: row.phase,"],
     ['if (row?.phase === "applying" || row?.phase === "committed" ||', 'resolve({ operationId: row.id, phase: "committed",'], "workerkill"],
@@ -242,7 +242,7 @@ const cases = [
 
 const fromIndex = process.argv.findIndex(value => value.startsWith("--from="));
 const from = fromIndex >= 0 ? process.argv[fromIndex].slice(7) : undefined;
-const only = process.argv.slice(2).filter(value => !value.startsWith("--from="));
+const only = process.argv.slice(2).filter(value => !value.startsWith("--"));
 let started = from === undefined;
 const results = [];
 for (const [name, origin, files, searches, replacements, sections, options = {}] of cases) {
@@ -261,6 +261,7 @@ for (const [name, origin, files, searches, replacements, sections, options = {}]
       if (!found) throw Object.assign(new Error(`${name}: anchor not found in ${file}`), { anchor: true });
       writeFileSync(path.join(root, file), current.replace(search, replaces[index]));
     });
+    if (process.argv.includes("--anchors")) { results.push([name, origin, "anchor present"]); continue; }
     const run = spawnSync(process.execPath, ["scripts/test-headless-markdown-publish.mjs", `--only=${sections}`, "--trials=1"],
       { cwd: root, encoding: "utf8", timeout: 30 * 60_000 });
     const failure = (run.stdout ?? "").split(/\r?\n/u).find(line => line.startsWith("FAIL")) ?? `exit ${run.status}`;

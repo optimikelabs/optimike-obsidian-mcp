@@ -3,6 +3,7 @@ import { assertWriteAllowed } from "../writePolicy.js";
 import { operationDigest } from "./contract.js";
 import { applyHeadlessMarkdown, headlessMarkdownRefusal, reconcileHeadlessMarkdown, recoverHeadlessMarkdown } from "./headlessMarkdownApply.js";
 import type { HeadlessMarkdownPlanner } from "./headlessMarkdownPlanner.js";
+import { UNCONFIRMABLE_PUBLICATION_REASONS } from "./headlessOperationJournal.js";
 import type { ObsidianNoteReplaceJournal, ObsidianNoteReplacePlan } from "./obsidianNoteReplaceJournal.js";
 
 export const HEADLESS_REVERT_PREFIX = "obsidian-operation-revert:v1:";
@@ -113,7 +114,8 @@ export class HeadlessMarkdownRevert {
       postflight: { status: row.status === "committed" ? "verified" : phase === "terminal" ? "unverified"
         : phase === "applying" ? "pending" : "not_started" },
       applyAllowed: row.status === "planned",
-      recoveryAllowed: this.recovery() && (row.status === "outcome_unknown" || row.status === "failed"),
+      recoveryAllowed: this.recovery() && (row.status === "outcome_unknown"
+        || (row.status === "failed" && !UNCONFIRMABLE_PUBLICATION_REASONS.has(row.failure ?? ""))),
       admittedAt: row.createdAt, updatedAt: row.updatedAt,
     };
   }

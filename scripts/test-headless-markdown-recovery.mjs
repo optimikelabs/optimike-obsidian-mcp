@@ -1,7 +1,7 @@
 import "./test-support/isolated-state.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -1563,6 +1563,233 @@ try {
     record("review4 D1 digest confirms only a journaled effect", true, `${trials} trial(s)${replaceable ? ", undone exchange included" : ""}`);
     record("review4 D3 raced removal in recovery never committed", true, raceDetection.available ? `${trials} trial(s)` : "skipped: no race detection");
     record("review4 D2 read errors named and bounded", true, blockable ? `${trials} trial(s)` : "skipped: running as root");
+  }
+
+  if (section("hardening")) {
+    /** One case: a failure is recorded and the next case still runs. */
+    const isolated = async (name, run) => {
+      try { await run(); } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        const facts = [...text.matchAll(/"(outcome|reasonCode|recoveryAllowed)":("[a-z_]*"|true|false|null)/gu)].map(match => match[1] + "=" + match[2]);
+        record(name, false, text.split("{")[0].slice(0, 300) + (facts.length ? " [" + facts.join(", ") + "]" : ""));
+        process.exitCode = 1;
+      }
+    };
+    /** A fault seam that fires once, at the first pass through `step` (see faultAt). */
+    const faultOnce = (step, code) => {
+      const marker = path.join(scratch, `fault-${++sequence}`);
+      writeFileSync(marker, "1");
+      return { env: { OPTIMIKE_TEST_HEADLESS_REMOVAL_FAULT: `${step}:${code}:${marker}` }, marker };
+    };
+    const foreign = "Foreign file.\n";
+    const renameOnto = async (relative, content) => {
+      const target = path.join(vault, relative);
+      await writeFile(target + ".foreign", content);
+      await rename(target + ".foreign", target);
+    };
+    /** A creation, then its revert (a removal), committed: the revert of that revert is a creation. */
+    const removedCreation = async (instance, label) => {
+      const source = await published(instance, "create", label);
+      const first = key("removal-" + label);
+      const removal = await plan(instance, "revert", source.relative, first, { operationRef: source.planned.planRef });
+      assert.equal((await apply(instance, "revert", removal, first)).body.outcome, "committed");
+      return { relative: source.relative, removal };
+    };
+
+    // K1: a foreign file renamed onto the stage name while a creation removes
+    // its second link: kept as a witness, failed. Neither recover nor the Sync
+    // hook may later turn that into committed, and recover is not offered.
+    await isolated("hardening K1 displaced witness never confirmed", async () => {
+      // (a) a creation by revert, through recover.
+      const setup = await server();
+      let relative, planned, idempotencyKey;
+      try {
+        const made = await removedCreation(setup, "K1a");
+        relative = made.relative;
+        idempotencyKey = key("k1a");
+        planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: made.removal.planRef });
+      } finally { await setup.close(); }
+      const holder = await pausing("publish_before_clear");
+      let first;
+      try {
+        first = (await paused(holder, "revert", planned, idempotencyKey, () => renameOnto(path.posix.join(path.posix.dirname(relative), stageName(relative)), foreign))).body;
+      } finally { await holder.close(); }
+      assert.equal(first.outcome, "failed", "K1a apply " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "displaced_external_change", "K1a apply " + JSON.stringify(first));
+      assert.ok(witnesses().some(item => item.state === "retained" && item.reason === "displaced_external_change"), "K1a: the foreign file is a witness");
+      const resumed = await server();
+      let again;
+      try { again = (await recover(resumed, "revert", planned, idempotencyKey)).body; } finally { await resumed.close(); }
+      assert.notEqual(again.outcome, "committed", "K1a recover " + JSON.stringify(again));
+      assert.equal(again.outcome, "failed", "K1a recover " + JSON.stringify(again));
+      assert.equal(first.recoveryAllowed, false, "K1a: recover is not offered " + JSON.stringify(first));
+      // (b) a plain creation, through the Sync hook.
+      await freshReceipt();
+      const created = `Allowed/K1b-${++sequence}.md`;
+      const createKey = key("k1b");
+      const creator = await pausing("publish_before_clear");
+      let createPlan, createResult;
+      try {
+        createPlan = await plan(creator, "create", created, createKey);
+        createResult = (await paused(creator, "create", createPlan, createKey,
+          () => renameOnto(path.posix.join(path.posix.dirname(created), stageName(created)), foreign))).body;
+      } finally { await creator.close(); }
+      assert.equal(createResult.refusal?.reasonCode, "displaced_external_change", "K1b apply " + JSON.stringify(createResult));
+      authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+      const intent = intents(created).at(-1);
+      const confirmed = confirmHeadlessPublication(authority, intent.operationId, sealed(createPlan).afterSha256);
+      assert.equal(confirmed, false, "K1b: the Sync hook never confirms a publication that kept a foreign file");
+      assert.equal(intents(created).at(-1).state, "unconfirmed", "K1b: the intent stays unconfirmed");
+      record("hardening K1 displaced witness never confirmed (recover, Sync hook)", true, `${again.outcome}/${again.refusal?.reasonCode}`);
+    });
+
+    // K2 (Linux): a removal that may have removed a foreign file renamed onto
+    // its name. Never confirmed later, by recover or by the Sync hook.
+    if (process.platform !== "win32") await isolated("hardening K2 raced removal never confirmed", async () => {
+      for (const via of ["hook", "recover"]) {
+        const content = `Foreign file renamed in the window ${via}.\n`;
+        const spare = path.join(vault, "Allowed", `spare-${++sequence}.bin`);
+        await writeFile(spare, content);
+        let relative, planned, idempotencyKey, kind;
+        const setup = await server();
+        try {
+          if (via === "recover") {
+            const made = await removedCreation(setup, "K2");
+            relative = made.relative;
+            kind = "revert";
+            idempotencyKey = key("k2");
+            planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: made.removal.planRef });
+          } else {
+            await freshReceipt();
+            kind = "create";
+            relative = `Allowed/K2-${++sequence}.md`;
+            idempotencyKey = key("k2");
+            planned = await plan(setup, "create", relative, idempotencyKey);
+          }
+        } finally { await setup.close(); }
+        const racing = await server({ OPTIMIKE_TEST_HEADLESS_RENAME_IN_REMOVAL_WINDOW: spare });
+        let first;
+        try { first = (await apply(racing, kind, planned, idempotencyKey)).body; } finally { await racing.close(); }
+        assert.equal(first.refusal?.reasonCode, "removal_raced_external_change", `K2 ${via} apply ` + JSON.stringify(first));
+        assert.equal(first.recoveryAllowed, false, `K2 ${via}: recover is not offered`);
+        if (via === "hook") {
+          authority ??= createFilesystemWriteAuthority(vault, authorityDirectory);
+          const confirmed = confirmHeadlessPublication(authority, intents(relative).at(-1).operationId, sealed(planned).afterSha256);
+          assert.equal(confirmed, false, "K2: the Sync hook never confirms a raced removal");
+        } else {
+          const resumed = await server();
+          let again;
+          try { again = (await recover(resumed, kind, planned, idempotencyKey)).body; } finally { await resumed.close(); }
+          assert.notEqual(again.outcome, "committed", "K2 recover " + JSON.stringify(again));
+        }
+        await rm(spare, { force: true });
+      }
+      record("hardening K2 raced removal never confirmed (Sync hook, recover)", true, "failed, not committed");
+    });
+
+    // K3: recover (a resume) on a server that cannot see a file renamed onto a
+    // removed name publishes and removes nothing: open, named, until a server
+    // that sees it resumes.
+    for (const kind of ["revert", "rerevert"]) await isolated("hardening K3 resume without race detection " + kind, async () => {
+      const { relative, planned, idempotencyKey } = await interrupted(kind, "K3-" + kind, "after_intent");
+      const before = await digestOf(relative);
+      const blind = await server({ OPTIMIKE_TEST_HEADLESS_NO_RACE_DETECTION: "1" });
+      let first;
+      try {
+        await observed(blind, "revert", planned);
+        first = (await recover(blind, "revert", planned, idempotencyKey)).body;
+      } finally { await blind.close(); }
+      assert.notEqual(first.outcome, "committed", `K3 ${kind}: ` + JSON.stringify(first));
+      assert.equal(first.outcome, "outcome_unknown", `K3 ${kind}: ` + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_removal_race_detection_unavailable", `K3 ${kind}: ` + JSON.stringify(first));
+      assert.equal(await digestOf(relative), before, `K3 ${kind}: nothing published or removed`);
+      const seeing = await server();
+      let final;
+      try { final = (await recover(seeing, "revert", planned, idempotencyKey)).body; } finally { await seeing.close(); }
+      assert.equal(final.outcome, "committed", `K3 ${kind} final: ` + JSON.stringify(final));
+      record("hardening K3 resume without race detection " + kind, true, `${first.outcome}/${first.refusal.reasonCode}, then ${final.outcome}`);
+    });
+
+    // K4: the revert tools follow their own opt-in, not the note-replace
+    // family: a server that only creates notes still offers them.
+    await isolated("hardening K4 revert tools without note-replace", async () => {
+      const onlyCreate = await server({ OBSIDIAN_HEADLESS_MARKDOWN_PLAN_FAMILIES: "note-create", OBSIDIAN_HEADLESS_MARKDOWN_APPLY_FAMILIES: "note-create" });
+      let available, runtime;
+      try {
+        available = await names(onlyCreate);
+        runtime = (await call(onlyCreate, "obsidian_runtime_status", {})).body;
+      } finally { await onlyCreate.close(); }
+      for (const name of ["obsidian_operation_revert_plan", "obsidian_operation_revert_apply", "obsidian_operation_revert_status", "obsidian_operation_revert_recover"]) {
+        assert.ok(available.has(name), `K4: ${name} registered ` + JSON.stringify([...available].filter(item => item.includes("revert"))));
+      }
+      assert.ok(!available.has("obsidian_note_replace_plan"), "K4: note-replace stays off");
+      void runtime;
+      record("hardening K4 revert tools without note-replace", true, "plan, apply, status, recover registered");
+    });
+
+    // K5: an access or I/O error reading the quarantine name before a resume is
+    // not an absence: nothing is published over it; a later recover judges the file.
+    await isolated("hardening K5 resume over an unreadable quarantine", async () => {
+      const { relative, planned, idempotencyKey } = await interrupted("rerevert", "K5", "after_intent");
+      const quarantine = path.posix.join(path.posix.dirname(relative), stageName(relative).replace(/\.tmp$/u, ".quarantine"));
+      const parkedContent = "Foreign file under the quarantine name K5.\n";
+      await writeFile(path.join(vault, quarantine), parkedContent);
+      const fault = faultOnce("inspect_quarantine", "EACCES");
+      const faulted = await server(fault.env);
+      let first;
+      try {
+        await observed(faulted, "revert", planned);
+        first = (await recover(faulted, "revert", planned, idempotencyKey)).body;
+      } finally { await faulted.close(); }
+      assert.ok(!existsSync(fault.marker), "K5: the fault fired");
+      assert.equal(await bytes(relative), undefined, "K5: nothing published over the unreadable quarantine " + JSON.stringify(first));
+      assert.equal(first.outcome, "outcome_unknown", "K5 " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "K5 " + JSON.stringify(first));
+      const resumed = await server();
+      let final;
+      try { final = (await recover(resumed, "revert", planned, idempotencyKey)).body; } finally { await resumed.close(); }
+      assert.notEqual(final.outcome, "committed", "K5 final " + JSON.stringify(final));
+      const holders = [];
+      for (const name of await readdir(path.join(vault, path.posix.dirname(relative)))) {
+        const value = await readFile(path.join(vault, path.posix.dirname(relative), name)).catch(() => undefined);
+        if (value?.toString() === parkedContent) holders.push(name);
+      }
+      assert.equal(holders.length, 1, "K5: the foreign file is kept " + JSON.stringify(holders));
+      record("hardening K5 resume over an unreadable quarantine", true, `${first.outcome}/${first.refusal.reasonCode}, then ${final.outcome}`);
+    });
+
+    // K6: an access or I/O error reading the note a removal just moved aside is
+    // not an absence: the publication stays open with the note kept, then recover settles it.
+    await isolated("hardening K6 error reading the moved note", async () => {
+      const setup = await server();
+      let relative, planned, idempotencyKey;
+      try {
+        const source = await published(setup, "create", "K6");
+        relative = source.relative;
+        idempotencyKey = key("k6");
+        planned = await plan(setup, "revert", relative, idempotencyKey, { operationRef: source.planned.planRef });
+      } finally { await setup.close(); }
+      const noteBytes = await bytes(relative);
+      const fault = faultOnce("inspect_stage", "EACCES");
+      const faulted = await server(fault.env);
+      let first;
+      try { first = (await apply(faulted, "revert", planned, idempotencyKey)).body; } finally { await faulted.close(); }
+      assert.ok(!existsSync(fault.marker), "K6: the fault fired");
+      assert.equal(first.outcome, "outcome_unknown", "K6 " + JSON.stringify(first));
+      assert.equal(first.refusal?.reasonCode, "headless_transient_filesystem_error", "K6 " + JSON.stringify(first));
+      // Earlier cases keep their own witnesses: look only at this note's names.
+      const own = path.posix.join(path.posix.dirname(relative), stageName(relative));
+      const moved = (await stages()).filter(name => name === own);
+      assert.equal(moved.length, 1, "K6: the moved note is kept under its stage name " + JSON.stringify(await stages()));
+      assert.ok((await bytes(moved[0])).equals(noteBytes), "K6: byte for byte");
+      const resumed = await server();
+      let final;
+      try { final = (await recover(resumed, "revert", planned, idempotencyKey)).body; } finally { await resumed.close(); }
+      assert.equal(final.outcome, "committed", "K6 final " + JSON.stringify(final));
+      assert.equal(await bytes(relative), undefined, "K6: the note is removed");
+      assert.deepEqual((await stages()).filter(name => name === own || name === own.replace(/\.tmp$/u, ".quarantine")), [], "K6: nothing left");
+      record("hardening K6 error reading the moved note", true, `${first.outcome}/${first.refusal.reasonCode}, then ${final.outcome}`);
+    });
   }
 
   if (section("parked")) {

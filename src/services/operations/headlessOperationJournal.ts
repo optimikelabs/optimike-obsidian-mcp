@@ -12,6 +12,16 @@ const DIGEST = /^[a-f0-9]{64}$/u;
  * errors: the bound of `headless_transient_filesystem_error`. A witness with
  * this reason may carry an empty digest: its entry could not be read. */
 export const HEADLESS_TRANSIENT_FILESYSTEM_LIMIT = "headless_transient_filesystem_limit";
+/**
+ * Reasons of an unconfirmed publication that no later proof may turn into
+ * `committed`: a removal that may have removed a foreign file renamed onto its
+ * name, a foreign file kept as a witness, a cleanup stopped at its bound with
+ * entries kept, a folder of the path replaced during the effect. The exact
+ * bytes in the note do not undo any of these: the outcome stays `failed`.
+ */
+export const UNCONFIRMABLE_PUBLICATION_REASONS: ReadonlySet<string> = new Set([
+  "removal_raced_external_change", "displaced_external_change", HEADLESS_TRANSIENT_FILESYSTEM_LIMIT, "headless_parent_directory_changed",
+]);
 export const MAX_RECOVERY_NOTE_BYTES = 2 * 1024 * 1024;
 export type BeforeWrite = { id: string; relativePath: string; stageName: string; before: Uint8Array; after: Uint8Array; mode: number };
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
@@ -528,6 +538,9 @@ class HeadlessJournalTransaction {
   confirmPublication(id: string, observedSha256: string | null, attributed = false): boolean {
     const current = this.publication(id);
     if (!current || current.afterSha256 !== observedSha256 || !["unconfirmed", "published"].includes(current.state)) return false;
+    // A possible foreign loss, or a foreign file kept, is never confirmed away.
+    if (current.state !== "published" && (UNCONFIRMABLE_PUBLICATION_REASONS.has(current.reason ?? "")
+      || this.witnesses(id).length > 0)) return false;
     if (!attributed && current.state !== "published" && !this.effected(id)) return false;
     if (current.state !== "published") {
       this.db.prepare("UPDATE headless_markdown_publications SET state = 'published', reason = 'late_confirmation', updated_at = ? WHERE operation_id = ?")

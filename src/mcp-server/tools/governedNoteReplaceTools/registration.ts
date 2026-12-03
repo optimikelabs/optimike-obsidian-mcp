@@ -181,6 +181,11 @@ export async function registerGovernedNoteReplaceTools(
         ),
     );
   }
-  const revert = runtime.headlessRevert();
-  if (revert) registerHeadlessRevertTools(server, revert, runtime.recovers("operation-revert"));
+}
+
+/** The governed revert of headless publications, behind its own opt-in. It
+ * reverts creations too, so it does not depend on the note-replace family. */
+export function registerGovernedHeadlessRevertTools(server: McpServer, runtime: GovernedNoteReplaceRuntime | undefined): void {
+  const revert = runtime?.headlessRevert();
+  if (revert) registerHeadlessRevertTools(server, revert, runtime!.recovers("operation-revert"));
 }

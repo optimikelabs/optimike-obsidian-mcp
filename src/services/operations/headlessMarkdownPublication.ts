@@ -758,10 +758,10 @@ async function effect(
     if (tracked) journal.transaction(tx => tx.markDispatched(applying.id));
     await pauseAt("after_dispatch");
     trace("effect");
-    // Back to back, no await in between: the folders, the file the call moves
-    // or links (our stage, or the note a removal moves), the effect.
+    // Back to back, no await in between: the folders, our stage under its name
+    // (a removal has none yet: what it moves is judged after the call), the effect.
     assertParentChain(context.root, admitted.directory, admitted.directoryIdentity);
-    if (filesystemIdentity(lstatSync(remove ? admitted.target : stage, { bigint: true })) !== stagedIdentity) throw changedStage();
+    if (!remove && filesystemIdentity(lstatSync(stage, { bigint: true })) !== stagedIdentity) throw changedStage();
     if (swap) swap(admitted.target, stage);
     else linkSync(stage, admitted.target);
   } catch (error) {
@@ -860,7 +860,9 @@ async function verifyRemoval(
   context: FilesystemWriteWorkerContext, journal: HeadlessOperationJournal, row: HeadlessRow, command: Publish,
   target: string, stage: string, move: Swap,
 ) {
-  const moved = await inspect(stage, command.relativePath).catch(() => undefined);
+  // A changed or blocked entry is not ours; an access or I/O error is not an
+  // absence: thrown, the publication stays open with the note under the stage name.
+  const moved = await inspect(stage, command.relativePath).catch(foreignOnly).catch(error => { throw transientError(error); });
   const tracked = command.recovery === true;
   if (!moved || moved.identity !== command.expectedIdentity || moved.digest !== command.expectedBefore || moved.nlink !== 1n) {
     assertVaultBinding(context.root, context.binding);
@@ -1279,8 +1281,17 @@ async function resumePublication(
     return resolvePublication(context, journal, row, control);
   }
   const { image, stage, publication } = located;
-  // A file left under the quarantine name is judged by the settlement, never resumed over.
-  if (await inspect(quarantineName(stage), image.relativePath).catch(() => undefined)) return resolvePublication(context, journal, row, control);
+  // A resume publishes and removes names: never where a file renamed onto a
+  // removed name would go unseen. The publication stays open, unsent.
+  assertRemovalRaceDetection();
+  // A file left under the quarantine name is judged by the settlement, never
+  // resumed over. An error reading it is not an absence: thrown, nothing resumes.
+  let parked: Observed | undefined;
+  try { parked = await inspect(quarantineName(stage), image.relativePath); } catch (error) {
+    if (!(error instanceof McpError)) throw transientError(error);
+    return resolvePublication(context, journal, row, control);
+  }
+  if (parked) return resolvePublication(context, journal, row, control);
   const leftover = await inspect(stage, image.relativePath);
   if (leftover && (command.bytes === null || !ownStageBytes(leftover, publication.stageIdentity, command.bytes))) {
     return resolvePublication(context, journal, row, control);

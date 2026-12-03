@@ -32,6 +32,7 @@ import {
 } from "../../../services/capabilityManifest.js";
 import { resolveToolProfile, restrictedToolNames } from "../../toolProfileRuntime.js";
 import {
+  registerGovernedHeadlessRevertTools,
   registerGovernedNoteReplaceTools,
   type GovernedNoteReplaceRuntime,
 } from "../governedNoteReplaceTools/index.js";
@@ -216,6 +217,7 @@ export async function registerRuntimeTools(
   const familyRuntime = (family: typeof headlessFamilies[number]) =>
     governedNoteReplaceRuntime?.planningOnly && !headlessFamilies.includes(family) ? undefined : governedNoteReplaceRuntime;
   await registerGovernedNoteReplaceTools(server, familyRuntime("note-replace"));
+  registerGovernedHeadlessRevertTools(server, governedNoteReplaceRuntime);
   registerNativeNoteMoveTools(server, governedNoteReplaceRuntime?.nativeMove);
   registerNoteDeleteTools(server, governedNoteReplaceRuntime?.noteDelete);
   registerNoteCreateTools(server, governedNoteReplaceRuntime?.noteCreate);

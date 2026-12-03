@@ -492,9 +492,11 @@ export class HeadlessMarkdownPlanner implements AtomicWriteBackend, NoteCreateBa
       return { status: error instanceof McpError && error.code === BaseErrorCode.CONFLICT ? "conflict" : "rejected",
         reason, mutationMayHaveApplied: false };
     }
-    // Still reserved: a cleanup error names itself; anything else is unverified.
+    // Still reserved: a cleanup error, or a runtime that cannot detect a
+    // removal race, names itself; anything else is unverified.
     if (row.phase === "applying") {
-      return { status: "outcome_unknown", reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR ? reason : "publication_unverified" };
+      return { status: "outcome_unknown", reason: reason === HEADLESS_TRANSIENT_FILESYSTEM_ERROR || reason === REMOVAL_RACE_DETECTION_UNAVAILABLE
+        ? reason : "publication_unverified" };
     }
     return this.outcome({ operationId: row.id, phase: row.phase as FilesystemWriteResult["phase"], reason: row.reason });
   }
